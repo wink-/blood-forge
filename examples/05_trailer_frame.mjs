@@ -13,13 +13,13 @@ export const meta = {
     deckLength: 2438,
     deckWidth: 1524,
     tongueLength: 1150,
-    axleOffsetPct: 58,
+    axleOffsetPct: 63,
     payloadKg: 1134,
     dynFactor: 1.5,
   },
   sliders: [
     { key: 'payloadKg', label: 'Payload (kg)', min: 300, max: 1800, step: 50 },
-    { key: 'axleOffsetPct', label: 'Axle Position (%)', min: 50, max: 66, step: 1 },
+    { key: 'axleOffsetPct', label: 'Axle Position (%)', min: 50, max: 70, step: 1 },
     { key: 'tongueLength', label: 'Tongue Len (mm)', min: 850, max: 1500, step: 50 },
     { key: 'dynFactor', label: 'Dynamic Factor', min: 1.0, max: 2.2, step: 0.1 },
   ],
@@ -117,17 +117,14 @@ export async function build(forge, params = {}) {
     name: 'hitch_coupler', color: [0.85, 0.28, 0.14], roughness: 0.36, metalness: 0.45, material: 'Painted Steel',
   }).translate(hitchX - 30, yFrame + 12, 0);
 
-  // Distributed payload centered slightly forward of axle so towing tongue weight stays in 10–15% safe band!
-  const targetCgX = actualAxleX - (actualAxleX - hitchX) * 0.125;
+  // Uniformly distributed payload centered on the deck so axleOffsetPct physically governs tongue-weight %.
+  const payloadCgX = L * 0.5;
   const payloadWeightN = payloadKg * 9.81;
   const totalDeckLen = L;
   const wAvg = -(payloadWeightN * 0.5) / totalDeckLen;
   for (let i = 0; i < xs.length - 1; i++) {
-    const xm = (xs[i] + xs[i + 1]) * 0.5;
-    // Linearly bias load slightly forward to match target payload CG
-    const bias = 1.0 + 0.18 * ((L * 0.5 - xm) / (L * 0.5));
-    fm.addMemberDistLoad(`rail_L_${i}`, 'FY', wAvg * bias, wAvg * bias, 0, null, 'Payload');
-    fm.addMemberDistLoad(`rail_R_${i}`, 'FY', wAvg * bias, wAvg * bias, 0, null, 'Payload');
+    fm.addMemberDistLoad(`rail_L_${i}`, 'FY', wAvg, wAvg, 0, null, 'Payload');
+    fm.addMemberDistLoad(`rail_R_${i}`, 'FY', wAvg, wAvg, 0, null, 'Payload');
   }
   // Self-weight approximation along rails
   const wSelf = -railSec.a * steel.rho * 9.81;
@@ -140,21 +137,24 @@ export async function build(forge, params = {}) {
 
   // Exact Blood trailer CG & tongue-weight % solver
   massItems.push({ name: 'axle_and_wheels', massKg: 48, x: actualAxleX });
-  massItems.push({ name: 'payload', massKg: payloadKg, x: targetCgX });
+  massItems.push({ name: 'payload', massKg: payloadKg, x: payloadCgX });
   const balance = analyzeTrailerBalance(massItems, hitchX, actualAxleX);
 
   const cutList = optimizeCutList(cuts, 6096, 3.2); // 20 ft (6096 mm) steel sticks
   const visualParts = [...parts, axleTube, wheelL, wheelR, rimL, rimR, coupler];
   const allManifold = visualParts.every((s) => s.validate().isManifold);
 
-  const hitchRxnN = fea.nodes.HITCH.rxn.FY;
-  const axleRxnN = fea.nodes[`L${axleIdx}`].rxn.FY + fea.nodes[`R${axleIdx}`].rxn.FY;
+  const hitchRxnN = fea.ok ? fea.nodes.HITCH.rxn.FY : 0;
+  const axleRxnN = fea.ok ? (fea.nodes[`L${axleIdx}`].rxn.FY + fea.nodes[`R${axleIdx}`].rxn.FY) : 0;
 
   const warnings = [];
+  if (!fea.ok) {
+    warnings.push(fea.diagnostic?.hint || `FEA solve failed (${fea.status}).`);
+  }
   if (!balance.inSafeBand) {
     warnings.push(`Tongue weight ${balance.tongueWeightPct.toFixed(1)}% is outside the 10–15% safe towing band — adjust axle position!`);
   }
-  if (fea.summary.minSafetyFactor < 1.5) {
+  if (fea.ok && fea.summary.minSafetyFactor < 1.5) {
     warnings.push(`Min safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below 1.5 under ${dynFactor}× dynamic road load.`);
   }
 
@@ -173,15 +173,17 @@ export async function build(forge, params = {}) {
     exportParts: visualParts,
     metrics: {
       deckMm: `${L} × ${W} (+${tongueL} tongue)`,
-      maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(1)),
-      yieldMpa: steel.fy,
-      safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
-      maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
+      ...(fea.ok ? {
+        maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(1)),
+        yieldMpa: steel.fy,
+        safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+        maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
+        hitchRxnN: Number(hitchRxnN.toFixed(0)),
+        axleRxnN: Number(axleRxnN.toFixed(0)),
+      } : { feaStatus: fea.status }),
       tongueWeightPct: Number(balance.tongueWeightPct.toFixed(1)),
       hitchLoadKg: Number(balance.hitchLoadKg.toFixed(1)),
       axleLoadKg: Number(balance.axleLoadKg.toFixed(1)),
-      hitchRxnN: Number(hitchRxnN.toFixed(0)),
-      axleRxnN: Number(axleRxnN.toFixed(0)),
       sticks20ftNeeded: cutList.sticksUsed,
       cutWastePct: Number(cutList.wastePct.toFixed(1)),
     },

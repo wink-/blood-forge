@@ -637,13 +637,15 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     .bom-item b { display:flex; justify-content:space-between; font-size:11px; }
     .bom-item small { color:var(--muted); font-size:10px; }
     .warn-box { background:rgba(249,115,22,0.12); border:1px solid rgba(249,115,22,0.45); color:#fdba74; padding:6px 8px; border-radius:5px; margin-top:8px; font-size:10.5px; }
+    .diag-box { background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.5); color:#fca5a5; padding:7px 9px; border-radius:5px; margin-top:8px; font-size:10.5px; line-height:1.4; }
+    .hint-box { background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.4); color:#bae6fd; padding:6px 8px; border-radius:5px; margin-top:6px; font-size:10.5px; line-height:1.4; }
   `;
   document.head.appendChild(style);
 
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.2</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.3</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
@@ -695,6 +697,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
           <div class="tab-body" id="tabBody"></div>
           <div class="exp-row">
             <button class="btn sec-b" id="dlStl">Export .STL</button>
+            <button class="btn sec-b" id="dlSvg">Export .SVG</button>
             <button class="btn amber" id="dl3mf">Export .3MF</button>
           </div>
         </div>
@@ -710,6 +713,8 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     activeMode: recipes[0].meta.defaultMode || 'pbr',
     activeTab: 'analysis',
     params: {},
+    lastMetaDefaults: null,
+    lastMetaSlidersJson: '',
     clipPct: 68,
     feaExag: 18,
     cam: { yaw: 0.65, pitch: 0.42, dist: 350, target: [0, 20, 0] },
@@ -839,6 +844,30 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     }
   }
 
+  function serializeStudioReport(r) {
+    if (!r) return null;
+    if (typeof r.toJSON === 'function') return r.toJSON();
+    return {
+      ok: r.ok,
+      domain: r.domain,
+      title: r.title,
+      metrics: r.metrics,
+      partsSummary: r.partsSummary || null,
+      detachedParts: r.detachedParts || [],
+      dfm: r.dfm,
+      feaOk: r.fea ? r.fea.ok : null,
+      feaDiagnostic: r.fea && !r.fea.ok ? r.fea.diagnostic : null,
+      feaSummary: r.fea?.ok ? r.fea.summary : null,
+      feaHotspots: r.fea?.ok ? (r.fea.hotspots || []) : [],
+      feaWarnings: r.fea?.warnings || [],
+      balance: r.balance || null,
+      cutListSummary: r.cutList ? { stockLen: r.cutList.stockLen, kerf: r.cutList.kerf, sticksUsed: r.cutList.sticksUsed, wastePct: Number(r.cutList.wastePct.toFixed(2)) } : null,
+      bom: r.bom || [],
+      warnings: r.warnings || [],
+      hints: r.hints || [],
+    };
+  }
+
   function renderInspector() {
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.activeTab));
     const body = document.getElementById('tabBody');
@@ -861,8 +890,16 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
           <div class="gauge"><div class="gauge-track"><div class="gauge-safe"></div><div class="gauge-pin" style="left:${pinLeft}%"></div></div>
           <div style="display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted);margin-top:2px"><span>0%</span><span>Safe 10–15%</span><span>25%</span></div></div>`;
       }
+      let diagHtml = '';
+      if (r.fea && !r.fea.ok && r.fea.diagnostic) {
+        const d = r.fea.diagnostic;
+        const target = [d.node, d.dof, d.member, d.section].filter(Boolean).join('.');
+        diagHtml = `<div class="diag-box"><b>FEA ${esc(d.kind)}${target ? ` · ${esc(target)}` : ''}</b><div style="margin-top:3px">${esc(d.hint || '')}</div></div>`;
+      }
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
-      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓ PASS · WATERTIGHT' : '⚠ CHECK WARNINGS'}</div>${mRows}${balHtml}${dfmHtml}${warnHtml}`;
+      const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
+      const pillLabel = r.ok ? '✓ PASS · WATERTIGHT' : (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS');
+      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${dfmHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
       let html = '';
       if (r.cutList) {
@@ -885,32 +922,21 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       }
       body.innerHTML = html;
     } else {
-      const cleanJson = {
-        ok: r.ok,
-        domain: r.domain,
-        title: r.title,
-        metrics: r.metrics,
-        dfm: r.dfm,
-        feaSummary: r.fea?.ok ? r.fea.summary : null,
-        balance: r.balance || null,
-        cutListSummary: r.cutList ? { stockLen: r.cutList.stockLen, kerf: r.cutList.kerf, sticksUsed: r.cutList.sticksUsed, wastePct: Number(r.cutList.wastePct.toFixed(2)) } : null,
-        bom: r.bom,
-        warnings: r.warnings,
-      };
-      const text = JSON.stringify(cleanJson, null, 2);
+      const text = JSON.stringify(serializeStudioReport(r), null, 2);
       body.innerHTML = `<button class="btn sec-b" id="copyJson" style="width:100%;margin-bottom:7px">Copy Agent JSON</button><pre class="json">${esc(text)}</pre>`;
       body.querySelector('#copyJson').onclick = () => navigator.clipboard?.writeText(text);
     }
   }
 
-  function renderSliders(recipe) {
+  function renderSliders(metaObj) {
     const box = document.getElementById('sliderBox');
     box.innerHTML = '';
-    for (const s of recipe.meta.sliders) {
+    const sliders = metaObj?.sliders || [];
+    for (const s of sliders) {
       const row = document.createElement('div');
       row.className = 'slider-row';
-      const val = state.params[s.key];
-      row.innerHTML = `<div class="slider-lbl"><span>${esc(s.label)}</span><span id="sv_${s.key}">${val}</span></div><input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${val}">`;
+      const val = state.params[s.key] ?? s.min ?? 0;
+      row.innerHTML = `<div class="slider-lbl"><span>${esc(s.label)}</span><span id="sv_${esc(s.key)}">${val}</span></div><input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${val}">`;
       const inp = row.querySelector('input');
       inp.oninput = () => {
         state.params[s.key] = Number(inp.value);
@@ -921,46 +947,124 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     }
   }
 
-  async function runActiveCode(resetCam = false) {
+  async function runActiveCode(resetCam = false, overrideParams = null) {
     const errEl = document.getElementById('codeErr');
     errEl.style.display = 'none';
     const src = document.getElementById('codeBox').value;
     const t0 = performance.now();
     try {
-      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
-      // Convert ES module exports to plain script bindings so meta.defaults stays available in build().
-      const body = src.replace(/export\s+const\s+meta\b/, 'const meta')
-        .replace(/export\s+async\s+function\s+build\b/, 'async function build')
-        .replace(/if\s*\(import\.meta\.url[\s\S]*$/, '');
-      const runner = new AsyncFn('forge', 'params', `${body}\nreturn await build(forge, params);`);
-      const res = await runner(forge, state.params);
+      const compiled = await forge.compileCodemodeScript(src, forge, overrideParams || state.params);
+      const parsedMeta = compiled.meta;
+
+      if (parsedMeta) {
+        if (parsedMeta.title) document.getElementById('hudTitle').textContent = parsedMeta.title;
+        if (parsedMeta.subtitle) document.getElementById('hudSub').textContent = parsedMeta.subtitle;
+        if (parsedMeta.defaults && typeof parsedMeta.defaults === 'object') {
+          if (overrideParams && typeof overrideParams === 'object') {
+            state.params = { ...parsedMeta.defaults, ...overrideParams };
+          } else if (!state.lastMetaDefaults) {
+            state.params = { ...parsedMeta.defaults, ...state.params };
+          } else {
+            const nextParams = { ...state.params };
+            for (const [k, v] of Object.entries(parsedMeta.defaults)) {
+              if (!(k in state.lastMetaDefaults) || state.lastMetaDefaults[k] !== v) {
+                nextParams[k] = v;
+              }
+            }
+            for (const k of Object.keys(nextParams)) {
+              if (!(k in parsedMeta.defaults)) delete nextParams[k];
+            }
+            state.params = nextParams;
+          }
+          state.lastMetaDefaults = { ...parsedMeta.defaults };
+        } else if (overrideParams && typeof overrideParams === 'object') {
+          state.params = { ...overrideParams };
+        } else if (!state.lastMetaDefaults) {
+          state.params = {};
+        }
+        const slidersJson = JSON.stringify(parsedMeta.sliders || []);
+        if (slidersJson !== state.lastMetaSlidersJson) {
+          state.lastMetaSlidersJson = slidersJson;
+          renderSliders(parsedMeta);
+        } else {
+          // Keep displayed slider numeric values synced if defaults changed in code.
+          for (const s of (parsedMeta.sliders || [])) {
+            const lbl = document.getElementById(`sv_${s.key}`);
+            if (lbl && state.params[s.key] !== undefined) {
+              lbl.textContent = state.params[s.key];
+              const inp = lbl.closest('.slider-row')?.querySelector('input');
+              if (inp) inp.value = state.params[s.key];
+            }
+          }
+        }
+      } else if (overrideParams && typeof overrideParams === 'object') {
+        state.params = { ...overrideParams };
+      } else if (!state.lastMetaDefaults) {
+        state.params = {};
+        state.lastMetaSlidersJson = '[]';
+        renderSliders({ sliders: [] });
+      }
+
+      const res = typeof compiled.build === 'function'
+        ? await compiled.build(forge, state.params)
+        : compiled.directResult;
+      if (!res || typeof res !== 'object') {
+        throw new Error('Codemode script did not return a build report object.');
+      }
+
       const ms = performance.now() - t0;
       state.res = res;
       state.lastRunMs = Number(ms.toFixed(1));
-      state.lastMetrics = res.metrics;
+      state.lastMetrics = res.metrics || null;
       document.getElementById('runTime').textContent = `${state.lastRunMs} ms`;
       if (resetCam && res.camera) state.cam = { ...res.camera, target: [...res.camera.target] };
       rebuildMesh();
       renderInspector();
+      return { ok: Boolean(res.ok), error: null, runMs: state.lastRunMs, report: serializeStudioReport(res) };
     } catch (e) {
-      errEl.textContent = e.message || String(e);
+      const msg = e?.message || String(e);
+      errEl.textContent = msg;
       errEl.style.display = 'block';
-      state.consoleErrors.push(errEl.textContent);
+      state.consoleErrors.push(msg);
+      return { ok: false, error: msg, runMs: Number((performance.now() - t0).toFixed(1)), report: null };
     }
   }
 
   async function selectRecipe(id, overrideMode = null) {
     const rec = recipeMap.get(id);
-    if (!rec) return;
+    if (!rec) return { ok: false, error: `Unknown recipe "${id}"` };
     state.activeRecipe = id;
     state.params = { ...rec.meta.defaults };
+    state.lastMetaDefaults = { ...rec.meta.defaults };
+    state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
     state.activeMode = overrideMode || rec.meta.defaultMode || 'pbr';
     document.querySelectorAll('.rbtn').forEach((b) => b.classList.toggle('active', b.dataset.recipe === id));
     document.getElementById('hudTitle').textContent = rec.meta.title;
     document.getElementById('hudSub').textContent = rec.meta.subtitle;
     document.getElementById('codeBox').value = rec.source || `// Live Codemode build(forge, params)\nasync function build(forge, params) { return await presetBuild(forge, params); }`;
-    renderSliders(rec);
-    await runActiveCode(true);
+    renderSliders(rec.meta);
+    return await runActiveCode(true);
+  }
+
+  function exportSTLBytes() {
+    if (!state.res) return new Uint8Array(0);
+    if (typeof state.res.toSTL === 'function') return state.res.toSTL();
+    if (!state.res.exportParts?.length) return new Uint8Array(0);
+    const merged = state.res.exportParts.length === 1 ? state.res.exportParts[0] : forge.Solid.merge(state.res.exportParts);
+    return merged.toBinarySTL();
+  }
+
+  function export3MFBytes() {
+    if (!state.res) return new Uint8Array(0);
+    if (typeof state.res.to3MF === 'function') return state.res.to3MF();
+    if (!state.res.exportParts?.length) return new Uint8Array(0);
+    return forge.export3MF(state.res.exportParts, state.res.title || state.activeRecipe);
+  }
+
+  function getBlueprintSVG(opts = {}) {
+    if (!state.res) return '';
+    if (typeof state.res.toBlueprintSVG === 'function') return state.res.toBlueprintSVG(opts);
+    return forge.renderBlueprintSVG(state.res, opts);
   }
 
   document.querySelectorAll('.mbtn').forEach((b) => {
@@ -980,20 +1084,124 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     const rec = recipeMap.get(state.activeRecipe);
     document.getElementById('codeBox').value = rec.source;
     state.params = { ...rec.meta.defaults };
-    renderSliders(rec);
+    state.lastMetaDefaults = { ...rec.meta.defaults };
+    state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
+    renderSliders(rec.meta);
     runActiveCode(true);
   };
   document.getElementById('dlStl').onclick = () => {
-    if (!state.res?.exportParts?.length) return;
-    const merged = state.res.exportParts.length === 1 ? state.res.exportParts[0] : forge.Solid.merge(state.res.exportParts);
-    downloadBlob(merged.toBinarySTL(), `${state.activeRecipe}.stl`, 'model/stl');
+    const bytes = exportSTLBytes();
+    if (!bytes.byteLength) return;
+    downloadBlob(bytes, `${state.activeRecipe}.stl`, 'model/stl');
+  };
+  document.getElementById('dlSvg').onclick = () => {
+    const svg = getBlueprintSVG();
+    if (!svg) return;
+    downloadBlob(new TextEncoder().encode(svg), `${state.activeRecipe}.blueprint.svg`, 'image/svg+xml');
   };
   document.getElementById('dl3mf').onclick = () => {
-    if (!state.res?.exportParts?.length) return;
-    downloadBlob(forge.export3MF(state.res.exportParts, state.res.title), `${state.activeRecipe}.3mf`, 'model/3mf');
+    const bytes = export3MFBytes();
+    if (!bytes.byteLength) return;
+    downloadBlob(bytes, `${state.activeRecipe}.3mf`, 'model/3mf');
   };
 
-  window.__BLOOD_FORGE_API__ = { selectRecipe, setMode: (m) => { state.activeMode = m; rebuildMesh(); }, setTab: (t) => { state.activeTab = t; renderInspector(); }, run: () => runActiveCode(false), setParam: (k, v) => { state.params[k] = v; return runActiveCode(false); }, setCamera: (c) => { Object.assign(state.cam, c); renderFrame(); } };
+  const api = {
+    selectRecipe,
+    async setCode(source, opts = {}) {
+      document.getElementById('codeBox').value = String(source ?? '');
+      if (opts.resetMeta !== false) {
+        state.lastMetaDefaults = null;
+        state.lastMetaSlidersJson = '';
+      }
+      if (opts.mode) state.activeMode = opts.mode;
+      return await runActiveCode(opts.resetCam !== false, opts.params || null);
+    },
+    getCode() {
+      return document.getElementById('codeBox').value;
+    },
+    setParam(k, v) {
+      state.params[k] = v;
+      const lbl = document.getElementById(`sv_${k}`);
+      if (lbl) {
+        lbl.textContent = v;
+        const inp = lbl.closest('.slider-row')?.querySelector('input');
+        if (inp) inp.value = v;
+      }
+      return runActiveCode(false);
+    },
+    setParams(patch = {}) {
+      Object.assign(state.params, patch);
+      for (const [k, v] of Object.entries(patch)) {
+        const lbl = document.getElementById(`sv_${k}`);
+        if (lbl) {
+          lbl.textContent = v;
+          const inp = lbl.closest('.slider-row')?.querySelector('input');
+          if (inp) inp.value = v;
+        }
+      }
+      return runActiveCode(false);
+    },
+    getReport() {
+      return serializeStudioReport(state.res);
+    },
+    getBlueprintSVG,
+    exportSTL: exportSTLBytes,
+    export3MF: export3MFBytes,
+    getCatalog() {
+      const sections = {};
+      for (const [k, v] of Object.entries(forge.Catalog.sections)) {
+        if (k !== 'customRect') sections[k] = v;
+      }
+      return { materials: forge.Catalog.materials, sections };
+    },
+    listRecipes() {
+      return recipes.map((r) => ({ id: r.meta.id, title: r.meta.title, domain: r.meta.domain, defaults: r.meta.defaults }));
+    },
+    setMode(m) { state.activeMode = m; rebuildMesh(); },
+    setTab(t) { state.activeTab = t; renderInspector(); },
+    setCamera(c) { Object.assign(state.cam, c); renderFrame(); },
+    run() { return runActiveCode(false); },
+    resetCode() {
+      const rec = recipeMap.get(state.activeRecipe);
+      document.getElementById('codeBox').value = rec.source;
+      state.params = { ...rec.meta.defaults };
+      state.lastMetaDefaults = { ...rec.meta.defaults };
+      state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
+      renderSliders(rec.meta);
+      return runActiveCode(true);
+    },
+  };
+  window.__BLOOD_FORGE_API__ = api;
+
+  window.addEventListener('message', async (ev) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.source !== 'blood-forge-agent') return;
+    const replyTarget = (ev.source && typeof ev.source.postMessage === 'function') ? ev.source : window;
+    const { id, action, payload } = msg;
+    try {
+      let data = null;
+      if (action === 'selectRecipe') data = await api.selectRecipe(payload?.id, payload?.mode);
+      else if (action === 'setCode') data = await api.setCode(payload?.source, payload?.opts || {});
+      else if (action === 'getCode') data = api.getCode();
+      else if (action === 'setParam') data = await api.setParam(payload?.key, payload?.value);
+      else if (action === 'setParams') data = await api.setParams(payload || {});
+      else if (action === 'getReport') data = api.getReport();
+      else if (action === 'getBlueprintSVG') data = api.getBlueprintSVG(payload || {});
+      else if (action === 'exportSTL') data = Array.from(api.exportSTL());
+      else if (action === 'export3MF') data = Array.from(api.export3MF());
+      else if (action === 'getCatalog') data = api.getCatalog();
+      else if (action === 'listRecipes') data = api.listRecipes();
+      else if (action === 'setMode') { api.setMode(payload?.mode); data = { mode: state.activeMode }; }
+      else if (action === 'setTab') { api.setTab(payload?.tab); data = { tab: state.activeTab }; }
+      else if (action === 'setCamera') { api.setCamera(payload || {}); data = { cam: state.cam }; }
+      else if (action === 'run') data = await api.run();
+      else if (action === 'resetCode') data = await api.resetCode();
+      else throw new Error(`Unknown agent RPC action "${action}"`);
+      replyTarget.postMessage({ source: 'blood-forge-studio', id, ok: true, data, error: null }, '*');
+    } catch (err) {
+      replyTarget.postMessage({ source: 'blood-forge-studio', id, ok: false, data: null, error: String(err?.message || err) }, '*');
+    }
+  });
 
   await selectRecipe(recipes[0].meta.id);
 }

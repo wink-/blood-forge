@@ -135,6 +135,8 @@ export interface CrossSection {
   extrude(height: number, opts?: { divisions?: number; twistDeg?: number; scaleX?: number; scaleY?: number }): Solid;
   /** Revolves 2D profile (x = radius >= 0, y = height) around +Y. */
   revolve(segs?: number, deg?: number): Solid;
+  isEmpty(): boolean;
+  bbox(): { min: [number, number]; max: [number, number]; size: [number, number]; center: [number, number] };
 }
 
 export interface Solid {
@@ -176,12 +178,24 @@ export interface FrameDiagnostic {
   hint: string;
 }
 
+export interface FrameHotspot {
+  name: string;
+  section: string;
+  material: string;
+  peakVmStress: number;
+  safetyFactor: number;
+  peakUtilization: number;
+  peakDisp: number;
+}
+
 export interface FrameSolveResult {
   ok: boolean;
   status: 'OK' | 'UNSTABLE' | 'INVALID';
   statusCode: number;
   /** Present when ok === false; pinpoints exact offending node/DOF/member/section + fix hint. */
   diagnostic?: FrameDiagnostic;
+  warnings?: string[];
+  hotspots?: FrameHotspot[];
   summary?: { maxDisp: number; maxVmStress: number; minSafetyFactor: number; totalMassKg: number };
   nodes?: Record<string, {
     disp: { DX: number; DY: number; DZ: number; RX: number; RY: number; RZ: number };
@@ -217,8 +231,11 @@ export interface FrameModel {
   addNode(name: string, x: number, y: number, z: number): this;
   defSupport(name: string, dx: boolean, dy: boolean, dz: boolean, rx?: boolean, ry?: boolean, rz?: boolean): this;
   addMaterial(name: string, props: MaterialId | MaterialProps): this;
+  setMaterial(name: string, props: MaterialId | MaterialProps): this;
   addSection(name: string, props: SectionId | SectionProps): this;
+  setSection(name: string, props: SectionId | SectionProps): this;
   addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null): this;
+  setMemberSection(memberName: string, secName: string): this;
   defReleases(name: string, r: boolean[]): this;
   addNodalLoad(node: string, dir: NodalLoadDir, mag: number, caseName?: string): this;
   addMemberPtLoad(member: string, dir: MemberPtLoadDir, mag: number, x: number, caseName?: string): this;
@@ -268,6 +285,49 @@ export interface BomItem {
   note?: string;
 }
 
+export interface PartSummary {
+  name: string;
+  material: string;
+  min: [number, number, number];
+  max: [number, number, number];
+  size: [number, number, number];
+  center: [number, number, number];
+  volumeCm3: number;
+  watertight: boolean;
+  openEdges: number;
+}
+
+export interface DetachedPart {
+  part: string;
+  nearestPart: string;
+  gapMm: number;
+}
+
+export interface ReportDiff {
+  okChanged: boolean;
+  beforeOk: boolean;
+  afterOk: boolean;
+  metricsDelta: Record<string, { before: string | number | boolean | null; after: string | number | boolean | null; delta: number | null }>;
+  partsAdded: string[];
+  partsRemoved: string[];
+  partsMoved: Array<{ name: string; centerShiftMm: number; sizeShiftMm: number; volumeDeltaCm3: number }>;
+  feaDelta: {
+    beforeMaxVm: number | null; afterMaxVm: number | null; deltaMaxVm: number | null;
+    beforeSF: number | null; afterSF: number | null; deltaSF: number | null;
+    beforeMaxDisp: number | null; afterMaxDisp: number | null; deltaMaxDisp: number | null;
+  } | null;
+  balanceDelta: {
+    beforeTonguePct: number | null; afterTonguePct: number | null; deltaTonguePct: number | null;
+    beforeInSafeBand: boolean | null; afterInSafeBand: boolean | null;
+  } | null;
+  cutListDelta: {
+    beforeSticks: number | null; afterSticks: number | null; deltaSticks: number | null;
+    beforeWastePct: number | null; afterWastePct: number | null; deltaWastePct: number | null;
+  } | null;
+  warningsAdded: string[];
+  warningsResolved: string[];
+}
+
 export interface AssemblyThresholds {
   minSafetyFactor?: number;
   maxOverhangDeg?: number;
@@ -275,6 +335,8 @@ export interface AssemblyThresholds {
   pullDir?: [number, number, number];
   checkOverhang?: boolean;
   checkDraft?: boolean;
+  allowFloatingParts?: boolean;
+  floatingTolMm?: number;
 }
 
 export interface AssemblyReport {
@@ -285,9 +347,13 @@ export interface AssemblyReport {
   parts: Array<{ solid: Solid; overhangRisk: Float32Array; draftRisk: Float32Array }>;
   exportParts: Solid[];
   partReports: Array<MeshReport & { name: string }>;
+  partsSummary: PartSummary[];
+  detachedParts: DetachedPart[];
   metrics: Record<string, string | number | boolean>;
   dfm: Record<string, string | number> | null;
   fea: FrameSolveResult | null;
+  feaHotspots: FrameHotspot[];
+  feaWarnings: string[];
   balance: TrailerBalanceResult | null;
   cutList: CutListResult | null;
   bom: BomItem[];
@@ -302,8 +368,8 @@ export interface AssemblyReport {
 }
 
 export interface AssemblyBuilder {
-  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean }): this;
-  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean }): this;
+  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean; allowFloating?: boolean }): this;
+  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean; allowFloating?: boolean }): this;
   withFrame(fm: FrameModel, comboFactors?: Record<string, number>, nStations?: number): this;
   withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
@@ -344,6 +410,9 @@ export interface Forge {
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Solid[], title?: string): Uint8Array;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
+  normalizeCodemodeScript(source: string): string;
+  compileCodemodeScript(source: string, forge: Forge, params?: Record<string, unknown>): Promise<{ meta: Record<string, unknown> | null; build: ((forge: Forge, params?: Record<string, unknown>) => Promise<AssemblyReport>) | null; directResult: unknown }>;
+  diffReports(before: AssemblyReport | Record<string, unknown>, after: AssemblyReport | Record<string, unknown>): ReportDiff;
 }
 
 export function createForge(opts?: {
@@ -355,3 +424,16 @@ export function renderBlueprintSVG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
   opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' },
 ): string;
+
+export function normalizeCodemodeScript(source: string): string;
+
+export function compileCodemodeScript(
+  source: string,
+  forge: Forge,
+  params?: Record<string, unknown>,
+): Promise<{ meta: Record<string, unknown> | null; build: ((forge: Forge, params?: Record<string, unknown>) => Promise<AssemblyReport>) | null; directResult: unknown }>;
+
+export function diffReports(
+  before: AssemblyReport | Record<string, unknown>,
+  after: AssemblyReport | Record<string, unknown>,
+): ReportDiff;

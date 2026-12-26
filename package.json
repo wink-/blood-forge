@@ -1,6 +1,6 @@
 {
   "name": "blood-forge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
@@ -17,7 +17,8 @@
     "./stiff": "./sdk/stiff.mjs",
     "./3mf": "./sdk/export_3mf.mjs",
     "./blueprint": "./sdk/blueprint.mjs",
-    "./assembly": "./sdk/assembly.mjs"
+    "./assembly": "./sdk/assembly.mjs",
+    "./codemode": "./sdk/codemode.mjs"
   },
   "types": "./sdk/index.d.ts",
   "files": [
@@ -36,12 +37,14 @@
   ],
   "scripts": {
     "build": "bash scripts/build_all.sh",
+    "blueprints": "node scripts/render_blueprints.mjs",
     "test:earcut": "node tests/test_earcut_upstream.mjs",
     "test:pynite": "node tests/test_pynite_upstream.mjs",
     "test:recipes": "node tests/test_recipes.mjs",
     "test:agent": "node tests/test_agent_dx.mjs",
+    "test:dogfood": "node tests/test_dogfood_agent_loops.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
     "verify": "npm run test && npm run pack"
   },

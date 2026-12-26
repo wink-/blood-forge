@@ -184,7 +184,31 @@ export function createPolyApi(ex) {
     union(other) { return this.boolean('union', other); }
     subtract(other) { return this.boolean('difference', other); }
     intersect(other) { return this.boolean('intersection', other); }
+    isEmpty() { return this.offsets.length === 0 || this.xy.length < 6; }
+    bbox() {
+      if (this.isEmpty()) {
+        return { min: [0, 0], max: [0, 0], size: [0, 0], center: [0, 0] };
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < this.xy.length; i += 2) {
+        const x = this.xy[i], y = this.xy[i + 1];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      return {
+        min: [minX, minY],
+        max: [maxX, maxY],
+        size: [maxX - minX, maxY - minY],
+        center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5],
+      };
+    }
     extrude(height, opts = {}) {
+      if (!(Number.isFinite(height) && height > 0)) {
+        throw new Error(`CrossSection.extrude height must be > 0 (got ${height})`);
+      }
+      if (this.isEmpty()) {
+        throw new Error('CrossSection.extrude called on an empty CrossSection (an inward offset may have collapsed the profile to nothing).');
+      }
       const { divisions = 1, twistDeg = 0, scaleX = 1, scaleY = 1 } = opts;
       return callMeshOut((a, outV, outT, counts) => {
         const xIn = a.f64In(this.xy);
@@ -197,6 +221,9 @@ export function createPolyApi(ex) {
       }, Math.max(1024, this.xy.length * (divisions + 2) * 3), Math.max(1024, this.xy.length * (divisions + 2) * 6));
     }
     revolve(segs = 48, deg = 360) {
+      if (this.isEmpty()) {
+        throw new Error('CrossSection.revolve called on an empty CrossSection (an inward offset may have collapsed the profile to nothing).');
+      }
       return callMeshOut((a, outV, outT, counts) => {
         const xIn = a.f64In(this.xy);
         const oIn = a.u32In(this.offsets);
@@ -276,6 +303,9 @@ export function createPolyApi(ex) {
     static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}) {
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
       const len = Math.hypot(dx, dy, dz);
+      if (!(Number.isFinite(len) && len > 1e-6)) {
+        throw new Error(`Solid.beamBetween requires distinct endpoints (len=${len}, p0=[${p0}], p1=[${p1}]).`);
+      }
       const s = Solid.miteredPrism(w, h, wallT, len, startDeg, endDeg, meta);
       const ux = dx / len, uy = dy / len, uz = dz / len;
       let vx, vy, vz;
@@ -304,25 +334,44 @@ export function createPolyApi(ex) {
       return new Solid(verts, s.tris.slice(), s);
     }
     static wallWithCutouts(width, height, thickness, cutouts = [], meta = {}) {
+      if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 && Number.isFinite(thickness) && thickness > 0)) {
+        throw new Error(`Solid.wallWithCutouts requires positive width, height, and thickness (got ${width}, ${height}, ${thickness}).`);
+      }
       let profile = CrossSection.rect(width, height, true).translate(0, height * 0.5);
-      for (const c of cutouts) {
+      for (let i = 0; i < cutouts.length; i++) {
+        const c = cutouts[i];
+        if (!c || typeof c !== 'object') {
+          throw new Error(`Solid.wallWithCutouts cutout[${i}] must be an object.`);
+        }
         let hole;
         if (c.type === 'circle') {
+          if (!(Number.isFinite(c.r) && c.r > 0)) {
+            throw new Error(`Solid.wallWithCutouts cutout[${i}] (circle) requires r > 0 (got ${c.r}).`);
+          }
           hole = CrossSection.circle(c.r, c.segs || 24);
         } else if (c.type === 'roundedRect') {
+          if (!(Number.isFinite(c.w) && c.w > 0 && Number.isFinite(c.h) && c.h > 0)) {
+            throw new Error(`Solid.wallWithCutouts cutout[${i}] (roundedRect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
+          }
           hole = CrossSection.roundedRect(c.w, c.h, c.r ?? Math.min(c.w, c.h) * 0.2, c.segs || 5, true);
         } else if (c.type === 'slot') {
-          hole = CrossSection.slot(c.len ?? c.w, c.width ?? c.h, c.segs || 8);
+          const slen = c.len ?? c.w;
+          const swid = c.width ?? c.h;
+          if (!(Number.isFinite(slen) && slen > 0 && Number.isFinite(swid) && swid > 0)) {
+            throw new Error(`Solid.wallWithCutouts cutout[${i}] (slot) requires positive len/w and width/h (got len=${slen}, width=${swid}).`);
+          }
+          hole = CrossSection.slot(slen, swid, c.segs || 8);
         } else {
+          if (!(Number.isFinite(c.w) && c.w > 0 && Number.isFinite(c.h) && c.h > 0)) {
+            throw new Error(`Solid.wallWithCutouts cutout[${i}] (rect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
+          }
           hole = CrossSection.rect(c.w, c.h, true);
         }
         if (c.rotDeg) hole = hole.rotate(c.rotDeg);
         hole = hole.translate(c.x || 0, c.y || 0);
         profile = profile.subtract(hole);
       }
-      // Extrude along +Y (0..thickness), then rotateX(-90) so wall lies upright in XY (+Y up) centered on Z=0.
-      // Wait: extrude maps 2D (x,y) -> 3D (x,h,-y). rotateX(-90) maps (x,h,-y) -> (x,-y,-h), so flip via rotateX(+90):
-      // rotateX(+90) maps (x, h, -y) -> (x, +y, +h)! Then shift Z by -thickness/2 so wall is centered on Z=0 and sits on Y=0!
+      // Extrude maps 2D (x,y) -> 3D (x,h,-y). rotateX(+90) maps (x,h,-y) -> (x,+y,+h), so wall stands upright in XY centered on Z=0 sitting on Y=0.
       return profile.extrude(thickness).rotateX(90).translate(0, 0, -thickness * 0.5).withMeta(meta);
     }
     bbox() {

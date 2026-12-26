@@ -519,7 +519,10 @@ pub fn cs_offset(cs_in: CrossSection, delta: f64, join_type: u32, miter_limit_in
         let n: u64 = e - s
         if n < 3 { continue }
         let ring_xy: Vec<f64> = []
+        let first_v: Vec<u64> = []
+        let last_v: Vec<u64> = []
         for k in 0..n {
+            first_v.push(ring_xy.len() / 2)
             let ip: u64 = s + ((k + n - 1) % n)
             let ic: u64 = s + k
             let ix: u64 = s + ((k + 1) % n)
@@ -539,6 +542,7 @@ pub fn cs_offset(cs_in: CrossSection, delta: f64, join_type: u32, miter_limit_in
             if l1 <= 1e-12 || l2 <= 1e-12 {
                 ring_xy.push(cx)
                 ring_xy.push(cy)
+                last_v.push(ring_xy.len() / 2 - 1)
                 continue
             }
             // Outward normal for CCW outer (and inward-to-hole normal for CW hole) is right-hand (dy/L, -dx/L).
@@ -585,11 +589,29 @@ pub fn cs_offset(cs_in: CrossSection, delta: f64, join_type: u32, miter_limit_in
                 ring_xy.push(cx + n2x * delta)
                 ring_xy.push(cy + n2y * delta)
             }
+            last_v.push(ring_xy.len() / 2 - 1)
         }
-        // Only keep rings whose area didn't invert (sign flipped => collapsed inward).
+        // Reject rings whose edges double-inverted past collapse (e.g. rect(10,10).offset(-20)).
+        let aligned_dot: f64 = 0.0
+        let pos_edges: u64 = 0u64
+        for k in 0..n {
+            let nxt: u64 = (k + 1) % n
+            let ic: u64 = s + k
+            let ix: u64 = s + nxt
+            let odx: f64 = cs.xy[ix * 2] - cs.xy[ic * 2]
+            let ody: f64 = cs.xy[ix * 2 + 1] - cs.xy[ic * 2 + 1]
+            let lv: u64 = last_v[k]
+            let fv: u64 = first_v[nxt]
+            let ndx: f64 = ring_xy[fv * 2] - ring_xy[lv * 2]
+            let ndy: f64 = ring_xy[fv * 2 + 1] - ring_xy[lv * 2 + 1]
+            let d: f64 = odx * ndx + ody * ndy
+            aligned_dot += d
+            if d > 1e-12 { pos_edges += 1u64 }
+        }
         let orig_area: f64 = ring_area_ccw(cs.xy.view_of(), s, e)
         let new_area: f64 = ring_area_ccw(ring_xy.view_of(), 0, ring_xy.len() / 2)
-        if orig_area * new_area > 1e-12 {
+        let shrink_ok: bool = !(orig_area > 0.0 && delta < 0.0) || (new_area < orig_area)
+        if orig_area * new_area > 1e-12 && pos_edges > 0u64 && aligned_dot > 0.0 && shrink_ok {
             let base: u32 = (out_xy.len() / 2).to_u32()
             out_off.push(base)
             for k in 0..ring_xy.len() {

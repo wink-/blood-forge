@@ -1,13 +1,21 @@
 # blood-forge — Codemode Reference for AI Agents
 
-Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `47.8 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `48.2 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm`). Works identically in Node 20+, browsers, and Workers.
 
-## Conventions (Memorize These 5 Rules)
+## Conventions (Memorize These Rules)
 1. **Axes:** Right-handed **Y-up** (`+Y` = vertical up, 3D-print build axis, default mold pull axis).
-2. **Units:** `mm`, `N`, `MPa` (`N/mm²`), `kg`, `kg/mm³`. (FEA kernel itself is unit-consistent.)
+2. **Units & Colors:** `mm`, `N`, `N/mm` (dist loads), `MPa` (`N/mm²`), `kg`, `kg/mm³`. `color` is normalized linear RGB `[0..1, 0..1, 0..1]`.
 3. **2D → 3D:** `CrossSection.extrude(h)` maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` on `Y ∈ [0, h]`. `CrossSection.revolve(segs, deg)` lathes `(r >= 0, y)` around `+Y`.
-4. **Placement:** `Solid.box()` defaults to `centered = true`; `Solid.cylinder()` and `extrude()` sit on `Y = 0`. Always use `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, or `.align({ ... })` instead of manual offsets.
-5. **Booleans:** 2D `CrossSection` only (`union` / `subtract` / `intersect`). For vertical walls with horizontal openings (USB-C ports, vents, windows), use **`Solid.wallWithCutouts(w, h, t, cutouts, meta)`**.
+4. **Placement:** `Solid.box()` defaults to `centered = true`; `Solid.cylinder()` and `extrude()` sit on `Y = 0`. Always use `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, or `.align({ ... })`. `assembly().verify()` flags detached parts with AABB gap > `floatingTolMm` (default `1.5 mm`; pass `{ allowFloating: true }` for intentionally exploded parts).
+5. **Booleans:** 2D `CrossSection` only (`union` / `subtract` / `intersect`). Check `.isEmpty()` after aggressive inward offsets. For vertical walls with horizontal openings (USB-C ports, vents, windows), use **`Solid.wallWithCutouts(w, h, t, cutouts, meta)`**.
+6. **FEA (`FrameModel`):**
+   - Does **not** auto-apply gravity self-weight — add `Dead` distributed loads if needed (`-sec.a * mat.rho * 9.81` N/mm).
+   - `addMemberDistLoad(mem, dir, w1, w2, x1=0, x2=null, caseName)`: `w` in `N/mm` (negative `FY` = downward); `x2 = null` means end of member.
+   - `releases`: optional 12-boolean array `[dx,dy,dz,rx,ry,rz]` at start node `i` then end node `j`.
+   - Name solids identically to FEA member IDs if you want per-member von Mises stress colors in the Blueprint `ISO` panel and Studio FEA view.
+   - Default `verify('steel_frame')` safety factor threshold is `minSafetyFactor = 1.5` (override via `.verify('steel_frame', { minSafetyFactor: 2.0 })`).
+   - Mutate sections iteratively with `.setSection(alias, sectionId)` / `.setMemberSection(memName, secAlias)` / `.setMaterial(alias, matId)`.
+7. **Cut-list:** `withCutList(items, stockLen, kerf=3.2)` packs outer lengths (`0 < length <= stockLen`); `miterStart`/`miterEnd` are metadata labels in degrees. Full per-stick plan is returned in `report.toJSON().cutListSticks`.
 
 ## Catalog Keys
 - **Materials (`MaterialId`):** `steel_a500b`, `steel_a36`, `al_6061_t6`, `cedar_western_red`, `douglas_fir`, `baltic_birch_ply`, `pla`, `petg`, `concrete_4000`, `silicone_mold`
@@ -16,23 +24,33 @@ Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `47.8 KB
 - **Member point load dirs:** `Fx`, `Fy`, `Fz`, `Mx`, `My`, `Mz`, `FX`, `FY`, `FZ`, `MX`, `MY`, `MZ`
 - **Member dist load dirs:** `Fx`, `Fy`, `Fz`, `FX`, `FY`, `FZ`
 
-## 1-Shot Codemode Template
+## 1-Shot Codemode Template (CLI & WebGPU Studio)
+Do **not** import `blood-forge` in scripts passed to `blood-forge run` or pasted into WebGPU Studio — `forge` is injected directly into `build(forge, params)`.
+
 ```js
-import { createForge } from 'blood-forge';
+export const meta = {
+  id: 'my_build',
+  title: 'My Build',
+  subtitle: 'Custom Parametric Assembly',
+  defaults: { width: 108, height: 36 },
+  sliders: [
+    { key: 'width', label: 'Width (mm)', min: 60, max: 180, step: 2 },
+    { key: 'height', label: 'Height (mm)', min: 20, max: 80, step: 2 },
+  ],
+};
 
 export async function build(forge, params = {}) {
   const { CrossSection, Solid, FrameModel } = forge;
+  const p = { ...meta.defaults, ...params };
 
-  // Geometry with placement helpers + vertical wall cutouts
-  const base = CrossSection.roundedRect(120, 80, 6).extrude(3).restOnFloor();
-  const frontWall = Solid.wallWithCutouts(108, 36, 3, [
+  const base = CrossSection.roundedRect(p.width + 12, 80, 6).extrude(3).restOnFloor();
+  const frontWall = Solid.wallWithCutouts(p.width, p.height, 3, [
     { type: 'roundedRect', x: 0, y: 12, w: 10, h: 4.5, r: 1.8 },
     { type: 'slot', x: -24, y: 20, len: 14, width: 3 },
   ], { name: 'front_wall', color: [0.22, 0.60, 0.88] })
     .placeOnTopOf(base)
     .align({ maxZ: 40 });
 
-  // Optional 3D FEA (fluent `this` chaining, returns pinpoint diagnostic on failure)
   const fm = new FrameModel()
     .addNode('N0', 0, 0, 0).defSupport('N0', true, true, true, true, true, true)
     .addNode('N1', 1200, 0, 0)
@@ -41,7 +59,7 @@ export async function build(forge, params = {}) {
     .addMember('M0', 'N0', 'N1', 'Steel', 'RHS')
     .addMemberDistLoad('M0', 'FY', -0.8, -0.8, 0, null, 'Live');
 
-  return forge.assembly('My Build')
+  return forge.assembly(meta.title)
     .addMany([base, frontWall])
     .withFrame(fm, { Live: 1.5 })
     .withCutList([{ label: 'Beam', length: 1200, miterStart: 0, miterEnd: 0 }], 6096, 3.2)
@@ -51,16 +69,20 @@ export async function build(forge, params = {}) {
 
 ## Outputs & Visual Self-Check (Zero Browser Needed)
 On the report returned by `.verify(...)`:
-- `report.ok`, `report.metrics`, `report.dfm`, `report.fea` (`fea.diagnostic` pinpoints `{ kind, node, dof, member, section, hint }` when unstable/invalid), `report.warnings`, `report.hints`
-- `report.toJSON()` — compact semantic JSON for agent iteration
-- `report.toSTL()` — binary `.STL` (`Uint8Array`)
-- `report.to3MF()` — ZIP+XML `.3MF` (`Uint8Array`)
-- `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) dimensioned SVG drawing sheet (`1200×800`) so multimodal agents can visually verify geometry in Node
+- `report.ok`, `report.metrics`, `report.partsSummary`, `report.detachedParts`, `report.dfm`
+- `report.fea` (`fea.diagnostic` pinpoints `{ kind, node, dof, member, section, hint }`; `fea.hotspots` lists top 3 stressed members; `fea.warnings` flags combo-case typos & zero active load)
+- `report.toJSON()` — includes `partsSummary`, `detachedParts`, `feaHotspots`, `feaWarnings`, `cutListSticks`, `warnings`, `hints`
+- `report.toSTL()`, `report.to3MF()`, `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) `1200×800` SVG wrapping 2× SSAA Z-buffered inline PNG panels with crisp vector dimension callouts.
 
-## CLI
+## CLI & Studio Agent RPC Bridge
 ```bash
-node bin/blood-forge.mjs catalog
-node bin/blood-forge.mjs types
-node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --stl --3mf --svg
-node bin/blood-forge.mjs run --eval "async function build(f){ return f.assembly('Box').add(f.Solid.box(40,20,30).restOnFloor()).verify('3d_print'); }" --svg
+node bin/blood-forge.mjs catalog          # JSON materials, sections, units
+node bin/blood-forge.mjs types            # Full TypeScript declarations
+node bin/blood-forge.mjs docs             # Prints this llms.txt
+node bin/blood-forge.mjs skill            # Prints SKILL.md
+node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --json
+node bin/blood-forge.mjs run my_build.mjs --params '{"width":140}' --out-dir ./out --out-name v2 --stl --3mf --svg --json --diff ./out/v1.report.json
+node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
+node bin/blood-forge.mjs run --eval "export async function build(f){ return f.assembly('Box').add(f.Solid.box(40,20,30).restOnFloor()).verify('3d_print'); }" --svg
 ```
+In the WebGPU Studio (`docs/index.html` or https://wink-.github.io/blood-forge/), agents can drive the viewport directly via `window.__BLOOD_FORGE_API__` (`setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).

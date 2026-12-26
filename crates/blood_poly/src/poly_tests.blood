@@ -117,3 +117,29 @@ test "mitered hollow tube watertight and DFM + STL" {
     assert written == need.to_u32()
     assert stl_bytes[80] == r.tri_count.to_u8()
 }
+
+test "offset collapse returns empty and validator rejects NaN or inverted mesh" {
+    let r1: CrossSection = cs_offset(cs_rect(10.0, 10.0, true), -8.0, 0u32, 2.0, 4u32)
+    assert cs_ring_count(r1) == 0
+    let r2: CrossSection = cs_offset(cs_rect(10.0, 10.0, true), -20.0, 0u32, 2.0, 4u32)
+    assert cs_ring_count(r2) == 0
+
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
+    let nan_verts: [f64; 9] = [nan, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let nan_tris: [u32; 3] = [0u32, 1u32, 2u32]
+    let nr: MeshReport = validate_mesh(nan_verts, nan_tris)
+    assert !nr.is_manifold
+
+    let inv: Mesh = solid_box(10.0, 10.0, 10.0, true)
+    let k: u64 = 0
+    while k + 2 < inv.tris.len() {
+        let tmp: u32 = inv.tris[k + 1]
+        inv.tris[k + 1] = inv.tris[k + 2]
+        inv.tris[k + 2] = tmp
+        k += 3
+    }
+    let ir: MeshReport = validate_mesh(inv.verts.view_of(), inv.tris.view_of())
+    assert !ir.is_manifold
+    assert ir.volume < 0.0
+}

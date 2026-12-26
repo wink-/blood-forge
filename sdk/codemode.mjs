@@ -1,0 +1,172 @@
+// Zero-dependency codemode script normalizer & semantic report differ for AI agents.
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+/**
+ * Normalizes an ESM codemode script (stripping top-level imports, CLI footers, and export keywords)
+ * so it can execute cleanly inside Node `--eval` or the browser WebGPU Studio.
+ */
+export function normalizeCodemodeScript(source) {
+  let code = String(source ?? '');
+  // Strip CLI self-run footer (`if (import.meta.url ...`)
+  code = code.replace(/^if\s*\(\s*import\.meta\.url[\s\S]*$/m, '');
+  // Strip multi-line and single-line ES imports (with or without trailing semicolon)
+  code = code.replace(/^import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"];?\s*$/gm, '');
+  // Strip re-export / named export lists
+  code = code.replace(/^export\s+\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?;?\s*$/gm, '');
+  // Rewrite export default functions into a known local binding
+  code = code.replace(/^export\s+default\s+async\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = async function(');
+  code = code.replace(/^export\s+default\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = function(');
+  // Rewrite export const/let/var/function/class declarations to plain local bindings
+  code = code.replace(/^export\s+(const|let|var)\s+meta\b/gm, '$1 meta');
+  code = code.replace(/^export\s+(async\s+function|function)\s+build\b/gm, '$1 build');
+  code = code.replace(/^export\s+(?=(?:async\s+)?function\b|(?:const|let|var|class)\b)/gm, '');
+  return code;
+}
+
+/**
+ * Compiles and evaluates a codemode script via AsyncFunction('forge', 'params', ...).
+ * Returns `{ meta, build, directResult }` so callers can handle both module-style scripts
+ * (`export const meta; export async function build(forge, params)`) and inline `--eval` bodies.
+ */
+export async function compileCodemodeScript(source, forge, params = {}) {
+  const code = normalizeCodemodeScript(source);
+  const tail = `
+const __bf_meta = (typeof meta !== 'undefined' && meta && typeof meta === 'object') ? meta : null;
+const __bf_build = (typeof build === 'function')
+  ? build
+  : (typeof __bf_default_build === 'function' ? __bf_default_build : null);
+return { __bf_is_module__: true, meta: __bf_meta, build: __bf_build };
+`;
+  const fn = new AsyncFunction('forge', 'params', `${code}\n${tail}`);
+  const out = await fn(forge, params);
+  if (out && out.__bf_is_module__) {
+    return { meta: out.meta, build: out.build, directResult: undefined };
+  }
+  return { meta: null, build: null, directResult: out };
+}
+
+function round(v, dp = 3) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return v;
+  const p = 10 ** dp;
+  return Math.round(v * p) / p;
+}
+
+function toJsonReport(r) {
+  if (!r) return {};
+  return typeof r.toJSON === 'function' ? r.toJSON() : r;
+}
+
+/**
+ * Computes a concise semantic diff between two blood-forge reports (before -> after)
+ * for iterative agent change-response loops.
+ */
+export function diffReports(beforeRaw, afterRaw) {
+  const b = toJsonReport(beforeRaw);
+  const a = toJsonReport(afterRaw);
+
+  const bMetrics = b.metrics || {};
+  const aMetrics = a.metrics || {};
+  const metricKeys = new Set([...Object.keys(bMetrics), ...Object.keys(aMetrics)]);
+  const metricsDelta = {};
+  for (const k of metricKeys) {
+    const bv = bMetrics[k];
+    const av = aMetrics[k];
+    if (typeof bv === 'number' || typeof av === 'number') {
+      const bn = typeof bv === 'number' ? bv : null;
+      const an = typeof av === 'number' ? av : null;
+      const d = bn !== null && an !== null ? round(an - bn, 3) : null;
+      if (bn !== an) {
+        metricsDelta[k] = { before: bn, after: an, delta: d };
+      }
+    } else if (bv !== av) {
+      metricsDelta[k] = { before: bv ?? null, after: av ?? null, delta: null };
+    }
+  }
+
+  const bParts = new Map((b.partsSummary || []).map((p) => [p.name, p]));
+  const aParts = new Map((a.partsSummary || []).map((p) => [p.name, p]));
+  const partsAdded = [];
+  const partsRemoved = [];
+  const partsMoved = [];
+  for (const [name, ap] of aParts) {
+    if (!bParts.has(name)) {
+      partsAdded.push(name);
+    } else {
+      const bp = bParts.get(name);
+      const movedCenter = ap.center && bp.center
+        ? Math.hypot(...[0, 1, 2].map((i) => (ap.center[i] ?? 0) - (bp.center[i] ?? 0)))
+        : 0;
+      const movedSize = ap.size && bp.size
+        ? Math.max(...[0, 1, 2].map((i) => Math.abs((ap.size[i] ?? 0) - (bp.size[i] ?? 0))))
+        : 0;
+      const volDiff = Math.abs((ap.volumeCm3 ?? 0) - (bp.volumeCm3 ?? 0));
+      if (movedCenter > 0.05 || movedSize > 0.05 || volDiff > 0.05) {
+        partsMoved.push({
+          name,
+          centerShiftMm: round(movedCenter, 2),
+          sizeShiftMm: round(movedSize, 2),
+          volumeDeltaCm3: round((ap.volumeCm3 ?? 0) - (bp.volumeCm3 ?? 0), 2),
+        });
+      }
+    }
+  }
+  for (const name of bParts.keys()) {
+    if (!aParts.has(name)) partsRemoved.push(name);
+  }
+
+  const bf = b.feaSummary || (b.fea?.ok ? b.fea.summary : null);
+  const af = a.feaSummary || (a.fea?.ok ? a.fea.summary : null);
+  const feaDelta = (bf || af) ? {
+    beforeMaxVm: bf ? round(bf.maxVmStress, 2) : null,
+    afterMaxVm: af ? round(af.maxVmStress, 2) : null,
+    deltaMaxVm: bf && af ? round(af.maxVmStress - bf.maxVmStress, 2) : null,
+    beforeSF: bf ? round(bf.minSafetyFactor, 2) : null,
+    afterSF: af ? round(af.minSafetyFactor, 2) : null,
+    deltaSF: bf && af ? round(af.minSafetyFactor - bf.minSafetyFactor, 2) : null,
+    beforeMaxDisp: bf ? round(bf.maxDisp, 2) : null,
+    afterMaxDisp: af ? round(af.maxDisp, 2) : null,
+    deltaMaxDisp: bf && af ? round(af.maxDisp - bf.maxDisp, 2) : null,
+  } : null;
+
+  const bb = b.balance || null;
+  const ab = a.balance || null;
+  const balanceDelta = (bb || ab) ? {
+    beforeTonguePct: bb ? round(bb.tongueWeightPct, 2) : null,
+    afterTonguePct: ab ? round(ab.tongueWeightPct, 2) : null,
+    deltaTonguePct: bb && ab ? round(ab.tongueWeightPct - bb.tongueWeightPct, 2) : null,
+    beforeInSafeBand: bb ? Boolean(bb.inSafeBand) : null,
+    afterInSafeBand: ab ? Boolean(ab.inSafeBand) : null,
+  } : null;
+
+  const bc = b.cutListSummary || (b.cutList ? { sticksUsed: b.cutList.sticksUsed, wastePct: b.cutList.wastePct } : null);
+  const ac = a.cutListSummary || (a.cutList ? { sticksUsed: a.cutList.sticksUsed, wastePct: a.cutList.wastePct } : null);
+  const cutListDelta = (bc || ac) ? {
+    beforeSticks: bc ? bc.sticksUsed : null,
+    afterSticks: ac ? ac.sticksUsed : null,
+    deltaSticks: bc && ac ? ac.sticksUsed - bc.sticksUsed : null,
+    beforeWastePct: bc ? round(bc.wastePct, 2) : null,
+    afterWastePct: ac ? round(ac.wastePct, 2) : null,
+    deltaWastePct: bc && ac ? round(ac.wastePct - bc.wastePct, 2) : null,
+  } : null;
+
+  const bw = new Set(b.warnings || []);
+  const aw = new Set(a.warnings || []);
+  const warningsAdded = [...aw].filter((w) => !bw.has(w));
+  const warningsResolved = [...bw].filter((w) => !aw.has(w));
+
+  return {
+    okChanged: Boolean(b.ok) !== Boolean(a.ok),
+    beforeOk: Boolean(b.ok),
+    afterOk: Boolean(a.ok),
+    metricsDelta,
+    partsAdded,
+    partsRemoved,
+    partsMoved,
+    feaDelta,
+    balanceDelta,
+    cutListDelta,
+    warningsAdded,
+    warningsResolved,
+  };
+}

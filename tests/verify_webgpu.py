@@ -41,7 +41,7 @@ def start_server(directory: Path):
 
 def canvas_variance(png_bytes: bytes) -> float:
     img = Image.open(BytesIO(png_bytes)).convert("RGB")
-    px = list(img.getdata())
+    px = list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
     n = len(px)
     step = max(1, n // 4000)
     sample = px[::step]
@@ -86,7 +86,7 @@ async def run_suite(page, url: str, capture_heroes: bool):
             full_shot = await page.screenshot()
             (ASSETS_DIR / fname).write_bytes(full_shot)
 
-    # Test all 5 visual modes on enclosure & trailer
+    # Test all 5 visual modes on enclosure, fountain & trailer
     for rid in ["plastic_enclosure", "cement_water_feature", "trailer_frame"]:
         await page.evaluate(f"() => window.__BLOOD_FORGE_API__.selectRecipe('{rid}')")
         for m in MODES:
@@ -97,18 +97,93 @@ async def run_suite(page, url: str, capture_heroes: bool):
             assert var > 50.0, f"Blank/flat canvas on {rid}/{m}: variance={var}"
     print("  all 15 recipe×mode WebGPU sweeps non-blank!")
 
-    # Test live Codemode edit + Run in Blood WASM
+    # Test live Codemode edit + Run in Blood WASM ALONE (no separate setParam!)
     await page.evaluate("async () => { await window.__BLOOD_FORGE_API__.selectRecipe('trailer_frame', 'fea'); }")
     before_stress = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.lastMetrics.maxVmStressMpa")
     await page.evaluate("() => { const el = document.getElementById('codeBox'); el.value = el.value.replace('payloadKg: 1134', 'payloadKg: 1600'); }")
     await page.click("#runBtn")
     await wait_frames(page, 5)
-    # Also test parameter setter
-    await page.evaluate("async () => { await window.__BLOOD_FORGE_API__.setParam('payloadKg', 1600); }")
-    await wait_frames(page, 4)
     after_stress = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.lastMetrics.maxVmStressMpa")
-    print(f"  codemode live re-solve: stress {before_stress} MPa -> {after_stress} MPa")
+    print(f"  codemode #codeBox+#runBtn live re-solve: stress {before_stress} MPa -> {after_stress} MPa")
     assert after_stress > before_stress * 1.15, f"Expected higher stress after payload bump: {before_stress} -> {after_stress}"
+
+    # Test setCode with full ESM import/export + dynamic meta.sliders & meta.title + SVG/STL/3MF exports
+    esm_src = """import { createForge } from 'blood-forge';
+export const meta = {
+  id: 'custom_esm_box',
+  title: 'Agent Custom Enclosure',
+  subtitle: 'Dynamic Sliders via ESM setCode',
+  defaults: { w: 96, h: 32 },
+  sliders: [
+    { key: 'w', label: 'Custom Width (mm)', min: 60, max: 160, step: 4 },
+    { key: 'h', label: 'Custom Height (mm)', min: 20, max: 60, step: 2 },
+  ],
+};
+export async function build(forge, params = {}) {
+  const { Solid } = forge;
+  const p = { ...meta.defaults, ...params };
+  const wall = Solid.wallWithCutouts(p.w, p.h, 3, [{ type: 'roundedRect', x: 0, y: p.h * 0.4, w: 12, h: 5, r: 2 }], { name: 'front_panel', color: [0.22, 0.62, 0.90] }).restOnFloor();
+  return forge.assembly(meta.title).add(wall).verify('3d_print');
+}"""
+    res_esm = await page.evaluate("""async (src) => {
+        const r = await window.__BLOOD_FORGE_API__.setCode(src, { mode: 'pbr' });
+        const title = document.getElementById('hudTitle').textContent;
+        const sliderText = document.getElementById('sliderBox').textContent;
+        const svg = window.__BLOOD_FORGE_API__.getBlueprintSVG();
+        const stlLen = window.__BLOOD_FORGE_API__.exportSTL().byteLength;
+        const mfLen = window.__BLOOD_FORGE_API__.export3MF().byteLength;
+        return { ok: r.ok, err: r.error, title, sliderText, hasSvg: svg.includes('TOP VIEW'), stlLen, mfLen };
+    }""", esm_src)
+    assert res_esm["ok"] is True and res_esm["err"] is None, f"ESM setCode failed: {res_esm}"
+    assert res_esm["title"] == "Agent Custom Enclosure", f"Title did not sync: {res_esm['title']}"
+    assert "Custom Width (mm)" in res_esm["sliderText"], f"Sliders did not sync: {res_esm['sliderText']}"
+    assert res_esm["hasSvg"] and res_esm["stlLen"] > 84 and res_esm["mfLen"] > 200
+    await wait_frames(page, 4)
+    assert canvas_variance(await canvas.screenshot()) > 50.0
+    print("  setCode ESM + dynamic sliders + SVG/STL/3MF exports verified!")
+
+    # Test window.postMessage Agent RPC bridge (unstable SINGULAR_DOF -> repaired ok: true)
+    unstable_src = """export async function build(forge) {
+  const fm = new forge.FrameModel()
+    .addNode('N0', 0, 0, 0).defSupport('N0', false, false, false, false, false, true)
+    .addNode('N1', 1000, 0, 0)
+    .addMaterial('S', 'steel_a500b').addSection('R', 'rhs_2x3x0120')
+    .addMember('M0', 'N0', 'N1', 'S', 'R')
+    .addNodalLoad('N1', 'FY', -500);
+  return forge.assembly('Unstable Test').add(forge.Solid.box(1000, 76, 51).align({ minX: 0, centerY: 0, centerZ: 0 })).withFrame(fm).verify('steel_frame');
+}"""
+    repaired_src = """export async function build(forge) {
+  const fm = new forge.FrameModel()
+    .addNode('N0', 0, 0, 0).defSupport('N0', true, true, true, true, true, true)
+    .addNode('N1', 1000, 0, 0)
+    .addMaterial('S', 'steel_a500b').addSection('R', 'rhs_2x3x0120')
+    .addMember('M0', 'N0', 'N1', 'S', 'R')
+    .addNodalLoad('N1', 'FY', -500);
+  return forge.assembly('Repaired Test').add(forge.Solid.box(1000, 76, 51).align({ minX: 0, centerY: 0, centerZ: 0 })).withFrame(fm).verify('steel_frame');
+}"""
+    rpc_res = await page.evaluate("""async ([bad, good]) => {
+        const call = (action, payload) => new Promise((resolve) => {
+            const id = 'rpc_' + Math.random().toString(36).slice(2);
+            const onMsg = (ev) => {
+                if (ev.data && ev.data.source === 'blood-forge-studio' && ev.data.id === id) {
+                    window.removeEventListener('message', onMsg);
+                    resolve(ev.data);
+                }
+            };
+            window.addEventListener('message', onMsg);
+            window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*');
+        });
+        const r1 = await call('setCode', { source: bad, opts: { mode: 'fea' } });
+        const diagText = document.getElementById('tabBody').textContent;
+        const r2 = await call('setCode', { source: good, opts: { mode: 'fea' } });
+        return { r1, diagText, r2 };
+    }""", [unstable_src, repaired_src])
+    assert rpc_res["r1"]["ok"] is True and rpc_res["r1"]["data"]["report"]["feaDiagnostic"]["kind"] == "SINGULAR_DOF", f"Expected SINGULAR_DOF via RPC: {rpc_res['r1']}"
+    assert "SINGULAR_DOF" in rpc_res["diagText"]
+    assert rpc_res["r2"]["ok"] is True and rpc_res["r2"]["data"]["ok"] is True, f"Expected repaired ok=true via RPC: {rpc_res['r2']}"
+    await wait_frames(page, 4)
+    assert canvas_variance(await canvas.screenshot()) > 50.0
+    print("  postMessage Agent RPC (SINGULAR_DOF -> repaired ok=true) verified!")
 
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"

@@ -20,6 +20,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         solid: entryOpts.name ? solid.withMeta({ name: entryOpts.name }) : solid,
         exportable: entryOpts.exportable !== false,
         dfm: entryOpts.dfm !== false,
+        allowFloating: entryOpts.allowFloating === true,
       });
       return api;
     },
@@ -52,8 +53,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const maxOverhangDeg = thresholds.maxOverhangDeg ?? 45;
       const minDraftDeg = thresholds.minDraftDeg ?? 3.0;
       const pullDir = thresholds.pullDir ?? [0, 1, 0];
+      const floatingTolMm = thresholds.floatingTolMm ?? 1.5;
 
       const partReports = [];
+      const partsSummary = [];
       const partsWithDfm = [];
       const exportParts = [];
       let totalVolMm3 = 0;
@@ -71,24 +74,45 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let shallowDraftTris = 0;
       let minDraftFoundDeg = 90;
 
+      const r1 = (n) => Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
+      const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+
+      if (entries.length === 0) {
+        warnings.push('Assembly has 0 parts.');
+        hints.push('Add at least one Solid via .add(solid) or .addMany([...]) before calling .verify().');
+      }
+
       for (const e of entries) {
         const s = e.solid;
         const rep = s.validate();
         partReports.push({ name: s.name, ...rep });
+        const bmin = rep.bbox.min;
+        const bmax = rep.bbox.max;
+        partsSummary.push({
+          name: s.name,
+          material: s.material,
+          min: [r1(bmin[0]), r1(bmin[1]), r1(bmin[2])],
+          max: [r1(bmax[0]), r1(bmax[1]), r1(bmax[2])],
+          size: [r1(bmax[0] - bmin[0]), r1(bmax[1] - bmin[1]), r1(bmax[2] - bmin[2])],
+          center: [r1((bmin[0] + bmax[0]) * 0.5), r1((bmin[1] + bmax[1]) * 0.5), r1((bmin[2] + bmax[2]) * 0.5)],
+          volumeCm3: r2(rep.volumeCm3),
+          watertight: rep.isManifold,
+          openEdges: rep.openEdges,
+        });
         if (!rep.isManifold) {
           allManifold = false;
-          warnings.push(`Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}).`);
+          warnings.push(`Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}, vol=${rep.volumeCm3.toFixed(2)} cm3).`);
         }
         openEdges += rep.openEdges;
         nonManifoldEdges += rep.nonManifoldEdges;
         totalVolMm3 += rep.volumeMm3;
         totalTris += rep.triCount;
-        minX = Math.min(minX, rep.bbox.min[0]);
-        minY = Math.min(minY, rep.bbox.min[1]);
-        minZ = Math.min(minZ, rep.bbox.min[2]);
-        maxX = Math.max(maxX, rep.bbox.max[0]);
-        maxY = Math.max(maxY, rep.bbox.max[1]);
-        maxZ = Math.max(maxZ, rep.bbox.max[2]);
+        minX = Math.min(minX, bmin[0]);
+        minY = Math.min(minY, bmin[1]);
+        minZ = Math.min(minZ, bmin[2]);
+        maxX = Math.max(maxX, bmax[0]);
+        maxY = Math.max(maxY, bmax[1]);
+        maxZ = Math.max(maxZ, bmax[2]);
 
         const needOverhang = e.dfm && (domain === '3d_print' || thresholds.checkOverhang);
         const needDraft = e.dfm && (domain === 'cast_cement' || thresholds.checkDraft);
@@ -112,6 +136,35 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (e.exportable) exportParts.push(s);
       }
 
+      // Detect floating/detached parts using minimum 3D AABB gap distance.
+      const detachedParts = [];
+      if (entries.length > 1 && !thresholds.allowFloatingParts) {
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].allowFloating) continue;
+          const bi = partReports[i].bbox;
+          let minGap = Infinity;
+          let nearestPart = '';
+          for (let j = 0; j < entries.length; j++) {
+            if (i === j) continue;
+            const bj = partReports[j].bbox;
+            const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
+            const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
+            const dz = Math.max(0, bi.min[2] - bj.max[2], bj.min[2] - bi.max[2]);
+            const gap = Math.hypot(dx, dy, dz);
+            if (gap < minGap) {
+              minGap = gap;
+              nearestPart = partReports[j].name;
+            }
+          }
+          if (minGap > floatingTolMm) {
+            const gRounded = r1(minGap);
+            detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });
+            warnings.push(`Part "${partReports[i].name}" is floating ${gRounded} mm away from nearest part "${nearestPart}".`);
+            hints.push(`Seat "${partReports[i].name}" with .placeOnTopOf() or .align(), or pass { allowFloating: true } if intentionally exploded.`);
+          }
+        }
+      }
+
       if (severeOverhangTris > 0 && domain === '3d_print') {
         warnings.push(`${severeOverhangTris} triangles exceed ${maxOverhangDeg + 10}° overhang.`);
         hints.push('Add chamfers, split the part, or rotate the print orientation to eliminate severe overhangs.');
@@ -122,12 +175,28 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
 
       const fea = frameModel ? frameModel.solve(frameCombo, frameStations) : null;
+      const feaWarnings = fea?.warnings || [];
+      const feaHotspots = fea?.ok ? (fea.hotspots || []) : [];
+      let feaZeroLoadError = false;
+      for (const fw of feaWarnings) {
+        warnings.push(fw);
+        if (fw.includes('apply 0 load')) {
+          feaZeroLoadError = true;
+          hints.push('Match comboFactors keys in withFrame(fm, comboFactors) to the load case names passed to add*Load().');
+        }
+      }
       if (fea && !fea.ok) {
         warnings.push(`FEA solve failed (${fea.status}): ${fea.diagnostic?.hint || 'Check supports and sections.'}`);
         if (fea.diagnostic?.hint) hints.push(fea.diagnostic.hint);
       } else if (fea && fea.summary.minSafetyFactor < minSF) {
-        warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`);
-        hints.push('Upsize the highest-utilization member section or add bracing to reduce bending span.');
+        const hs = feaHotspots[0];
+        if (hs) {
+          warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF} (hotspot: "${hs.name}" [${hs.section}], ${hs.peakVmStress} MPa, SF=${hs.safetyFactor}).`);
+          hints.push(`Upsize member "${hs.name}" (section "${hs.section}") via setSection()/setMemberSection() or add bracing to reduce bending span.`);
+        } else {
+          warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`);
+          hints.push('Upsize the highest-utilization member section or add bracing to reduce bending span.');
+        }
       }
 
       const cutList = cutSpec ? forge.optimizeCutList(cutSpec.items, cutSpec.stockLen, cutSpec.kerf) : null;
@@ -137,14 +206,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         hints.push('Shift axle position rearward to raise tongue weight, or forward to lower tongue weight.');
       }
 
-      if (!Number.isFinite(minX)) { minX = 0; maxX = 100; minY = 0; maxY = 100; minZ = 0; maxZ = 100; }
-      const sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
+      const hasBounds = Number.isFinite(minX);
+      const sx = hasBounds ? maxX - minX : 0;
+      const sy = hasBounds ? maxY - minY : 0;
+      const sz = hasBounds ? maxZ - minZ : 0;
       const maxDim = Math.max(sx, sy, sz, 50);
       const camera = {
         yaw: 0.68,
         pitch: 0.42,
         dist: maxDim * 1.65,
-        target: [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5],
+        target: hasBounds ? [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] : [0, 0, 0],
       };
 
       const dfm = (domain === '3d_print' || thresholds.checkOverhang)
@@ -166,7 +237,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           : null;
 
       const metrics = {
-        dimensionsMm: `${Math.round(sx)} × ${Math.round(sy)} × ${Math.round(sz)}`,
+        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(sx)} × ${Math.round(sy)} × ${Math.round(sz)}`,
         partCount: entries.length,
         totalTris,
         volumeCm3: Number((totalVolMm3 / 1000).toFixed(2)),
@@ -190,7 +261,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
 
       const ok = allManifold
-        && (!fea || (fea.ok && fea.summary.minSafetyFactor >= minSF))
+        && detachedParts.length === 0
+        && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF))
         && (!balance || balance.inSafeBand);
 
       const report = {
@@ -201,9 +273,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         parts: partsWithDfm,
         exportParts,
         partReports,
+        partsSummary,
+        detachedParts,
         metrics,
         dfm,
         fea,
+        feaHotspots,
+        feaWarnings,
         balance,
         cutList,
         bom: bomItems,
@@ -216,13 +292,25 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             domain: report.domain,
             title: report.title,
             metrics: report.metrics,
+            partsSummary: report.partsSummary,
+            detachedParts: report.detachedParts,
             dfm: report.dfm,
             feaOk: fea ? fea.ok : null,
             feaDiagnostic: fea && !fea.ok ? fea.diagnostic : null,
             feaSummary: fea?.ok ? fea.summary : null,
+            feaHotspots: report.feaHotspots,
+            feaWarnings: report.feaWarnings,
             balance: report.balance,
             cutListSummary: cutList
               ? { stockLen: cutList.stockLen, kerf: cutList.kerf, sticksUsed: cutList.sticksUsed, wastePct: Number(cutList.wastePct.toFixed(2)) }
+              : null,
+            cutListSticks: cutList
+              ? cutList.sticks.map((st) => ({
+                  stick: st.stick,
+                  stockLen: st.stockLen,
+                  rem: Number(st.rem.toFixed(1)),
+                  cuts: st.cuts.map((c) => ({ label: c.label, length: c.length, miterStart: c.miterStart || 0, miterEnd: c.miterEnd || 0 })),
+                }))
               : null,
             bom: report.bom,
             warnings: report.warnings,

@@ -161,6 +161,10 @@ export async function build(forge, params = {}) {
     draftRisk: new Float32Array(s.verts.length / 3),
   }));
 
+  const warnings = [];
+  if (!fea.ok) warnings.push(fea.diagnostic?.hint || `FEA solve failed (${fea.status}).`);
+  else if (fea.summary.minSafetyFactor < 1.5) warnings.push('Safety factor below 1.5 — add center cross brace!');
+
   return {
     ok: allManifold && fea.ok && fea.summary.minSafetyFactor >= 1.5,
     domain: meta.id,
@@ -174,8 +178,10 @@ export async function build(forge, params = {}) {
       wetSoilWeightKg: Number(soilMassKg.toFixed(1)),
       boards8ftNeeded: cutList.sticksUsed,
       cutWastePct: Number(cutList.wastePct.toFixed(1)),
-      safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
-      maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
+      ...(fea.ok ? {
+        safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+        maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
+      } : { feaStatus: fea.status }),
       watertight: allManifold,
     },
     dfm: null,
@@ -187,7 +193,7 @@ export async function build(forge, params = {}) {
       { item: 'Landscape Fabric Liner (breathable)', qty: `${((L * W + 2 * (L + W) * soilH) / 1e6).toFixed(2)} m²`, note: 'Retains soil, drains water' },
       { item: 'Potting Soil Mix', qty: `${soilVolLiters.toFixed(0)} L`, note: `~${soilMassKg.toFixed(0)} kg wet` },
     ],
-    warnings: fea.summary.minSafetyFactor < 1.5 ? ['Safety factor below 1.5 — add center cross brace!'] : [],
+    warnings,
     camera: { yaw: 0.72, pitch: 0.44, dist: L * 1.62, target: [0, H * 0.48, 0] },
   };
 }

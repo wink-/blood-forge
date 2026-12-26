@@ -5,6 +5,7 @@ import { createStiffApi, Catalog } from './stiff.mjs';
 import { export3MF } from './export_3mf.mjs';
 import { renderBlueprintSVG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
+import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -27,6 +28,9 @@ export async function createForge(opts = {}) {
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
     export3MF,
     renderBlueprintSVG,
+    normalizeCodemodeScript,
+    compileCodemodeScript,
+    diffReports,
     assembly(title, assemblyOpts) {
       return createAssembly(forge, title, assemblyOpts);
     },
@@ -34,4 +38,4 @@ export async function createForge(opts = {}) {
   return forge;
 }
 
-export { Catalog, export3MF, renderBlueprintSVG, createAssembly, createPolyApi, createStiffApi, instantiateKernel };
+export { Catalog, export3MF, renderBlueprintSVG, createAssembly, normalizeCodemodeScript, compileCodemodeScript, diffReports, createPolyApi, createStiffApi, instantiateKernel };

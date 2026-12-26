@@ -485,6 +485,21 @@ pub fn validate_mesh(verts: [f64], tris: [u32]) -> MeshReport {
         }
     }
 
+    for i in 0..nv {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if (x - x) != 0.0 || (y - y) != 0.0 || (z - z) != 0.0 {
+            return MeshReport {
+                vert_count: 0u32, tri_count: 0u32, edge_count: 0u32,
+                open_edges: 0u32, non_manifold_edges: 0u32, components: 0u32,
+                euler: 0i32, genus: 0i32, is_manifold: false,
+                volume: 0.0, surface_area: 0.0, cx: 0.0, cy: 0.0, cz: 0.0,
+                min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0,
+            }
+        }
+    }
+
     let min_x: f64 = verts[0]
     let min_y: f64 = verts[1]
     let min_z: f64 = verts[2]
@@ -602,9 +617,9 @@ pub fn validate_mesh(verts: [f64], tris: [u32]) -> MeshReport {
     }
 
     let euler: i32 = v_used.to_i32() - undir_edges.to_i32() + nt.to_i32()
-    let is_manifold: bool = nt > 0 && open_edges == 0u32 && non_manifold == 0u32
-    let genus: i32 = if is_manifold { (2i32 * comps.to_i32() - euler) / 2i32 } else { 0i32 }
     let volume: f64 = vol6 / 6.0
+    let is_manifold: bool = nt > 0 && open_edges == 0u32 && non_manifold == 0u32 && volume > 0.0
+    let genus: i32 = if is_manifold { (2i32 * comps.to_i32() - euler) / 2i32 } else { 0i32 }
     let cx_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmx / vol6 } else { (min_x + max_x) * 0.5 }
     let cy_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmy / vol6 } else { (min_y + max_y) * 0.5 }
     let cz_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmz / vol6 } else { (min_z + max_z) * 0.5 }

@@ -79,6 +79,9 @@ export function createStiffApi(ex) {
       return this.cases.get(name);
     }
     addNode(name, x, y, z) {
+      if (this.nodeMap.has(name)) {
+        throw new Error(`Duplicate node "${name}". Choose a unique node ID.`);
+      }
       const idx = this.nodes.length;
       this.nodes.push({ name, x, y, z, sup: [0, 0, 0, 0, 0, 0] });
       this.nodeMap.set(name, idx);
@@ -101,6 +104,17 @@ export function createStiffApi(ex) {
       this.matMap.set(name, idx);
       return this;
     }
+    setMaterial(name, props) {
+      const idx = this.matMap.get(name);
+      if (idx === undefined) throw new Error(`Unknown material alias "${name}". Call addMaterial('${name}', ...) first.`);
+      const mat = typeof props === 'string' ? Catalog.materials[props] : props;
+      if (!mat) {
+        const valid = Object.keys(Catalog.materials).join(', ');
+        throw new Error(`Unknown material "${props}". Valid materials: ${valid}`);
+      }
+      this.materials[idx] = { name, e: mat.e, g: mat.g, rho: mat.rho ?? 0, fy: mat.fy ?? 0 };
+      return this;
+    }
     addSection(name, props) {
       const sec = typeof props === 'string' ? Catalog.sections[props] : props;
       if (!sec || typeof sec !== 'object') {
@@ -116,7 +130,25 @@ export function createStiffApi(ex) {
       this.secMap.set(name, idx);
       return this;
     }
+    setSection(name, props) {
+      const idx = this.secMap.get(name);
+      if (idx === undefined) throw new Error(`Unknown section alias "${name}". Call addSection('${name}', ...) first.`);
+      const sec = typeof props === 'string' ? Catalog.sections[props] : props;
+      if (!sec || typeof sec !== 'object') {
+        const valid = Object.keys(Catalog.sections).filter((k) => k !== 'customRect').join(', ');
+        throw new Error(`Unknown section "${props}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
+      }
+      this.sections[idx] = {
+        name, a: sec.a, iy: sec.iy, iz: sec.iz, j: sec.j,
+        sy: sec.sy ?? 1, sz: sec.sz ?? 1, ct: sec.ct ?? 1,
+        b: sec.b ?? 0, h: sec.h ?? 0, t: sec.t ?? 0,
+      };
+      return this;
+    }
     addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null) {
+      if (this.memberMap.has(name)) {
+        throw new Error(`Duplicate member "${name}". Choose a unique member ID.`);
+      }
       const ni = this.nodeMap.get(niName);
       const nj = this.nodeMap.get(njName);
       const mi = this.matMap.get(matName);
@@ -124,15 +156,29 @@ export function createStiffApi(ex) {
       if (ni === undefined || nj === undefined || mi === undefined || si === undefined) {
         throw new Error(`Invalid member "${name}" refs (${niName}, ${njName}, ${matName}, ${secName})`);
       }
+      if (releases && (!Array.isArray(releases) || releases.length !== 12)) {
+        throw new Error(`Member "${name}" releases must be an array of 12 booleans (got length ${releases?.length}).`);
+      }
       const rel = releases ? releases.map((v) => (v ? 1 : 0)) : new Array(12).fill(0);
       const idx = this.members.length;
       this.members.push({ name, niName, njName, ni, nj, matIdx: mi, secIdx: si, rotationDeg, releases: rel });
       this.memberMap.set(name, idx);
       return this;
     }
+    setMemberSection(memberName, secName) {
+      const mi = this.memberMap.get(memberName);
+      if (mi === undefined) throw new Error(`Unknown member "${memberName}"`);
+      const si = this.secMap.get(secName);
+      if (si === undefined) throw new Error(`Unknown section alias "${secName}". Call addSection('${secName}', ...) first.`);
+      this.members[mi].secIdx = si;
+      return this;
+    }
     defReleases(name, r) {
       const idx = this.memberMap.get(name);
       if (idx === undefined) throw new Error(`Unknown member "${name}"`);
+      if (!Array.isArray(r) || r.length !== 12) {
+        throw new Error(`defReleases("${name}", r) requires an array of 12 booleans (got length ${r?.length}).`);
+      }
       this.members[idx].releases = r.map((v) => (v ? 1 : 0));
       return this;
     }
@@ -203,8 +249,30 @@ export function createStiffApi(ex) {
       const dlArr = new Float64Array(this.distLoads.length * 7);
       this.distLoads.forEach((l, i) => dlArr.set([l.mi, l.dir, l.w1, l.w2, l.x1, l.x2, l.caseId], i * 7));
       const facArr = new Float64Array(Math.max(1, this.cases.size));
+      const solveWarnings = [];
+      for (const [cname, factor] of Object.entries(comboFactors || {})) {
+        if (factor !== 0 && !this.cases.has(cname)) {
+          const defined = Array.from(this.cases.keys()).join(', ');
+          solveWarnings.push(`Load combo references unknown load case "${cname}" (factor=${factor}). Defined cases: ${defined}.`);
+        }
+      }
+      const loadedCaseIds = new Set([
+        ...this.nodalLoads.map((l) => l.caseId),
+        ...this.ptLoads.map((l) => l.caseId),
+        ...this.distLoads.map((l) => l.caseId),
+      ]);
+      let activeLoadedFactorSum = 0;
       for (const [cname, cid] of this.cases.entries()) {
-        facArr[cid] = comboFactors[cname] ?? 0;
+        const fac = comboFactors?.[cname] ?? 0;
+        facArr[cid] = fac;
+        if (loadedCaseIds.has(cid)) activeLoadedFactorSum += Math.abs(fac);
+      }
+      if (loadedCaseIds.size > 0 && activeLoadedFactorSum === 0) {
+        const loadedNames = Array.from(this.cases.entries())
+          .filter(([, cid]) => loadedCaseIds.has(cid))
+          .map(([cname]) => cname)
+          .join(', ');
+        solveWarnings.push(`Model defines loads in case(s) [${loadedNames}], but active comboFactors apply 0 load. Check case names in solve(comboFactors).`);
       }
 
       return withArena(ex, (a) => {
@@ -267,7 +335,7 @@ export function createStiffApi(ex) {
               hint: `Section "${secName}" has zero or non-positive A, Iy, Iz, or J. Use a valid Catalog section or customRect(b, h, t) with b>0, h>0.`,
             };
           }
-          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic };
+          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic, warnings: solveWarnings };
         }
         const disp = outD.read();
         const rxn = outR.read();
@@ -324,10 +392,25 @@ export function createStiffApi(ex) {
           };
         });
 
+        const hotspots = [...memberResults]
+          .sort((a, b) => b.peakUtilization - a.peakUtilization)
+          .slice(0, 3)
+          .map((m) => ({
+            name: m.name,
+            section: m.section,
+            material: m.material,
+            peakVmStress: Number(m.peakVmStress.toFixed(2)),
+            safetyFactor: m.peakVmStress > 1e-9 && m.fy > 0 ? Number((m.fy / m.peakVmStress).toFixed(2)) : 999,
+            peakUtilization: Number(m.peakUtilization.toFixed(3)),
+            peakDisp: Number(m.peakDisp.toFixed(2)),
+          }));
+
         return {
           ok: true,
           status: 'OK',
           statusCode: 0,
+          warnings: solveWarnings,
+          hotspots,
           summary: {
             maxDisp: sum[0],
             maxVmStress: sum[1],
@@ -342,7 +425,26 @@ export function createStiffApi(ex) {
   }
 
   const optimizeCutList = (items, stockLen, kerf = 3.2) => {
-    const lens = items.map((x) => (typeof x === 'number' ? x : x.length));
+    if (!(Number.isFinite(stockLen) && stockLen > 0)) {
+      throw new Error(`optimizeCutList stockLen must be > 0 (got ${stockLen}).`);
+    }
+    if (!(Number.isFinite(kerf) && kerf >= 0)) {
+      throw new Error(`optimizeCutList kerf must be >= 0 (got ${kerf}).`);
+    }
+    const lens = items.map((x, i) => {
+      const len = typeof x === 'number' ? x : x.length;
+      const lbl = typeof x === 'number' ? `Part ${i + 1}` : (x.label || `Part ${i + 1}`);
+      if (!(Number.isFinite(len) && len > 0)) {
+        throw new Error(`optimizeCutList item "${lbl}" has invalid length ${len} (must be > 0).`);
+      }
+      if (len > stockLen) {
+        throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds stockLen=${stockLen} mm. Split the member or use longer stock.`);
+      }
+      return len;
+    });
+    if (lens.length === 0) {
+      return { stockLen, kerf, sticksUsed: 0, totalStockLen: 0, totalUsedLen: 0, wastePct: 0, sticks: [] };
+    }
     return withArena(ex, (a) => {
       const cIn = a.f64In(lens);
       const sticks = a.u32Out(lens.length);
@@ -375,7 +477,14 @@ export function createStiffApi(ex) {
   };
 
   const analyzeTrailerBalance = (components, hitchX, axleX) => {
+    if (!(Math.abs(axleX - hitchX) > 1e-6)) {
+      throw new Error(`analyzeTrailerBalance requires distinct hitchX (${hitchX}) and axleX (${axleX}).`);
+    }
     const masses = components.map((c) => c.massKg);
+    const totalMass = masses.reduce((a, b) => a + b, 0);
+    if (!(Number.isFinite(totalMass) && totalMass > 0)) {
+      throw new Error(`analyzeTrailerBalance requires positive total mass (got ${totalMass}).`);
+    }
     const xs = components.map((c) => c.x);
     return withArena(ex, (a) => {
       const mIn = a.f64In(masses);

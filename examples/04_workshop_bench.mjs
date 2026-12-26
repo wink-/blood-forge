@@ -140,11 +140,15 @@ export async function build(forge, params = {}) {
   const allManifold = parts.every((s) => s.validate().isManifold);
 
   const warnings = [];
-  if (fea.summary.maxDisp > limitDefl) {
-    warnings.push(`Max deflection ${fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apron to 2x6.`);
-  }
-  if (fea.summary.minSafetyFactor < 2.0) {
-    warnings.push(`Safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below 2.0 wood target.`);
+  if (!fea.ok) {
+    warnings.push(fea.diagnostic?.hint || `FEA solve failed (${fea.status}).`);
+  } else {
+    if (fea.summary.maxDisp > limitDefl) {
+      warnings.push(`Max deflection ${fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apron to 2x6.`);
+    }
+    if (fea.summary.minSafetyFactor < 2.0) {
+      warnings.push(`Safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below 2.0 wood target.`);
+    }
   }
 
   const partsWithDfm = parts.map((s) => ({
@@ -164,10 +168,12 @@ export async function build(forge, params = {}) {
       dimensionsMm: `${L} × ${D} × ${H}`,
       loadN,
       rackingN: rackN,
-      maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
       l360LimitMm: Number(limitDefl.toFixed(2)),
-      maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(2)),
-      safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+      ...(fea.ok ? {
+        maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
+        maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(2)),
+        safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+      } : { feaStatus: fea.status }),
       boards8ftNeeded: cutList.sticksUsed,
       cutWastePct: Number(cutList.wastePct.toFixed(1)),
     },

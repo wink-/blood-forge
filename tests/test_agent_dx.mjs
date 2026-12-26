@@ -133,10 +133,4 @@ try {
   rmSync(tmp, { recursive: true, force: true });
 }
 
-// Save showcase blueprint SVGs into docs/assets/ for README + visual inspection
-const trailerRes = await r5.build(forge);
-writeFileSync('docs/assets/blueprint-trailer.svg', renderBlueprintSVG(trailerRes, { title: '5×8 ft Welded Utility Trailer — FEA Blueprint' }), 'utf8');
-const encRes = await r1.build(forge);
-writeFileSync('docs/assets/blueprint-enclosure.svg', renderBlueprintSVG(encRes, { title: '3D-Printed Electronics Enclosure — Blueprint' }), 'utf8');
-
 console.log('ALL AGENT DX v0.2 TESTS PASSED!');

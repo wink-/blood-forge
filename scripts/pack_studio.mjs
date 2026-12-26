@@ -46,6 +46,7 @@ const sdkCode = [
   stripModule(read('sdk/wasm_loader.mjs')),
   stripModule(read('sdk/export_3mf.mjs')),
   stripModule(read('sdk/blueprint.mjs')),
+  stripModule(read('sdk/codemode.mjs')),
   stripModule(read('sdk/assembly.mjs')),
   stripModule(read('sdk/poly.mjs')),
   stripModule(read('sdk/stiff.mjs')),
