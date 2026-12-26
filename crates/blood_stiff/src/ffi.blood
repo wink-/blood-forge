@@ -114,7 +114,13 @@ pub fn stiff_solve_frame(
         nodes.view_of(), mats.view_of(), secs.view_of(), mems.view_of(),
         nls.view_of(), pls.view_of(), dls.view_of(), combo_factors,
     )
-    if res.status != 0u32 { return res.status }
+    if res.status != 0u32 {
+        out_summary[0] = res.fail_kind.to_f64()
+        out_summary[1] = res.fail_index.to_f64()
+        out_summary[2] = res.fail_dof.to_f64()
+        out_summary[3] = res.fail_val
+        return res.status
+    }
 
     for i in 0..(nn * 6) {
         out_disp[i] = res.d_global[i]

@@ -103,6 +103,11 @@ pub struct MemberResults {
 pub struct SolveOutput {
     // 0 = OK, 1 = UNSTABLE, 2 = INVALID
     status: u32,
+    // Diagnostic kind: 0=none, 1=singular_global_dof, 2=singular_member_release, 3=zero_length_member, 4=degenerate_section
+    fail_kind: u32,
+    fail_index: u32,
+    fail_dof: u32,
+    fail_val: f64,
     // Global nodal displacements (6 * num_nodes)
     d_global: Vec<f64>,
     // Global support reactions (6 * num_nodes)

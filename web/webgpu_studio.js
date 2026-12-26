@@ -643,7 +643,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.1</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.2</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>

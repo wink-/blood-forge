@@ -370,3 +370,35 @@ test "pynite T matrix McGuire Ex 5.4 3D space truss" {
     assert approx_eq(res.reactions[24], 176.3908, 0.05)
 }
 
+test "pinpoint FEA diagnostics for singular DOF and degenerate section" {
+    let nodes: [Node3D; 4] = [
+        make_node(0.0, 0.0, 0.0, false, false, false, false, false, true),
+        make_node(0.0, 144.0, 0.0, false, false, false, false, false, false),
+        make_node(180.0, 144.0, 0.0, false, false, false, false, false, false),
+        make_node(180.0, 0.0, 0.0, false, false, false, false, false, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0, g: 11400.0, rho: 0.000284, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 10.0, iy: 100.0, iz: 150.0, j: 250.0, sy: 10.0, sz: 10.0, ct: 5.0 }]
+    let mems: [Member3D; 3] = [
+        make_member(0u32, 1u32, 0u32, 0u32, 0.0),
+        make_member(3u32, 2u32, 0u32, 0u32, 0.0),
+        make_member(1u32, 2u32, 0u32, 0u32, 0.0),
+    ]
+    let nls: [NodalLoad; 1] = [NodalLoad { node: 1u32, dir: 0u32, mag: 50.0, load_case: 0u32 }]
+    let pls: [MemberPtLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 1u32
+    assert res.fail_kind == 1u32
+    assert res.fail_index < 4u32
+    assert res.fail_dof < 6u32
+
+    let bad_secs: [Section; 1] = [Section { a: 0.0, iy: 0.0, iz: 0.0, j: 1.0, sy: 0.0, sz: 0.0, ct: 1.0 }]
+    let res2: SolveOutput = solve_frame(nodes, mats, bad_secs, mems, nls, pls, dls, fac)
+    assert res2.status == 2u32
+    assert res2.fail_kind == 4u32
+    assert res2.fail_index == 0u32
+}
+
+

@@ -420,7 +420,8 @@ pub fn solve_frame(
     let ndof: u64 = nn * 6
     if nn < 2 || nm == 0 {
         return SolveOutput {
-            status: 2u32, d_global: [], reactions: [], members: [],
+            status: 2u32, fail_kind: 0u32, fail_index: 0u32, fail_dof: 0u32, fail_val: 0.0,
+            d_global: [], reactions: [], members: [],
             max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 999.0, total_mass: 0.0,
         }
     }
@@ -466,10 +467,18 @@ pub fn solve_frame(
         let nj: Node3D = nodes[mem.nj.to_u64()]
         let mat: Material = materials[mem.mat_idx.to_u64()]
         let sec: Section = sections[mem.sec_idx.to_u64()]
+        if sec.a <= 1e-12 || sec.iy <= 1e-12 || sec.iz <= 1e-12 || sec.j <= 1e-12 {
+            return SolveOutput {
+                status: 2u32, fail_kind: 4u32, fail_index: mem.sec_idx, fail_dof: 0u32, fail_val: sec.a,
+                d_global: [], reactions: [], members: [],
+                max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: total_mass,
+            }
+        }
         let len: f64 = member_length(ni, nj)
         if len <= 1e-12 {
             return SolveOutput {
-                status: 2u32, d_global: [], reactions: [], members: [],
+                status: 2u32, fail_kind: 3u32, fail_index: mi.to_u32(), fail_dof: 0u32, fail_val: len,
+                d_global: [], reactions: [], members: [],
                 max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: 0.0,
             }
         }
@@ -479,7 +488,8 @@ pub fn solve_frame(
         let fer_u: [f64; 12] = compute_member_fer_unc(mi.to_u32(), len, t_mat, pt_loads, dist_loads, combo_factors)
         let .Some((ke_c, fer_c)) = condense_member(ke_u, fer_u, mem.releases) else {
             return SolveOutput {
-                status: 1u32, d_global: [], reactions: [], members: [],
+                status: 1u32, fail_kind: 2u32, fail_index: mi.to_u32(), fail_dof: 0u32, fail_val: 0.0,
+                d_global: [], reactions: [], members: [],
                 max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: total_mass,
             }
         }
@@ -542,13 +552,21 @@ pub fn solve_frame(
                 k11.push(k_glob[ri * ndof + d1_idx[j]])
             }
         }
-        let .Some(u1) = solve_linear(mut k11, mut rhs, n1) else {
+        let lin_res: LinearSolveResult = solve_linear_diag(mut k11, mut rhs, n1)
+        if !lin_res.ok {
+            let bad_col: u64 = if lin_res.fail_col < n1 { lin_res.fail_col } else { 0 }
+            let gid: u64 = d1_idx[bad_col]
             return SolveOutput {
-                status: 1u32, d_global: d_glob, reactions: rxn_glob, members: [],
+                status: 1u32,
+                fail_kind: 1u32,
+                fail_index: (gid / 6).to_u32(),
+                fail_dof: (gid % 6).to_u32(),
+                fail_val: lin_res.fail_piv,
+                d_global: d_glob, reactions: rxn_glob, members: [],
                 max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: total_mass,
             }
         }
-        for i in 0..n1 { d_glob[d1_idx[i]] = u1[i] }
+        for i in 0..n1 { d_glob[d1_idx[i]] = lin_res.x[i] }
     }
 
     // Reactions at restrained DOFs: R2 = K2*D + FER2 - P2
@@ -616,6 +634,10 @@ pub fn solve_frame(
 
     SolveOutput {
         status: 0u32,
+        fail_kind: 0u32,
+        fail_index: 0u32,
+        fail_dof: 0u32,
+        fail_val: 0.0,
         d_global: d_glob,
         reactions: rxn_glob,
         members: m_results,

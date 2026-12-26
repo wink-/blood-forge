@@ -303,6 +303,73 @@ export function createPolyApi(ex) {
       }
       return new Solid(verts, s.tris.slice(), s);
     }
+    static wallWithCutouts(width, height, thickness, cutouts = [], meta = {}) {
+      let profile = CrossSection.rect(width, height, true).translate(0, height * 0.5);
+      for (const c of cutouts) {
+        let hole;
+        if (c.type === 'circle') {
+          hole = CrossSection.circle(c.r, c.segs || 24);
+        } else if (c.type === 'roundedRect') {
+          hole = CrossSection.roundedRect(c.w, c.h, c.r ?? Math.min(c.w, c.h) * 0.2, c.segs || 5, true);
+        } else if (c.type === 'slot') {
+          hole = CrossSection.slot(c.len ?? c.w, c.width ?? c.h, c.segs || 8);
+        } else {
+          hole = CrossSection.rect(c.w, c.h, true);
+        }
+        if (c.rotDeg) hole = hole.rotate(c.rotDeg);
+        hole = hole.translate(c.x || 0, c.y || 0);
+        profile = profile.subtract(hole);
+      }
+      // Extrude along +Y (0..thickness), then rotateX(-90) so wall lies upright in XY (+Y up) centered on Z=0.
+      // Wait: extrude maps 2D (x,y) -> 3D (x,h,-y). rotateX(-90) maps (x,h,-y) -> (x,-y,-h), so flip via rotateX(+90):
+      // rotateX(+90) maps (x, h, -y) -> (x, +y, +h)! Then shift Z by -thickness/2 so wall is centered on Z=0 and sits on Y=0!
+      return profile.extrude(thickness).rotateX(90).translate(0, 0, -thickness * 0.5).withMeta(meta);
+    }
+    bbox() {
+      const v = this.verts;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < v.length; i += 3) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      if (!Number.isFinite(minX)) {
+        return { min: [0, 0, 0], max: [0, 0, 0], size: [0, 0, 0], center: [0, 0, 0] };
+      }
+      return {
+        min: [minX, minY, minZ],
+        max: [maxX, maxY, maxZ],
+        size: [maxX - minX, maxY - minY, maxZ - minZ],
+        center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5],
+      };
+    }
+    restOnFloor(y = 0) {
+      return this.translate(0, y - this.bbox().min[1], 0);
+    }
+    centerXZ(x = 0, z = 0) {
+      const c = this.bbox().center;
+      return this.translate(x - c[0], 0, z - c[2]);
+    }
+    placeOnTopOf(other, gap = 0) {
+      const topY = other.bbox().max[1];
+      return this.translate(0, topY + gap - this.bbox().min[1], 0);
+    }
+    align(spec = {}) {
+      const b = this.bbox();
+      let dx = 0, dy = 0, dz = 0;
+      if (spec.minX !== undefined) dx = spec.minX - b.min[0];
+      else if (spec.maxX !== undefined) dx = spec.maxX - b.max[0];
+      else if (spec.centerX !== undefined) dx = spec.centerX - b.center[0];
+      if (spec.minY !== undefined) dy = spec.minY - b.min[1];
+      else if (spec.maxY !== undefined) dy = spec.maxY - b.max[1];
+      else if (spec.centerY !== undefined) dy = spec.centerY - b.center[1];
+      if (spec.minZ !== undefined) dz = spec.minZ - b.min[2];
+      else if (spec.maxZ !== undefined) dz = spec.maxZ - b.max[2];
+      else if (spec.centerZ !== undefined) dz = spec.centerZ - b.center[2];
+      return this.translate(dx, dy, dz);
+    }
     translate(tx, ty, tz) {
       const v = this.verts.slice();
       for (let i = 0; i < v.length; i += 3) { v[i] += tx; v[i + 1] += ty; v[i + 2] += tz; }

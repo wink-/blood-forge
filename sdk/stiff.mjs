@@ -92,7 +92,10 @@ export function createStiffApi(ex) {
     }
     addMaterial(name, props) {
       const mat = typeof props === 'string' ? Catalog.materials[props] : props;
-      if (!mat) throw new Error(`Unknown material "${props}"`);
+      if (!mat) {
+        const valid = Object.keys(Catalog.materials).join(', ');
+        throw new Error(`Unknown material "${props}". Valid materials: ${valid}`);
+      }
       const idx = this.materials.length;
       this.materials.push({ name, e: mat.e, g: mat.g, rho: mat.rho ?? 0, fy: mat.fy ?? 0 });
       this.matMap.set(name, idx);
@@ -100,7 +103,10 @@ export function createStiffApi(ex) {
     }
     addSection(name, props) {
       const sec = typeof props === 'string' ? Catalog.sections[props] : props;
-      if (!sec) throw new Error(`Unknown section "${props}"`);
+      if (!sec || typeof sec !== 'object') {
+        const valid = Object.keys(Catalog.sections).filter((k) => k !== 'customRect').join(', ');
+        throw new Error(`Unknown section "${props}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
+      }
       const idx = this.sections.length;
       this.sections.push({
         name, a: sec.a, iy: sec.iy, iz: sec.iz, j: sec.j,
@@ -133,21 +139,21 @@ export function createStiffApi(ex) {
     addNodalLoad(nodeName, dir, mag, caseName = 'Default') {
       const ni = this.nodeMap.get(nodeName);
       const d = NODAL_DIR[dir];
-      if (ni === undefined || d === undefined) throw new Error(`Invalid nodal load (${nodeName}, ${dir})`);
+      if (ni === undefined || d === undefined) throw new Error(`Invalid nodal load (${nodeName}, ${dir}). Valid dirs: ${Object.keys(NODAL_DIR).join(', ')}`);
       this.nodalLoads.push({ ni, dir: d, mag, caseId: this._caseId(caseName) });
       return this;
     }
     addMemberPtLoad(memName, dir, mag, x, caseName = 'Default') {
       const mi = this.memberMap.get(memName);
       const d = PT_DIR[dir];
-      if (mi === undefined || d === undefined) throw new Error(`Invalid pt load (${memName}, ${dir})`);
+      if (mi === undefined || d === undefined) throw new Error(`Invalid pt load (${memName}, ${dir}). Valid dirs: ${Object.keys(PT_DIR).join(', ')}`);
       this.ptLoads.push({ mi, dir: d, mag, x, caseId: this._caseId(caseName) });
       return this;
     }
     addMemberDistLoad(memName, dir, w1, w2, x1 = 0, x2 = null, caseName = 'Default') {
       const mi = this.memberMap.get(memName);
       const d = DIST_DIR[dir];
-      if (mi === undefined || d === undefined) throw new Error(`Invalid dist load (${memName}, ${dir})`);
+      if (mi === undefined || d === undefined) throw new Error(`Invalid dist load (${memName}, ${dir}). Valid dirs: ${Object.keys(DIST_DIR).join(', ')}`);
       const m = this.members[mi];
       const ni = this.nodes[m.ni], nj = this.nodes[m.nj];
       const L = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
@@ -157,6 +163,27 @@ export function createStiffApi(ex) {
     solve(comboFactors = { Default: 1.0 }, nStations = 11) {
       const nn = this.nodes.length;
       const nm = this.members.length;
+      if (nn < 2 || nm < 1) {
+        return {
+          ok: false, status: 'INVALID', statusCode: 2,
+          diagnostic: {
+            kind: 'INVALID_MODEL',
+            hint: `Model needs at least 2 nodes and 1 member (found ${nn} nodes, ${nm} members).`,
+          },
+        };
+      }
+      const totalRestraints = this.nodes.reduce((acc, n) => acc + n.sup.reduce((a, b) => a + b, 0), 0);
+      if (totalRestraints === 0) {
+        return {
+          ok: false, status: 'UNSTABLE', statusCode: 1,
+          diagnostic: {
+            kind: 'NO_SUPPORTS',
+            node: this.nodes[0].name,
+            dof: 'DX',
+            hint: `No supports defined on any node. Call defSupport('${this.nodes[0].name}', true, true, true, ...) to restrain rigid-body motion.`,
+          },
+        };
+      }
       const nodesArr = new Float64Array(nn * 9);
       this.nodes.forEach((n, i) => {
         nodesArr.set([n.x, n.y, n.z, ...n.sup], i * 9);
@@ -200,14 +227,52 @@ export function createStiffApi(ex) {
           nStations >>> 0,
           outD.ptr, outD.len, outR.ptr, outR.len, outF.ptr, outF.len, outSt.ptr, outSt.len, outSum.ptr, outSum.len,
         ) >>> 0;
+        const sum = outSum.read();
         if (status !== 0) {
-          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status };
+          const failKind = Math.round(sum[0]);
+          const failIdx = Math.round(sum[1]);
+          const failDof = Math.round(sum[2]);
+          const failVal = sum[3];
+          const dofNames = ['DX', 'DY', 'DZ', 'RX', 'RY', 'RZ'];
+          let diagnostic = { kind: status === 1 ? 'UNSTABLE' : 'INVALID', hint: 'Inspect supports, member connectivity, and section properties.' };
+          if (failKind === 1) {
+            const nodeName = this.nodes[failIdx]?.name ?? `#${failIdx}`;
+            const dof = dofNames[failDof] ?? `#${failDof}`;
+            diagnostic = {
+              kind: 'SINGULAR_DOF',
+              node: nodeName,
+              dof,
+              pivot: failVal,
+              hint: `Node "${nodeName}" is unrestrained or part of a mechanism in ${dof} (pivot=${failVal.toExponential(2)}). Add support via defSupport('${nodeName}', ...) or brace connected members.`,
+            };
+          } else if (failKind === 2) {
+            const memName = this.members[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'SINGULAR_MEMBER_RELEASE',
+              member: memName,
+              hint: `Member "${memName}" has unstable end releases (e.g., torsion or axial released at both ends).`,
+            };
+          } else if (failKind === 3) {
+            const memName = this.members[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'ZERO_LENGTH_MEMBER',
+              member: memName,
+              hint: `Member "${memName}" connects coincident nodes (length ≈ 0).`,
+            };
+          } else if (failKind === 4) {
+            const secName = this.sections[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'DEGENERATE_SECTION',
+              section: secName,
+              hint: `Section "${secName}" has zero or non-positive A, Iy, Iz, or J. Use a valid Catalog section or customRect(b, h, t) with b>0, h>0.`,
+            };
+          }
+          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic };
         }
         const disp = outD.read();
         const rxn = outR.read();
         const endForces = outF.read();
         const stRaw = outSt.read();
-        const sum = outSum.read();
 
         const nodeResults = {};
         this.nodes.forEach((n, i) => {

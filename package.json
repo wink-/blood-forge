@@ -1,6 +1,6 @@
 {
   "name": "blood-forge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
@@ -8,20 +8,28 @@
     "type": "git",
     "url": "https://github.com/wink-/blood-forge.git"
   },
+  "bin": {
+    "blood-forge": "./bin/blood-forge.mjs"
+  },
   "exports": {
     ".": "./sdk/index.mjs",
     "./poly": "./sdk/poly.mjs",
     "./stiff": "./sdk/stiff.mjs",
-    "./3mf": "./sdk/export_3mf.mjs"
+    "./3mf": "./sdk/export_3mf.mjs",
+    "./blueprint": "./sdk/blueprint.mjs",
+    "./assembly": "./sdk/assembly.mjs"
   },
   "types": "./sdk/index.d.ts",
   "files": [
+    "bin/",
     "sdk/",
     "dist/blood_poly.wasm",
     "dist/blood_stiff.wasm",
     "dist/blood_poly.d.ts",
     "dist/blood_stiff.d.ts",
     "examples/",
+    "llms.txt",
+    "SKILL.md",
     "LICENSE",
     "NOTICE",
     "README.md"
@@ -31,8 +39,9 @@
     "test:earcut": "node tests/test_earcut_upstream.mjs",
     "test:pynite": "node tests/test_pynite_upstream.mjs",
     "test:recipes": "node tests/test_recipes.mjs",
+    "test:agent": "node tests/test_agent_dx.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
     "verify": "npm run test && npm run pack"
   },

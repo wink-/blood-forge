@@ -166,17 +166,28 @@ pub fn member_ke_unc(e: f64, g: f64, a: f64, iy: f64, iz: f64, j: f64, len: f64)
     k
 }
 
+pub struct LinearSolveResult {
+    ok: bool,
+    fail_col: u64,
+    fail_piv: f64,
+    x: Vec<f64>,
+}
+
 // Gaussian elimination with partial pivoting for dense A x = b (row-major n x n).
-// Returns None if singular / unstable.
-pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>> {
-    if n == 0 { return .Some([]) }
+// Reports the exact failing pivot column and magnitude when singular / unstable.
+pub fn solve_linear_diag(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> LinearSolveResult {
+    if n == 0 {
+        return LinearSolveResult { ok: true, fail_col: 0, fail_piv: 0.0, x: [] }
+    }
     // Estimate overall matrix norm for scale-aware singularity detection.
     let max_entry: f64 = 0.0
     for i in 0..(n * n) {
         let av: f64 = std.f64.abs(a[i])
         if av > max_entry { max_entry = av }
     }
-    if max_entry <= 1e-30 || !std.f64.is_finite(max_entry) { return .None }
+    if max_entry <= 1e-30 || !std.f64.is_finite(max_entry) {
+        return LinearSolveResult { ok: false, fail_col: 0, fail_piv: max_entry, x: [] }
+    }
     let tol: f64 = max_entry * 1e-12
 
     for k in 0..n {
@@ -190,7 +201,7 @@ pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>
             }
         }
         if piv_abs <= tol || !std.f64.is_finite(piv_abs) {
-            return .None
+            return LinearSolveResult { ok: false, fail_col: k, fail_piv: piv_abs, x: [] }
         }
         if piv_row != k {
             for j in k..n {
@@ -224,10 +235,17 @@ pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>
             sum -= a[ii * n + j] * x[j]
         }
         let v: f64 = sum / a[ii * n + ii]
-        if !std.f64.is_finite(v) { return .None }
+        if !std.f64.is_finite(v) {
+            return LinearSolveResult { ok: false, fail_col: ii, fail_piv: a[ii * n + ii], x: [] }
+        }
         x[ii] = v
     }
-    .Some(x)
+    LinearSolveResult { ok: true, fail_col: 0, fail_piv: 0.0, x: x }
+}
+
+pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>> {
+    let r: LinearSolveResult = solve_linear_diag(mut a, mut b, n)
+    if r.ok { .Some(r.x) } else { .None }
 }
 
 // Static condensation of member end releases:

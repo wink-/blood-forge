@@ -1,5 +1,43 @@
-// blood-forge codemode TypeScript declarations.
-// Unified coordinate convention: right-handed Y-up (+Y vertical up), default recipe units: mm / N / MPa / kg.
+/**
+ * blood-forge codemode TypeScript declarations (agent-native physical-world CAD + 3D FEA).
+ *
+ * Coordinate System (right-handed Y-up):
+ * - `+Y` is vertical up (3D-print build axis & default mold lift axis).
+ * - Default recipe units: millimeters (`mm`), Newtons (`N`), MPa (`N/mm²`), kilograms (`kg`).
+ * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
+ * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
+ * - Booleans (`union`/`subtract`/`intersect`) are 2D `CrossSection` only. For vertical walls with
+ *   horizontal openings (USB ports, vents, windows), use `Solid.wallWithCutouts(...)`!
+ * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
+ */
+
+export type MaterialId =
+  | 'steel_a500b'
+  | 'steel_a36'
+  | 'al_6061_t6'
+  | 'cedar_western_red'
+  | 'douglas_fir'
+  | 'baltic_birch_ply'
+  | 'pla'
+  | 'petg'
+  | 'concrete_4000'
+  | 'silicone_mold';
+
+export type SectionId =
+  | 'rhs_2x3x0120'
+  | 'shs_2x2x0120'
+  | 'rhs_2x4x0120'
+  | 'shs_1_5x1_5x0120'
+  | 'lumber_1x4'
+  | 'lumber_1x6'
+  | 'lumber_2x4'
+  | 'lumber_2x6'
+  | 'lumber_4x4';
+
+export type NodalLoadDir = 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
+export type MemberPtLoadDir = 'Fx' | 'Fy' | 'Fz' | 'Mx' | 'My' | 'Mz' | 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
+export type MemberDistLoadDir = 'Fx' | 'Fy' | 'Fz' | 'FX' | 'FY' | 'FZ';
+export type DomainKind = '3d_print' | 'cast_cement' | 'wood' | 'steel_frame' | 'generic';
 
 export interface MaterialProps {
   name: string;
@@ -24,6 +62,33 @@ export interface SectionProps {
   sy: number;
   sz: number;
   ct: number;
+}
+
+export interface BoundingBox {
+  min: [number, number, number];
+  max: [number, number, number];
+  size: [number, number, number];
+  center: [number, number, number];
+}
+
+export interface AlignSpec {
+  minX?: number; maxX?: number; centerX?: number;
+  minY?: number; maxY?: number; centerY?: number;
+  minZ?: number; maxZ?: number; centerZ?: number;
+}
+
+export type WallCutout =
+  | { type: 'rect'; x: number; y: number; w: number; h: number; rotDeg?: number }
+  | { type: 'roundedRect'; x: number; y: number; w: number; h: number; r?: number; rotDeg?: number; segs?: number }
+  | { type: 'circle'; x: number; y: number; r: number; segs?: number }
+  | { type: 'slot'; x: number; y: number; len: number; width: number; rotDeg?: number; segs?: number };
+
+export interface SolidMeta {
+  name?: string;
+  color?: [number, number, number];
+  roughness?: number;
+  metalness?: number;
+  material?: string;
 }
 
 export interface MeshReport {
@@ -60,12 +125,15 @@ export interface CrossSection {
   readonly offsets: Uint32Array;
   translate(tx: number, ty: number): CrossSection;
   rotate(deg: number): CrossSection;
+  /** Positive delta expands outward; negative shrinks inward. */
   offset(delta: number, joinType?: 'miter' | 'round' | 'bevel', miterLimit?: number, arcSegs?: number): CrossSection;
   boolean(op: 'union' | 'difference' | 'intersection', other: CrossSection | number[][]): CrossSection;
   union(other: CrossSection | number[][]): CrossSection;
   subtract(other: CrossSection | number[][]): CrossSection;
   intersect(other: CrossSection | number[][]): CrossSection;
+  /** Extrudes along +Y so result spans Y ∈ [0, height]. */
   extrude(height: number, opts?: { divisions?: number; twistDeg?: number; scaleX?: number; scaleY?: number }): Solid;
+  /** Revolves 2D profile (x = radius >= 0, y = height) around +Y. */
   revolve(segs?: number, deg?: number): Solid;
 }
 
@@ -77,7 +145,16 @@ export interface Solid {
   readonly roughness: number;
   readonly metalness: number;
   readonly material: string;
-  withMeta(meta: Partial<{ name: string; color: [number, number, number]; roughness: number; metalness: number; material: string }>): Solid;
+  withMeta(meta: SolidMeta): Solid;
+  bbox(): BoundingBox;
+  /** Translates vertically so min.y equals `y` (default 0). */
+  restOnFloor(y?: number): Solid;
+  /** Centers horizontally in XZ at `(x, z)` keeping Y unchanged. */
+  centerXZ(x?: number, z?: number): Solid;
+  /** Translates vertically so min.y rests on `other.bbox().max[1] + gap`. */
+  placeOnTopOf(other: Solid, gap?: number): Solid;
+  /** Declarative single-call alignment along X, Y, and/or Z. */
+  align(spec: AlignSpec): Solid;
   translate(tx: number, ty: number, tz: number): Solid;
   rotateX(deg: number): Solid;
   rotateY(deg: number): Solid;
@@ -89,10 +166,22 @@ export interface Solid {
   toBinarySTL(): Uint8Array;
 }
 
+export interface FrameDiagnostic {
+  kind: 'SINGULAR_DOF' | 'SINGULAR_MEMBER_RELEASE' | 'ZERO_LENGTH_MEMBER' | 'DEGENERATE_SECTION' | 'NO_SUPPORTS' | 'INVALID_MODEL' | 'UNSTABLE' | 'INVALID';
+  node?: string;
+  dof?: NodalLoadDir;
+  member?: string;
+  section?: string;
+  pivot?: number;
+  hint: string;
+}
+
 export interface FrameSolveResult {
   ok: boolean;
   status: 'OK' | 'UNSTABLE' | 'INVALID';
   statusCode: number;
+  /** Present when ok === false; pinpoints exact offending node/DOF/member/section + fix hint. */
+  diagnostic?: FrameDiagnostic;
   summary?: { maxDisp: number; maxVmStress: number; minSafetyFactor: number; totalMassKg: number };
   nodes?: Record<string, {
     disp: { DX: number; DY: number; DZ: number; RX: number; RY: number; RZ: number };
@@ -122,6 +211,19 @@ export interface FrameSolveResult {
       utilization: number;
     }>;
   }>;
+}
+
+export interface FrameModel {
+  addNode(name: string, x: number, y: number, z: number): this;
+  defSupport(name: string, dx: boolean, dy: boolean, dz: boolean, rx?: boolean, ry?: boolean, rz?: boolean): this;
+  addMaterial(name: string, props: MaterialId | MaterialProps): this;
+  addSection(name: string, props: SectionId | SectionProps): this;
+  addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null): this;
+  defReleases(name: string, r: boolean[]): this;
+  addNodalLoad(node: string, dir: NodalLoadDir, mag: number, caseName?: string): this;
+  addMemberPtLoad(member: string, dir: MemberPtLoadDir, mag: number, x: number, caseName?: string): this;
+  addMemberDistLoad(member: string, dir: MemberDistLoadDir, w1: number, w2: number, x1?: number, x2?: number | null, caseName?: string): this;
+  solve(comboFactors?: Record<string, number>, nStations?: number): FrameSolveResult;
 }
 
 export interface CutItem {
@@ -160,6 +262,55 @@ export interface TrailerBalanceResult {
   axleX: number;
 }
 
+export interface BomItem {
+  item: string;
+  qty: string;
+  note?: string;
+}
+
+export interface AssemblyThresholds {
+  minSafetyFactor?: number;
+  maxOverhangDeg?: number;
+  minDraftDeg?: number;
+  pullDir?: [number, number, number];
+  checkOverhang?: boolean;
+  checkDraft?: boolean;
+}
+
+export interface AssemblyReport {
+  ok: boolean;
+  domain: string;
+  title: string;
+  defaultMode: 'pbr' | 'mold_draft' | 'fea';
+  parts: Array<{ solid: Solid; overhangRisk: Float32Array; draftRisk: Float32Array }>;
+  exportParts: Solid[];
+  partReports: Array<MeshReport & { name: string }>;
+  metrics: Record<string, string | number | boolean>;
+  dfm: Record<string, string | number> | null;
+  fea: FrameSolveResult | null;
+  balance: TrailerBalanceResult | null;
+  cutList: CutListResult | null;
+  bom: BomItem[];
+  warnings: string[];
+  hints: string[];
+  camera: { yaw: number; pitch: number; dist: number; target: [number, number, number] };
+  toJSON(): Record<string, unknown>;
+  toSTL(): Uint8Array;
+  to3MF(): Uint8Array;
+  /** Pure-JS 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
+  toBlueprintSVG(opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
+}
+
+export interface AssemblyBuilder {
+  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean }): this;
+  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean }): this;
+  withFrame(fm: FrameModel, comboFactors?: Record<string, number>, nStations?: number): this;
+  withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): this;
+  withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
+  withBom(items: BomItem[]): this;
+  verify(domain?: DomainKind, thresholds?: AssemblyThresholds): AssemblyReport;
+}
+
 export interface Forge {
   versions: { poly: number; stiff: number };
   earcut(coords: ArrayLike<number>, holes?: ArrayLike<number> | null, dim?: number): number[];
@@ -172,35 +323,35 @@ export interface Forge {
     slot(len: number, width: number, arcSegs?: number): CrossSection;
   };
   Solid: {
-    box(sx: number, sy: number, sz: number, centered?: boolean, meta?: Record<string, unknown>): Solid;
-    cylinder(height: number, rBot: number, rTop?: number, segs?: number, centered?: boolean, meta?: Record<string, unknown>): Solid;
-    sphere(radius: number, segs?: number, stacks?: number, meta?: Record<string, unknown>): Solid;
-    miteredPrism(w: number, h: number, wallT: number, length: number, startDeg?: number, endDeg?: number, meta?: Record<string, unknown>): Solid;
-    beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: Record<string, unknown>): Solid;
-    merge(solids: Solid[], meta?: Record<string, unknown>): Solid;
+    /** Default centered=true (spans [-sx/2..+sx/2, -sy/2..+sy/2, -sz/2..+sz/2]). Use .restOnFloor() to sit on Y=0. */
+    box(sx: number, sy: number, sz: number, centered?: boolean, meta?: SolidMeta): Solid;
+    /** Default centered=false (sits on Y ∈ [0, height]). */
+    cylinder(height: number, rBot: number, rTop?: number, segs?: number, centered?: boolean, meta?: SolidMeta): Solid;
+    sphere(radius: number, segs?: number, stacks?: number, meta?: SolidMeta): Solid;
+    miteredPrism(w: number, h: number, wallT: number, length: number, startDeg?: number, endDeg?: number, meta?: SolidMeta): Solid;
+    beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta): Solid;
+    /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
+    wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
+    merge(solids: Solid[], meta?: SolidMeta): Solid;
   };
-  FrameModel: new () => {
-    addNode(name: string, x: number, y: number, z: number): unknown;
-    defSupport(name: string, dx: boolean, dy: boolean, dz: boolean, rx?: boolean, ry?: boolean, rz?: boolean): unknown;
-    addMaterial(name: string, props: string | MaterialProps): unknown;
-    addSection(name: string, props: string | SectionProps): unknown;
-    addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null): unknown;
-    defReleases(name: string, r: boolean[]): unknown;
-    addNodalLoad(node: string, dir: 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ', mag: number, caseName?: string): unknown;
-    addMemberPtLoad(member: string, dir: string, mag: number, x: number, caseName?: string): unknown;
-    addMemberDistLoad(member: string, dir: string, w1: number, w2: number, x1?: number, x2?: number | null, caseName?: string): unknown;
-    solve(comboFactors?: Record<string, number>, nStations?: number): FrameSolveResult;
-  };
+  FrameModel: new () => FrameModel;
   Catalog: {
-    materials: Record<string, MaterialProps>;
-    sections: Record<string, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
+    materials: Record<MaterialId, MaterialProps>;
+    sections: Record<SectionId, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
   };
+  assembly(title?: string, opts?: { bom?: BomItem[] }): AssemblyBuilder;
   optimizeCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): CutListResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Solid[], title?: string): Uint8Array;
+  renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
 }
 
 export function createForge(opts?: {
   polyWasm?: BufferSource | WebAssembly.Module | string;
   stiffWasm?: BufferSource | WebAssembly.Module | string;
 }): Promise<Forge>;
+
+export function renderBlueprintSVG(
+  input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
+  opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' },
+): string;

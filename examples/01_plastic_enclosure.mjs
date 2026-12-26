@@ -73,7 +73,7 @@ export async function build(forge, params = {}) {
     .subtract(CrossSection.roundedRect(9.2, 3.4, 1.4, 4, true))
     .extrude(3.6)
     .rotateX(90)
-    .translate(0, floorT + 7.5, W * 0.5 + 3.2)
+    .translate(0, floorT + 7.5, W * 0.5 - 0.1)
     .withMeta({
       name: 'usbc_bezel', color: [0.16, 0.20, 0.25], roughness: 0.4, metalness: 0.1, material: 'PETG',
     });

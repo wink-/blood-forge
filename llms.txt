@@ -1,0 +1,66 @@
+# blood-forge — Codemode Reference for AI Agents
+
+Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `47.8 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm`). Works identically in Node 20+, browsers, and Workers.
+
+## Conventions (Memorize These 5 Rules)
+1. **Axes:** Right-handed **Y-up** (`+Y` = vertical up, 3D-print build axis, default mold pull axis).
+2. **Units:** `mm`, `N`, `MPa` (`N/mm²`), `kg`, `kg/mm³`. (FEA kernel itself is unit-consistent.)
+3. **2D → 3D:** `CrossSection.extrude(h)` maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` on `Y ∈ [0, h]`. `CrossSection.revolve(segs, deg)` lathes `(r >= 0, y)` around `+Y`.
+4. **Placement:** `Solid.box()` defaults to `centered = true`; `Solid.cylinder()` and `extrude()` sit on `Y = 0`. Always use `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, or `.align({ ... })` instead of manual offsets.
+5. **Booleans:** 2D `CrossSection` only (`union` / `subtract` / `intersect`). For vertical walls with horizontal openings (USB-C ports, vents, windows), use **`Solid.wallWithCutouts(w, h, t, cutouts, meta)`**.
+
+## Catalog Keys
+- **Materials (`MaterialId`):** `steel_a500b`, `steel_a36`, `al_6061_t6`, `cedar_western_red`, `douglas_fir`, `baltic_birch_ply`, `pla`, `petg`, `concrete_4000`, `silicone_mold`
+- **Sections (`SectionId`):** `rhs_2x3x0120`, `shs_2x2x0120`, `rhs_2x4x0120`, `shs_1_5x1_5x0120`, `lumber_1x4`, `lumber_1x6`, `lumber_2x4`, `lumber_2x6`, `lumber_4x4`, or `Catalog.sections.customRect(b, h, wallT)` (`wallT = 0` for solid)
+- **Nodal load dirs:** `FX`, `FY`, `FZ`, `MX`, `MY`, `MZ`
+- **Member point load dirs:** `Fx`, `Fy`, `Fz`, `Mx`, `My`, `Mz`, `FX`, `FY`, `FZ`, `MX`, `MY`, `MZ`
+- **Member dist load dirs:** `Fx`, `Fy`, `Fz`, `FX`, `FY`, `FZ`
+
+## 1-Shot Codemode Template
+```js
+import { createForge } from 'blood-forge';
+
+export async function build(forge, params = {}) {
+  const { CrossSection, Solid, FrameModel } = forge;
+
+  // Geometry with placement helpers + vertical wall cutouts
+  const base = CrossSection.roundedRect(120, 80, 6).extrude(3).restOnFloor();
+  const frontWall = Solid.wallWithCutouts(108, 36, 3, [
+    { type: 'roundedRect', x: 0, y: 12, w: 10, h: 4.5, r: 1.8 },
+    { type: 'slot', x: -24, y: 20, len: 14, width: 3 },
+  ], { name: 'front_wall', color: [0.22, 0.60, 0.88] })
+    .placeOnTopOf(base)
+    .align({ maxZ: 40 });
+
+  // Optional 3D FEA (fluent `this` chaining, returns pinpoint diagnostic on failure)
+  const fm = new FrameModel()
+    .addNode('N0', 0, 0, 0).defSupport('N0', true, true, true, true, true, true)
+    .addNode('N1', 1200, 0, 0)
+    .addMaterial('Steel', 'steel_a500b')
+    .addSection('RHS', 'rhs_2x3x0120')
+    .addMember('M0', 'N0', 'N1', 'Steel', 'RHS')
+    .addMemberDistLoad('M0', 'FY', -0.8, -0.8, 0, null, 'Live');
+
+  return forge.assembly('My Build')
+    .addMany([base, frontWall])
+    .withFrame(fm, { Live: 1.5 })
+    .withCutList([{ label: 'Beam', length: 1200, miterStart: 0, miterEnd: 0 }], 6096, 3.2)
+    .verify('3d_print'); // domains: '3d_print' | 'cast_cement' | 'wood' | 'steel_frame' | 'generic'
+}
+```
+
+## Outputs & Visual Self-Check (Zero Browser Needed)
+On the report returned by `.verify(...)`:
+- `report.ok`, `report.metrics`, `report.dfm`, `report.fea` (`fea.diagnostic` pinpoints `{ kind, node, dof, member, section, hint }` when unstable/invalid), `report.warnings`, `report.hints`
+- `report.toJSON()` — compact semantic JSON for agent iteration
+- `report.toSTL()` — binary `.STL` (`Uint8Array`)
+- `report.to3MF()` — ZIP+XML `.3MF` (`Uint8Array`)
+- `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) dimensioned SVG drawing sheet (`1200×800`) so multimodal agents can visually verify geometry in Node
+
+## CLI
+```bash
+node bin/blood-forge.mjs catalog
+node bin/blood-forge.mjs types
+node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --stl --3mf --svg
+node bin/blood-forge.mjs run --eval "async function build(f){ return f.assembly('Box').add(f.Solid.box(40,20,30).restOnFloor()).verify('3d_print'); }" --svg
+```
