@@ -1,0 +1,349 @@
+// Zero-dependency dark-theme dimensioned SVG cutting map renderer for 2D sheet nesting results.
+// All internal helpers and constants use the `_sn` prefix for safe studio bundle concatenation.
+
+const _snFills = [
+  '#17304d', '#153e47', '#1e3f35', '#34294a',
+  '#422f24', '#1d3654', '#163f3d', '#3e2940',
+];
+
+const _snStrokes = [
+  '#38bdf8', '#22d3ee', '#34d399', '#a78bfa',
+  '#fb923c', '#60a5fa', '#2dd4bf', '#f472b6',
+];
+
+function _snEscXml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function _snFmt(n, digits = 1) {
+  const v = Number.isFinite(n) ? n : 0;
+  return Number(v.toFixed(digits)).toString();
+}
+
+function _snDimLabel(w, h) {
+  const rw = Math.abs(w - Math.round(w)) < 0.05 ? String(Math.round(w)) : _snFmt(w, 1);
+  const rh = Math.abs(h - Math.round(h)) < 0.05 ? String(Math.round(h)) : _snFmt(h, 1);
+  return `${rw} × ${rh} mm`;
+}
+
+function _snNormalize(nestResult) {
+  const src = nestResult && typeof nestResult === 'object' ? nestResult : {};
+  const defW = Number(src.sheetW ?? src.sheetWidth ?? 2440) || 2440;
+  const defH = Number(src.sheetH ?? src.sheetHeight ?? 1220) || 1220;
+  const kerf = Number(src.kerf ?? 0) || 0;
+  const margin = Number(src.margin ?? 0) || 0;
+
+  let sheets = [];
+  if (Array.isArray(src.sheets)) {
+    sheets = src.sheets.map((s, sIdx) => {
+      const sw = Number(s?.sheetW ?? s?.sheetWidth ?? defW) || defW;
+      const sh = Number(s?.sheetH ?? s?.sheetHeight ?? defH) || defH;
+      const rawParts = Array.isArray(s?.parts)
+        ? s.parts
+        : (Array.isArray(s?.placements)
+          ? s.placements
+          : (Array.isArray(s?.items) ? s.items : []));
+      const parts = rawParts.map((p, pIdx) => _snNormPart(p, sIdx, pIdx));
+      const partsArea = Number.isFinite(s?.partsArea)
+        ? s.partsArea
+        : parts.reduce((acc, p) => acc + p.width * p.height, 0);
+      const sheetArea = sw * sh;
+      const wastePct = Number.isFinite(s?.wastePct)
+        ? s.wastePct
+        : (sheetArea > 0 ? ((sheetArea - partsArea) / sheetArea) * 100 : 0);
+      return {
+        index: Number.isFinite(s?.index) ? s.index : sIdx,
+        sheetW: sw,
+        sheetH: sh,
+        margin: Number.isFinite(s?.margin) ? s.margin : margin,
+        parts,
+        partsArea,
+        wastePct,
+      };
+    });
+  } else if (Array.isArray(src.placements) && src.placements.length > 0) {
+    const bySheet = new Map();
+    src.placements.forEach((p, idx) => {
+      const sIdx = Math.max(0, Math.floor(Number(p?.sheet ?? p?.sheetIdx ?? p?.sheetIndex ?? 0) || 0));
+      if (!bySheet.has(sIdx)) bySheet.set(sIdx, []);
+      bySheet.get(sIdx).push(_snNormPart(p, sIdx, idx));
+    });
+    const maxIdx = Math.max(...bySheet.keys());
+    for (let sIdx = 0; sIdx <= maxIdx; sIdx++) {
+      const parts = bySheet.get(sIdx) || [];
+      const partsArea = parts.reduce((acc, p) => acc + p.width * p.height, 0);
+      const sheetArea = defW * defH;
+      sheets.push({
+        index: sIdx,
+        sheetW: defW,
+        sheetH: defH,
+        margin,
+        parts,
+        partsArea,
+        wastePct: sheetArea > 0 ? ((sheetArea - partsArea) / sheetArea) * 100 : 0,
+      });
+    }
+  }
+
+  const totalParts = sheets.reduce((acc, s) => acc + s.parts.length, 0);
+  const totalSheetArea = Number.isFinite(src.totalSheetArea)
+    ? src.totalSheetArea
+    : sheets.reduce((acc, s) => acc + s.sheetW * s.sheetH, 0);
+  const totalPartsArea = Number.isFinite(src.totalPartsArea)
+    ? src.totalPartsArea
+    : sheets.reduce((acc, s) => acc + s.partsArea, 0);
+  const wastePct = Number.isFinite(src.wastePct)
+    ? src.wastePct
+    : (totalSheetArea > 0 ? ((totalSheetArea - totalPartsArea) / totalSheetArea) * 100 : 0);
+
+  return {
+    sheetW: defW,
+    sheetH: defH,
+    kerf,
+    margin,
+    sheets,
+    sheetsUsed: Number.isFinite(src.sheetsUsed) ? src.sheetsUsed : sheets.length,
+    totalParts,
+    totalSheetArea,
+    totalPartsArea,
+    wastePct,
+  };
+}
+
+function _snNormPart(p, sIdx, pIdx) {
+  const w = Math.max(0, Number(p?.width ?? p?.w ?? 0) || 0);
+  const h = Math.max(0, Number(p?.height ?? p?.h ?? 0) || 0);
+  const colorIdx = Number.isFinite(p?.index) ? Math.abs(Math.floor(p.index)) : (sIdx * 5 + pIdx);
+  return {
+    x: Number(p?.x ?? 0) || 0,
+    y: Number(p?.y ?? 0) || 0,
+    width: w,
+    height: h,
+    rotated: Boolean(p?.rotated),
+    label: String(p?.label ?? p?.name ?? `P${pIdx + 1}`),
+    colorIdx,
+  };
+}
+
+function _snTruncate(text, maxChars) {
+  if (maxChars <= 1) return '';
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 3) return text.slice(0, maxChars);
+  return text.slice(0, maxChars - 1) + '…';
+}
+
+function _snDimH(x0, x1, y, label) {
+  const mx = (x0 + x1) * 0.5;
+  const pillW = Math.max(48, label.length * 6.4 + 12);
+  return [
+    `<line x1="${_snFmt(x0)}" y1="${_snFmt(y)}" x2="${_snFmt(x1)}" y2="${_snFmt(y)}" stroke="#38bdf8" stroke-width="1" marker-start="url(#_sn_arr)" marker-end="url(#_sn_arr)"/>`,
+    `<line x1="${_snFmt(x0)}" y1="${_snFmt(y - 5)}" x2="${_snFmt(x0)}" y2="${_snFmt(y + 5)}" stroke="#38bdf8" stroke-width="0.9"/>`,
+    `<line x1="${_snFmt(x1)}" y1="${_snFmt(y - 5)}" x2="${_snFmt(x1)}" y2="${_snFmt(y + 5)}" stroke="#38bdf8" stroke-width="0.9"/>`,
+    `<rect x="${_snFmt(mx - pillW * 0.5)}" y="${_snFmt(y - 8)}" width="${_snFmt(pillW)}" height="15" rx="3" fill="#0f1520" stroke="#1e293b" stroke-width="0.6"/>`,
+    `<text x="${_snFmt(mx)}" y="${_snFmt(y + 3)}" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="10" text-anchor="middle">${_snEscXml(label)}</text>`,
+  ].join('');
+}
+
+function _snDimV(x, y0, y1, label) {
+  const my = (y0 + y1) * 0.5;
+  const pillW = Math.max(48, label.length * 6.4 + 12);
+  return [
+    `<line x1="${_snFmt(x)}" y1="${_snFmt(y0)}" x2="${_snFmt(x)}" y2="${_snFmt(y1)}" stroke="#38bdf8" stroke-width="1" marker-start="url(#_sn_arr)" marker-end="url(#_sn_arr)"/>`,
+    `<line x1="${_snFmt(x - 5)}" y1="${_snFmt(y0)}" x2="${_snFmt(x + 5)}" y2="${_snFmt(y0)}" stroke="#38bdf8" stroke-width="0.9"/>`,
+    `<line x1="${_snFmt(x - 5)}" y1="${_snFmt(y1)}" x2="${_snFmt(x + 5)}" y2="${_snFmt(y1)}" stroke="#38bdf8" stroke-width="0.9"/>`,
+    `<g transform="translate(${_snFmt(x)},${_snFmt(my)}) rotate(-90)">`,
+    `<rect x="${_snFmt(-pillW * 0.5)}" y="-8" width="${_snFmt(pillW)}" height="15" rx="3" fill="#0f1520" stroke="#1e293b" stroke-width="0.6"/>`,
+    `<text x="0" y="3" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="10" text-anchor="middle">${_snEscXml(label)}</text>`,
+    `</g>`,
+  ].join('');
+}
+
+function _snRenderPart(part, ox, oy, scale, clipId) {
+  const px = ox + part.x * scale;
+  const py = oy + part.y * scale;
+  const pw = Math.max(0.5, part.width * scale);
+  const ph = Math.max(0.5, part.height * scale);
+  const fill = _snFills[part.colorIdx % _snFills.length];
+  const stroke = _snStrokes[part.colorIdx % _snStrokes.length];
+  const dimText = _snDimLabel(part.width, part.height);
+  const tooltip = `${part.label} (${dimText}${part.rotated ? ', rotated 90°' : ''})`;
+
+  const lines = [
+    `<clipPath id="${clipId}"><rect x="${_snFmt(px)}" y="${_snFmt(py)}" width="${_snFmt(pw)}" height="${_snFmt(ph)}" rx="2"/></clipPath>`,
+    `<g>`,
+    `<title>${_snEscXml(tooltip)}</title>`,
+    `<rect x="${_snFmt(px)}" y="${_snFmt(py)}" width="${_snFmt(pw)}" height="${_snFmt(ph)}" rx="1.5" fill="${fill}" stroke="${stroke}" stroke-width="1.1"/>`,
+    `<g clip-path="url(#${clipId})">`,
+  ];
+
+  // Rotation badge in top-right corner when rotated and there is room.
+  let badgeReserve = 0;
+  if (part.rotated && pw >= 20 && ph >= 18) {
+    badgeReserve = 16;
+    const bx = px + pw - 16;
+    const by = py + 3;
+    lines.push(
+      `<rect x="${_snFmt(bx)}" y="${_snFmt(by)}" width="13" height="13" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
+      `<text x="${_snFmt(bx + 6.5)}" y="${_snFmt(by + 10)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+    );
+  }
+
+  const cx = px + pw * 0.5;
+  const cy = py + ph * 0.5;
+  if (pw >= 48 && ph >= 32) {
+    const labelFs = Math.min(12, Math.max(8.5, Math.min(pw / 9, ph / 3.4)));
+    const dimFs = Math.min(10, Math.max(7.5, labelFs - 1.5));
+    const maxLabelChars = Math.floor((pw - 10) / (labelFs * 0.62));
+    const maxDimChars = Math.floor((pw - 8) / (dimFs * 0.58));
+    const showLabel = _snTruncate(part.label, maxLabelChars);
+    const showDim = dimText.length <= maxDimChars ? dimText : `${Math.round(part.width)}×${Math.round(part.height)}`;
+    const ty = (badgeReserve > 0 && ph < 50) ? cy + 4 : cy;
+    lines.push(
+      `<text x="${_snFmt(cx)}" y="${_snFmt(ty - dimFs * 0.25)}" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${_snFmt(labelFs)}" font-weight="600" text-anchor="middle">${_snEscXml(showLabel)}</text>`,
+      `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.95)}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(showDim)}</text>`,
+    );
+  } else if (pw >= 22 && ph >= 14) {
+    const fs = Math.min(9.5, Math.max(7, Math.min(pw / 5, ph * 0.58)));
+    const availW = Math.max(8, pw - 6 - (ph < 28 ? badgeReserve : 0));
+    const maxChars = Math.floor(availW / (fs * 0.62));
+    const shortTxt = _snTruncate(part.label, maxChars) || (part.rotated ? '↻' : '');
+    const tx = px + Math.max(4, availW * 0.5);
+    if (shortTxt) {
+      lines.push(
+        `<text x="${_snFmt(tx)}" y="${_snFmt(cy + fs * 0.35)}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="${_snFmt(fs)}" text-anchor="middle">${_snEscXml(shortTxt)}</text>`,
+      );
+    }
+  }
+
+  lines.push(`</g></g>`);
+  return lines.join('');
+}
+
+export function renderSheetNestSVG(nestResult, opts = {}) {
+  const data = _snNormalize(nestResult);
+  const title = opts.title || nestResult?.title || 'Sheet Nesting Cut Map';
+  const totalW = Math.max(480, Number(opts.width) || 1200);
+  const headerH = 44;
+  const footerH = 34;
+  const pad = 14;
+  const gap = 14;
+
+  const sheetCount = data.sheets.length;
+  const cols = sheetCount === 0
+    ? 1
+    : Math.max(1, Math.min(sheetCount, Number(opts.columns) || (sheetCount === 1 ? 1 : 2)));
+  const rows = Math.max(1, Math.ceil(sheetCount / cols));
+  const cardW = (totalW - pad * 2 - gap * (cols - 1)) / cols;
+  const cardHeaderH = 30;
+  const dimPadTop = 26;
+  const dimPadRight = 34;
+  const dimPadLeft = 18;
+  const dimPadBottom = 18;
+  const innerMaxW = Math.max(120, cardW - dimPadLeft - dimPadRight);
+  const targetMaxH = sheetCount === 1 ? 520 : 320;
+  const innerMaxH = Math.max(120, Number(opts.maxSheetHeight) || targetMaxH);
+
+  let maxCardH = 180;
+  const cardLayouts = data.sheets.map((s) => {
+    const scale = Math.min(innerMaxW / s.sheetW, innerMaxH / s.sheetH);
+    const drawW = s.sheetW * scale;
+    const drawH = s.sheetH * scale;
+    const cardH = cardHeaderH + dimPadTop + drawH + dimPadBottom;
+    if (cardH > maxCardH) maxCardH = cardH;
+    return { sheet: s, scale, drawW, drawH };
+  });
+
+  const totalH = sheetCount === 0
+    ? headerH + 220 + footerH
+    : headerH + pad * 2 + rows * maxCardH + (rows - 1) * gap + footerH;
+
+  const body = [];
+  if (sheetCount === 0) {
+    body.push(
+      `<rect x="${pad}" y="${headerH + pad}" width="${totalW - pad * 2}" height="${220 - pad * 2}" rx="6" fill="#0f1520" stroke="#253145" stroke-width="1"/>`,
+      `<text x="${_snFmt(totalW * 0.5)}" y="${_snFmt(headerH + 110)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="13" text-anchor="middle">0 sheets · No parts to nest</text>`,
+    );
+  } else {
+    cardLayouts.forEach((layout, i) => {
+      const s = layout.sheet;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cx = pad + col * (cardW + gap);
+      const cy = headerH + pad + row * (maxCardH + gap);
+      const availH = maxCardH - cardHeaderH - dimPadTop - dimPadBottom;
+      const ox = cx + dimPadLeft + (innerMaxW - layout.drawW) * 0.5;
+      const oy = cy + cardHeaderH + dimPadTop + (availH - layout.drawH) * 0.5;
+      const wasteColor = s.wastePct <= 25 ? '#4ade80' : (s.wastePct <= 45 ? '#fbbf24' : '#f87171');
+      const utilPct = Math.max(0, 100 - s.wastePct);
+
+      body.push(
+        `<g>`,
+        `<rect x="${_snFmt(cx)}" y="${_snFmt(cy)}" width="${_snFmt(cardW)}" height="${_snFmt(maxCardH)}" rx="6" fill="#0f1520" stroke="#253145" stroke-width="1"/>`,
+        `<text x="${_snFmt(cx + 12)}" y="${_snFmt(cy + 19)}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="11" font-weight="700">SHEET ${s.index + 1} OF ${sheetCount}</text>`,
+        `<text x="${_snFmt(cx + 132)}" y="${_snFmt(cy + 19)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${s.parts.length} ${s.parts.length === 1 ? 'part' : 'parts'} · ${_snFmt(utilPct, 1)}% yield</text>`,
+        `<text x="${_snFmt(cx + cardW - 12)}" y="${_snFmt(cy + 19)}" fill="${wasteColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">WASTE ${_snFmt(s.wastePct, 1)}%</text>`,
+        `<line x1="${_snFmt(cx + 1)}" y1="${_snFmt(cy + cardHeaderH)}" x2="${_snFmt(cx + cardW - 1)}" y2="${_snFmt(cy + cardHeaderH)}" stroke="#1e293b" stroke-width="1"/>`,
+      );
+
+      // Sheet outer bounds.
+      body.push(
+        `<rect x="${_snFmt(ox)}" y="${_snFmt(oy)}" width="${_snFmt(layout.drawW)}" height="${_snFmt(layout.drawH)}" fill="#0b111c" stroke="#64748b" stroke-width="1.3"/>`,
+      );
+
+      // Dashed usable margin boundary.
+      if (s.margin > 0 && s.sheetW > 2 * s.margin && s.sheetH > 2 * s.margin) {
+        const mx = ox + s.margin * layout.scale;
+        const my = oy + s.margin * layout.scale;
+        const mw = (s.sheetW - 2 * s.margin) * layout.scale;
+        const mh = (s.sheetH - 2 * s.margin) * layout.scale;
+        body.push(
+          `<rect x="${_snFmt(mx)}" y="${_snFmt(my)}" width="${_snFmt(mw)}" height="${_snFmt(mh)}" fill="none" stroke="#38bdf8" stroke-width="0.9" stroke-dasharray="5 4" stroke-opacity="0.6"/>`,
+        );
+      }
+
+      // Placed parts.
+      s.parts.forEach((part, pIdx) => {
+        body.push(_snRenderPart(part, ox, oy, layout.scale, `_sn_c_${i}_${pIdx}`));
+      });
+
+      // Overall sheet dimension lines.
+      body.push(
+        _snDimH(ox, ox + layout.drawW, oy - 13, `${_snFmt(s.sheetW, 0)} mm`),
+        _snDimV(ox + layout.drawW + 16, oy, oy + layout.drawH, `${_snFmt(s.sheetH, 0)} mm`),
+        `</g>`,
+      );
+    });
+  }
+
+  const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm · WASTE ${_snFmt(data.wastePct, 1)}%`;
+  const fy = totalH - footerH;
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${_snFmt(totalW, 0)}" height="${_snFmt(totalH, 0)}" viewBox="0 0 ${_snFmt(totalW, 0)} ${_snFmt(totalH, 0)}">
+  <defs>
+    <marker id="_sn_arr" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto-start-reverse">
+      <path d="M0,1 L6,3 L0,5 Z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+  <rect width="${_snFmt(totalW, 0)}" height="${_snFmt(totalH, 0)}" fill="#0b0e14"/>
+  <rect x="0.5" y="0.5" width="${_snFmt(totalW - 1, 0)}" height="${_snFmt(totalH - 1, 0)}" fill="none" stroke="#253145"/>
+  <rect x="1" y="1" width="${_snFmt(totalW - 2, 0)}" height="${headerH - 2}" fill="#0f1520"/>
+  <line x1="0" y1="${headerH}" x2="${_snFmt(totalW, 0)}" y2="${headerH}" stroke="#253145" stroke-width="1"/>
+  <text x="14" y="27" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700">${_snEscXml(title)}</text>
+  <text x="${_snFmt(totalW - 14, 0)}" y="26" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_snEscXml(headerStats)}</text>
+  ${body.join('\n  ')}
+  <line x1="0" y1="${_snFmt(fy, 0)}" x2="${_snFmt(totalW, 0)}" y2="${_snFmt(fy, 0)}" stroke="#253145" stroke-width="1"/>
+  <rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="42" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>
+  <text x="235" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${_snFmt(data.kerf, 2)} mm</text>
+  <rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>
+  <text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>
+  <text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Rotated 90°</text>
+  <text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">MaxRects BSSF · Top-left origin · mm</text>
+</svg>`;
+}

@@ -6,11 +6,11 @@
 //   blood-forge docs
 //   blood-forge skill
 //   blood-forge diff <before.json> <after.json>
-//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--json] [--diff prev.json] [--color-by material|fea]
+//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createForge, Catalog, export3MF, renderBlueprintSVG, compileCodemodeScript, diffReports } from '../sdk/index.mjs';
+import { createForge, Catalog, export3MF, exportDXF, renderBlueprintSVG, compileCodemodeScript, diffReports } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -41,6 +41,7 @@ function serializeReport(res) {
     metrics: res.metrics,
     partsSummary: res.partsSummary || null,
     detachedParts: res.detachedParts || [],
+    interferences: res.interferences || [],
     dfm: res.dfm,
     feaOk: res.fea ? res.fea.ok : null,
     feaDiagnostic: res.fea && !res.fea.ok ? res.fea.diagnostic : null,
@@ -50,6 +51,16 @@ function serializeReport(res) {
     balance: res.balance || null,
     cutListSummary: res.cutList
       ? { stockLen: res.cutList.stockLen, kerf: res.cutList.kerf, sticksUsed: res.cutList.sticksUsed, wastePct: Number(res.cutList.wastePct.toFixed(2)) }
+      : null,
+    sheetNestSummary: res.sheetNest
+      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)) }
+      : null,
+    sheetNestSheets: res.sheetNest?.sheets
+      ? res.sheetNest.sheets.map((sh) => ({
+          sheet: sh.sheet,
+          wastePct: Number(sh.wastePct.toFixed(2)),
+          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+        }))
       : null,
     bom: res.bom || [],
     warnings: res.warnings || [],
@@ -113,7 +124,7 @@ if (cmd === 'run') {
         ok: false,
         error: {
           name: 'UsageError',
-          message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--json] [--diff prev.json] [--color-by material|fea]',
+          message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]',
           hint: 'Pass a script path or --eval snippet.',
         },
       }, null, 2));
@@ -128,6 +139,8 @@ if (cmd === 'run') {
     const wantStl = args.includes('--stl');
     const want3mf = args.includes('--3mf');
     const wantSvg = args.includes('--svg');
+    const wantDxf = args.includes('--dxf');
+    const wantPrintBed = args.includes('--print-bed');
     const wantJson = args.includes('--json');
 
     const forge = await createForge();
@@ -157,7 +170,7 @@ if (cmd === 'run') {
     const filesWritten = [];
     const summary = serializeReport(res);
 
-    if (wantStl || want3mf || wantSvg || wantJson) {
+    if (wantStl || want3mf || wantSvg || wantDxf || wantPrintBed || wantJson) {
       mkdirSync(resolve(outDir), { recursive: true });
       if (wantStl) {
         const stl = typeof res.toSTL === 'function'
@@ -185,6 +198,41 @@ if (cmd === 'run') {
         const p = resolve(outDir, `${slug}.blueprint.svg`);
         writeFileSync(p, svg, 'utf8');
         filesWritten.push(p);
+      }
+      if (wantDxf) {
+        const dxf = typeof res.toDXF === 'function'
+          ? res.toDXF()
+          : (res.sheetNest ? exportDXF(res.sheetNest) : '');
+        if (dxf && dxf.length > 0) {
+          const p = resolve(outDir, `${slug}.dxf`);
+          writeFileSync(p, dxf, 'utf8');
+          filesWritten.push(p);
+        }
+      }
+      if (wantPrintBed) {
+        const bedParts = res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []);
+        if (bedParts.length > 0) {
+          const bed = forge.packForPrintBed(bedParts, { title: res.title || slug });
+          const b3mf = bed.to3MF();
+          if (b3mf && b3mf.byteLength > 0) {
+            const p = resolve(outDir, `${slug}_bed.3mf`);
+            writeFileSync(p, b3mf);
+            filesWritten.push(p);
+          }
+          const bStl = bed.toSTL();
+          if (bStl && bStl.byteLength > 0) {
+            const p = resolve(outDir, `${slug}_bed.stl`);
+            writeFileSync(p, bStl);
+            filesWritten.push(p);
+          }
+          summary.printBed = {
+            bedW: bed.bedW,
+            bedD: bed.bedD,
+            platesUsed: bed.platesUsed,
+            fitsSinglePlate: bed.fitsSinglePlate,
+            placements: bed.placements,
+          };
+        }
       }
       if (wantJson) {
         const p = resolve(outDir, `${slug}.report.json`);
@@ -220,6 +268,6 @@ Commands:
   blood-forge docs
   blood-forge skill
   blood-forge diff <before.json> <after.json>
-  blood-forge run <script.mjs> [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--json] [--diff prev.json] [--color-by material|fea]
-  blood-forge run --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--json] [--diff prev.json] [--color-by material|fea]
+  blood-forge run <script.mjs> [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
+  blood-forge run --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
 `);

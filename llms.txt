@@ -1,6 +1,6 @@
 # blood-forge — Codemode Reference for AI Agents
 
-Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `48.2 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency CAD + 3D Structural FEA + DFM + 1D/2D Nesting + Interference SDK powered by `57.0 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm`). Works identically in Node 20+, browsers, and Workers.
 
 ## Conventions (Memorize These Rules)
 1. **Axes:** Right-handed **Y-up** (`+Y` = vertical up, 3D-print build axis, default mold pull axis).
@@ -15,7 +15,15 @@ Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `48.2 KB
    - Name solids identically to FEA member IDs if you want per-member von Mises stress colors in the Blueprint `ISO` panel and Studio FEA view.
    - Default `verify('steel_frame')` safety factor threshold is `minSafetyFactor = 1.5` (override via `.verify('steel_frame', { minSafetyFactor: 2.0 })`).
    - Mutate sections iteratively with `.setSection(alias, sectionId)` / `.setMemberSection(memName, secAlias)` / `.setMaterial(alias, matId)`.
-7. **Cut-list:** `withCutList(items, stockLen, kerf=3.2)` packs outer lengths (`0 < length <= stockLen`); `miterStart`/`miterEnd` are metadata labels in degrees. Full per-stick plan is returned in `report.toJSON().cutListSticks`.
+7. **1D Cut-List & 2D Sheet Nesting:**
+   - `withCutList(items, stockLen, kerf=3.2)` packs 1D outer lengths (`0 < length <= stockLen`); `miterStart`/`miterEnd` are metadata labels in degrees. Full per-stick plan is in `report.toJSON().cutListSticks`.
+   - `forge.nestSheets(items, sheetW, sheetH, { kerf=3.2, margin=5, allowRotate=true })` (or `.withSheetNest(...)` on assemblies) packs 2D rectangles with MaxRects BSSF, saw kerf, edge margins, and per-item `allowRotate` grain-lock. Returns `{ sheetsUsed, wastePct, sheets, placements, toSVG(), toDXF() }`.
+8. **3D Interference Detection:**
+   - `solidA.intersects(solidB, tol=0.15)` runs fast AABB reject, flat BVH, strict-interior Möller 1997 tri–tri checks, and 3-ray containment voting in `blood_poly.wasm`. Returns `{ collides, intersectingTris, contained, samplePoint, maxPenetration }`.
+   - Pass `{ checkInterference: true }` or `{ strictInterference: true }` to `assembly.verify(domain, thresholds)` (use `{ allowOverlap: true }` on `.add(solid, opts)` for intentional press/joinery overlap).
+9. **1:1 Fabrication Exports & Print-Bed Auto-Layout:**
+   - `crossSection.toDXF(opts)` / `crossSection.toSVG(opts)` and `forge.exportDXF(source, opts)` / `forge.exportCutSVG(source, opts)` emit 1:1 mm AutoCAD R12 (`AC1009`) DXF (`SHEET`, `CUT`, `HOLES`, `LABELS`) and hairline `0.1 mm` SVG for laser/CNC cutters.
+   - `forge.packForPrintBed(parts, { bedW=250, bedD=210, spacing=8, margin=5, autoOrient=true, allowRotate=true })` (or `report.toPrintBed(opts)`) auto-flips high-overhang parts (`rotateX(180)` when gain `> 1.0 mm²`), rests all parts on `Y=0`, packs multi-plate layouts along `+X`, and exposes `.toSTL(plateIdx?)` / `.to3MF(plateIdx?)`.
 
 ## Catalog Keys
 - **Materials (`MaterialId`):** `steel_a500b`, `steel_a36`, `al_6061_t6`, `cedar_western_red`, `douglas_fir`, `baltic_birch_ply`, `pla`, `petg`, `concrete_4000`, `silicone_mold`
@@ -24,8 +32,8 @@ Zero-dependency CAD + 3D Structural FEA + DFM + Cut-List SDK powered by `48.2 KB
 - **Member point load dirs:** `Fx`, `Fy`, `Fz`, `Mx`, `My`, `Mz`, `FX`, `FY`, `FZ`, `MX`, `MY`, `MZ`
 - **Member dist load dirs:** `Fx`, `Fy`, `Fz`, `FX`, `FY`, `FZ`
 
-## 1-Shot Codemode Template (CLI & WebGPU Studio)
-Do **not** import `blood-forge` in scripts passed to `blood-forge run` or pasted into WebGPU Studio — `forge` is injected directly into `build(forge, params)`.
+## 1-Shot Codemode Template (CLI, MCP & WebGPU Studio)
+Do **not** import `blood-forge` in scripts passed to `blood-forge run`, MCP `build_and_verify`, or WebGPU Studio — `forge` is injected directly into `build(forge, params)`.
 
 ```js
 export const meta = {
@@ -63,16 +71,24 @@ export async function build(forge, params = {}) {
     .addMany([base, frontWall])
     .withFrame(fm, { Live: 1.5 })
     .withCutList([{ label: 'Beam', length: 1200, miterStart: 0, miterEnd: 0 }], 6096, 3.2)
-    .verify('3d_print'); // domains: '3d_print' | 'cast_cement' | 'wood' | 'steel_frame' | 'generic'
+    .withSheetNest([{ label: 'Base Panel', width: p.width + 12, height: 80, qty: 1 }], 2440, 1220, { kerf: 3.2, margin: 6 })
+    .verify('3d_print', { checkInterference: true }); // domains: '3d_print' | 'cast_cement' | 'wood' | 'steel_frame' | 'generic'
 }
 ```
 
 ## Outputs & Visual Self-Check (Zero Browser Needed)
 On the report returned by `.verify(...)`:
-- `report.ok`, `report.metrics`, `report.partsSummary`, `report.detachedParts`, `report.dfm`
+- `report.ok`, `report.metrics`, `report.partsSummary`, `report.detachedParts`, `report.interferences`, `report.dfm`
 - `report.fea` (`fea.diagnostic` pinpoints `{ kind, node, dof, member, section, hint }`; `fea.hotspots` lists top 3 stressed members; `fea.warnings` flags combo-case typos & zero active load)
-- `report.toJSON()` — includes `partsSummary`, `detachedParts`, `feaHotspots`, `feaWarnings`, `cutListSticks`, `warnings`, `hints`
-- `report.toSTL()`, `report.to3MF()`, `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) `1200×800` SVG wrapping 2× SSAA Z-buffered inline PNG panels with crisp vector dimension callouts.
+- `report.toJSON()` — includes `partsSummary`, `detachedParts`, `interferences`, `feaHotspots`, `feaWarnings`, `cutListSticks`, `sheetNestSummary`, `sheetNestSheets`, `warnings`, `hints`
+- `report.toSTL()`, `report.to3MF()`, `report.toDXF()`, `report.toSheetNestSVG()`, `report.toPrintBed()`
+- `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) `1200×800` SVG wrapping 2× SSAA Z-buffered inline PNG panels with vector dimension callouts.
+- `report.toBlueprintPNG()` — pure-JS `1200×800` RGB PNG bytes (composite 4-view Z-buffered blueprint, also returned directly by MCP `build_and_verify`).
+
+## Zero-Dep Stdio MCP Server (`bin/blood-forge-mcp.mjs`)
+Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newline-delimited JSON-RPC 2.0 on stdio (stdout pure JSON, logs/user `console.log` redirected to stderr):
+- **Resources:** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`
+- **Tools:** `get_catalog`, `get_docs`, `build_and_verify` (returns JSON report + optional `image/png` 4-view blueprint), `diff_builds`, `check_interference`, `export_artifacts` (`.stl`, `.3mf`, `.blueprint.svg`, `.dxf`, `.report.json`, `_bed.3mf`, `_bed.stl`)
 
 ## CLI & Studio Agent RPC Bridge
 ```bash
@@ -80,9 +96,9 @@ node bin/blood-forge.mjs catalog          # JSON materials, sections, units
 node bin/blood-forge.mjs types            # Full TypeScript declarations
 node bin/blood-forge.mjs docs             # Prints this llms.txt
 node bin/blood-forge.mjs skill            # Prints SKILL.md
-node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --json
+node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --dxf --print-bed --json
 node bin/blood-forge.mjs run my_build.mjs --params '{"width":140}' --out-dir ./out --out-name v2 --stl --3mf --svg --json --diff ./out/v1.report.json
 node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 node bin/blood-forge.mjs run --eval "export async function build(f){ return f.assembly('Box').add(f.Solid.box(40,20,30).restOnFloor()).verify('3d_print'); }" --svg
 ```
-In the WebGPU Studio (`docs/index.html` or https://wink-.github.io/blood-forge/), agents can drive the viewport directly via `window.__BLOOD_FORGE_API__` (`setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).
+In the WebGPU Studio (`docs/index.html` or https://wink-.github.io/blood-forge/), agents can drive the viewport directly via `window.__BLOOD_FORGE_API__` (`setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `exportDXF`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).

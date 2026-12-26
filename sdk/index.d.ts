@@ -137,6 +137,120 @@ export interface CrossSection {
   revolve(segs?: number, deg?: number): Solid;
   isEmpty(): boolean;
   bbox(): { min: [number, number]; max: [number, number]; size: [number, number]; center: [number, number] };
+  /** Exports 2D contours as 1:1 mm AutoCAD R12 (AC1009) DXF. */
+  toDXF(opts?: DxfExportOptions): string;
+  /** Exports 2D contours as 1:1 mm hairline laser/CNC SVG. */
+  toSVG(opts?: DxfExportOptions): string;
+}
+
+export interface InterferenceResult {
+  collides: boolean;
+  intersectingTris: number;
+  contained: boolean;
+  samplePoint: [number, number, number];
+  maxPenetration: number;
+}
+
+export interface AssemblyInterference {
+  partA: string;
+  partB: string;
+  intersectingTris: number;
+  contained: boolean;
+  samplePoint: [number, number, number];
+  maxPenetration: number;
+}
+
+export interface SheetNestItem {
+  label?: string;
+  name?: string;
+  width?: number;
+  height?: number;
+  w?: number;
+  h?: number;
+  qty?: number;
+  allowRotate?: boolean;
+  material?: string;
+}
+
+export interface SheetNestPlacement {
+  index: number;
+  sheet: number;
+  label: string;
+  material?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotated: boolean;
+}
+
+export interface SheetNestResult {
+  sheetW: number;
+  sheetH: number;
+  kerf: number;
+  margin: number;
+  sheetsUsed: number;
+  totalSheetAreaMm2: number;
+  totalPartsAreaMm2: number;
+  wastePct: number;
+  sheets: Array<{
+    sheet: number;
+    sheetW: number;
+    sheetH: number;
+    margin: number;
+    kerf: number;
+    usedAreaMm2: number;
+    wastePct: number;
+    placements: SheetNestPlacement[];
+  }>;
+  placements: SheetNestPlacement[];
+  toSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  toDXF(opts?: DxfExportOptions): string;
+}
+
+export interface DxfExportOptions {
+  layer?: string;
+  label?: string;
+  spacing?: number;
+  sheetGap?: number;
+  alignBottom?: boolean;
+  textHeight?: number;
+}
+
+export interface PrintBedOptions {
+  bedW?: number;
+  bedD?: number;
+  spacing?: number;
+  margin?: number;
+  autoOrient?: boolean;
+  allowRotate?: boolean;
+  title?: string;
+}
+
+export interface PrintBedPlacement {
+  plate: number;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  height: number;
+  rotated: boolean;
+  flipped: boolean;
+  name: string;
+}
+
+export interface PrintBedResult {
+  bedW: number;
+  bedD: number;
+  spacing: number;
+  margin: number;
+  platesUsed: number;
+  fitsSinglePlate: boolean;
+  parts: Solid[];
+  placements: PrintBedPlacement[];
+  nest: SheetNestResult;
+  toSTL(plateIdx?: number): Uint8Array;
+  to3MF(plateIdx?: number): Uint8Array;
 }
 
 export interface Solid {
@@ -165,6 +279,8 @@ export interface Solid {
   validate(): MeshReport;
   analyzeOverhangs(maxOverhangDeg?: number, bedYTol?: number): DfmReport;
   analyzeMoldDraft(pullDir?: [number, number, number], minDraftDeg?: number): DfmReport;
+  /** Exact 3D BVH + strict-interior Möller 1997 interference & containment check. */
+  intersects(other: Solid, tol?: number): InterferenceResult;
   toBinarySTL(): Uint8Array;
 }
 
@@ -337,6 +453,9 @@ export interface AssemblyThresholds {
   checkDraft?: boolean;
   allowFloatingParts?: boolean;
   floatingTolMm?: number;
+  checkInterference?: boolean;
+  strictInterference?: boolean;
+  interferenceTolMm?: number;
 }
 
 export interface AssemblyReport {
@@ -349,6 +468,7 @@ export interface AssemblyReport {
   partReports: Array<MeshReport & { name: string }>;
   partsSummary: PartSummary[];
   detachedParts: DetachedPart[];
+  interferences: AssemblyInterference[];
   metrics: Record<string, string | number | boolean>;
   dfm: Record<string, string | number> | null;
   fea: FrameSolveResult | null;
@@ -356,6 +476,7 @@ export interface AssemblyReport {
   feaWarnings: string[];
   balance: TrailerBalanceResult | null;
   cutList: CutListResult | null;
+  sheetNest: SheetNestResult | null;
   bom: BomItem[];
   warnings: string[];
   hints: string[];
@@ -365,13 +486,22 @@ export interface AssemblyReport {
   to3MF(): Uint8Array;
   /** Pure-JS 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
   toBlueprintSVG(opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
+  /** Pure-JS 4-view composite PNG blueprint (zero-dep RGB PNG bytes). */
+  toBlueprintPNG(opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' }): Uint8Array;
+  /** Dimensioned dark-theme SVG cutting map for sheetNest (empty string if none). */
+  toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  /** AutoCAD R12 DXF for sheetNest (empty string if none). */
+  toDXF(opts?: DxfExportOptions): string;
+  /** Auto-orient and MaxRects-pack exportable parts onto 3D printer build plate(s). */
+  toPrintBed(opts?: PrintBedOptions): PrintBedResult;
 }
 
 export interface AssemblyBuilder {
-  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean; allowFloating?: boolean }): this;
-  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean; allowFloating?: boolean }): this;
+  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
+  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
   withFrame(fm: FrameModel, comboFactors?: Record<string, number>, nStations?: number): this;
   withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): this;
+  withSheetNest(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
   withBom(items: BomItem[]): this;
   verify(domain?: DomainKind, thresholds?: AssemblyThresholds): AssemblyReport;
@@ -407,9 +537,16 @@ export interface Forge {
   };
   assembly(title?: string, opts?: { bom?: BomItem[] }): AssemblyBuilder;
   optimizeCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): CutListResult;
+  /** 2D MaxRects BSSF sheet-goods nesting with kerf, edge margins, and grain-lock rotation flags. */
+  nestSheets(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): SheetNestResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Solid[], title?: string): Uint8Array;
+  exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
+  exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
+  renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
+  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' }): Uint8Array;
+  packForPrintBed(parts: Solid | Array<Solid | { solid: Solid; name?: string }>, opts?: PrintBedOptions): PrintBedResult;
   normalizeCodemodeScript(source: string): string;
   compileCodemodeScript(source: string, forge: Forge, params?: Record<string, unknown>): Promise<{ meta: Record<string, unknown> | null; build: ((forge: Forge, params?: Record<string, unknown>) => Promise<AssemblyReport>) | null; directResult: unknown }>;
   diffReports(before: AssemblyReport | Record<string, unknown>, after: AssemblyReport | Record<string, unknown>): ReportDiff;
@@ -420,10 +557,36 @@ export function createForge(opts?: {
   stiffWasm?: BufferSource | WebAssembly.Module | string;
 }): Promise<Forge>;
 
+export function exportDXF(
+  source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
+  opts?: DxfExportOptions,
+): string;
+
+export function exportCutSVG(
+  source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
+  opts?: DxfExportOptions,
+): string;
+
+export function renderSheetNestSVG(
+  nest: SheetNestResult,
+  opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number },
+): string;
+
 export function renderBlueprintSVG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
   opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' },
 ): string;
+
+export function renderBlueprintPNG(
+  input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
+  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' },
+): Uint8Array;
+
+export function packForPrintBed(
+  forge: Forge,
+  parts: Solid | Array<Solid | { solid: Solid; name?: string }>,
+  opts?: PrintBedOptions,
+): PrintBedResult;
 
 export function normalizeCodemodeScript(source: string): string;
 

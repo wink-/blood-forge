@@ -9,6 +9,7 @@ export interface WasmExports {
   readonly blood_alloc: (arg0: number, arg1: number) => number;
   readonly blood_free: (arg0: number, arg1: number) => void;
   readonly stiff_solve_frame: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number, arg12: number, arg13: number, arg14: number, arg15: number, arg16: number, arg17: number, arg18: number, arg19: number, arg20: number, arg21: number, arg22: number, arg23: number, arg24: number, arg25: number, arg26: number) => number;
+  readonly stiff_nest_sheets_2d: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number) => number;
   readonly stiff_optimize_cutlist: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number) => number;
   readonly stiff_trailer_balance: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number) => number;
   readonly stiff_version: () => number;

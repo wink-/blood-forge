@@ -26,7 +26,7 @@ export const meta = {
 };
 
 export async function build(forge, params = {}) {
-  const { Solid, FrameModel, Catalog, optimizeCutList } = forge;
+  const { Solid, FrameModel, Catalog, optimizeCutList, nestSheets } = forge;
   const p = { ...meta.defaults, ...params };
   const L = Number(p.length);
   const D = Number(p.depth);
@@ -137,6 +137,10 @@ export async function build(forge, params = {}) {
   const fea = fm.solve({ Live: 1.0, Rack: 1.0 }, 11);
   const limitDefl = (fx * 2) / 360;
   const cutList = optimizeCutList(cuts, 2438, 3.2);
+  const sheetNest = nestSheets([
+    { label: 'Benchtop Lam', width: L, height: D, qty: 2 },
+    { label: 'Lower Shelf', width: fx * 2 - legW * 0.4, height: fz * 2 - apronT, qty: 1 },
+  ], 2440, 1220, { kerf: 3.2, margin: 6 });
   const allManifold = parts.every((s) => s.validate().isManifold);
 
   const warnings = [];
@@ -176,13 +180,18 @@ export async function build(forge, params = {}) {
       } : { feaStatus: fea.status }),
       boards8ftNeeded: cutList.sticksUsed,
       cutWastePct: Number(cutList.wastePct.toFixed(1)),
+      sheets4x8Needed: sheetNest.sheetsUsed,
+      sheetWastePct: Number(sheetNest.wastePct.toFixed(1)),
     },
     dfm: null,
     fea,
     cutList,
+    sheetNest,
+    toSheetNestSVG: (o = {}) => sheetNest.toSVG(o),
+    toDXF: (o = {}) => sheetNest.toDXF(o),
     bom: [
       { item: 'Douglas Fir 4×4 & 2×4 (8 ft stock)', qty: `${cutList.sticksUsed} sticks`, note: `${cutList.wastePct.toFixed(1)}% cut waste` },
-      { item: 'Baltic Birch Plywood (19 mm 4×8 ft)', qty: '1 sheet', note: 'Double-laminated top + shelf' },
+      { item: 'Baltic Birch Plywood (19 mm 4×8 ft)', qty: `${sheetNest.sheetsUsed} sheet(s)`, note: `Double-lam top + shelf (${sheetNest.wastePct.toFixed(1)}% waste)` },
       { item: '3/8" × 5" Carriage Bolts + Washers', qty: '16', note: 'Leg-to-apron racking joints' },
       { item: 'Wood Glue (Titebond III)', qty: '16 oz', note: 'Top lamination + joinery' },
     ],

@@ -1,6 +1,8 @@
 // Codemode JS API wrapping the zero-import Blood `blood_stiff.wasm` 3D DSM FEA kernel
 // + engineering materials & sections catalog (mm / N / MPa / kg/mm^3 units).
 import { withArena } from './wasm_loader.mjs';
+import { renderSheetNestSVG } from './sheet_nest.mjs';
+import { exportDXF } from './export_dxf.mjs';
 
 const NODAL_DIR = { FX: 0, FY: 1, FZ: 2, MX: 3, MY: 4, MZ: 5 };
 const PT_DIR = { Fx: 0, Fy: 1, Fz: 2, Mx: 3, My: 4, Mz: 5, FX: 6, FY: 7, FZ: 8, MX: 9, MY: 10, MZ: 11 };
@@ -506,11 +508,131 @@ export function createStiffApi(ex) {
     });
   };
 
+  const nestSheets = (items, sheetW, sheetH, opts = {}) => {
+    if (!(Number.isFinite(sheetW) && sheetW > 0 && Number.isFinite(sheetH) && sheetH > 0)) {
+      throw new Error(`nestSheets requires positive sheetW and sheetH (got ${sheetW}, ${sheetH}).`);
+    }
+    const kerf = opts.kerf ?? 3.2;
+    const margin = opts.margin ?? 5;
+    const defaultAllowRotate = opts.allowRotate !== false;
+    if (!(Number.isFinite(kerf) && kerf >= 0)) throw new Error(`nestSheets kerf must be >= 0 (got ${kerf}).`);
+    if (!(Number.isFinite(margin) && margin >= 0)) throw new Error(`nestSheets margin must be >= 0 (got ${margin}).`);
+    if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
+      throw new Error(`nestSheets usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
+    }
+
+    const expanded = [];
+    for (let i = 0; i < (items || []).length; i++) {
+      const it = items[i];
+      const w = Number(it.width ?? it.w);
+      const h = Number(it.height ?? it.h);
+      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+      const qty = Math.max(1, Math.round(it.qty ?? 1));
+      const allowRot = it.allowRotate ?? defaultAllowRotate;
+      if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) {
+        throw new Error(`nestSheets item "${lbl}" requires positive width and height (got ${w}, ${h}).`);
+      }
+      const fitsNormal = w <= sheetW - 2 * margin + 1e-6 && h <= sheetH - 2 * margin + 1e-6;
+      const fitsRot = allowRot && h <= sheetW - 2 * margin + 1e-6 && w <= sheetH - 2 * margin + 1e-6;
+      if (!fitsNormal && !fitsRot) {
+        throw new Error(`nestSheets item "${lbl}" (${w}x${h} mm) does not fit inside usable sheet ${sheetW - 2 * margin}x${sheetH - 2 * margin} mm.`);
+      }
+      for (let q = 0; q < qty; q++) {
+        expanded.push({
+          label: qty > 1 ? `${lbl} #${q + 1}` : lbl,
+          origWidth: w,
+          origHeight: h,
+          allowRotate: Boolean(allowRot),
+          material: it.material,
+        });
+      }
+    }
+
+    if (expanded.length === 0) {
+      const emptyRes = {
+        sheetW, sheetH, kerf, margin,
+        sheetsUsed: 0, totalSheetAreaMm2: 0, totalPartsAreaMm2: 0, wastePct: 0,
+        sheets: [],
+        placements: [],
+        toSVG(o = {}) { return renderSheetNestSVG(emptyRes, o); },
+        toDXF(o = {}) { return exportDXF(emptyRes, o); },
+      };
+      return emptyRes;
+    }
+
+    const whArr = new Float64Array(expanded.length * 3);
+    expanded.forEach((p, i) => {
+      whArr[i * 3] = p.origWidth;
+      whArr[i * 3 + 1] = p.origHeight;
+      whArr[i * 3 + 2] = p.allowRotate ? 1 : 0;
+    });
+
+    return withArena(ex, (a) => {
+      const inWh = a.f64In(whArr);
+      const outPlaced = a.f64Out(expanded.length * 6);
+      const outSum = a.f64Out(4);
+      const ok = ex.stiff_nest_sheets_2d(inWh.ptr, inWh.len, sheetW, sheetH, kerf, margin, outPlaced.ptr, outPlaced.len, outSum.ptr, outSum.len) >>> 0;
+      if (!ok) throw new Error('nestSheets failed (check part dimensions against usable sheet size).');
+      const pl = outPlaced.read();
+      const s = outSum.read();
+      const sheetsUsed = Math.round(s[0]);
+      const sheets = Array.from({ length: sheetsUsed }, (_, idx) => ({
+        sheet: idx + 1,
+        sheetW,
+        sheetH,
+        margin,
+        kerf,
+        usedAreaMm2: 0,
+        wastePct: 0,
+        placements: [],
+      }));
+      const placements = [];
+      for (let i = 0; i < expanded.length; i++) {
+        const b = i * 6;
+        const sIdx = Math.round(pl[b]);
+        const entry = {
+          index: i,
+          sheet: sIdx,
+          label: expanded[i].label,
+          material: expanded[i].material,
+          x: pl[b + 1],
+          y: pl[b + 2],
+          width: pl[b + 3],
+          height: pl[b + 4],
+          rotated: pl[b + 5] > 0.5,
+        };
+        placements.push(entry);
+        sheets[sIdx].placements.push(entry);
+        sheets[sIdx].usedAreaMm2 += entry.width * entry.height;
+      }
+      const sheetArea = sheetW * sheetH;
+      for (const sh of sheets) {
+        sh.wastePct = sheetArea > 0 ? ((sheetArea - sh.usedAreaMm2) / sheetArea) * 100 : 0;
+      }
+      const result = {
+        sheetW,
+        sheetH,
+        kerf,
+        margin,
+        sheetsUsed,
+        totalSheetAreaMm2: s[1],
+        totalPartsAreaMm2: s[2],
+        wastePct: s[3],
+        sheets,
+        placements,
+        toSVG(o = {}) { return renderSheetNestSVG(result, o); },
+        toDXF(o = {}) { return exportDXF(result, o); },
+      };
+      return result;
+    });
+  };
+
   return {
     version: ex.stiff_version() >>> 0,
     Catalog,
     FrameModel,
     optimizeCutList,
+    nestSheets,
     analyzeTrailerBalance,
   };
 }

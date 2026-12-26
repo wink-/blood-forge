@@ -1,5 +1,6 @@
 // Codemode JS API wrapping the zero-import Blood `blood_poly.wasm` kernel.
 import { withArena } from './wasm_loader.mjs';
+import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 
 function normalizeRings(rings) {
   // Accepts [{xy, offsets}] (CrossSection), or array of [[x,y], ...] rings, or single ring [[x,y], ...]
@@ -202,6 +203,8 @@ export function createPolyApi(ex) {
         center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5],
       };
     }
+    toDXF(opts = {}) { return exportDXF(this, opts); }
+    toSVG(opts = {}) { return exportCutSVG(this, opts); }
     extrude(height, opts = {}) {
       if (!(Number.isFinite(height) && height > 0)) {
         throw new Error(`CrossSection.extrude height must be > 0 (got ${height})`);
@@ -530,6 +533,32 @@ export function createPolyApi(ex) {
           minFoundDeg: s[2],
           undercutTris: Math.round(s[3]),
           vertRisk: risk.read(),
+        };
+      });
+    }
+    intersects(other, tol = 0.15) {
+      if (!other || !other.verts || !other.tris) {
+        throw new Error('Solid.intersects expects another Solid instance.');
+      }
+      return withArena(ex, (a) => {
+        const va = a.f64In(this.verts);
+        const ta = a.u32In(this.tris);
+        const vb = a.f64In(other.verts);
+        const tb = a.u32In(other.tris);
+        const sum = a.f64Out(6);
+        const hit = ex.poly_check_interference(
+          va.ptr, va.len, ta.ptr, ta.len,
+          vb.ptr, vb.len, tb.ptr, tb.len,
+          Number.isFinite(tol) ? tol : 0.15,
+          sum.ptr, sum.len,
+        ) >>> 0;
+        const s = sum.read(6);
+        return {
+          collides: hit === 1,
+          intersectingTris: Math.round(s[0]),
+          contained: s[1] > 0.5,
+          samplePoint: [s[2], s[3], s[4]],
+          maxPenetration: s[5],
         };
       });
     }

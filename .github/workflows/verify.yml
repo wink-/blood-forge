@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run upstream Earcut (61), Pynite (10), Recipes (5), and WGSL lint
+      - name: Run Earcut (61), Pynite (10), Recipes (5), Agent DX, Dogfood, v0.4, MCP, and WGSL tests
         run: npm test
       - name: Verify single-file WebGPU Studio pack
         run: npm run pack

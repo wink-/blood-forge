@@ -9,18 +9,18 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 export function normalizeCodemodeScript(source) {
   let code = String(source ?? '');
   // Strip CLI self-run footer (`if (import.meta.url ...`)
-  code = code.replace(/^if\s*\(\s*import\.meta\.url[\s\S]*$/m, '');
+  code = code.replace(/^[ \t]*if\s*\(\s*import\.meta\.url[\s\S]*$/m, '');
   // Strip multi-line and single-line ES imports (with or without trailing semicolon)
-  code = code.replace(/^import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"];?\s*$/gm, '');
+  code = code.replace(/^[ \t]*import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"];?\s*$/gm, '');
   // Strip re-export / named export lists
-  code = code.replace(/^export\s+\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?;?\s*$/gm, '');
+  code = code.replace(/^[ \t]*export\s+\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?;?\s*$/gm, '');
   // Rewrite export default functions into a known local binding
-  code = code.replace(/^export\s+default\s+async\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = async function(');
-  code = code.replace(/^export\s+default\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = function(');
+  code = code.replace(/^[ \t]*export\s+default\s+async\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = async function(');
+  code = code.replace(/^[ \t]*export\s+default\s+function(?:\s+[A-Za-z0-9_$]+)?\s*\(/gm, 'const __bf_default_build = function(');
   // Rewrite export const/let/var/function/class declarations to plain local bindings
-  code = code.replace(/^export\s+(const|let|var)\s+meta\b/gm, '$1 meta');
-  code = code.replace(/^export\s+(async\s+function|function)\s+build\b/gm, '$1 build');
-  code = code.replace(/^export\s+(?=(?:async\s+)?function\b|(?:const|let|var|class)\b)/gm, '');
+  code = code.replace(/^[ \t]*export\s+(const|let|var)\s+meta\b/gm, '$1 meta');
+  code = code.replace(/^[ \t]*export\s+(async\s+function|function)\s+build\b/gm, '$1 build');
+  code = code.replace(/^[ \t]*export\s+(?=(?:async\s+)?function\b|(?:const|let|var|class)\b)/gm, '');
   return code;
 }
 

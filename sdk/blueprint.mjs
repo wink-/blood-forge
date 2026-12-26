@@ -259,7 +259,7 @@ function computeBounds(parts) {
   };
 }
 
-function rasterizePanel(parts, projectFn, box, viewDir, feaByName, colorByFea) {
+function rasterizePanel(parts, projectFn, box, viewDir, feaByName, colorByFea, returnRaw = false) {
   const pw = Math.max(20, Math.round(box.w - 2));
   const ph = Math.max(20, Math.round(box.h - 2));
   const rw = pw * 2;
@@ -395,6 +395,20 @@ function rasterizePanel(parts, projectFn, box, viewDir, feaByName, colorByFea) {
       rgb[d + 1] = (rgb2[sy0 + sx + 1] + rgb2[sy0 + sx + 4] + rgb2[sy1 + sx + 1] + rgb2[sy1 + sx + 4] + 2) >> 2;
       rgb[d + 2] = (rgb2[sy0 + sx + 2] + rgb2[sy0 + sx + 5] + rgb2[sy1 + sx + 2] + rgb2[sy1 + sx + 5] + 2) >> 2;
     }
+  }
+
+  if (returnRaw) {
+    return {
+      rgb,
+      pw,
+      ph,
+      rect: {
+        x0: box.x + lx + pMinX * scale,
+        y0: box.y + ly - pMaxY * scale,
+        x1: box.x + lx + pMaxX * scale,
+        y1: box.y + ly - pMinY * scale,
+      },
+    };
   }
 
   const png = _bpEncodePngRgb(rgb, pw, ph);
@@ -561,3 +575,120 @@ export function renderBlueprintSVG(input, opts = {}) {
   ${footerCells}
 </svg>`;
 }
+
+function _bpBlitRgb(dst, dstW, dstH, src, srcW, srcH, dx, dy) {
+  const x0 = Math.max(0, Math.round(dx));
+  const y0 = Math.max(0, Math.round(dy));
+  for (let y = 0; y < srcH; y++) {
+    const ty = y0 + y;
+    if (ty < 0 || ty >= dstH) continue;
+    const sRow = y * srcW * 3;
+    const dRow = (ty * dstW + x0) * 3;
+    const copyW = Math.min(srcW, dstW - x0);
+    if (copyW <= 0) continue;
+    dst.set(src.subarray(sRow, sRow + copyW * 3), dRow);
+  }
+}
+
+function _bpFillRect(dst, dstW, dstH, x, y, w, h, rgb) {
+  const x0 = Math.max(0, Math.round(x));
+  const y0 = Math.max(0, Math.round(y));
+  const x1 = Math.min(dstW, Math.round(x + w));
+  const y1 = Math.min(dstH, Math.round(y + h));
+  for (let py = y0; py < y1; py++) {
+    const row = py * dstW * 3;
+    for (let px = x0; px < x1; px++) {
+      const o = row + px * 3;
+      dst[o] = rgb[0];
+      dst[o + 1] = rgb[1];
+      dst[o + 2] = rgb[2];
+    }
+  }
+}
+
+function _bpStrokeRect(dst, dstW, dstH, x, y, w, h, rgb) {
+  _bpFillRect(dst, dstW, dstH, x, y, w, 1, rgb);
+  _bpFillRect(dst, dstW, dstH, x, y + h - 1, w, 1, rgb);
+  _bpFillRect(dst, dstW, dstH, x, y, 1, h, rgb);
+  _bpFillRect(dst, dstW, dstH, x + w - 1, y, 1, h, rgb);
+}
+
+export function renderBlueprintPNG(input, opts = {}) {
+  const parts = extractParts(input);
+  const W = Math.max(240, Math.round(opts.width || 1200));
+  const H = Math.max(160, Math.round(opts.height || 800));
+  const ok = input?.ok !== false;
+
+  const hasFea = !!(input?.fea?.ok && input.fea.members?.length);
+  let feaByName = null;
+  let matchedFeaCount = 0;
+  if (hasFea) {
+    const maxU = Math.max(0.01, ...input.fea.members.map((m) => m.peakUtilization || 0));
+    const scaleU = maxU < 0.25 ? 0.85 / maxU : 1.0;
+    feaByName = new Map();
+    for (const m of input.fea.members) {
+      feaByName.set(m.name, { util: Math.min(1, (m.peakUtilization || 0) * scaleU) });
+    }
+    for (const s of parts) {
+      if (feaByName.has(s.name)) matchedFeaCount++;
+    }
+  }
+  const colorByFea = opts.colorBy === 'fea'
+    ? matchedFeaCount > 0
+    : (opts.colorBy === undefined && matchedFeaCount > 0);
+
+  const headerH = 38;
+  const footerH = 74;
+  const gw = Math.floor((W - 24) / 2);
+  const gh = Math.floor((H - headerH - footerH - 24) / 2);
+  const boxes = [
+    { x: 8, y: headerH + 8, w: gw, h: gh },
+    { x: 16 + gw, y: headerH + 8, w: gw, h: gh },
+    { x: 8, y: headerH + 16 + gh, w: gw, h: gh },
+    { x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh },
+  ];
+
+  const projTop = (x, y, z) => [x, -z, y];
+  const projFront = (x, y, z) => [x, y, z];
+  const projRight = (x, y, z) => [-z, y, x];
+  const cy = Math.cos(0.68), sy = Math.sin(0.68);
+  const cp = Math.cos(0.46), sp = Math.sin(0.46);
+  const projIso = (x, y, z) => {
+    const rx = x * cy - z * sy;
+    const rz = x * sy + z * cy;
+    const ry = y * cp - rz * sp;
+    const dz = y * sp + rz * cp;
+    return [rx, ry, dz];
+  };
+  const isoDir = [sy * cp, sp, cy * cp];
+
+  const panels = [
+    rasterizePanel(parts, projTop, boxes[0], [0, 1, 0], feaByName, false, true),
+    rasterizePanel(parts, projIso, boxes[1], isoDir, feaByName, colorByFea, true),
+    rasterizePanel(parts, projFront, boxes[2], [0, 0, 1], feaByName, false, true),
+    rasterizePanel(parts, projRight, boxes[3], [1, 0, 0], feaByName, false, true),
+  ];
+
+  const canvas = new Uint8Array(W * H * 3);
+  const borderCol = [37, 49, 69]; // #253145
+  for (let i = 0; i < canvas.length; i += 3) {
+    canvas[i] = 11;      // #0b0e14
+    canvas[i + 1] = 14;
+    canvas[i + 2] = 20;
+  }
+  _bpFillRect(canvas, W, H, 0, 0, W, 3, ok ? [74, 222, 128] : [248, 113, 113]);
+  _bpStrokeRect(canvas, W, H, 0, 0, W, H, borderCol);
+
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const p = panels[i];
+    _bpStrokeRect(canvas, W, H, box.x, box.y, box.w, box.h, borderCol);
+    _bpBlitRgb(canvas, W, H, p.rgb, p.pw, p.ph, box.x + 1, box.y + 1);
+  }
+
+  _bpFillRect(canvas, W, H, 8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
+  _bpStrokeRect(canvas, W, H, 8, H - footerH, W - 16, footerH - 8, borderCol);
+
+  return _bpEncodePngRgb(canvas, W, H);
+}
+

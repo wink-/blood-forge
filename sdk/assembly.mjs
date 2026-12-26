@@ -2,7 +2,10 @@
 // Validates watertightness, runs domain-appropriate DFM, solves FEA, packs cut-list,
 // checks trailer balance, frames camera, and provides .toSTL() / .to3MF() / .toBlueprintSVG().
 import { export3MF } from './export_3mf.mjs';
-import { renderBlueprintSVG } from './blueprint.mjs';
+import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
+import { renderSheetNestSVG } from './sheet_nest.mjs';
+import { exportDXF } from './export_dxf.mjs';
+import { packForPrintBed } from './print_bed.mjs';
 
 export function createAssembly(forge, title = 'Assembly', opts = {}) {
   const entries = [];
@@ -10,6 +13,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let frameCombo = { Default: 1.0 };
   let frameStations = 11;
   let cutSpec = null;
+  let sheetSpec = null;
   let balSpec = null;
   let bomItems = opts.bom || [];
 
@@ -21,6 +25,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         exportable: entryOpts.exportable !== false,
         dfm: entryOpts.dfm !== false,
         allowFloating: entryOpts.allowFloating === true,
+        allowOverlap: entryOpts.allowOverlap === true,
       });
       return api;
     },
@@ -36,6 +41,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
     },
     withCutList(items, stockLen, kerf = 3.2) {
       cutSpec = { items, stockLen, kerf };
+      return api;
+    },
+    withSheetNest(items, sheetW, sheetH, sheetOpts = {}) {
+      sheetSpec = { items, sheetW, sheetH, opts: sheetOpts };
       return api;
     },
     withTrailerBalance(components, hitchX, axleX) {
@@ -199,7 +208,33 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
+      // Pairwise 3D BVH + Moller interference detection across assembly parts.
+      const interferences = [];
+      const interferenceTolMm = thresholds.interferenceTolMm ?? 0.15;
+      if (entries.length > 1 && (thresholds.checkInterference || thresholds.strictInterference)) {
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].allowOverlap) continue;
+          for (let j = i + 1; j < entries.length; j++) {
+            if (entries[j].allowOverlap) continue;
+            const hit = entries[i].solid.intersects(entries[j].solid, interferenceTolMm);
+            if (hit.collides) {
+              interferences.push({
+                partA: entries[i].solid.name,
+                partB: entries[j].solid.name,
+                intersectingTris: hit.intersectingTris,
+                contained: hit.contained,
+                samplePoint: hit.samplePoint,
+                maxPenetration: hit.maxPenetration,
+              });
+              warnings.push(`Parts "${entries[i].solid.name}" and "${entries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`}).`);
+              hints.push(`Separate "${entries[i].solid.name}" and "${entries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`);
+            }
+          }
+        }
+      }
+
       const cutList = cutSpec ? forge.optimizeCutList(cutSpec.items, cutSpec.stockLen, cutSpec.kerf) : null;
+      const sheetNest = sheetSpec ? forge.nestSheets(sheetSpec.items, sheetSpec.sheetW, sheetSpec.sheetH, sheetSpec.opts) : null;
       const balance = balSpec ? forge.analyzeTrailerBalance(balSpec.components, balSpec.hitchX, balSpec.axleX) : null;
       if (balance && !balance.inSafeBand) {
         warnings.push(`Trailer tongue weight ${balance.tongueWeightPct.toFixed(1)}% is outside the 10-15% safe towing band.`);
@@ -259,9 +294,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         metrics.sticksNeeded = cutList.sticksUsed;
         metrics.cutWastePct = Number(cutList.wastePct.toFixed(2));
       }
+      if (sheetNest) {
+        metrics.sheetsNeeded = sheetNest.sheetsUsed;
+        metrics.sheetWastePct = Number(sheetNest.wastePct.toFixed(2));
+      }
 
       const ok = allManifold
         && detachedParts.length === 0
+        && (!thresholds.strictInterference || interferences.length === 0)
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF))
         && (!balance || balance.inSafeBand);
 
@@ -275,6 +315,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         partReports,
         partsSummary,
         detachedParts,
+        interferences,
         metrics,
         dfm,
         fea,
@@ -282,6 +323,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         feaWarnings,
         balance,
         cutList,
+        sheetNest,
         bom: bomItems,
         warnings,
         hints,
@@ -294,6 +336,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             metrics: report.metrics,
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
+            interferences: report.interferences,
             dfm: report.dfm,
             feaOk: fea ? fea.ok : null,
             feaDiagnostic: fea && !fea.ok ? fea.diagnostic : null,
@@ -312,6 +355,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   cuts: st.cuts.map((c) => ({ label: c.label, length: c.length, miterStart: c.miterStart || 0, miterEnd: c.miterEnd || 0 })),
                 }))
               : null,
+            sheetNestSummary: sheetNest
+              ? { sheetW: sheetNest.sheetW, sheetH: sheetNest.sheetH, kerf: sheetNest.kerf, margin: sheetNest.margin, sheetsUsed: sheetNest.sheetsUsed, wastePct: Number(sheetNest.wastePct.toFixed(2)) }
+              : null,
+            sheetNestSheets: sheetNest
+              ? sheetNest.sheets.map((sh) => ({
+                  sheet: sh.sheet,
+                  wastePct: Number(sh.wastePct.toFixed(2)),
+                  placements: sh.placements.map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+                }))
+              : null,
             bom: report.bom,
             warnings: report.warnings,
             hints: report.hints,
@@ -327,6 +380,19 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         },
         toBlueprintSVG(svgOpts = {}) {
           return renderBlueprintSVG(report, svgOpts);
+        },
+        toBlueprintPNG(pngOpts = {}) {
+          return renderBlueprintPNG(report, pngOpts);
+        },
+        toSheetNestSVG(snOpts = {}) {
+          return sheetNest ? renderSheetNestSVG(sheetNest, snOpts) : '';
+        },
+        toDXF(dxfOpts = {}) {
+          if (sheetNest) return exportDXF(sheetNest, dxfOpts);
+          return '';
+        },
+        toPrintBed(pbOpts = {}) {
+          return packForPrintBed(forge, exportParts, pbOpts);
         },
       };
       return report;

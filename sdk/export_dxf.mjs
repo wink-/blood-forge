@@ -1,0 +1,429 @@
+// Zero-dependency AutoCAD R12 (AC1009) DXF and 1:1 mm hairline SVG exporter.
+// Works in Node.js, Cloudflare Workers, and browsers.
+// All internal helpers/constants use the `_dxf` prefix for pack_studio.mjs concatenation safety.
+
+const _dxfDefaultLayers = [
+  { name: 'SHEET', color: 5, stroke: '#0066cc' },
+  { name: 'CUT', color: 7, stroke: '#000000' },
+  { name: 'HOLES', color: 1, stroke: '#ff0000' },
+  { name: 'LABELS', color: 5, stroke: '#0066cc' },
+];
+
+const _dxfStrokeByLayer = {
+  SHEET: '#0066cc',
+  CUT: '#000000',
+  HOLES: '#ff0000',
+  LABELS: '#0066cc',
+};
+
+function _dxfFmt(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '0';
+  const r = Math.abs(v) < 1e-9 ? 0 : v;
+  return r.toFixed(4).replace(/\.?0+$/, '') || '0';
+}
+
+function _dxfEscapeXml(s) {
+  return String(s ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function _dxfSanitizeText(s) {
+  return String(s ?? '')
+    .replace(/\u00d7/g, 'x')
+    .replace(/\u21bb/g, '[R]')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u00b0/g, 'deg')
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '?')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function _dxfSanitizeLayer(name) {
+  const clean = _dxfSanitizeText(name).replace(/[^A-Za-z0-9_$-]/g, '_');
+  return clean || 'CUT';
+}
+
+function _dxfIsCrossSection(obj) {
+  return Boolean(obj && obj.xy && obj.offsets && typeof obj.xy.length === 'number' && typeof obj.offsets.length === 'number');
+}
+
+function _dxfIsSheetNest(obj) {
+  return Boolean(obj && Array.isArray(obj.sheets));
+}
+
+function _dxfSignedArea(pts) {
+  let area2 = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    area2 += a[0] * b[1] - b[0] * a[1];
+  }
+  return 0.5 * area2;
+}
+
+function _dxfRectPts(x, y, w, h) {
+  return [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ];
+}
+
+function _dxfExtractCrossSectionRings(cs) {
+  const xy = cs.xy;
+  const offsets = cs.offsets;
+  const totalVerts = Math.floor(xy.length / 2);
+  const rings = [];
+  for (let r = 0; r < offsets.length; r++) {
+    const start = Number(offsets[r]);
+    const end = r + 1 < offsets.length ? Number(offsets[r + 1]) : totalVerts;
+    const pts = [];
+    for (let k = start; k < end && k < totalVerts; k++) {
+      const x = Number(xy[k * 2]);
+      const y = Number(xy[k * 2 + 1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y]);
+    }
+    if (pts.length >= 3) {
+      rings.push({ pts, area: _dxfSignedArea(pts) });
+    }
+  }
+  return rings;
+}
+
+function _dxfRingsBbox(rings) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let r = 0; r < rings.length; r++) {
+    const pts = rings[r].pts;
+    for (let i = 0; i < pts.length; i++) {
+      const x = pts[i][0];
+      const y = pts[i][1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+}
+
+function _dxfTextHeight(w, h, text, override) {
+  if (Number.isFinite(override) && override > 0) return override;
+  const len = Math.max(1, String(text || '').length);
+  const byBox = Math.min(w, h) * 0.16;
+  const byWidth = (w * 0.8) / (len * 0.65);
+  return Math.max(1.5, Math.min(12, byBox, byWidth));
+}
+
+function _dxfCollectScene(source, opts = {}) {
+  const polylines = [];
+  const texts = [];
+  const spacing = Number.isFinite(opts.spacing) ? opts.spacing : 10;
+  const sheetGap = Number.isFinite(opts.sheetGap) ? opts.sheetGap : 100;
+
+  const pushCrossSection = (cs, offsetX, offsetY, outerLayer, labelName) => {
+    const rings = _dxfExtractCrossSectionRings(cs);
+    if (rings.length === 0) return null;
+    const shifted = rings.map((r) => ({
+      area: r.area,
+      pts: r.pts.map(([x, y]) => [x + offsetX, y + offsetY]),
+    }));
+    const cutLayer = outerLayer ? _dxfSanitizeLayer(outerLayer) : 'CUT';
+    for (let i = 0; i < shifted.length; i++) {
+      const ring = shifted[i];
+      // CCW (positive signed area) is outer contour; CW (negative) is hole.
+      const layer = ring.area < 0 ? 'HOLES' : cutLayer;
+      polylines.push({ layer, pts: ring.pts });
+    }
+    const bb = _dxfRingsBbox(shifted);
+    if (labelName && bb) {
+      const label = _dxfSanitizeText(labelName);
+      if (label) {
+        texts.push({
+          layer: 'LABELS',
+          x: (bb.minX + bb.maxX) * 0.5,
+          y: (bb.minY + bb.maxY) * 0.5,
+          text: label,
+          height: _dxfTextHeight(bb.width, bb.height, label, opts.textHeight),
+        });
+      }
+    }
+    return bb;
+  };
+
+  if (_dxfIsCrossSection(source)) {
+    pushCrossSection(source, 0, 0, opts.layer || 'CUT', opts.label || '');
+  } else if (_dxfIsSheetNest(source)) {
+    for (let sIdx = 0; sIdx < source.sheets.length; sIdx++) {
+      const s = source.sheets[sIdx] || {};
+      const sw = Number(s.sheetW ?? source.sheetW ?? 0);
+      const sh = Number(s.sheetH ?? source.sheetH ?? 0);
+      const ox = sIdx * (sw + sheetGap);
+      if (sw > 0 && sh > 0) {
+        polylines.push({ layer: 'SHEET', pts: _dxfRectPts(ox, 0, sw, sh) });
+      }
+      const list = Array.isArray(s.placements)
+        ? s.placements
+        : Array.isArray(s.parts)
+          ? s.parts
+          : Array.isArray(s.items)
+            ? s.items
+            : [];
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p) continue;
+        const px = ox + Number(p.x || 0);
+        const py = Number(p.y || 0);
+        const pw = Number(p.width ?? p.w ?? 0);
+        const ph = Number(p.height ?? p.h ?? 0);
+        if (pw > 0 && ph > 0) {
+          polylines.push({ layer: 'CUT', pts: _dxfRectPts(px, py, pw, ph) });
+        }
+        const rawLabel = _dxfSanitizeText(p.label ?? p.name ?? '');
+        const label = p.rotated ? (rawLabel ? `${rawLabel} [R]` : '[R]') : rawLabel;
+        if (label) {
+          texts.push({
+            layer: 'LABELS',
+            x: px + pw * 0.5,
+            y: py + ph * 0.5,
+            text: label,
+            height: _dxfTextHeight(pw, ph, label, opts.textHeight),
+          });
+        }
+      }
+    }
+  } else if (Array.isArray(source)) {
+    let cursorX = 0;
+    for (let i = 0; i < source.length; i++) {
+      const entry = source[i];
+      if (!entry) continue;
+      const isBare = _dxfIsCrossSection(entry);
+      const cs = isBare ? entry : entry.crossSection;
+      if (!_dxfIsCrossSection(cs)) continue;
+      const rings = _dxfExtractCrossSectionRings(cs);
+      const bb = _dxfRingsBbox(rings);
+      if (!bb) continue;
+      const offsetX = cursorX - bb.minX;
+      const offsetY = opts.alignBottom ? -bb.minY : 0;
+      const layer = isBare ? (opts.layer || 'CUT') : (entry.layer || opts.layer || 'CUT');
+      const name = isBare ? '' : (entry.name || '');
+      pushCrossSection(cs, offsetX, offsetY, layer, name);
+      cursorX += bb.width + spacing;
+    }
+  } else if (source !== null && source !== undefined) {
+    throw new TypeError('exportDXF/exportCutSVG expects a CrossSection, SheetNestResult, or array of cross-section items');
+  }
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < polylines.length; i++) {
+    const pts = polylines[i].pts;
+    for (let j = 0; j < pts.length; j++) {
+      const x = pts[j][0];
+      const y = pts[j][1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  for (let i = 0; i < texts.length; i++) {
+    const t = texts[i];
+    if (t.x < minX) minX = t.x;
+    if (t.x > maxX) maxX = t.x;
+    if (t.y < minY) minY = t.y;
+    if (t.y > maxY) maxY = t.y;
+  }
+  const bbox = Number.isFinite(minX)
+    ? { minX, minY, maxX, maxY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+    : { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10 };
+
+  return { polylines, texts, bbox };
+}
+
+function _dxfCollectLayers(scene) {
+  const seen = new Set();
+  const layers = [];
+  for (let i = 0; i < _dxfDefaultLayers.length; i++) {
+    const def = _dxfDefaultLayers[i];
+    seen.add(def.name);
+    layers.push(def);
+  }
+  for (let i = 0; i < scene.polylines.length; i++) {
+    const name = scene.polylines[i].layer;
+    if (!seen.has(name)) {
+      seen.add(name);
+      layers.push({ name, color: 7, stroke: _dxfStrokeByLayer[name] || '#000000' });
+    }
+  }
+  for (let i = 0; i < scene.texts.length; i++) {
+    const name = scene.texts[i].layer;
+    if (!seen.has(name)) {
+      seen.add(name);
+      layers.push({ name, color: 5, stroke: _dxfStrokeByLayer[name] || '#0066cc' });
+    }
+  }
+  return layers;
+}
+
+export function exportDXF(source, opts = {}) {
+  const scene = _dxfCollectScene(source, opts);
+  const layers = _dxfCollectLayers(scene);
+  const bb = scene.bbox;
+  const out = [];
+  const push = (code, val) => { out.push(String(code), String(val)); };
+
+  push(999, 'blood-forge AutoCAD R12 (AC1009) DXF - $INSUNITS = 4 (millimeters)');
+  push(0, 'SECTION');
+  push(2, 'HEADER');
+  push(9, '$ACADVER');
+  push(1, 'AC1009');
+  push(9, '$INSUNITS');
+  push(70, 4);
+  push(9, '$MEASUREMENT');
+  push(70, 1);
+  push(9, '$EXTMIN');
+  push(10, _dxfFmt(bb.minX));
+  push(20, _dxfFmt(bb.minY));
+  push(30, '0');
+  push(9, '$EXTMAX');
+  push(10, _dxfFmt(bb.maxX));
+  push(20, _dxfFmt(bb.maxY));
+  push(30, '0');
+  push(0, 'ENDSEC');
+
+  push(0, 'SECTION');
+  push(2, 'TABLES');
+  push(0, 'TABLE');
+  push(2, 'LTYPE');
+  push(70, 1);
+  push(0, 'LTYPE');
+  push(2, 'CONTINUOUS');
+  push(70, 0);
+  push(3, 'Solid line');
+  push(72, 65);
+  push(73, 0);
+  push(40, '0');
+  push(0, 'ENDTAB');
+
+  push(0, 'TABLE');
+  push(2, 'LAYER');
+  push(70, layers.length);
+  for (let i = 0; i < layers.length; i++) {
+    const l = layers[i];
+    push(0, 'LAYER');
+    push(2, l.name);
+    push(70, 0);
+    push(62, l.color);
+    push(6, 'CONTINUOUS');
+  }
+  push(0, 'ENDTAB');
+  push(0, 'ENDSEC');
+
+  push(0, 'SECTION');
+  push(2, 'ENTITIES');
+  for (let i = 0; i < scene.polylines.length; i++) {
+    const pl = scene.polylines[i];
+    push(0, 'POLYLINE');
+    push(8, pl.layer);
+    push(66, 1);
+    push(10, '0');
+    push(20, '0');
+    push(30, '0');
+    push(70, 1);
+    for (let j = 0; j < pl.pts.length; j++) {
+      push(0, 'VERTEX');
+      push(8, pl.layer);
+      push(10, _dxfFmt(pl.pts[j][0]));
+      push(20, _dxfFmt(pl.pts[j][1]));
+      push(30, '0');
+    }
+    push(0, 'SEQEND');
+    push(8, pl.layer);
+  }
+  for (let i = 0; i < scene.texts.length; i++) {
+    const t = scene.texts[i];
+    push(0, 'TEXT');
+    push(8, t.layer);
+    push(10, _dxfFmt(t.x));
+    push(20, _dxfFmt(t.y));
+    push(30, '0');
+    push(40, _dxfFmt(t.height));
+    push(1, t.text);
+    push(72, 1);
+    push(11, _dxfFmt(t.x));
+    push(21, _dxfFmt(t.y));
+    push(31, '0');
+    push(73, 2);
+  }
+  push(0, 'ENDSEC');
+  push(0, 'EOF');
+
+  return out.join('\n') + '\n';
+}
+
+export function exportCutSVG(source, opts = {}) {
+  const scene = _dxfCollectScene(source, opts);
+  const pad = Number.isFinite(opts.padding) ? Math.max(0, opts.padding) : 5;
+  const bb = scene.bbox;
+  const width = Math.max(1, bb.width + pad * 2);
+  const height = Math.max(1, bb.height + pad * 2);
+  const toSvgX = (x) => x - bb.minX + pad;
+  // Flip Y so CAD/DXF Y-up contours render upright in SVG Y-down coordinates.
+  const toSvgY = (y) => bb.maxY - y + pad;
+  const strokeWidth = Number.isFinite(opts.strokeWidth) && opts.strokeWidth > 0 ? opts.strokeWidth : 0.1;
+
+  const byLayer = new Map();
+  for (let i = 0; i < scene.polylines.length; i++) {
+    const pl = scene.polylines[i];
+    if (!byLayer.has(pl.layer)) byLayer.set(pl.layer, []);
+    byLayer.get(pl.layer).push(pl);
+  }
+
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${_dxfFmt(width)}mm" height="${_dxfFmt(height)}mm" viewBox="0 0 ${_dxfFmt(width)} ${_dxfFmt(height)}">`,
+  ];
+  if (opts.title) {
+    lines.push(`  <title>${_dxfEscapeXml(opts.title)}</title>`);
+  }
+
+  const layerOrder = ['SHEET', 'CUT', 'HOLES'];
+  for (const name of byLayer.keys()) {
+    if (!layerOrder.includes(name)) layerOrder.push(name);
+  }
+  for (let lIdx = 0; lIdx < layerOrder.length; lIdx++) {
+    const name = layerOrder[lIdx];
+    const items = byLayer.get(name);
+    if (!items || items.length === 0) continue;
+    const stroke = _dxfStrokeByLayer[name] || '#000000';
+    lines.push(`  <g id="${_dxfEscapeXml(name)}" fill="none" stroke="${stroke}" stroke-width="${_dxfFmt(strokeWidth)}">`);
+    for (let i = 0; i < items.length; i++) {
+      const pts = items[i].pts.map(([x, y]) => `${_dxfFmt(toSvgX(x))},${_dxfFmt(toSvgY(y))}`).join(' ');
+      lines.push(`    <polygon points="${pts}" />`);
+    }
+    lines.push('  </g>');
+  }
+
+  if (scene.texts.length > 0) {
+    lines.push('  <g id="LABELS" fill="#0066cc" stroke="none" font-family="sans-serif" text-anchor="middle" dominant-baseline="central">');
+    for (let i = 0; i < scene.texts.length; i++) {
+      const t = scene.texts[i];
+      lines.push(
+        `    <text x="${_dxfFmt(toSvgX(t.x))}" y="${_dxfFmt(toSvgY(t.y))}" font-size="${_dxfFmt(t.height)}">${_dxfEscapeXml(t.text)}</text>`
+      );
+    }
+    lines.push('  </g>');
+  }
+
+  lines.push('</svg>');
+  return lines.join('\n') + '\n';
+}

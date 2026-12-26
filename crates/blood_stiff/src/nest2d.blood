@@ -1,0 +1,311 @@
+// Multi-sheet 2D rectangular bin packer using Jukka Jylanki's
+// MaxRects Best-Short-Side-Fit (BSSF) heuristic with kerf and sheet margin support.
+namespace blood_stiff
+
+const NEST_EPS: f64 = 1e-9
+
+@derive(Copy)
+priv struct FreeRect {
+    sheet: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+@derive(Copy)
+priv struct NestPlace {
+    found: bool,
+    sheet: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    rotated: bool,
+    short_fit: f64,
+    long_fit: f64,
+}
+
+priv fn nest_rect_contains(outer: FreeRect, inner: FreeRect) -> bool {
+    inner.x >= outer.x - NEST_EPS &&
+    inner.y >= outer.y - NEST_EPS &&
+    inner.x + inner.w <= outer.x + outer.w + NEST_EPS &&
+    inner.y + inner.h <= outer.y + outer.h + NEST_EPS
+}
+
+priv fn nest_part_better(w1: f64, h1: f64, w2: f64, h2: f64) -> bool {
+    let m1: f64 = std.f64.max(w1, h1)
+    let m2: f64 = std.f64.max(w2, h2)
+    if std.f64.abs(m1 - m2) > 1e-12 {
+        return m1 > m2
+    }
+    w1 * h1 > w2 * h2
+}
+
+priv fn nest_try_orientation(
+    fr: FreeRect,
+    pw: f64,
+    ph: f64,
+    kerf: f64,
+    rotated: bool,
+    best: NestPlace,
+) -> NestPlace {
+    let rw: f64 = pw + kerf
+    let rh: f64 = ph + kerf
+    if rw > fr.w + NEST_EPS || rh > fr.h + NEST_EPS {
+        return best
+    }
+    let rem_w: f64 = std.f64.max(0.0, fr.w - rw)
+    let rem_h: f64 = std.f64.max(0.0, fr.h - rh)
+    let short_fit: f64 = std.f64.min(rem_w, rem_h)
+    let long_fit: f64 = std.f64.max(rem_w, rem_h)
+    let better: bool = !best.found ||
+        short_fit < best.short_fit - NEST_EPS ||
+        (std.f64.abs(short_fit - best.short_fit) <= NEST_EPS && long_fit < best.long_fit - NEST_EPS)
+    if better {
+        return NestPlace {
+            found: true,
+            sheet: fr.sheet,
+            x: fr.x,
+            y: fr.y,
+            w: pw,
+            h: ph,
+            rotated: rotated,
+            short_fit: short_fit,
+            long_fit: long_fit,
+        }
+    }
+    best
+}
+
+priv fn nest_score_sheet(
+    free_rects: [FreeRect],
+    sheet_idx: u64,
+    pw: f64,
+    ph: f64,
+    allow_rot: bool,
+    kerf: f64,
+) -> NestPlace {
+    let best: NestPlace = NestPlace {
+        found: false,
+        sheet: sheet_idx,
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+        rotated: false,
+        short_fit: 0.0,
+        long_fit: 0.0,
+    }
+    let try_rot: bool = allow_rot && std.f64.abs(pw - ph) > 1e-12
+    for i in 0..free_rects.len() {
+        let fr: FreeRect = free_rects[i]
+        if fr.sheet != sheet_idx { continue }
+        best = nest_try_orientation(fr, pw, ph, kerf, false, best)
+        if try_rot {
+            best = nest_try_orientation(fr, ph, pw, kerf, true, best)
+        }
+    }
+    best
+}
+
+priv fn nest_split_and_prune(
+    free_rects: [FreeRect],
+    sheet_idx: u64,
+    px: f64,
+    py: f64,
+    prw: f64,
+    prh: f64,
+) -> Vec<FreeRect> {
+    let px2: f64 = px + prw
+    let py2: f64 = py + prh
+    let others: Vec<FreeRect> = []
+    let cands: Vec<FreeRect> = []
+
+    for i in 0..free_rects.len() {
+        let f: FreeRect = free_rects[i]
+        if f.sheet != sheet_idx {
+            others.push(f)
+            continue
+        }
+        let fx2: f64 = f.x + f.w
+        let fy2: f64 = f.y + f.h
+        let overlaps: bool = px < fx2 - NEST_EPS && px2 > f.x + NEST_EPS &&
+            py < fy2 - NEST_EPS && py2 > f.y + NEST_EPS
+        if !overlaps {
+            cands.push(f)
+            continue
+        }
+        // Split overlapping free rect into up to 4 maximal sub-rects.
+        if px > f.x + NEST_EPS {
+            cands.push(FreeRect { sheet: sheet_idx, x: f.x, y: f.y, w: px - f.x, h: f.h })
+        }
+        if px2 < fx2 - NEST_EPS {
+            cands.push(FreeRect { sheet: sheet_idx, x: px2, y: f.y, w: fx2 - px2, h: f.h })
+        }
+        if py > f.y + NEST_EPS {
+            cands.push(FreeRect { sheet: sheet_idx, x: f.x, y: f.y, w: f.w, h: py - f.y })
+        }
+        if py2 < fy2 - NEST_EPS {
+            cands.push(FreeRect { sheet: sheet_idx, x: f.x, y: py2, w: f.w, h: fy2 - py2 })
+        }
+    }
+
+    let m: u64 = cands.len()
+    let removed: Vec<bool> = []
+    for _ in 0..m { removed.push(false) }
+    for i in 0..m {
+        if removed[i] { continue }
+        for j in (i + 1)..m {
+            if removed[j] { continue }
+            if nest_rect_contains(cands[j], cands[i]) {
+                removed[i] = true
+                break
+            }
+            if nest_rect_contains(cands[i], cands[j]) {
+                removed[j] = true
+            }
+        }
+    }
+    for i in 0..m {
+        if !removed[i] {
+            others.push(cands[i])
+        }
+    }
+    others
+}
+
+// Packs 2D rectangular parts onto one or more identical sheets using MaxRects BSSF.
+// part_wh: flat 3*n [w0, h0, allow_rot0, ...] where allow_rot > 0.5 allows 90 deg rotation.
+// out_placed: flat >= 6*n [sheet_idx, x, y, placed_w, placed_h, rotated_flag] in original input order.
+// out_summary: >= 4 [sheets_used, total_sheet_area, total_parts_area, waste_pct].
+// Returns 1u32 on success, 0u32 on invalid inputs or oversized part.
+pub fn nest_sheets_2d(
+    part_wh: [f64],
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    mut out_placed: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    if part_wh.len() % 3 != 0 { return 0u32 }
+    if !(kerf >= 0.0) || !(margin >= 0.0) { return 0u32 }
+    if !(sheet_w > 2.0 * margin) || !(sheet_h > 2.0 * margin) { return 0u32 }
+    let n: u64 = part_wh.len() / 3
+    if out_placed.len() < 6 * n || out_summary.len() < 4 { return 0u32 }
+
+    if n == 0 {
+        out_summary[0] = 0.0
+        out_summary[1] = 0.0
+        out_summary[2] = 0.0
+        out_summary[3] = 0.0
+        return 1u32
+    }
+
+    let usable_w: f64 = sheet_w - 2.0 * margin
+    let usable_h: f64 = sheet_h - 2.0 * margin
+    let init_w: f64 = usable_w + kerf
+    let init_h: f64 = usable_h + kerf
+    let total_parts_area: f64 = 0.0
+
+    for i in 0..n {
+        let b: u64 = i * 3
+        let w: f64 = part_wh[b]
+        let h: f64 = part_wh[b + 1]
+        let allow_rot: bool = part_wh[b + 2] > 0.5
+        if !(w > 0.0) || !(h > 0.0) { return 0u32 }
+        let fits_norm: bool = (w + kerf <= init_w + NEST_EPS) && (h + kerf <= init_h + NEST_EPS)
+        let fits_rot: bool = allow_rot && (h + kerf <= init_w + NEST_EPS) && (w + kerf <= init_h + NEST_EPS)
+        if !fits_norm && !fits_rot { return 0u32 }
+        total_parts_area += w * h
+    }
+
+    // Sort indices descending by max(w, h), tie-breaking by area w * h.
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    for i in 1..n {
+        let key: u64 = order[i]
+        let kb: u64 = key * 3
+        let kw: f64 = part_wh[kb]
+        let kh: f64 = part_wh[kb + 1]
+        let j: u64 = i
+        while j > 0 {
+            let pb: u64 = order[j - 1] * 3
+            if nest_part_better(kw, kh, part_wh[pb], part_wh[pb + 1]) {
+                order[j] = order[j - 1]
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j] = key
+    }
+
+    let free_rects: Vec<FreeRect> = []
+    let sheet_count: u64 = 0
+
+    for k in 0..n {
+        let idx: u64 = order[k]
+        let b: u64 = idx * 3
+        let pw: f64 = part_wh[b]
+        let ph: f64 = part_wh[b + 1]
+        let allow_rot: bool = part_wh[b + 2] > 0.5
+
+        let chosen: NestPlace = NestPlace {
+            found: false,
+            sheet: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            rotated: false,
+            short_fit: 0.0,
+            long_fit: 0.0,
+        }
+        for s in 0..sheet_count {
+            let cand: NestPlace = nest_score_sheet(free_rects.view_of(), s, pw, ph, allow_rot, kerf)
+            if cand.found {
+                chosen = cand
+                break
+            }
+        }
+        if !chosen.found {
+            let sid: u64 = sheet_count
+            sheet_count += 1
+            free_rects.push(FreeRect { sheet: sid, x: margin, y: margin, w: init_w, h: init_h })
+            chosen = nest_score_sheet(free_rects.view_of(), sid, pw, ph, allow_rot, kerf)
+            if !chosen.found { return 0u32 }
+        }
+
+        free_rects = nest_split_and_prune(
+            free_rects.view_of(),
+            chosen.sheet,
+            chosen.x,
+            chosen.y,
+            chosen.w + kerf,
+            chosen.h + kerf,
+        )
+
+        let ob: u64 = idx * 6
+        out_placed[ob] = chosen.sheet.to_f64()
+        out_placed[ob + 1] = chosen.x
+        out_placed[ob + 2] = chosen.y
+        out_placed[ob + 3] = chosen.w
+        out_placed[ob + 4] = chosen.h
+        out_placed[ob + 5] = if chosen.rotated { 1.0 } else { 0.0 }
+    }
+
+    let sheets_used: f64 = sheet_count.to_f64()
+    let total_sheet_area: f64 = sheets_used * sheet_w * sheet_h
+    let waste_pct: f64 = if total_sheet_area > 0.0 {
+        (total_sheet_area - total_parts_area) / total_sheet_area * 100.0
+    } else {
+        0.0
+    }
+    out_summary[0] = sheets_used
+    out_summary[1] = total_sheet_area
+    out_summary[2] = total_parts_area
+    out_summary[3] = waste_pct
+    1u32
+}

@@ -218,6 +218,44 @@ export async function build(forge, params = {}) {
     assert mf_res["recipe"] == "steel_frame" and mf_res["activeBtns"] == 0, f"activeRecipe/buttons stale: {mf_res}"
     print("  meta-free setCode HUD title/subtitle/sliders/defaultMode sync verified!")
 
+    # Test v0.4 Studio features: Sheet Nesting SVG in Cut-List tab, DXF, Blueprint PNG, and RPC actions
+    v04_res = await page.evaluate("""async () => {
+        await window.__BLOOD_FORGE_API__.selectRecipe('workshop_bench', 'fea');
+        window.__BLOOD_FORGE_API__.setTab('cutlist');
+        const tabHtml = document.getElementById('tabBody').innerHTML;
+        const nestSvg = window.__BLOOD_FORGE_API__.getSheetNestSVG();
+        const dxf = window.__BLOOD_FORGE_API__.exportDXF();
+        const png = window.__BLOOD_FORGE_API__.getBlueprintPNG();
+        const call = (action, payload) => new Promise((resolve) => {
+            const id = 'v04_' + Math.random().toString(36).slice(2);
+            const onMsg = (ev) => {
+                if (ev.data && ev.data.source === 'blood-forge-studio' && ev.data.id === id) {
+                    window.removeEventListener('message', onMsg);
+                    resolve(ev.data);
+                }
+            };
+            window.addEventListener('message', onMsg);
+            window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*');
+        });
+        const rpcNest = await call('getSheetNestSVG', {});
+        const rpcDxf = await call('exportDXF', {});
+        return {
+            hasTabTitle: tabHtml.includes('Sheet Nesting'),
+            hasTabSvg: tabHtml.includes('<svg'),
+            nestHas2440: nestSvg.includes('2440'),
+            dxfHasAC1009: dxf.includes('AC1009'),
+            pngLen: png.byteLength,
+            pngSig: Array.from(png.slice(0, 4)),
+            rpcNestOk: rpcNest.ok && typeof rpcNest.data === 'string' && rpcNest.data.includes('2440'),
+            rpcDxfOk: rpcDxf.ok && typeof rpcDxf.data === 'string' && rpcDxf.data.includes('AC1009'),
+        };
+    }""")
+    assert v04_res["hasTabTitle"] and v04_res["hasTabSvg"], f"Sheet Nesting SVG missing in cutlist tab: {v04_res}"
+    assert v04_res["nestHas2440"] and v04_res["dxfHasAC1009"], f"Studio nest/DXF invalid: {v04_res}"
+    assert v04_res["pngLen"] > 2000 and v04_res["pngSig"] == [137, 80, 78, 71], f"Studio blueprint PNG invalid: {v04_res}"
+    assert v04_res["rpcNestOk"] and v04_res["rpcDxfOk"], f"Studio v0.4 RPC failed: {v04_res}"
+    print("  v0.4 Sheet Nesting SVG, DXF, Blueprint PNG, and RPC bridge verified!")
+
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"

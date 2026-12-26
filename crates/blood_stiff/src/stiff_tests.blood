@@ -401,4 +401,165 @@ test "pinpoint FEA diagnostics for singular DOF and degenerate section" {
     assert res2.fail_index == 0u32
 }
 
+priv fn assert_valid_nest(
+    part_wh: [f64],
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    placed: [f64],
+    summary: [f64],
+) {
+    let n: u64 = part_wh.len() / 3
+    let total_area: f64 = 0.0
+    let max_sheet: f64 = -1.0
+    for i in 0..n {
+        let pb: u64 = i * 3
+        let ob: u64 = i * 6
+        let ow: f64 = part_wh[pb]
+        let oh: f64 = part_wh[pb + 1]
+        let allow_rot: bool = part_wh[pb + 2] > 0.5
+        let sh: f64 = placed[ob]
+        let x: f64 = placed[ob + 1]
+        let y: f64 = placed[ob + 2]
+        let pw: f64 = placed[ob + 3]
+        let ph: f64 = placed[ob + 4]
+        let rot: f64 = placed[ob + 5]
+        total_area += ow * oh
+        assert sh >= 0.0
+        if sh > max_sheet { max_sheet = sh }
+        assert x >= margin - 1e-6
+        assert y >= margin - 1e-6
+        assert x + pw <= sheet_w - margin + 1e-6
+        assert y + ph <= sheet_h - margin + 1e-6
+        if !allow_rot {
+            assert rot == 0.0
+            assert approx_eq(pw, ow, 1e-9)
+            assert approx_eq(ph, oh, 1e-9)
+        } else if rot > 0.5 {
+            assert approx_eq(pw, oh, 1e-9)
+            assert approx_eq(ph, ow, 1e-9)
+        } else {
+            assert rot == 0.0
+            assert approx_eq(pw, ow, 1e-9)
+            assert approx_eq(ph, oh, 1e-9)
+        }
+        // Check zero overlap and exact >= kerf clearance against every other part on same sheet.
+        for j in (i + 1)..n {
+            let jb: u64 = j * 6
+            if std.f64.abs(sh - placed[jb]) > 0.5 { continue }
+            let x2: f64 = placed[jb + 1]
+            let y2: f64 = placed[jb + 2]
+            let w2: f64 = placed[jb + 3]
+            let h2: f64 = placed[jb + 4]
+            let sep_x: f64 = std.f64.max(x2 - (x + pw), x - (x2 + w2))
+            let sep_y: f64 = std.f64.max(y2 - (y + ph), y - (y2 + h2))
+            assert std.f64.max(sep_x, sep_y) >= kerf - 1e-6
+        }
+    }
+    let expected_sheets: f64 = if n == 0 { 0.0 } else { max_sheet + 1.0 }
+    assert summary[0] >= expected_sheets
+    let expected_sheet_area: f64 = summary[0] * sheet_w * sheet_h
+    assert approx_eq(summary[1], expected_sheet_area, 1e-6)
+    assert approx_eq(summary[2], total_area, 1e-6)
+    let expected_waste: f64 = if expected_sheet_area > 0.0 {
+        (expected_sheet_area - total_area) / expected_sheet_area * 100.0
+    } else {
+        0.0
+    }
+    assert approx_eq(summary[3], expected_waste, 1e-6)
+}
+
+test "maxrects BSSF 2D sheet nesting kerf bounds grain-lock and multi-sheet" {
+    // 1. Exact kerf-separated 2x2 fit reaching usable sheet margins (zero slack!).
+    let kerf: f64 = 3.2
+    let margin: f64 = 10.0
+    let sw: f64 = 2440.0
+    let sh: f64 = 1220.0
+    let half_w: f64 = (sw - 2.0 * margin - kerf) * 0.5
+    let half_h: f64 = (sh - 2.0 * margin - kerf) * 0.5
+    let exact4: [f64; 12] = [
+        half_w, half_h, 0.0,
+        half_w, half_h, 0.0,
+        half_w, half_h, 0.0,
+        half_w, half_h, 0.0,
+    ]
+    let p4: [f64; 24] = [0.0; 24]
+    let s4: [f64; 4] = [0.0; 4]
+    assert nest_sheets_2d(exact4, sw, sh, kerf, margin, mut p4, mut s4) == 1u32
+    assert s4[0] == 1.0
+    assert_valid_nest(exact4, sw, sh, kerf, margin, p4, s4)
+    // Verify at least one adjacent horizontal pair has exact kerf separation and outer edge touches margin.
+    let found_exact_gap: bool = false
+    let found_right_edge: bool = false
+    for i in 0..4 {
+        let xi: f64 = p4[i * 6 + 1]
+        let wi: f64 = p4[i * 6 + 3]
+        if approx_eq(xi + wi, sw - margin, 1e-6) { found_right_edge = true }
+        for j in (i + 1)..4 {
+            let xj: f64 = p4[j * 6 + 1]
+            let wj: f64 = p4[j * 6 + 3]
+            if approx_eq(std.f64.abs(xj - (xi + wi)), kerf, 1e-6) ||
+               approx_eq(std.f64.abs(xi - (xj + wj)), kerf, 1e-6) {
+                found_exact_gap = true
+            }
+        }
+    }
+    assert found_exact_gap
+    assert found_right_edge
+
+    // 2. Rotation allowed vs grain-lock on a small 200x100 sheet (margin=0, kerf=2).
+    let rot_parts: [f64; 3] = [90.0, 180.0, 1.0]
+    let pr: [f64; 6] = [0.0; 6]
+    let sr: [f64; 4] = [0.0; 4]
+    assert nest_sheets_2d(rot_parts, 200.0, 100.0, 2.0, 0.0, mut pr, mut sr) == 1u32
+    assert sr[0] == 1.0
+    assert pr[5] == 1.0
+    assert_valid_nest(rot_parts, 200.0, 100.0, 2.0, 0.0, pr, sr)
+
+    // Same part with grain-lock cannot fit on 200x100.
+    let lock_parts: [f64; 3] = [90.0, 180.0, 0.0]
+    assert nest_sheets_2d(lock_parts, 200.0, 100.0, 2.0, 0.0, mut pr, mut sr) == 0u32
+
+    // 3. Multi-sheet mixed grain-locked and rotatable parts (forces >= 2 sheets).
+    let mixed: [f64; 24] = [
+        1000.0, 600.0, 0.0,
+        1200.0, 500.0, 1.0,
+        900.0,  700.0, 0.0,
+        800.0,  550.0, 1.0,
+        1100.0, 580.0, 1.0,
+        700.0,  400.0, 0.0,
+        650.0,  450.0, 1.0,
+        500.0,  300.0, 0.0,
+    ]
+    let pm: [f64; 48] = [0.0; 48]
+    let sm: [f64; 4] = [0.0; 4]
+    assert nest_sheets_2d(mixed, sw, sh, kerf, margin, mut pm, mut sm) == 1u32
+    assert sm[0] >= 2.0
+    assert_valid_nest(mixed, sw, sh, kerf, margin, pm, sm)
+
+    // 4. Empty input writes all zeros and returns 1u32.
+    let empty: [f64; 0] = []
+    let pe: [f64; 0] = []
+    let se: [f64; 4] = [9.0, 9.0, 9.0, 9.0]
+    assert nest_sheets_2d(empty, sw, sh, kerf, margin, mut pe, mut se) == 1u32
+    assert se[0] == 0.0 && se[1] == 0.0 && se[2] == 0.0 && se[3] == 0.0
+
+    // 5. Invalid inputs & oversize rejection return 0u32.
+    let bad_len: [f64; 2] = [100.0, 100.0]
+    assert nest_sheets_2d(bad_len, sw, sh, kerf, margin, mut pr, mut sr) == 0u32
+    let oversize: [f64; 3] = [sw - 2.0 * margin + 1.0, 100.0, 1.0]
+    assert nest_sheets_2d(oversize, sw, sh, kerf, margin, mut pr, mut sr) == 0u32
+    let neg_part: [f64; 3] = [0.0, 100.0, 1.0]
+    assert nest_sheets_2d(neg_part, sw, sh, kerf, margin, mut pr, mut sr) == 0u32
+    assert nest_sheets_2d(exact4, 20.0, 100.0, kerf, 10.0, mut p4, mut s4) == 0u32
+    assert nest_sheets_2d(exact4, sw, sh, -0.5, margin, mut p4, mut s4) == 0u32
+    assert nest_sheets_2d(exact4, sw, sh, kerf, -1.0, mut p4, mut s4) == 0u32
+    let tiny_out: [f64; 6] = [0.0; 6]
+    assert nest_sheets_2d(exact4, sw, sh, kerf, margin, mut tiny_out, mut s4) == 0u32
+    let tiny_sum: [f64; 3] = [0.0; 3]
+    assert nest_sheets_2d(exact4, sw, sh, kerf, margin, mut p4, mut tiny_sum) == 0u32
+}
+
+
 

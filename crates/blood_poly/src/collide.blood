@@ -1,0 +1,776 @@
+// Exact 3D flat-BVH + strict-interior Tomas Möller 1997 triangle-triangle interference detection.
+namespace blood_poly
+
+@derive(Copy)
+priv struct ColSegHit {
+    t0: f64,
+    t1: f64,
+    p0x: f64,
+    p0y: f64,
+    p0z: f64,
+    p1x: f64,
+    p1y: f64,
+    p1z: f64,
+}
+
+@derive(Copy)
+priv struct ColPt3 {
+    x: f64,
+    y: f64,
+    z: f64,
+    ok: bool,
+}
+
+priv struct ColBvh {
+    order: Vec<u32>,
+    t_minx: Vec<f64>,
+    t_miny: Vec<f64>,
+    t_minz: Vec<f64>,
+    t_maxx: Vec<f64>,
+    t_maxy: Vec<f64>,
+    t_maxz: Vec<f64>,
+    t_cx: Vec<f64>,
+    t_cy: Vec<f64>,
+    t_cz: Vec<f64>,
+    t_i0: Vec<u32>,
+    t_i1: Vec<u32>,
+    t_i2: Vec<u32>,
+    t_nx: Vec<f64>,
+    t_ny: Vec<f64>,
+    t_nz: Vec<f64>,
+    t_pd: Vec<f64>,
+    n_minx: Vec<f64>,
+    n_miny: Vec<f64>,
+    n_minz: Vec<f64>,
+    n_maxx: Vec<f64>,
+    n_maxy: Vec<f64>,
+    n_maxz: Vec<f64>,
+    n_left: Vec<u32>,
+    n_right: Vec<u32>,
+    n_start: Vec<u32>,
+    n_count: Vec<u32>,
+}
+
+priv fn col_is_finite(x: f64) -> bool {
+    x == x && std.f64.abs(x) < std.f64.INFINITY
+}
+
+priv fn col_pt_finite(x: f64, y: f64, z: f64) -> bool {
+    col_is_finite(x) && col_is_finite(y) && col_is_finite(z)
+}
+
+priv fn col_plane_segment(
+    x0: f64, y0: f64, z0: f64, d0: f64,
+    x1: f64, y1: f64, z1: f64, d1: f64,
+    x2: f64, y2: f64, z2: f64, d2: f64,
+    udx: f64, udy: f64, udz: f64,
+) -> ColSegHit {
+    let s0: bool = d0 >= 0.0
+    let s1: bool = d1 >= 0.0
+    let s2: bool = d2 >= 0.0
+
+    let lx: f64 = x2
+    let ly: f64 = y2
+    let lz: f64 = z2
+    let ld: f64 = d2
+    let ox0: f64 = x0
+    let oy0: f64 = y0
+    let oz0: f64 = z0
+    let od0: f64 = d0
+    let ox1: f64 = x1
+    let oy1: f64 = y1
+    let oz1: f64 = z1
+    let od1: f64 = d1
+
+    if s0 != s1 && s0 != s2 {
+        lx = x0
+        ly = y0
+        lz = z0
+        ld = d0
+        ox0 = x1
+        oy0 = y1
+        oz0 = z1
+        od0 = d1
+        ox1 = x2
+        oy1 = y2
+        oz1 = z2
+        od1 = d2
+    } else if s1 != s0 && s1 != s2 {
+        lx = x1
+        ly = y1
+        lz = z1
+        ld = d1
+        ox0 = x0
+        oy0 = y0
+        oz0 = z0
+        od0 = d0
+        ox1 = x2
+        oy1 = y2
+        oz1 = z2
+        od1 = d2
+    }
+
+    let a0: f64 = ld / (ld - od0)
+    let a1: f64 = ld / (ld - od1)
+    let p0x: f64 = lx + a0 * (ox0 - lx)
+    let p0y: f64 = ly + a0 * (oy0 - ly)
+    let p0z: f64 = lz + a0 * (oz0 - lz)
+    let p1x: f64 = lx + a1 * (ox1 - lx)
+    let p1y: f64 = ly + a1 * (oy1 - ly)
+    let p1z: f64 = lz + a1 * (oz1 - lz)
+    let t0: f64 = p0x * udx + p0y * udy + p0z * udz
+    let t1: f64 = p1x * udx + p1y * udy + p1z * udz
+
+    if t0 <= t1 {
+        ColSegHit { t0: t0, t1: t1, p0x: p0x, p0y: p0y, p0z: p0z, p1x: p1x, p1y: p1y, p1z: p1z }
+    } else {
+        ColSegHit { t0: t1, t1: t0, p0x: p1x, p0y: p1y, p0z: p1z, p1x: p0x, p1y: p0y, p1z: p0z }
+    }
+}
+
+priv fn col_push_node(mut bvh: ColBvh) -> u32 {
+    let idx: u32 = bvh.n_minx.len().to_u32()
+    bvh.n_minx.push(0.0)
+    bvh.n_miny.push(0.0)
+    bvh.n_minz.push(0.0)
+    bvh.n_maxx.push(0.0)
+    bvh.n_maxy.push(0.0)
+    bvh.n_maxz.push(0.0)
+    bvh.n_left.push(0u32)
+    bvh.n_right.push(0u32)
+    bvh.n_start.push(0u32)
+    bvh.n_count.push(0u32)
+    idx
+}
+
+priv fn col_build_bvh(verts: [f64], tris: [u32], nv: u64, nt: u64) -> ColBvh {
+    let bvh: ColBvh = ColBvh {
+        order: [],
+        t_minx: [], t_miny: [], t_minz: [],
+        t_maxx: [], t_maxy: [], t_maxz: [],
+        t_cx: [], t_cy: [], t_cz: [],
+        t_i0: [], t_i1: [], t_i2: [],
+        t_nx: [], t_ny: [], t_nz: [], t_pd: [],
+        n_minx: [], n_miny: [], n_minz: [],
+        n_maxx: [], n_maxy: [], n_maxz: [],
+        n_left: [], n_right: [], n_start: [], n_count: [],
+    }
+
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        if i0 == i1 || i1 == i2 || i2 == i0 { continue }
+
+        let x0: f64 = verts[i0 * 3]
+        let y0: f64 = verts[i0 * 3 + 1]
+        let z0: f64 = verts[i0 * 3 + 2]
+        let x1: f64 = verts[i1 * 3]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let z1: f64 = verts[i1 * 3 + 2]
+        let x2: f64 = verts[i2 * 3]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let z2: f64 = verts[i2 * 3 + 2]
+        if !col_pt_finite(x0, y0, z0) || !col_pt_finite(x1, y1, z1) || !col_pt_finite(x2, y2, z2) { continue }
+
+        let e1x: f64 = x1 - x0
+        let e1y: f64 = y1 - y0
+        let e1z: f64 = z1 - z0
+        let e2x: f64 = x2 - x0
+        let e2y: f64 = y2 - y0
+        let e2z: f64 = z2 - z0
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if !(nlen > 1e-12) { continue }
+        let inv: f64 = 1.0 / nlen
+        nx *= inv
+        ny *= inv
+        nz *= inv
+
+        let tid: u32 = bvh.t_i0.len().to_u32()
+        bvh.order.push(tid)
+        bvh.t_minx.push(std.f64.min(x0, std.f64.min(x1, x2)))
+        bvh.t_miny.push(std.f64.min(y0, std.f64.min(y1, y2)))
+        bvh.t_minz.push(std.f64.min(z0, std.f64.min(z1, z2)))
+        bvh.t_maxx.push(std.f64.max(x0, std.f64.max(x1, x2)))
+        bvh.t_maxy.push(std.f64.max(y0, std.f64.max(y1, y2)))
+        bvh.t_maxz.push(std.f64.max(z0, std.f64.max(z1, z2)))
+        bvh.t_cx.push((x0 + x1 + x2) / 3.0)
+        bvh.t_cy.push((y0 + y1 + y2) / 3.0)
+        bvh.t_cz.push((z0 + z1 + z2) / 3.0)
+        bvh.t_i0.push(i0.to_u32())
+        bvh.t_i1.push(i1.to_u32())
+        bvh.t_i2.push(i2.to_u32())
+        bvh.t_nx.push(nx)
+        bvh.t_ny.push(ny)
+        bvh.t_nz.push(nz)
+        bvh.t_pd.push(nx * x0 + ny * y0 + nz * z0)
+    }
+
+    let total: u64 = bvh.order.len()
+    if total == 0 { return bvh }
+
+    let root: u32 = col_push_node(mut bvh)
+    let w_node: Vec<u32> = [root]
+    let w_start: Vec<u64> = [0]
+    let w_end: Vec<u64> = [total]
+
+    while w_node.len() > 0 {
+        let ni: u64 = (w_node.pop() ?? 0u32).to_u64()
+        let start: u64 = w_start.pop() ?? 0
+        let end: u64 = w_end.pop() ?? 0
+
+        let bminx: f64 = std.f64.INFINITY
+        let bminy: f64 = std.f64.INFINITY
+        let bminz: f64 = std.f64.INFINITY
+        let bmaxx: f64 = std.f64.NEG_INFINITY
+        let bmaxy: f64 = std.f64.NEG_INFINITY
+        let bmaxz: f64 = std.f64.NEG_INFINITY
+        let cminx: f64 = std.f64.INFINITY
+        let cminy: f64 = std.f64.INFINITY
+        let cminz: f64 = std.f64.INFINITY
+        let cmaxx: f64 = std.f64.NEG_INFINITY
+        let cmaxy: f64 = std.f64.NEG_INFINITY
+        let cmaxz: f64 = std.f64.NEG_INFINITY
+
+        for k in start..end {
+            let ti: u64 = bvh.order[k].to_u64()
+            bminx = std.f64.min(bminx, bvh.t_minx[ti])
+            bminy = std.f64.min(bminy, bvh.t_miny[ti])
+            bminz = std.f64.min(bminz, bvh.t_minz[ti])
+            bmaxx = std.f64.max(bmaxx, bvh.t_maxx[ti])
+            bmaxy = std.f64.max(bmaxy, bvh.t_maxy[ti])
+            bmaxz = std.f64.max(bmaxz, bvh.t_maxz[ti])
+            cminx = std.f64.min(cminx, bvh.t_cx[ti])
+            cminy = std.f64.min(cminy, bvh.t_cy[ti])
+            cminz = std.f64.min(cminz, bvh.t_cz[ti])
+            cmaxx = std.f64.max(cmaxx, bvh.t_cx[ti])
+            cmaxy = std.f64.max(cmaxy, bvh.t_cy[ti])
+            cmaxz = std.f64.max(cmaxz, bvh.t_cz[ti])
+        }
+
+        bvh.n_minx[ni] = bminx
+        bvh.n_miny[ni] = bminy
+        bvh.n_minz[ni] = bminz
+        bvh.n_maxx[ni] = bmaxx
+        bvh.n_maxy[ni] = bmaxy
+        bvh.n_maxz[ni] = bmaxz
+
+        let count: u64 = end - start
+        if count <= 8 {
+            bvh.n_start[ni] = start.to_u32()
+            bvh.n_count[ni] = count.to_u32()
+            continue
+        }
+
+        let sx: f64 = cmaxx - cminx
+        let sy: f64 = cmaxy - cminy
+        let sz: f64 = cmaxz - cminz
+        let axis: u32 = 0u32
+        let span: f64 = sx
+        let split: f64 = 0.5 * (cminx + cmaxx)
+        if sy > span {
+            axis = 1u32
+            span = sy
+            split = 0.5 * (cminy + cmaxy)
+        }
+        if sz > span {
+            axis = 2u32
+            span = sz
+            split = 0.5 * (cminz + cmaxz)
+        }
+
+        let mid: u64 = start + count / 2
+        if span > 1e-12 {
+            let i: u64 = start
+            let j: u64 = end
+            while i < j {
+                let ti: u64 = bvh.order[i].to_u64()
+                let c: f64 = if axis == 0u32 {
+                    bvh.t_cx[ti]
+                } else if axis == 1u32 {
+                    bvh.t_cy[ti]
+                } else {
+                    bvh.t_cz[ti]
+                }
+                if c < split {
+                    i += 1
+                } else {
+                    j -= 1
+                    let tmp: u32 = bvh.order[i]
+                    bvh.order[i] = bvh.order[j]
+                    bvh.order[j] = tmp
+                }
+            }
+            if i > start && i < end {
+                mid = i
+            }
+        }
+
+        let li: u32 = col_push_node(mut bvh)
+        let ri: u32 = col_push_node(mut bvh)
+        bvh.n_left[ni] = li
+        bvh.n_right[ni] = ri
+        bvh.n_count[ni] = 0u32
+
+        w_node.push(ri)
+        w_start.push(mid)
+        w_end.push(end)
+        w_node.push(li)
+        w_start.push(start)
+        w_end.push(mid)
+    }
+
+    bvh
+}
+
+// Interior sample point: centroid of the largest valid triangle, shifted slightly inward along -n.
+priv fn col_interior_point(verts: [f64], tris: [u32], nv: u64, nt: u64, min_dim: f64, tol: f64) -> ColPt3 {
+    let best_len: f64 = 0.0
+    let bx: f64 = 0.0
+    let by: f64 = 0.0
+    let bz: f64 = 0.0
+    let bnx: f64 = 0.0
+    let bny: f64 = 0.0
+    let bnz: f64 = 0.0
+
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let x0: f64 = verts[i0 * 3]
+        let y0: f64 = verts[i0 * 3 + 1]
+        let z0: f64 = verts[i0 * 3 + 2]
+        let x1: f64 = verts[i1 * 3]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let z1: f64 = verts[i1 * 3 + 2]
+        let x2: f64 = verts[i2 * 3]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let z2: f64 = verts[i2 * 3 + 2]
+        if !col_pt_finite(x0, y0, z0) || !col_pt_finite(x1, y1, z1) || !col_pt_finite(x2, y2, z2) { continue }
+        let e1x: f64 = x1 - x0
+        let e1y: f64 = y1 - y0
+        let e1z: f64 = z1 - z0
+        let e2x: f64 = x2 - x0
+        let e2y: f64 = y2 - y0
+        let e2z: f64 = z2 - z0
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen > best_len {
+            best_len = nlen
+            bx = (x0 + x1 + x2) / 3.0
+            by = (y0 + y1 + y2) / 3.0
+            bz = (z0 + z1 + z2) / 3.0
+            bnx = nx / nlen
+            bny = ny / nlen
+            bnz = nz / nlen
+        }
+    }
+
+    if !(best_len > 1e-12) {
+        return ColPt3 { x: 0.0, y: 0.0, z: 0.0, ok: false }
+    }
+    let eps: f64 = std.f64.clamp(tol * 0.1, 1e-6, std.f64.max(1e-6, min_dim * 0.05))
+    ColPt3 { x: bx - bnx * eps, y: by - bny * eps, z: bz - bnz * eps, ok: true }
+}
+
+// Returns true if point p lies within dist_tol of any valid triangle plane within its expanded AABB.
+priv fn col_point_near_surface(
+    px: f64, py: f64, pz: f64,
+    verts: [f64], tris: [u32], nv: u64, nt: u64,
+    dist_tol: f64,
+) -> bool {
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let x0: f64 = verts[i0 * 3]
+        let y0: f64 = verts[i0 * 3 + 1]
+        let z0: f64 = verts[i0 * 3 + 2]
+        let x1: f64 = verts[i1 * 3]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let z1: f64 = verts[i1 * 3 + 2]
+        let x2: f64 = verts[i2 * 3]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let z2: f64 = verts[i2 * 3 + 2]
+        if !col_pt_finite(x0, y0, z0) || !col_pt_finite(x1, y1, z1) || !col_pt_finite(x2, y2, z2) { continue }
+        if px < std.f64.min(x0, std.f64.min(x1, x2)) - dist_tol { continue }
+        if px > std.f64.max(x0, std.f64.max(x1, x2)) + dist_tol { continue }
+        if py < std.f64.min(y0, std.f64.min(y1, y2)) - dist_tol { continue }
+        if py > std.f64.max(y0, std.f64.max(y1, y2)) + dist_tol { continue }
+        if pz < std.f64.min(z0, std.f64.min(z1, z2)) - dist_tol { continue }
+        if pz > std.f64.max(z0, std.f64.max(z1, z2)) + dist_tol { continue }
+
+        let e1x: f64 = x1 - x0
+        let e1y: f64 = y1 - y0
+        let e1z: f64 = z1 - z0
+        let e2x: f64 = x2 - x0
+        let e2y: f64 = y2 - y0
+        let e2z: f64 = z2 - z0
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if !(nlen > 1e-12) { continue }
+        let dist: f64 = std.f64.abs((px - x0) * nx + (py - y0) * ny + (pz - z0) * nz) / nlen
+        if dist <= dist_tol { return true }
+    }
+    false
+}
+
+// Single Möller-Trumbore ray-parity query. Returns: 1 (inside), 0 (outside), -1 (grazed edge/vertex).
+priv fn col_ray_parity_one(
+    ox: f64, oy: f64, oz: f64,
+    dx_raw: f64, dy_raw: f64, dz_raw: f64,
+    verts: [f64], tris: [u32], nv: u64, nt: u64,
+) -> i32 {
+    let dlen: f64 = std.f64.sqrt(dx_raw * dx_raw + dy_raw * dy_raw + dz_raw * dz_raw)
+    let dx: f64 = dx_raw / dlen
+    let dy: f64 = dy_raw / dlen
+    let dz: f64 = dz_raw / dlen
+
+    let hits: u32 = 0u32
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let v0x: f64 = verts[i0 * 3]
+        let v0y: f64 = verts[i0 * 3 + 1]
+        let v0z: f64 = verts[i0 * 3 + 2]
+        let v1x: f64 = verts[i1 * 3]
+        let v1y: f64 = verts[i1 * 3 + 1]
+        let v1z: f64 = verts[i1 * 3 + 2]
+        let v2x: f64 = verts[i2 * 3]
+        let v2y: f64 = verts[i2 * 3 + 1]
+        let v2z: f64 = verts[i2 * 3 + 2]
+        if !col_pt_finite(v0x, v0y, v0z) || !col_pt_finite(v1x, v1y, v1z) || !col_pt_finite(v2x, v2y, v2z) { continue }
+
+        let e1x: f64 = v1x - v0x
+        let e1y: f64 = v1y - v0y
+        let e1z: f64 = v1z - v0z
+        let e2x: f64 = v2x - v0x
+        let e2y: f64 = v2y - v0y
+        let e2z: f64 = v2z - v0z
+        let hx: f64 = dy * e2z - dz * e2y
+        let hy: f64 = dz * e2x - dx * e2z
+        let hz: f64 = dx * e2y - dy * e2x
+        let a: f64 = e1x * hx + e1y * hy + e1z * hz
+        if std.f64.abs(a) < 1e-12 { continue }
+        let f: f64 = 1.0 / a
+        let sx: f64 = ox - v0x
+        let sy: f64 = oy - v0y
+        let sz: f64 = oz - v0z
+        let u: f64 = f * (sx * hx + sy * hy + sz * hz)
+        if u < -1e-9 || u > 1.0 + 1e-9 { continue }
+        let qx: f64 = sy * e1z - sz * e1y
+        let qy: f64 = sz * e1x - sx * e1z
+        let qz: f64 = sx * e1y - sy * e1x
+        let v: f64 = f * (dx * qx + dy * qy + dz * qz)
+        if v < -1e-9 || u + v > 1.0 + 1e-9 { continue }
+        let dist: f64 = f * (e2x * qx + e2y * qy + e2z * qz)
+        if dist <= 1e-9 { continue }
+        if std.f64.abs(u) < 1e-9 || std.f64.abs(v) < 1e-9 || std.f64.abs(u + v - 1.0) < 1e-9 {
+            return -1i32
+        }
+        hits += 1u32
+    }
+    if (hits & 1u32) == 1u32 { 1i32 } else { 0i32 }
+}
+
+// 3 tilted +X rays with majority vote to stay immune to edge/vertex grazing.
+priv fn col_point_in_mesh(
+    ox: f64, oy: f64, oz: f64,
+    verts: [f64], tris: [u32], nv: u64, nt: u64,
+    bminx: f64, bminy: f64, bminz: f64,
+    bmaxx: f64, bmaxy: f64, bmaxz: f64,
+) -> bool {
+    if ox <= bminx || ox >= bmaxx || oy <= bminy || oy >= bmaxy || oz <= bminz || oz >= bmaxz {
+        return false
+    }
+    let inside_votes: i32 = 0i32
+    let valid_votes: i32 = 0i32
+
+    let r0: i32 = col_ray_parity_one(ox, oy, oz, 1.0, 1.37e-6, 2.71e-6, verts, tris, nv, nt)
+    if r0 >= 0i32 { valid_votes += 1i32; inside_votes += r0 }
+    let r1: i32 = col_ray_parity_one(ox, oy, oz, 1.0, -2.19e-6, 1.83e-6, verts, tris, nv, nt)
+    if r1 >= 0i32 { valid_votes += 1i32; inside_votes += r1 }
+    let r2: i32 = col_ray_parity_one(ox, oy, oz, 1.0, 1.93e-6, -2.47e-6, verts, tris, nv, nt)
+    if r2 >= 0i32 { valid_votes += 1i32; inside_votes += r2 }
+
+    if valid_votes == 0i32 { return false }
+    inside_votes * 2i32 > valid_votes
+}
+
+// Checks mesh A against mesh B for strict-interior interference or enclosed containment.
+// Writes out_summary[0..6] = [intersecting_pairs, containment_flag, sample_x, sample_y, sample_z, max_pen].
+// Returns 1u32 if intersecting_pairs > 0 || containment_flag > 0.5, else 0u32.
+pub fn check_mesh_interference(
+    verts_a: [f64],
+    tris_a: [u32],
+    verts_b: [f64],
+    tris_b: [u32],
+    tol_in: f64,
+    mut out_summary: [f64],
+) -> u32 {
+    if out_summary.len() < 6 { return 0u32 }
+    for i in 0..6 { out_summary[i] = 0.0 }
+
+    let tol: f64 = if tol_in <= 1e-9 || !col_is_finite(tol_in) { 0.15 } else { tol_in }
+    let nva: u64 = verts_a.len() / 3
+    let nta: u64 = tris_a.len() / 3
+    let nvb: u64 = verts_b.len() / 3
+    let ntb: u64 = tris_b.len() / 3
+    if nva < 3 || nta == 0 || nvb < 3 || ntb == 0 { return 0u32 }
+    if verts_a.len() % 3 != 0 || tris_a.len() % 3 != 0 || verts_b.len() % 3 != 0 || tris_b.len() % 3 != 0 {
+        return 0u32
+    }
+
+    let a_minx: f64 = std.f64.INFINITY
+    let a_miny: f64 = std.f64.INFINITY
+    let a_minz: f64 = std.f64.INFINITY
+    let a_maxx: f64 = std.f64.NEG_INFINITY
+    let a_maxy: f64 = std.f64.NEG_INFINITY
+    let a_maxz: f64 = std.f64.NEG_INFINITY
+    let valid_a: u64 = 0
+    for t in 0..nta {
+        let i0: u64 = tris_a[t * 3].to_u64()
+        let i1: u64 = tris_a[t * 3 + 1].to_u64()
+        let i2: u64 = tris_a[t * 3 + 2].to_u64()
+        if i0 >= nva || i1 >= nva || i2 >= nva { continue }
+        let x0: f64 = verts_a[i0 * 3]
+        let y0: f64 = verts_a[i0 * 3 + 1]
+        let z0: f64 = verts_a[i0 * 3 + 2]
+        let x1: f64 = verts_a[i1 * 3]
+        let y1: f64 = verts_a[i1 * 3 + 1]
+        let z1: f64 = verts_a[i1 * 3 + 2]
+        let x2: f64 = verts_a[i2 * 3]
+        let y2: f64 = verts_a[i2 * 3 + 1]
+        let z2: f64 = verts_a[i2 * 3 + 2]
+        if !col_pt_finite(x0, y0, z0) || !col_pt_finite(x1, y1, z1) || !col_pt_finite(x2, y2, z2) { continue }
+        a_minx = std.f64.min(a_minx, std.f64.min(x0, std.f64.min(x1, x2)))
+        a_miny = std.f64.min(a_miny, std.f64.min(y0, std.f64.min(y1, y2)))
+        a_minz = std.f64.min(a_minz, std.f64.min(z0, std.f64.min(z1, z2)))
+        a_maxx = std.f64.max(a_maxx, std.f64.max(x0, std.f64.max(x1, x2)))
+        a_maxy = std.f64.max(a_maxy, std.f64.max(y0, std.f64.max(y1, y2)))
+        a_maxz = std.f64.max(a_maxz, std.f64.max(z0, std.f64.max(z1, z2)))
+        valid_a += 1
+    }
+    if valid_a == 0 { return 0u32 }
+
+    let bvh: ColBvh = col_build_bvh(verts_b, tris_b, nvb, ntb)
+    if bvh.n_minx.len() == 0 { return 0u32 }
+
+    let b_minx: f64 = bvh.n_minx[0]
+    let b_miny: f64 = bvh.n_miny[0]
+    let b_minz: f64 = bvh.n_minz[0]
+    let b_maxx: f64 = bvh.n_maxx[0]
+    let b_maxy: f64 = bvh.n_maxy[0]
+    let b_maxz: f64 = bvh.n_maxz[0]
+
+    // Fast strict AABB reject (flush contact within tol returns 0).
+    if !(a_maxx > b_minx + tol) || !(b_maxx > a_minx + tol) ||
+       !(a_maxy > b_miny + tol) || !(b_maxy > a_miny + tol) ||
+       !(a_maxz > b_minz + tol) || !(b_maxz > a_minz + tol) {
+        return 0u32
+    }
+
+    let pairs: u32 = 0u32
+    let containment: f64 = 0.0
+    let sample_x: f64 = 0.0
+    let sample_y: f64 = 0.0
+    let sample_z: f64 = 0.0
+    let max_pen: f64 = 0.0
+
+    let stack: Vec<u32> = []
+    for ta in 0..nta {
+        let i0: u64 = tris_a[ta * 3].to_u64()
+        let i1: u64 = tris_a[ta * 3 + 1].to_u64()
+        let i2: u64 = tris_a[ta * 3 + 2].to_u64()
+        if i0 >= nva || i1 >= nva || i2 >= nva { continue }
+        if i0 == i1 || i1 == i2 || i2 == i0 { continue }
+
+        let ax0: f64 = verts_a[i0 * 3]
+        let ay0: f64 = verts_a[i0 * 3 + 1]
+        let az0: f64 = verts_a[i0 * 3 + 2]
+        let ax1: f64 = verts_a[i1 * 3]
+        let ay1: f64 = verts_a[i1 * 3 + 1]
+        let az1: f64 = verts_a[i1 * 3 + 2]
+        let ax2: f64 = verts_a[i2 * 3]
+        let ay2: f64 = verts_a[i2 * 3 + 1]
+        let az2: f64 = verts_a[i2 * 3 + 2]
+        if !col_pt_finite(ax0, ay0, az0) || !col_pt_finite(ax1, ay1, az1) || !col_pt_finite(ax2, ay2, az2) { continue }
+
+        let ta_minx: f64 = std.f64.min(ax0, std.f64.min(ax1, ax2))
+        let ta_miny: f64 = std.f64.min(ay0, std.f64.min(ay1, ay2))
+        let ta_minz: f64 = std.f64.min(az0, std.f64.min(az1, az2))
+        let ta_maxx: f64 = std.f64.max(ax0, std.f64.max(ax1, ax2))
+        let ta_maxy: f64 = std.f64.max(ay0, std.f64.max(ay1, ay2))
+        let ta_maxz: f64 = std.f64.max(az0, std.f64.max(az1, az2))
+        if !(ta_maxx > b_minx + tol) || !(b_maxx > ta_minx + tol) ||
+           !(ta_maxy > b_miny + tol) || !(b_maxy > ta_miny + tol) ||
+           !(ta_maxz > b_minz + tol) || !(b_maxz > ta_minz + tol) {
+            continue
+        }
+
+        let e1x: f64 = ax1 - ax0
+        let e1y: f64 = ay1 - ay0
+        let e1z: f64 = az1 - az0
+        let e2x: f64 = ax2 - ax0
+        let e2y: f64 = ay2 - ay0
+        let e2z: f64 = az2 - az0
+        let nax: f64 = e1y * e2z - e1z * e2y
+        let nay: f64 = e1z * e2x - e1x * e2z
+        let naz: f64 = e1x * e2y - e1y * e2x
+        let len_a: f64 = std.f64.sqrt(nax * nax + nay * nay + naz * naz)
+        if !(len_a > 1e-12) { continue }
+        let inv_a: f64 = 1.0 / len_a
+        nax *= inv_a
+        nay *= inv_a
+        naz *= inv_a
+        let pa_d: f64 = nax * ax0 + nay * ay0 + naz * az0
+
+        stack.clear()
+        stack.push(0u32)
+        while stack.len() > 0 {
+            let ni: u64 = (stack.pop() ?? 0u32).to_u64()
+            if !(ta_maxx > bvh.n_minx[ni] + tol) || !(bvh.n_maxx[ni] > ta_minx + tol) ||
+               !(ta_maxy > bvh.n_miny[ni] + tol) || !(bvh.n_maxy[ni] > ta_miny + tol) ||
+               !(ta_maxz > bvh.n_minz[ni] + tol) || !(bvh.n_maxz[ni] > ta_minz + tol) {
+                continue
+            }
+            let cnt: u64 = bvh.n_count[ni].to_u64()
+            if cnt > 0 {
+                let start: u64 = bvh.n_start[ni].to_u64()
+                for k in start..(start + cnt) {
+                    let tb: u64 = bvh.order[k].to_u64()
+                    if !(ta_maxx > bvh.t_minx[tb] + tol) || !(bvh.t_maxx[tb] > ta_minx + tol) ||
+                       !(ta_maxy > bvh.t_miny[tb] + tol) || !(bvh.t_maxy[tb] > ta_miny + tol) ||
+                       !(ta_maxz > bvh.t_minz[tb] + tol) || !(bvh.t_maxz[tb] > ta_minz + tol) {
+                        continue
+                    }
+
+                    let nbx: f64 = bvh.t_nx[tb]
+                    let nby: f64 = bvh.t_ny[tb]
+                    let nbz: f64 = bvh.t_nz[tb]
+                    let pb_d: f64 = bvh.t_pd[tb]
+
+                    let da0: f64 = nbx * ax0 + nby * ay0 + nbz * az0 - pb_d
+                    let da1: f64 = nbx * ax1 + nby * ay1 + nbz * az1 - pb_d
+                    let da2: f64 = nbx * ax2 + nby * ay2 + nbz * az2 - pb_d
+                    let da_min: f64 = std.f64.min(da0, std.f64.min(da1, da2))
+                    let da_max: f64 = std.f64.max(da0, std.f64.max(da1, da2))
+                    if !(da_max > tol) || !(da_min < -tol) { continue }
+
+                    let bi0: u64 = bvh.t_i0[tb].to_u64()
+                    let bi1: u64 = bvh.t_i1[tb].to_u64()
+                    let bi2: u64 = bvh.t_i2[tb].to_u64()
+                    let bx0: f64 = verts_b[bi0 * 3]
+                    let by0: f64 = verts_b[bi0 * 3 + 1]
+                    let bz0: f64 = verts_b[bi0 * 3 + 2]
+                    let bx1: f64 = verts_b[bi1 * 3]
+                    let by1: f64 = verts_b[bi1 * 3 + 1]
+                    let bz1: f64 = verts_b[bi1 * 3 + 2]
+                    let bx2: f64 = verts_b[bi2 * 3]
+                    let by2: f64 = verts_b[bi2 * 3 + 1]
+                    let bz2: f64 = verts_b[bi2 * 3 + 2]
+
+                    let db0: f64 = nax * bx0 + nay * by0 + naz * bz0 - pa_d
+                    let db1: f64 = nax * bx1 + nay * by1 + naz * bz1 - pa_d
+                    let db2: f64 = nax * bx2 + nay * by2 + naz * bz2 - pa_d
+                    let db_min: f64 = std.f64.min(db0, std.f64.min(db1, db2))
+                    let db_max: f64 = std.f64.max(db0, std.f64.max(db1, db2))
+                    if !(db_max > tol) || !(db_min < -tol) { continue }
+
+                    let dx: f64 = nay * nbz - naz * nby
+                    let dy: f64 = naz * nbx - nax * nbz
+                    let dz: f64 = nax * nby - nay * nbx
+                    let d_len: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+                    if !(d_len > 1e-9) { continue }
+                    let udx: f64 = dx / d_len
+                    let udy: f64 = dy / d_len
+                    let udz: f64 = dz / d_len
+
+                    let sa: ColSegHit = col_plane_segment(
+                        ax0, ay0, az0, da0, ax1, ay1, az1, da1, ax2, ay2, az2, da2, udx, udy, udz,
+                    )
+                    let sb: ColSegHit = col_plane_segment(
+                        bx0, by0, bz0, db0, bx1, by1, bz1, db1, bx2, by2, bz2, db2, udx, udy, udz,
+                    )
+                    let ov0: f64 = std.f64.max(sa.t0, sb.t0)
+                    let ov1: f64 = std.f64.min(sa.t1, sb.t1)
+                    if !(ov1 - ov0 > tol) { continue }
+
+                    pairs += 1u32
+                    let pen_a: f64 = std.f64.min(-da_min, da_max)
+                    let pen_b: f64 = std.f64.min(-db_min, db_max)
+                    let pen: f64 = std.f64.min(pen_a, pen_b)
+                    if pairs == 1u32 || pen > max_pen {
+                        let t_mid: f64 = 0.5 * (ov0 + ov1)
+                        let span_a: f64 = sa.t1 - sa.t0
+                        let frac: f64 = std.f64.clamp((t_mid - sa.t0) / span_a, 0.0, 1.0)
+                        sample_x = sa.p0x + frac * (sa.p1x - sa.p0x)
+                        sample_y = sa.p0y + frac * (sa.p1y - sa.p0y)
+                        sample_z = sa.p0z + frac * (sa.p1z - sa.p0z)
+                        max_pen = pen
+                    }
+                }
+            } else {
+                stack.push(bvh.n_left[ni])
+                stack.push(bvh.n_right[ni])
+            }
+        }
+    }
+
+    if pairs == 0u32 {
+        let a_min_dim: f64 = std.f64.min(a_maxx - a_minx, std.f64.min(a_maxy - a_miny, a_maxz - a_minz))
+        let b_min_dim: f64 = std.f64.min(b_maxx - b_minx, std.f64.min(b_maxy - b_miny, b_maxz - b_minz))
+
+        let pa: ColPt3 = col_interior_point(verts_a, tris_a, nva, nta, a_min_dim, tol)
+        if pa.ok && col_point_in_mesh(pa.x, pa.y, pa.z, verts_b, tris_b, nvb, ntb, b_minx, b_miny, b_minz, b_maxx, b_maxy, b_maxz) {
+            containment = 1.0
+            sample_x = pa.x
+            sample_y = pa.y
+            sample_z = pa.z
+        } else {
+            let pb: ColPt3 = col_interior_point(verts_b, tris_b, nvb, ntb, b_min_dim, tol)
+            if pb.ok && col_point_in_mesh(pb.x, pb.y, pb.z, verts_a, tris_a, nva, nta, a_minx, a_miny, a_minz, a_maxx, a_maxy, a_maxz) {
+                containment = 1.0
+                sample_x = pb.x
+                sample_y = pb.y
+                sample_z = pb.z
+            } else {
+                // Fallback for congruent single-axis overlapping solids whose faces lie coplanar
+                // (no strictly-crossing triangle pair and face-adjacent probes sit outside the neighbor).
+                let mx: f64 = 0.5 * (std.f64.max(a_minx, b_minx) + std.f64.min(a_maxx, b_maxx))
+                let my: f64 = 0.5 * (std.f64.max(a_miny, b_miny) + std.f64.min(a_maxy, b_maxy))
+                let mz: f64 = 0.5 * (std.f64.max(a_minz, b_minz) + std.f64.min(a_maxz, b_maxz))
+                let surf_tol: f64 = tol * 0.5
+                if !col_point_near_surface(mx, my, mz, verts_a, tris_a, nva, nta, surf_tol) &&
+                   !col_point_near_surface(mx, my, mz, verts_b, tris_b, nvb, ntb, surf_tol) &&
+                   col_point_in_mesh(mx, my, mz, verts_a, tris_a, nva, nta, a_minx, a_miny, a_minz, a_maxx, a_maxy, a_maxz) &&
+                   col_point_in_mesh(mx, my, mz, verts_b, tris_b, nvb, ntb, b_minx, b_miny, b_minz, b_maxx, b_maxy, b_maxz) {
+                    containment = 1.0
+                    sample_x = mx
+                    sample_y = my
+                    sample_z = mz
+                }
+            }
+        }
+    }
+
+    out_summary[0] = pairs.to_f64()
+    out_summary[1] = containment
+    out_summary[2] = sample_x
+    out_summary[3] = sample_y
+    out_summary[4] = sample_z
+    out_summary[5] = max_pen
+    if pairs > 0u32 || containment > 0.5 { 1u32 } else { 0u32 }
+}

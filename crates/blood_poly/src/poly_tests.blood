@@ -143,3 +143,163 @@ test "offset collapse returns empty and validator rejects NaN or inverted mesh" 
     assert !ir.is_manifold
     assert ir.volume < 0.0
 }
+
+priv fn test_translate_verts(src: [f64], dx: f64, dy: f64, dz: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let nv: u64 = src.len() / 3
+    for i in 0..nv {
+        out.push(src[i * 3] + dx)
+        out.push(src[i * 3 + 1] + dy)
+        out.push(src[i * 3 + 2] + dz)
+    }
+    out
+}
+
+priv fn test_rotate_y_verts(src: [f64], deg: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let rad: f64 = deg * std.f64.PI / 180.0
+    let c: f64 = std.f64.cos(rad)
+    let s: f64 = std.f64.sin(rad)
+    let nv: u64 = src.len() / 3
+    for i in 0..nv {
+        let x: f64 = src[i * 3]
+        let y: f64 = src[i * 3 + 1]
+        let z: f64 = src[i * 3 + 2]
+        out.push(x * c + z * s)
+        out.push(y)
+        out.push(-x * s + z * c)
+    }
+    out
+}
+
+test "interference detection BVH strict Moller 1997 and containment" {
+    let box10: Mesh = solid_box(10.0, 10.0, 10.0, false)
+    let sum: [f64; 6] = [0.0; 6]
+
+    // a) Separated boxes -> 0, pairs == 0, containment == 0.
+    let sep_b: Vec<f64> = test_translate_verts(box10.verts.view_of(), 20.0, 0.0, 0.0)
+    let r_sep: u32 = check_mesh_interference(
+        box10.verts.view_of(), box10.tris.view_of(),
+        sep_b.view_of(), box10.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_sep == 0u32
+    assert sum[0] == 0.0
+    assert sum[1] == 0.0
+
+    // b) Flush-touching boxes (gap == 0.0) -> 0 (zero false positives!).
+    let flush_b: Vec<f64> = test_translate_verts(box10.verts.view_of(), 10.0, 0.0, 0.0)
+    let r_flush: u32 = check_mesh_interference(
+        box10.verts.view_of(), box10.tris.view_of(),
+        flush_b.view_of(), box10.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_flush == 0u32
+    assert sum[0] == 0.0
+    assert sum[1] == 0.0
+
+    // b2) Flush-touching L-bracket + box in concave cutout (global AABBs overlap, gap == 0.0) -> 0!
+    let l_cs: CrossSection = CrossSection {
+        xy: [0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 10.0, 10.0, 10.0, 20.0, 0.0, 20.0],
+        offsets: [0u32],
+    }
+    let l_mesh: Mesh = solid_extrude(l_cs, 10.0, 1u32, 0.0, 1.0, 1.0)
+    let pocket_b: Vec<f64> = test_translate_verts(box10.verts.view_of(), 10.0, 0.0, -20.0)
+    let r_pocket: u32 = check_mesh_interference(
+        l_mesh.verts.view_of(), l_mesh.tris.view_of(),
+        pocket_b.view_of(), box10.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_pocket == 0u32
+    assert sum[0] == 0.0
+    assert sum[1] == 0.0
+
+    // b3) Flush-touching T-joint (beam B stops at z=10 face of beam A) -> 0!
+    let beam_a: Mesh = solid_box(100.0, 10.0, 10.0, true)
+    let beam_b_raw: Mesh = solid_box(10.0, 10.0, 40.0, false)
+    let beam_b_flush: Vec<f64> = test_translate_verts(beam_b_raw.verts.view_of(), -5.0, -5.0, 5.0)
+    let r_tj: u32 = check_mesh_interference(
+        beam_a.verts.view_of(), beam_a.tris.view_of(),
+        beam_b_flush.view_of(), beam_b_raw.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_tj == 0u32
+    assert sum[0] == 0.0
+    assert sum[1] == 0.0
+
+    // c) Overlapping boxes (shifted in 3 axes) -> 1, pairs > 0, max_pen > 0.
+    let ov_b: Vec<f64> = test_translate_verts(box10.verts.view_of(), 4.0, 3.0, 2.0)
+    let r_ov: u32 = check_mesh_interference(
+        box10.verts.view_of(), box10.tris.view_of(),
+        ov_b.view_of(), box10.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_ov == 1u32
+    assert sum[0] > 0.0
+    assert sum[5] > 0.0
+
+    // c2) Congruent single-axis X-shifted overlapping boxes -> 1 (caught by overlap-midpoint parity).
+    let ov_x: Vec<f64> = test_translate_verts(box10.verts.view_of(), 5.0, 0.0, 0.0)
+    let r_ovx: u32 = check_mesh_interference(
+        box10.verts.view_of(), box10.tris.view_of(),
+        ov_x.view_of(), box10.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_ovx == 1u32
+
+    // d) Diagonal intersecting beams (rotated 45 deg about Y crossing centered beam) -> 1, pairs > 0.
+    let long_a: Mesh = solid_box(80.0, 10.0, 10.0, true)
+    let long_b: Mesh = solid_box(80.0, 10.0, 10.0, true)
+    let diag_b: Vec<f64> = test_rotate_y_verts(long_b.verts.view_of(), 45.0)
+    let r_diag: u32 = check_mesh_interference(
+        long_a.verts.view_of(), long_a.tris.view_of(),
+        diag_b.view_of(), long_b.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_diag == 1u32
+    assert sum[0] > 0.0
+    assert sum[5] > 0.0
+
+    // e) Small box completely enclosed inside large box -> 1, pairs == 0, containment == 1.0 (both orders).
+    let big: Mesh = solid_box(40.0, 40.0, 40.0, true)
+    let small: Mesh = solid_box(8.0, 8.0, 8.0, true)
+    let r_enc1: u32 = check_mesh_interference(
+        small.verts.view_of(), small.tris.view_of(),
+        big.verts.view_of(), big.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_enc1 == 1u32
+    assert sum[0] == 0.0
+    assert sum[1] == 1.0
+    assert std.f64.abs(sum[2]) < 5.0 && std.f64.abs(sum[3]) < 5.0 && std.f64.abs(sum[4]) < 5.0
+
+    let r_enc2: u32 = check_mesh_interference(
+        big.verts.view_of(), big.tris.view_of(),
+        small.verts.view_of(), small.tris.view_of(),
+        0.15, mut sum,
+    )
+    assert r_enc2 == 1u32
+    assert sum[0] == 0.0
+    assert sum[1] == 1.0
+
+    // f) Multi-triangle cylinder (exercises BVH internal splits, leaf size <= 8) + empty reject.
+    let cyl_prof: CrossSection = CrossSection {
+        xy: [0.0, 0.0, 12.0, 0.0, 12.0, 20.0, 0.0, 20.0],
+        offsets: [0u32],
+    }
+    let cyl_a: Mesh = solid_revolve(cyl_prof, 24u32, 360.0)
+    let cyl_b_v: Vec<f64> = test_translate_verts(cyl_a.verts.view_of(), 10.0, 5.0, 3.0)
+    let r_cyl: u32 = check_mesh_interference(
+        cyl_a.verts.view_of(), cyl_a.tris.view_of(),
+        cyl_b_v.view_of(), cyl_a.tris.view_of(),
+        0.0, mut sum,
+    )
+    assert r_cyl == 1u32
+    assert sum[0] > 0.0
+
+    let empty_v: [f64; 0] = []
+    let empty_t: [u32; 0] = []
+    assert check_mesh_interference(empty_v, empty_t, box10.verts.view_of(), box10.tris.view_of(), 0.15, mut sum) == 0u32
+    assert poly_check_interference(box10.verts.view_of(), box10.tris.view_of(), ov_b.view_of(), box10.tris.view_of(), 0.15, mut sum) == 1u32
+}
+

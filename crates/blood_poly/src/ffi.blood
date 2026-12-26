@@ -176,6 +176,18 @@ pub fn poly_write_stl(verts: [f64], tris: [u32], mut out_bytes: [u8]) -> u32 {
     write_binary_stl(verts, tris, mut out_bytes)
 }
 
+@export("poly_check_interference")
+pub fn poly_check_interference(
+    verts_a: [f64],
+    tris_a: [u32],
+    verts_b: [f64],
+    tris_b: [u32],
+    tol_in: f64,
+    mut out_summary: [f64],
+) -> u32 {
+    check_mesh_interference(verts_a, tris_a, verts_b, tris_b, tol_in, mut out_summary)
+}
+
 @export("poly_root")
 pub fn root(flag: u32) -> u32 {
     if flag == POLY_ROOT_MAGIC {
@@ -190,6 +202,7 @@ pub fn root(flag: u32) -> u32 {
         let flags: [u32; 9] = [0u32; 9]
         let risk: [f32; 8] = [0.0; 8]
         let sum: [f64; 4] = [0.0; 4]
+        let col_sum: [f64; 6] = [0.0; 6]
         let stl: [u8; 84] = [0u8; 84]
         let _ = poly_version()
         let _ = poly_earcut_f64(coords, holes, 2u32, mut tris)
@@ -202,6 +215,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_validate_mesh(verts, tris, mut stats, mut flags)
         let _ = poly_analyze_dfm(0u32, verts, tris, 45.0, 0.5, 0.0, 0.0, mut risk, mut sum)
         let _ = poly_write_stl(verts, tris, mut stl)
+        let _ = poly_check_interference(verts, tris, verts, tris, 0.15, mut col_sum)
     }
     poly_version()
 }

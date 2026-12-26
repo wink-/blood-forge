@@ -186,6 +186,19 @@ pub fn stiff_trailer_balance(
     trailer_balance(masses, xs, hitch_x, axle_x, mut out_summary)
 }
 
+@export("stiff_nest_sheets_2d")
+pub fn stiff_nest_sheets_2d(
+    part_wh: [f64],
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    mut out_placed: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    nest_sheets_2d(part_wh, sheet_w, sheet_h, kerf, margin, mut out_placed, mut out_summary)
+}
+
 @export("stiff_root")
 pub fn root(flag: u32) -> u32 {
     if flag == STIFF_ROOT_MAGIC {
@@ -204,10 +217,14 @@ pub fn root(flag: u32) -> u32 {
         let out_sum: [f64; 4] = [0.0; 4]
         let sticks: [u32; 4] = [0u32; 4]
         let tsum: [f64; 6] = [0.0; 6]
+        let nwh: [f64; 3] = [10.0, 10.0, 1.0]
+        let nplaced: [f64; 6] = [0.0; 6]
+        let nsum: [f64; 4] = [0.0; 4]
         let _ = stiff_version()
         let _ = stiff_solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac, 2u32, mut out_d, mut out_r, mut out_f, mut out_s, mut out_sum)
         let _ = stiff_optimize_cutlist(fac, 10.0, 0.1, mut sticks, mut out_sum)
         let _ = stiff_trailer_balance(fac, fac, 0.0, 10.0, mut tsum)
+        let _ = stiff_nest_sheets_2d(nwh, 100.0, 100.0, 1.0, 5.0, mut nplaced, mut nsum)
     }
     stiff_version()
 }

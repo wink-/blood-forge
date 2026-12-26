@@ -3,9 +3,12 @@ import { instantiateKernel, loadDefaultWasmBytes } from './wasm_loader.mjs';
 import { createPolyApi } from './poly.mjs';
 import { createStiffApi, Catalog } from './stiff.mjs';
 import { export3MF } from './export_3mf.mjs';
-import { renderBlueprintSVG } from './blueprint.mjs';
+import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
 import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
+import { renderSheetNestSVG } from './sheet_nest.mjs';
+import { exportDXF, exportCutSVG } from './export_dxf.mjs';
+import { packForPrintBed } from './print_bed.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -25,9 +28,15 @@ export async function createForge(opts = {}) {
     FrameModel: stiff.FrameModel,
     Catalog,
     optimizeCutList: stiff.optimizeCutList,
+    nestSheets: stiff.nestSheets,
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
     export3MF,
+    exportDXF,
+    exportCutSVG,
+    renderSheetNestSVG,
     renderBlueprintSVG,
+    renderBlueprintPNG,
+    packForPrintBed: (parts, pbOpts) => packForPrintBed(forge, parts, pbOpts),
     normalizeCodemodeScript,
     compileCodemodeScript,
     diffReports,
@@ -38,4 +47,20 @@ export async function createForge(opts = {}) {
   return forge;
 }
 
-export { Catalog, export3MF, renderBlueprintSVG, createAssembly, normalizeCodemodeScript, compileCodemodeScript, diffReports, createPolyApi, createStiffApi, instantiateKernel };
+export {
+  Catalog,
+  export3MF,
+  exportDXF,
+  exportCutSVG,
+  renderSheetNestSVG,
+  renderBlueprintSVG,
+  renderBlueprintPNG,
+  packForPrintBed,
+  createAssembly,
+  normalizeCodemodeScript,
+  compileCodemodeScript,
+  diffReports,
+  createPolyApi,
+  createStiffApi,
+  instantiateKernel,
+};

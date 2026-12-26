@@ -45,6 +45,9 @@ const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
 const sdkCode = [
   stripModule(read('sdk/wasm_loader.mjs')),
   stripModule(read('sdk/export_3mf.mjs')),
+  stripModule(read('sdk/export_dxf.mjs')),
+  stripModule(read('sdk/sheet_nest.mjs')),
+  stripModule(read('sdk/print_bed.mjs')),
   stripModule(read('sdk/blueprint.mjs')),
   stripModule(read('sdk/codemode.mjs')),
   stripModule(read('sdk/assembly.mjs')),

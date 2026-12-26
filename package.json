@@ -1,6 +1,6 @@
 {
   "name": "blood-forge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
@@ -9,13 +9,17 @@
     "url": "https://github.com/wink-/blood-forge.git"
   },
   "bin": {
-    "blood-forge": "./bin/blood-forge.mjs"
+    "blood-forge": "./bin/blood-forge.mjs",
+    "blood-forge-mcp": "./bin/blood-forge-mcp.mjs"
   },
   "exports": {
     ".": "./sdk/index.mjs",
     "./poly": "./sdk/poly.mjs",
     "./stiff": "./sdk/stiff.mjs",
     "./3mf": "./sdk/export_3mf.mjs",
+    "./dxf": "./sdk/export_dxf.mjs",
+    "./sheet-nest": "./sdk/sheet_nest.mjs",
+    "./print-bed": "./sdk/print_bed.mjs",
     "./blueprint": "./sdk/blueprint.mjs",
     "./assembly": "./sdk/assembly.mjs",
     "./codemode": "./sdk/codemode.mjs"
@@ -43,8 +47,10 @@
     "test:recipes": "node tests/test_recipes.mjs",
     "test:agent": "node tests/test_agent_dx.mjs",
     "test:dogfood": "node tests/test_dogfood_agent_loops.mjs",
+    "test:v04": "node tests/test_v04_features.mjs",
+    "test:mcp": "node tests/test_mcp_server.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
     "verify": "npm run test && npm run pack"
   },

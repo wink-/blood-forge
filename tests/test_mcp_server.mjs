@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const MCP_BIN = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+
+function assertValidRgbPng(bytes, expectedW, expectedH) {
+  const buf = Buffer.from(bytes);
+  assert.ok(buf.length > 32, 'PNG non-empty');
+  assert.deepEqual(Array.from(buf.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'PNG signature');
+  let off = 8;
+  let ihdr = null;
+  const idat = [];
+  let sawIend = false;
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    assert.ok(off + 12 + len <= buf.length, `Truncated PNG chunk ${type}`);
+    if (type === 'IHDR') {
+      ihdr = {
+        width: data.readUInt32BE(0),
+        height: data.readUInt32BE(4),
+        bitDepth: data[8],
+        colorType: data[9],
+      };
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    } else if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+    off += 12 + len;
+  }
+  assert.ok(ihdr && sawIend, 'PNG missing IHDR or IEND');
+  assert.equal(ihdr.width, expectedW);
+  assert.equal(ihdr.height, expectedH);
+  assert.equal(ihdr.bitDepth, 8);
+  assert.equal(ihdr.colorType, 2);
+  const inflated = inflateSync(Buffer.concat(idat));
+  const rowStride = expectedW * 3 + 1;
+  assert.equal(inflated.length, expectedH * rowStride);
+  const colors = new Set();
+  for (let y = 0; y < expectedH && colors.size <= 20; y++) {
+    const rowOff = y * rowStride + 1;
+    for (let x = 0; x < expectedW; x++) {
+      const o = rowOff + x * 3;
+      colors.add((inflated[o] << 16) | (inflated[o + 1] << 8) | inflated[o + 2]);
+      if (colors.size > 20) break;
+    }
+  }
+  assert.ok(colors.size > 20, `Expected varied shaded RGB colors, got ${colors.size}`);
+}
+
+class McpClient {
+  constructor() {
+    this.proc = spawn(process.execPath, [MCP_BIN], {
+      cwd: ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.stderr = '';
+    this.proc.stderr.on('data', (chunk) => { this.stderr += chunk.toString('utf8'); });
+    this.rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
+    this.rl.on('line', (line) => {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch (err) {
+        throw new Error(`Non-JSON line written to MCP stdout: ${line}\nstderr: ${this.stderr}`);
+      }
+      if (msg.id !== undefined && this.pending.has(msg.id)) {
+        const { resolve: res, reject: rej } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) rej(new Error(`RPC error ${msg.error.code}: ${msg.error.message}`));
+        else res(msg.result);
+      }
+    });
+  }
+
+  request(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((res, rej) => {
+      this.pending.set(id, { resolve: res, reject: rej });
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  notify(method, params = {}) {
+    this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+  }
+
+  async close() {
+    this.proc.stdin.end();
+    await new Promise((res) => this.proc.once('exit', res));
+    this.rl.close();
+  }
+}
+
+console.log('Testing zero-dep stdio MCP server...');
+const client = new McpClient();
+const tmp = mkdtempSync(resolve(tmpdir(), 'bf-mcp-'));
+
+try {
+  // 1. Initialize + notification + ping
+  const init = await client.request('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '1.0' } });
+  assert.equal(init.serverInfo.name, 'blood-forge');
+  assert.equal(init.serverInfo.version, '0.4.0');
+  assert.ok(init.capabilities.tools && init.capabilities.resources);
+  client.notify('notifications/initialized');
+  const ping = await client.request('ping');
+  assert.deepEqual(ping, {});
+  console.log('  PASS  initialize / notifications/initialized / ping');
+
+  // 2. Resources
+  const resList = await client.request('resources/list');
+  const uris = resList.resources.map((r) => r.uri);
+  assert.ok(uris.includes('blood-forge://llms.txt'));
+  assert.ok(uris.includes('blood-forge://SKILL.md'));
+  assert.ok(uris.includes('blood-forge://types.d.ts'));
+  const llms = await client.request('resources/read', { uri: 'blood-forge://llms.txt' });
+  assert.ok(llms.contents[0].text.includes('blood-forge'));
+  console.log('  PASS  resources/list & resources/read');
+
+  // 3. Tools list
+  const toolList = await client.request('tools/list');
+  const toolNames = toolList.tools.map((t) => t.name);
+  for (const name of ['get_catalog', 'get_docs', 'build_and_verify', 'diff_builds', 'check_interference', 'export_artifacts']) {
+    assert.ok(toolNames.includes(name), `Missing MCP tool ${name}`);
+  }
+  console.log('  PASS  tools/list (6 tools)');
+
+  // 4. get_catalog & get_docs
+  const cat = await client.request('tools/call', { name: 'get_catalog', arguments: {} });
+  const catJson = JSON.parse(cat.content[0].text);
+  assert.ok(catJson.materials.steel_a500b && catJson.sections.rhs_2x3x0120);
+  const docs = await client.request('tools/call', { name: 'get_docs', arguments: { kind: 'types' } });
+  assert.ok(docs.content[0].text.includes('nestSheets'));
+  console.log('  PASS  get_catalog & get_docs');
+
+  // 5. build_and_verify on workshop bench + verify returned PNG with Pillow
+  const benchCall = await client.request('tools/call', {
+    name: 'build_and_verify',
+    arguments: { scriptPath: 'examples/04_workshop_bench.mjs', buildId: 'bench_v1', includeBlueprintPng: true },
+  });
+  assert.equal(benchCall.content.length, 2);
+  const benchJson = JSON.parse(benchCall.content[0].text);
+  assert.equal(benchJson.ok, true);
+  assert.ok(benchJson.metrics.sheets4x8Needed >= 2);
+  const imgItem = benchCall.content[1];
+  assert.equal(imgItem.type, 'image');
+  assert.equal(imgItem.mimeType, 'image/png');
+  assertValidRgbPng(Buffer.from(imgItem.data, 'base64'), 1200, 800);
+  console.log('  PASS  build_and_verify (workshop bench + 1200x800 PNG)');
+
+  // 6. Inline codemode with noisy console.log (must be redirected to stderr)
+  const benchV2Call = await client.request('tools/call', {
+    name: 'build_and_verify',
+    arguments: {
+      scriptPath: 'examples/04_workshop_bench.mjs',
+      params: { length: 1800 },
+      buildId: 'bench_v2',
+      includeBlueprintPng: false,
+    },
+  });
+  assert.equal(benchV2Call.content.length, 1);
+  const noisy = await client.request('tools/call', {
+    name: 'build_and_verify',
+    arguments: {
+      code: `
+        export async function build(forge) {
+          console.log("STDOUT_TRAP_SHOULD_GO_TO_STDERR");
+          const a = forge.Solid.box(40, 20, 40, true, { name: 'a' }).restOnFloor(0);
+          const b = forge.Solid.box(30, 15, 30, true, { name: 'b' }).placeOnTopOf(a);
+          return forge.assembly('Clean Pair').add(a).add(b).verify('3d_print');
+        }
+      `,
+      buildId: 'clean_pair',
+      includeBlueprintPng: false,
+    },
+  });
+  assert.equal(JSON.parse(noisy.content[0].text).ok, true);
+  assert.ok(client.stderr.includes('STDOUT_TRAP_SHOULD_GO_TO_STDERR'), 'console.log redirected to stderr');
+  console.log('  PASS  console.log redirected cleanly to stderr');
+
+  // 7. diff_builds
+  const diffRes = await client.request('tools/call', {
+    name: 'diff_builds',
+    arguments: { beforeId: 'bench_v1', afterId: 'bench_v2' },
+  });
+  const diffJson = JSON.parse(diffRes.content[0].text);
+  assert.ok(diffJson.partsMoved.length > 0 || Object.keys(diffJson.metricsDelta).length > 0);
+  console.log('  PASS  diff_builds');
+
+  // 8. check_interference (clean vs overlapping)
+  const cleanInter = await client.request('tools/call', {
+    name: 'check_interference',
+    arguments: { buildId: 'clean_pair' },
+  });
+  assert.equal(JSON.parse(cleanInter.content[0].text).ok, true);
+
+  const badInter = await client.request('tools/call', {
+    name: 'check_interference',
+    arguments: {
+      code: `
+        export async function build(forge) {
+          const a = forge.Solid.box(40, 40, 40, true, { name: 'boxA' });
+          const b = forge.Solid.box(40, 40, 40, true, { name: 'boxB' }).translate(18, 0, 0);
+          return forge.assembly('Bad Pair').add(a).add(b).verify('generic');
+        }
+      `,
+    },
+  });
+  const badInterJson = JSON.parse(badInter.content[0].text);
+  assert.equal(badInterJson.ok, false);
+  assert.equal(badInterJson.interferenceCount, 1);
+  console.log('  PASS  check_interference (clean & overlapping)');
+
+  // 9. export_artifacts (bench DXF/STL/3MF/SVG/JSON + plastic enclosure print-bed 3MF/STL!)
+  const expDir = resolve(tmp, 'exports');
+  const expBench = await client.request('tools/call', {
+    name: 'export_artifacts',
+    arguments: {
+      buildId: 'bench_v1',
+      outDir: expDir,
+      name: 'bench',
+      stl: true,
+      threeMf: true,
+      blueprintSvg: true,
+      dxf: true,
+      json: true,
+    },
+  });
+  assert.equal(JSON.parse(expBench.content[0].text).ok, true);
+  for (const fname of ['bench.stl', 'bench.3mf', 'bench.blueprint.svg', 'bench.dxf', 'bench.report.json']) {
+    const p = resolve(expDir, fname);
+    assert.ok(existsSync(p), `Missing exported artifact ${fname}`);
+    assert.ok(readFileSync(p).byteLength > 0, `Empty artifact ${fname}`);
+  }
+
+  const expEnc = await client.request('tools/call', {
+    name: 'export_artifacts',
+    arguments: {
+      scriptPath: 'examples/01_plastic_enclosure.mjs',
+      outDir: expDir,
+      name: 'enclosure',
+      printBed: true,
+    },
+  });
+  const encJson = JSON.parse(expEnc.content[0].text);
+  assert.equal(encJson.ok, true);
+  assert.ok(encJson.printBedSummary && encJson.printBedSummary.platesUsed >= 1);
+  for (const fname of ['enclosure_bed.3mf', 'enclosure_bed.stl']) {
+    const p = resolve(expDir, fname);
+    assert.ok(existsSync(p), `Missing exported artifact ${fname}`);
+    assert.ok(readFileSync(p).byteLength > 0, `Empty artifact ${fname}`);
+  }
+  console.log('  PASS  export_artifacts (7 files written across bench & enclosure)');
+
+  console.log('\nALL MCP server checks PASSED');
+} finally {
+  await client.close();
+  rmSync(tmp, { recursive: true, force: true });
+}

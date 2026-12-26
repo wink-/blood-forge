@@ -1,1 +1,18 @@
-export { createForge, Catalog, export3MF, renderBlueprintSVG, createAssembly, normalizeCodemodeScript, compileCodemodeScript, diffReports, createPolyApi, createStiffApi, instantiateKernel } from './forge.mjs';
+export {
+  createForge,
+  Catalog,
+  export3MF,
+  exportDXF,
+  exportCutSVG,
+  renderSheetNestSVG,
+  renderBlueprintSVG,
+  renderBlueprintPNG,
+  packForPrintBed,
+  createAssembly,
+  normalizeCodemodeScript,
+  compileCodemodeScript,
+  diffReports,
+  createPolyApi,
+  createStiffApi,
+  instantiateKernel,
+} from './forge.mjs';

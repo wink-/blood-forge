@@ -28,3 +28,15 @@ proven open-source projects:
      `tests/test_pynite_upstream.mjs`.
    - Copyright (c) D. Craig Brinck, SE and Pynite contributors. Licensed under
      the MIT License.
+
+4. **MaxRects Best-Short-Side-Fit (BSSF) 2D Rectangle Packing**
+   - Reference: Jukka Jylänki, "A Thousand Ways to Pack the Bin — A Practical
+     Approach to Two-Dimensional Rectangle Bin Packing" (2010, public domain
+     reference formulation).
+   - Used in: `crates/blood_stiff/src/nest2d.blood`.
+
+5. **Möller (1997) Triangle–Triangle Intersection Test**
+   - Reference: Tomas Möller, "A Fast Triangle-Triangle Intersection Test",
+     *Journal of Graphics Tools*, 2(2):25–30 (1997).
+   - Used in: `crates/blood_poly/src/collide.blood` alongside flat AABB BVH
+     broadphase and 3-ray majority-vote enclosed containment checks.

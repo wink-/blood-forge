@@ -645,7 +645,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.3</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.4</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
@@ -696,9 +696,10 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
           </div>
           <div class="tab-body" id="tabBody"></div>
           <div class="exp-row">
-            <button class="btn sec-b" id="dlStl">Export .STL</button>
-            <button class="btn sec-b" id="dlSvg">Export .SVG</button>
-            <button class="btn amber" id="dl3mf">Export .3MF</button>
+            <button class="btn sec-b" id="dlStl">STL</button>
+            <button class="btn sec-b" id="dlSvg">SVG</button>
+            <button class="btn sec-b" id="dlDxf">DXF</button>
+            <button class="btn amber" id="dl3mf">3MF</button>
           </div>
         </div>
       </div>
@@ -854,6 +855,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       metrics: r.metrics,
       partsSummary: r.partsSummary || null,
       detachedParts: r.detachedParts || [],
+      interferences: r.interferences || [],
       dfm: r.dfm,
       feaOk: r.fea ? r.fea.ok : null,
       feaDiagnostic: r.fea && !r.fea.ok ? r.fea.diagnostic : null,
@@ -862,6 +864,16 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       feaWarnings: r.fea?.warnings || [],
       balance: r.balance || null,
       cutListSummary: r.cutList ? { stockLen: r.cutList.stockLen, kerf: r.cutList.kerf, sticksUsed: r.cutList.sticksUsed, wastePct: Number(r.cutList.wastePct.toFixed(2)) } : null,
+      sheetNestSummary: r.sheetNest
+        ? { sheetW: r.sheetNest.sheetW, sheetH: r.sheetNest.sheetH, kerf: r.sheetNest.kerf, margin: r.sheetNest.margin, sheetsUsed: r.sheetNest.sheetsUsed, wastePct: Number(r.sheetNest.wastePct.toFixed(2)) }
+        : null,
+      sheetNestSheets: r.sheetNest?.sheets
+        ? r.sheetNest.sheets.map((sh) => ({
+            sheet: sh.sheet,
+            wastePct: Number(sh.wastePct.toFixed(2)),
+            placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+          }))
+        : null,
       bom: r.bom || [],
       warnings: r.warnings || [],
       hints: r.hints || [],
@@ -890,6 +902,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
           <div class="gauge"><div class="gauge-track"><div class="gauge-safe"></div><div class="gauge-pin" style="left:${pinLeft}%"></div></div>
           <div style="display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted);margin-top:2px"><span>0%</span><span>Safe 10–15%</span><span>25%</span></div></div>`;
       }
+      let interHtml = '';
+      if (Array.isArray(r.interferences) && r.interferences.length > 0) {
+        interHtml = `<div class="sec-title" style="margin-top:12px"><span>3D Interference</span><span style="color:#f87171">${r.interferences.length} pair(s)</span></div>`
+          + r.interferences.map((it) => `<div class="diag-box"><b>${esc(it.partA)} × ${esc(it.partB)}</b><div>${it.contained ? 'Contained solid overlap' : `${it.intersectingTris} crossing tri pairs`}</div></div>`).join('');
+      }
       let diagHtml = '';
       if (r.fea && !r.fea.ok && r.fea.diagnostic) {
         const d = r.fea.diagnostic;
@@ -899,7 +916,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
       const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
       const pillLabel = r.ok ? '✓ PASS · WATERTIGHT' : (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS');
-      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${dfmHtml}${diagHtml}${warnHtml}${hintHtml}`;
+      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
       let html = '';
       if (r.cutList) {
@@ -915,6 +932,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         }
       } else {
         html += `<div style="color:var(--muted);margin-bottom:10px">No 1D lumber/tube stock cuts required for this build.</div>`;
+      }
+      if (r.sheetNest && Array.isArray(r.sheetNest.sheets) && r.sheetNest.sheets.length > 0) {
+        const snSvg = (typeof r.toSheetNestSVG === 'function' ? r.toSheetNestSVG({ width: 560, columns: 1 }) : forge.renderSheetNestSVG(r.sheetNest, { width: 560, columns: 1 }))
+          .replace('<svg ', '<svg style="width:100%;height:auto;display:block;border-radius:4px;border:1px solid var(--line)" ');
+        html += `<div class="sec-title" style="margin-top:12px"><span>Sheet Nesting (${r.sheetNest.sheetsUsed} sheet${r.sheetNest.sheetsUsed === 1 ? '' : 's'})</span><span>${r.sheetNest.wastePct.toFixed(1)}% waste</span></div><div style="margin-bottom:8px">${snSvg}</div>`;
       }
       html += `<div class="sec-title" style="margin-top:12px">Bill of Materials</div>`;
       for (const b of (r.bom || [])) {
@@ -1079,6 +1101,26 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     return forge.renderBlueprintSVG(state.res, opts);
   }
 
+  function getBlueprintPNG(opts = {}) {
+    if (!state.res) return new Uint8Array(0);
+    if (typeof state.res.toBlueprintPNG === 'function') return state.res.toBlueprintPNG(opts);
+    return forge.renderBlueprintPNG(state.res, opts);
+  }
+
+  function getSheetNestSVG(opts = {}) {
+    if (!state.res) return '';
+    if (typeof state.res.toSheetNestSVG === 'function') return state.res.toSheetNestSVG(opts);
+    if (state.res.sheetNest) return forge.renderSheetNestSVG(state.res.sheetNest, opts);
+    return '';
+  }
+
+  function exportDXFText(opts = {}) {
+    if (!state.res) return '';
+    if (typeof state.res.toDXF === 'function') return state.res.toDXF(opts);
+    if (state.res.sheetNest) return forge.exportDXF(state.res.sheetNest, opts);
+    return '';
+  }
+
   document.querySelectorAll('.mbtn').forEach((b) => {
     b.onclick = () => {
       state.activeMode = b.dataset.mode;
@@ -1094,6 +1136,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   document.getElementById('runBtn').onclick = () => runActiveCode(false);
   document.getElementById('resetCodeBtn').onclick = () => {
     const rec = recipeMap.get(state.activeRecipe);
+    if (!rec) return;
     document.getElementById('codeBox').value = rec.source;
     state.params = { ...rec.meta.defaults };
     state.lastMetaDefaults = { ...rec.meta.defaults };
@@ -1110,6 +1153,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     const svg = getBlueprintSVG();
     if (!svg) return;
     downloadBlob(new TextEncoder().encode(svg), `${state.activeRecipe}.blueprint.svg`, 'image/svg+xml');
+  };
+  document.getElementById('dlDxf').onclick = () => {
+    const dxf = exportDXFText();
+    if (!dxf) return;
+    downloadBlob(new TextEncoder().encode(dxf), `${state.activeRecipe}.dxf`, 'application/dxf');
   };
   document.getElementById('dl3mf').onclick = () => {
     const bytes = export3MFBytes();
@@ -1157,6 +1205,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       return serializeStudioReport(state.res);
     },
     getBlueprintSVG,
+    getBlueprintPNG,
+    getSheetNestSVG,
+    exportDXF: exportDXFText,
     exportSTL: exportSTLBytes,
     export3MF: export3MFBytes,
     getCatalog() {
@@ -1175,6 +1226,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     run() { return runActiveCode(false); },
     resetCode() {
       const rec = recipeMap.get(state.activeRecipe);
+      if (!rec) return { ok: false, error: `No preset source for "${state.activeRecipe}"` };
       document.getElementById('codeBox').value = rec.source;
       state.params = { ...rec.meta.defaults };
       state.lastMetaDefaults = { ...rec.meta.defaults };
@@ -1199,6 +1251,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'setParams') data = await api.setParams(payload || {});
       else if (action === 'getReport') data = api.getReport();
       else if (action === 'getBlueprintSVG') data = api.getBlueprintSVG(payload || {});
+      else if (action === 'getBlueprintPNG') data = Array.from(api.getBlueprintPNG(payload || {}));
+      else if (action === 'getSheetNestSVG') data = api.getSheetNestSVG(payload || {});
+      else if (action === 'exportDXF') data = api.exportDXF(payload || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());
       else if (action === 'export3MF') data = Array.from(api.export3MF());
       else if (action === 'getCatalog') data = api.getCatalog();
