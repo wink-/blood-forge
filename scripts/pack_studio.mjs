@@ -1,13 +1,14 @@
 // Single-file bundler for blood-forge All-in-WebGPU Studio.
 // Embeds shaken zero-import base64 WASM kernels + SDK + 5 flagship recipes + WebGPU studio
 // into docs/index.html (GitHub Pages) and the standalone artifact HTML file.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ARTIFACT_OUT = '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0/blood_forge_studio.html';
+const argArtIdx = process.argv.indexOf('--artifact');
+const ARTIFACT_OUT = argArtIdx >= 0 ? process.argv[argArtIdx + 1] : '';
 
 function read(rel) {
   return readFileSync(resolve(ROOT, rel), 'utf8');
@@ -111,5 +112,7 @@ if (scriptCount !== 1) throw new Error(`Expected exactly 1 </script>, found ${sc
 
 mkdirSync(resolve(ROOT, 'docs/assets'), { recursive: true });
 writeFileSync(resolve(ROOT, 'docs/index.html'), html, 'utf8');
-writeFileSync(ARTIFACT_OUT, html, 'utf8');
+if (ARTIFACT_OUT && existsSync(dirname(ARTIFACT_OUT))) {
+  writeFileSync(ARTIFACT_OUT, html, 'utf8');
+}
 console.log(`Packed Blood Forge Studio: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${polyWasm.raw}+${stiffWasm.raw} B raw, ${totalGzKb} KB gzip9, 0 imports)`);
