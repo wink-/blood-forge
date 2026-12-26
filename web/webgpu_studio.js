@@ -947,7 +947,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     }
   }
 
-  async function runActiveCode(resetCam = false, overrideParams = null) {
+  async function runActiveCode(resetCam = false, overrideParams = null, applyDefaultMode = false) {
     const errEl = document.getElementById('codeErr');
     errEl.style.display = 'none';
     const src = document.getElementById('codeBox').value;
@@ -1010,6 +1010,18 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         : compiled.directResult;
       if (!res || typeof res !== 'object') {
         throw new Error('Codemode script did not return a build report object.');
+      }
+
+      if (!parsedMeta?.title && res.title) {
+        document.getElementById('hudTitle').textContent = res.title;
+      }
+      if (!parsedMeta?.subtitle && (!parsedMeta || parsedMeta.title)) {
+        document.getElementById('hudSub').textContent = res.subtitle || (res.domain ? `${res.domain} · Codemode` : 'Codemode Build');
+      }
+      if (applyDefaultMode) {
+        state.activeMode = parsedMeta?.defaultMode || res.defaultMode || 'pbr';
+        state.activeRecipe = parsedMeta?.id || res.domain || 'custom_build';
+        document.querySelectorAll('.rbtn').forEach((b) => b.classList.toggle('active', b.dataset.recipe === state.activeRecipe));
       }
 
       const ms = performance.now() - t0;
@@ -1114,7 +1126,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         state.lastMetaSlidersJson = '';
       }
       if (opts.mode) state.activeMode = opts.mode;
-      return await runActiveCode(opts.resetCam !== false, opts.params || null);
+      return await runActiveCode(opts.resetCam !== false, opts.params || null, !opts.mode && opts.resetMeta !== false);
     },
     getCode() {
       return document.getElementById('codeBox').value;

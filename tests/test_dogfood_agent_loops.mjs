@@ -107,17 +107,24 @@ const fmT = new FrameModel()
   .addMemberDistLoad('L2', 'FY', -2.62, -2.62, 0, null, 'Payload')
   .addMemberDistLoad('R2', 'FY', -2.62, -2.62, 0, null, 'Payload');
 const beamGeom = [Solid.box(4150, 60, 1524).align({ minX: -1150, centerY: 420, centerZ: 0 })];
-const trV1 = forge.assembly('Heavy Trailer v1').addMany(beamGeom).withFrame(fmT, { Payload: 1.5 }).verify('steel_frame', { minSafetyFactor: 2.0 });
+const trV1 = forge.assembly('Heavy Trailer v1').addMany(beamGeom).withFrame(fmT, { Payload: 1.5 }).withCutList([{ label: 'R', length: 3000 }, { label: 'C', length: 1524 }], 6096, 3.2).verify('steel_frame', { minSafetyFactor: 2.0 });
 assert.equal(trV1.ok, false);
 assert.ok(trV1.feaHotspots.length > 0);
 assert.ok(trV1.warnings.some((w) => w.includes('hotspot:')));
 fmT.setSection('RAIL', 'rhs_2x4x0120');
-const trV2 = forge.assembly('Heavy Trailer v2').addMany(beamGeom).withFrame(fmT, { Payload: 1.5 }).verify('steel_frame', { minSafetyFactor: 2.0 });
+const trV2 = forge.assembly('Heavy Trailer v2').addMany(beamGeom).withFrame(fmT, { Payload: 1.5 }).withCutList([{ label: 'R', length: 3000 }, { label: 'R2', length: 1800 }, { label: 'C', length: 1524 }], 6096, 3.2).verify('steel_frame', { minSafetyFactor: 2.0 });
 assert.equal(trV2.ok, true, `trV2 failed: ${trV2.warnings.join('; ')}`);
 const trDiff = diffReports(trV1, trV2);
 assert.equal(trDiff.okChanged, true);
 assert.ok(trDiff.feaDelta.deltaSF > 0);
-console.log(`  PASS Loop 2: trailer self-repair + real balance (${tLow.balance.tongueWeightPct.toFixed(1)}% -> ${tDef.balance.tongueWeightPct.toFixed(1)}% -> ${tHigh.balance.tongueWeightPct.toFixed(1)}%) + hotspot upsize`);
+assert.equal(trDiff.metricsDelta.maxVmStressMpa.delta, trDiff.feaDelta.deltaMaxVm);
+assert.equal(trDiff.metricsDelta.safetyFactor.delta, trDiff.feaDelta.deltaSF);
+assert.equal(trDiff.metricsDelta.maxDeflectionMm.delta, trDiff.feaDelta.deltaMaxDisp);
+assert.equal(trDiff.metricsDelta.cutWastePct.delta, trDiff.cutListDelta.deltaWastePct);
+assert.equal(trDiff.feaDelta.deltaSF, Number((trDiff.feaDelta.afterSF - trDiff.feaDelta.beforeSF).toFixed(2)));
+assert.equal(trDiff.feaDelta.deltaMaxVm, Number((trDiff.feaDelta.afterMaxVm - trDiff.feaDelta.beforeMaxVm).toFixed(2)));
+assert.equal(trDiff.cutListDelta.deltaWastePct, Number((trDiff.cutListDelta.afterWastePct - trDiff.cutListDelta.beforeWastePct).toFixed(2)));
+console.log(`  PASS Loop 2: trailer self-repair + real balance (${tLow.balance.tongueWeightPct.toFixed(1)}% -> ${tDef.balance.tongueWeightPct.toFixed(1)}% -> ${tHigh.balance.tongueWeightPct.toFixed(1)}%) + hotspot upsize + exact diff parity`);
 
 // 3. Cast cement fountain + draft angle repair (1 deg -> 7 deg + wider basin)
 const ftBad = await r2.build(forge, { draftDeg: 1 });

@@ -185,6 +185,39 @@ export async function build(forge, params = {}) {
     assert canvas_variance(await canvas.screenshot()) > 50.0
     print("  postMessage Agent RPC (SINGULAR_DOF -> repaired ok=true) verified!")
 
+    # Test meta-free steel_frame script loaded right after overhang mode syncs HUD title, subtitle, sliders, and defaultMode
+    meta_free_src = """export async function build(forge) {
+  const fm = new forge.FrameModel()
+    .addNode('N0', 0, 0, 0).defSupport('N0', true, true, true, true, true, true)
+    .addNode('N1', 1200, 0, 0)
+    .addMaterial('S', 'steel_a500b').addSection('R', 'rhs_2x3x0120')
+    .addMember('M0', 'N0', 'N1', 'S', 'R')
+    .addMemberDistLoad('M0', 'FY', -0.8, -0.8, 0, null, 'Live');
+  return forge.assembly('Meta-Free Steel Beam').add(forge.Solid.box(1200, 76.2, 50.8, true, { name: 'M0' }).align({ minX: 0, centerY: 0, centerZ: 0 })).withFrame(fm, { Live: 1.5 }).verify('steel_frame');
+}"""
+    mf_res = await page.evaluate("""async (src) => {
+        await window.__BLOOD_FORGE_API__.selectRecipe('plastic_enclosure', 'overhang');
+        const prevSub = document.getElementById('hudSub').textContent;
+        const r = await window.__BLOOD_FORGE_API__.setCode(src);
+        return {
+            ok: r.ok,
+            prevSub,
+            title: document.getElementById('hudTitle').textContent,
+            sub: document.getElementById('hudSub').textContent,
+            sliderCount: document.getElementById('sliderBox').children.length,
+            mode: window.__BLOOD_FORGE_STATE__.activeMode,
+            recipe: window.__BLOOD_FORGE_STATE__.activeRecipe,
+            activeBtns: document.querySelectorAll('.rbtn.active').length,
+        };
+    }""", meta_free_src)
+    assert mf_res["ok"] is True, f"Meta-free setCode failed: {mf_res}"
+    assert mf_res["title"] == "Meta-Free Steel Beam", f"HUD title stale: {mf_res}"
+    assert mf_res["sub"] != mf_res["prevSub"] and "steel_frame" in mf_res["sub"], f"HUD subtitle stale: {mf_res}"
+    assert mf_res["sliderCount"] == 0, f"Sliders not cleared: {mf_res}"
+    assert mf_res["mode"] == "fea", f"activeMode did not switch to fea: {mf_res}"
+    assert mf_res["recipe"] == "steel_frame" and mf_res["activeBtns"] == 0, f"activeRecipe/buttons stale: {mf_res}"
+    print("  meta-free setCode HUD title/subtitle/sliders/defaultMode sync verified!")
+
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"

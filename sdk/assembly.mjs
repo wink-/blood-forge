@@ -257,7 +257,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
       if (cutList) {
         metrics.sticksNeeded = cutList.sticksUsed;
-        metrics.cutWastePct = Number(cutList.wastePct.toFixed(1));
+        metrics.cutWastePct = Number(cutList.wastePct.toFixed(2));
       }
 
       const ok = allManifold

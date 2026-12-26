@@ -117,38 +117,54 @@ export function diffReports(beforeRaw, afterRaw) {
 
   const bf = b.feaSummary || (b.fea?.ok ? b.fea.summary : null);
   const af = a.feaSummary || (a.fea?.ok ? a.fea.summary : null);
-  const feaDelta = (bf || af) ? {
-    beforeMaxVm: bf ? round(bf.maxVmStress, 2) : null,
-    afterMaxVm: af ? round(af.maxVmStress, 2) : null,
-    deltaMaxVm: bf && af ? round(af.maxVmStress - bf.maxVmStress, 2) : null,
-    beforeSF: bf ? round(bf.minSafetyFactor, 2) : null,
-    afterSF: af ? round(af.minSafetyFactor, 2) : null,
-    deltaSF: bf && af ? round(af.minSafetyFactor - bf.minSafetyFactor, 2) : null,
-    beforeMaxDisp: bf ? round(bf.maxDisp, 2) : null,
-    afterMaxDisp: af ? round(af.maxDisp, 2) : null,
-    deltaMaxDisp: bf && af ? round(af.maxDisp - bf.maxDisp, 2) : null,
-  } : null;
+  const feaDelta = (bf || af) ? (() => {
+    const beforeMaxVm = bf ? round(bf.maxVmStress, 2) : null;
+    const afterMaxVm = af ? round(af.maxVmStress, 2) : null;
+    const beforeSF = bf ? round(bf.minSafetyFactor, 2) : null;
+    const afterSF = af ? round(af.minSafetyFactor, 2) : null;
+    const beforeMaxDisp = bf ? round(bf.maxDisp, 2) : null;
+    const afterMaxDisp = af ? round(af.maxDisp, 2) : null;
+    return {
+      beforeMaxVm,
+      afterMaxVm,
+      deltaMaxVm: beforeMaxVm !== null && afterMaxVm !== null ? round(afterMaxVm - beforeMaxVm, 2) : null,
+      beforeSF,
+      afterSF,
+      deltaSF: beforeSF !== null && afterSF !== null ? round(afterSF - beforeSF, 2) : null,
+      beforeMaxDisp,
+      afterMaxDisp,
+      deltaMaxDisp: beforeMaxDisp !== null && afterMaxDisp !== null ? round(afterMaxDisp - beforeMaxDisp, 2) : null,
+    };
+  })() : null;
 
   const bb = b.balance || null;
   const ab = a.balance || null;
-  const balanceDelta = (bb || ab) ? {
-    beforeTonguePct: bb ? round(bb.tongueWeightPct, 2) : null,
-    afterTonguePct: ab ? round(ab.tongueWeightPct, 2) : null,
-    deltaTonguePct: bb && ab ? round(ab.tongueWeightPct - bb.tongueWeightPct, 2) : null,
-    beforeInSafeBand: bb ? Boolean(bb.inSafeBand) : null,
-    afterInSafeBand: ab ? Boolean(ab.inSafeBand) : null,
-  } : null;
+  const balanceDelta = (bb || ab) ? (() => {
+    const beforeTonguePct = bb ? round(bb.tongueWeightPct, 2) : null;
+    const afterTonguePct = ab ? round(ab.tongueWeightPct, 2) : null;
+    return {
+      beforeTonguePct,
+      afterTonguePct,
+      deltaTonguePct: beforeTonguePct !== null && afterTonguePct !== null ? round(afterTonguePct - beforeTonguePct, 2) : null,
+      beforeInSafeBand: bb ? Boolean(bb.inSafeBand) : null,
+      afterInSafeBand: ab ? Boolean(ab.inSafeBand) : null,
+    };
+  })() : null;
 
   const bc = b.cutListSummary || (b.cutList ? { sticksUsed: b.cutList.sticksUsed, wastePct: b.cutList.wastePct } : null);
   const ac = a.cutListSummary || (a.cutList ? { sticksUsed: a.cutList.sticksUsed, wastePct: a.cutList.wastePct } : null);
-  const cutListDelta = (bc || ac) ? {
-    beforeSticks: bc ? bc.sticksUsed : null,
-    afterSticks: ac ? ac.sticksUsed : null,
-    deltaSticks: bc && ac ? ac.sticksUsed - bc.sticksUsed : null,
-    beforeWastePct: bc ? round(bc.wastePct, 2) : null,
-    afterWastePct: ac ? round(ac.wastePct, 2) : null,
-    deltaWastePct: bc && ac ? round(ac.wastePct - bc.wastePct, 2) : null,
-  } : null;
+  const cutListDelta = (bc || ac) ? (() => {
+    const beforeWastePct = bc ? round(bc.wastePct, 2) : null;
+    const afterWastePct = ac ? round(ac.wastePct, 2) : null;
+    return {
+      beforeSticks: bc ? bc.sticksUsed : null,
+      afterSticks: ac ? ac.sticksUsed : null,
+      deltaSticks: bc && ac ? ac.sticksUsed - bc.sticksUsed : null,
+      beforeWastePct,
+      afterWastePct,
+      deltaWastePct: beforeWastePct !== null && afterWastePct !== null ? round(afterWastePct - beforeWastePct, 2) : null,
+    };
+  })() : null;
 
   const bw = new Set(b.warnings || []);
   const aw = new Set(a.warnings || []);
