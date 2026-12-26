@@ -1,0 +1,193 @@
+// Zero-dependency shop-ready fabrication packet Markdown renderer (`README_SHOP.md`).
+// All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
+
+function _pkEsc(s) {
+  return String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+function _pkFmtMmIn(mm) {
+  const n = Number(mm);
+  if (!Number.isFinite(n)) return '—';
+  return `${Math.round(n)} mm (${(n / 25.4).toFixed(1)} in)`;
+}
+
+export function renderShopMarkdown(report, spec = null) {
+  const r = report || {};
+  const title = r.title || spec?.title || 'blood-forge Build';
+  const domain = r.domain || spec?.kind || 'generic';
+  const ok = Boolean(r.ok);
+  const metrics = r.metrics || {};
+  const lines = [];
+
+  lines.push(`# ${title} — Shop Build Packet`);
+  lines.push('');
+  lines.push(`- **Status:** ${ok ? 'PASS' : 'CHECK WARNINGS'}`);
+  lines.push(`- **Domain:** \`${domain}\``);
+  lines.push(`- **Coordinate System:** Right-handed Y-up (\`+Y\` vertical, millimeters)`);
+
+  // Envelope summary (mm + in)
+  if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const p of r.partsSummary) {
+      if (p.min) {
+        minX = Math.min(minX, p.min[0]); minY = Math.min(minY, p.min[1]); minZ = Math.min(minZ, p.min[2]);
+      }
+      if (p.max) {
+        maxX = Math.max(maxX, p.max[0]); maxY = Math.max(maxY, p.max[1]); maxZ = Math.max(maxZ, p.max[2]);
+      }
+    }
+    if (Number.isFinite(minX)) {
+      lines.push(`- **Envelope (X × Y × Z):** ${_pkFmtMmIn(maxX - minX)} × ${_pkFmtMmIn(maxY - minY)} × ${_pkFmtMmIn(maxZ - minZ)}`);
+    }
+  } else if (metrics.dimensionsMm) {
+    lines.push(`- **Dimensions:** ${metrics.dimensionsMm} mm`);
+  }
+
+  const watertight = metrics.watertight !== undefined ? metrics.watertight : (r.partReports ? r.partReports.every((p) => p.isManifold) : null);
+  if (watertight !== null) {
+    lines.push(`- **Watertight Manifold:** ${watertight ? 'YES (0 open edges)' : 'NO'}`);
+  }
+  const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
+  lines.push(`- **3D Interference Pairs:** ${interCount === 0 ? '0 (Clear)' : `${interCount} (CHECK)`}`);
+  lines.push('');
+
+  // Key Metrics Table
+  const metricEntries = Object.entries(metrics);
+  if (metricEntries.length > 0) {
+    lines.push('## Engineering Metrics');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | ---: |');
+    for (const [k, v] of metricEntries) {
+      lines.push(`| \`${_pkEsc(k)}\` | ${_pkEsc(v)} |`);
+    }
+    lines.push('');
+  }
+
+  // Structural FEA
+  if (r.fea) {
+    lines.push('## Structural FEA Summary');
+    lines.push('');
+    if (r.fea.ok && r.fea.summary) {
+      const s = r.fea.summary;
+      lines.push(`- **Peak von Mises Stress:** ${s.maxVmStress.toFixed(2)} MPa`);
+      lines.push(`- **Min Safety Factor:** ${s.minSafetyFactor.toFixed(2)}`);
+      lines.push(`- **Max Deflection:** ${s.maxDisp.toFixed(2)} mm`);
+      lines.push(`- **Frame Mass:** ${s.totalMassKg.toFixed(2)} kg`);
+      const hotspots = r.feaHotspots || r.fea.hotspots || [];
+      if (hotspots.length > 0) {
+        lines.push('');
+        lines.push('| Hotspot Member | Section | Material | Peak σvM (MPa) | SF | Utilization |');
+        lines.push('| --- | --- | --- | ---: | ---: | ---: |');
+        for (const h of hotspots) {
+          lines.push(`| \`${_pkEsc(h.name)}\` | ${_pkEsc(h.section)} | ${_pkEsc(h.material)} | ${h.peakVmStress} | ${h.safetyFactor} | ${(h.peakUtilization * 100).toFixed(1)}% |`);
+        }
+      }
+    } else {
+      lines.push(`- **Solve Status:** \`${r.fea.status || 'FAILED'}\` — ${_pkEsc(r.fea.diagnostic?.hint || 'Check supports and sections.')}`);
+    }
+    lines.push('');
+  }
+
+  // Trailer Balance
+  if (r.balance) {
+    const b = r.balance;
+    lines.push('## Trailer Weight Balance');
+    lines.push('');
+    lines.push(`- **Total Mass:** ${b.totalMassKg.toFixed(1)} kg (${(b.totalMassKg / 0.45359237).toFixed(0)} lb)`);
+    lines.push(`- **Hitch Load:** ${b.hitchLoadKg.toFixed(1)} kg (${(b.hitchLoadKg / 0.45359237).toFixed(0)} lb)`);
+    lines.push(`- **Axle Load:** ${b.axleLoadKg.toFixed(1)} kg (${(b.axleLoadKg / 0.45359237).toFixed(0)} lb)`);
+    lines.push(`- **Tongue Weight %:** ${b.tongueWeightPct.toFixed(1)}% (${b.inSafeBand ? 'SAFE 10–15%' : 'OUTSIDE SAFE BAND'})`);
+    lines.push('');
+  }
+
+  // DFM Summary
+  if (r.dfm && typeof r.dfm === 'object') {
+    lines.push('## Manufacturing (DFM) Check');
+    lines.push('');
+    for (const [k, v] of Object.entries(r.dfm)) {
+      lines.push(`- **${k}:** ${v}`);
+    }
+    lines.push('');
+  }
+
+  // 1D Cut-List
+  if (r.cutList && Array.isArray(r.cutList.sticks) && r.cutList.sticks.length > 0) {
+    const cl = r.cutList;
+    lines.push(`## 1D Stock Cut-List (${cl.sticksUsed} sticks · ${cl.wastePct.toFixed(1)}% waste @ ${cl.kerf} mm kerf)`);
+    lines.push('');
+    lines.push(`Stock length: ${_pkFmtMmIn(cl.stockLen)}`);
+    lines.push('');
+    for (const st of cl.sticks) {
+      const secTag = st.section ? ` [${st.section}]` : '';
+      const cutsStr = (st.cuts || []).map((c) => {
+        const mit = (c.miterStart || c.miterEnd) ? ` [${c.miterStart || 0}°/${c.miterEnd || 0}°]` : '';
+        return `${c.label}: ${Math.round(c.length)} mm${mit}`;
+      }).join(' · ');
+      lines.push(`- **Stick #${st.stick}${secTag}** (rem ${Math.round(st.rem)} mm): ${cutsStr}`);
+    }
+    lines.push('');
+  }
+
+  // 2D Sheet-Goods Nesting
+  if (r.sheetNest && Array.isArray(r.sheetNest.sheets) && r.sheetNest.sheets.length > 0) {
+    const sn = r.sheetNest;
+    lines.push(`## 2D Sheet-Goods Nesting (${sn.sheetsUsed} sheet${sn.sheetsUsed === 1 ? '' : 's'} · ${sn.wastePct.toFixed(1)}% waste)`);
+    lines.push('');
+    lines.push(`Sheet size: ${_pkFmtMmIn(sn.sheetW)} × ${_pkFmtMmIn(sn.sheetH)} · Kerf: ${sn.kerf} mm · Margin: ${sn.margin} mm`);
+    lines.push('');
+    for (const sh of sn.sheets) {
+      lines.push(`### Sheet #${sh.sheet} (${sh.wastePct.toFixed(1)}% waste)`);
+      lines.push('');
+      lines.push('| Part | X (mm) | Y (mm) | W × H (mm) | Rotated |');
+      lines.push('| --- | ---: | ---: | --- | :---: |');
+      for (const p of (sh.placements || [])) {
+        lines.push(`| ${_pkEsc(p.label)} | ${p.x.toFixed(1)} | ${p.y.toFixed(1)} | ${p.width.toFixed(1)} × ${p.height.toFixed(1)} | ${p.rotated ? 'Yes' : 'No'} |`);
+      }
+      lines.push('');
+    }
+  }
+
+  // 3D Interferences detail
+  if (interCount > 0) {
+    lines.push('## 3D Interference Details');
+    lines.push('');
+    for (const it of r.interferences) {
+      lines.push(`- **\`${_pkEsc(it.partA)}\` × \`${_pkEsc(it.partB)}\`:** ${it.contained ? 'Contained solid overlap' : `${it.intersectingTris} crossing triangle pairs`}`);
+    }
+    lines.push('');
+  }
+
+  // Bill of Materials
+  if (Array.isArray(r.bom) && r.bom.length > 0) {
+    lines.push('## Bill of Materials');
+    lines.push('');
+    lines.push('| Item | Qty | Notes |');
+    lines.push('| --- | --- | --- |');
+    for (const b of r.bom) {
+      lines.push(`| ${_pkEsc(b.item)} | ${_pkEsc(b.qty)} | ${_pkEsc(b.note || '')} |`);
+    }
+    lines.push('');
+  }
+
+  // Warnings & Hints
+  if ((r.warnings && r.warnings.length > 0) || (r.hints && r.hints.length > 0)) {
+    lines.push('## Warnings & Recommended Actions');
+    lines.push('');
+    for (const w of (r.warnings || [])) lines.push(`- **Warning:** ${w}`);
+    for (const h of (r.hints || [])) lines.push(`- **Hint:** ${h}`);
+    lines.push('');
+  }
+
+  if (spec && typeof spec === 'object') {
+    lines.push('## Declarative Spec');
+    lines.push('');
+    lines.push('```json');
+    lines.push(JSON.stringify(spec, null, 2));
+    lines.push('```');
+    lines.push('');
+  }
+
+  return lines.join('\n');
+}

@@ -1,28 +1,32 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.4.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.5.0.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  BUILDER_SCHEMAS,
   Catalog,
   compileCodemodeScript,
   createForge,
   diffReports,
   export3MF,
+  patchSpec,
   renderBlueprintSVG,
+  renderShopMarkdown,
+  specToCodemode,
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.4.0' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.5.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
   {
     uri: 'blood-forge://llms.txt',
     name: 'llms.txt',
-    description: 'blood-forge codemode reference and conventions for AI agents',
+    description: 'blood-forge declarative + codemode reference for AI agents',
     mimeType: 'text/plain',
     file: 'llms.txt',
   },
@@ -40,6 +44,23 @@ const RESOURCES = [
     mimeType: 'text/typescript',
     file: 'sdk/index.d.ts',
   },
+  {
+    uri: 'blood-forge://builders.json',
+    name: 'builders.json',
+    description: 'Machine-readable JSON schema catalog of all 7 declarative builders',
+    mimeType: 'application/json',
+    dynamic: () => JSON.stringify(BUILDER_SCHEMAS, null, 2),
+  },
+];
+
+const PROMPTS = [
+  {
+    name: 'design-physical-object',
+    description: 'Guide an AI agent through designing, patching, optimizing, visually checking, and exporting a physical object with blood-forge v0.5.',
+    arguments: [
+      { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
+    ],
+  },
 ];
 
 const DOC_KIND_TO_FILE = {
@@ -52,164 +73,173 @@ const TOOLS = [
   {
     name: 'get_catalog',
     description: 'Return blood-forge units, materials, standard structural sections, and custom section helper info.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_docs',
+    description: 'Return blood-forge documentation (llms, skill, types, or builders JSON schema).',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        kind: { type: 'string', enum: ['llms', 'skill', 'types', 'builders'], default: 'llms' },
+      },
       additionalProperties: false,
     },
   },
   {
-    name: 'get_docs',
-    description: 'Return blood-forge documentation (llms.txt, SKILL.md, or sdk/index.d.ts).',
+    name: 'design',
+    description: 'Build a physical object from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly), cache it, and return JSON report + labeled 4-view blueprint PNG.',
     inputSchema: {
       type: 'object',
       properties: {
-        kind: {
-          type: 'string',
-          enum: ['llms', 'skill', 'types'],
-          default: 'llms',
-          description: 'Documentation file to retrieve (default: "llms").',
+        spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
+        buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
+        includeBlueprintPng: { type: 'boolean', default: true },
+        colorBy: { type: 'string', enum: ['material', 'fea'] },
+      },
+      required: ['spec'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'patch_design',
+    description: 'Apply a partial patch (including addCutouts, removeCutoutIndex, addParts, removeParts, addMembers, addLoads) to a cached declarative build, rebuild in WASM, and return report + semantic diff + labeled PNG.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        buildId: { type: 'string', default: 'latest', description: 'Cached source build ID to patch.' },
+        newBuildId: { type: 'string', description: 'Cache key for patched build (also stored as "latest").' },
+        patch: {
+          type: 'object',
+          description: 'Partial spec overrides plus array helpers.',
+          properties: {
+            addCutouts: { type: 'array', description: 'Append cutouts to enclosure spec.', items: { type: 'object', additionalProperties: true } },
+            removeCutoutIndex: { description: 'Index or array of indices to remove from spec.cutouts.' },
+            addParts: { type: 'array', description: 'Append parts to assembly spec.', items: { type: 'object', additionalProperties: true } },
+            removeParts: { type: 'array', description: 'Part names to remove from assembly spec.', items: { type: 'string' } },
+            addMembers: { type: 'array', description: 'Append members to frame spec.', items: { type: 'object', additionalProperties: true } },
+            addLoads: { type: 'array', description: 'Append loads to frame spec.', items: { type: 'object', additionalProperties: true } },
+          },
+          additionalProperties: true,
         },
+        includeBlueprintPng: { type: 'boolean', default: true },
+        colorBy: { type: 'string', enum: ['material', 'fea'] },
+      },
+      required: ['patch'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'optimize_design',
+    description: 'Run the goal-driven WASM constraint auto-solver against a cached build, inline spec, or codemode script to meet safety factor, deflection, tongue weight, sheet/stick, mass, and interference constraints.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        buildId: { type: 'string', description: 'Optional cached build ID to optimize.' },
+        newBuildId: { type: 'string', description: 'Cache key for winning build (also stored as "latest").' },
+        spec: { type: 'object', additionalProperties: true },
+        code: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, zeroInterference).', additionalProperties: true },
+        objective: { type: 'string', default: 'mass' },
+        direction: { type: 'string', enum: ['min', 'max'] },
+        search: { type: 'object', additionalProperties: true },
+        maxEvaluations: { type: 'number', default: 80 },
+        includeBlueprintPng: { type: 'boolean', default: true },
+        colorBy: { type: 'string', enum: ['material', 'fea'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'inspect_build',
+    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, or zoomed single-view PNG.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        buildId: { type: 'string', default: 'latest' },
+        section: {
+          type: 'string',
+          enum: ['summary', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view'],
+          default: 'summary',
+        },
+        partName: { type: 'string' },
+        view: { type: 'string', enum: ['all', 'top', 'front', 'right', 'iso'], default: 'iso' },
+        colorBy: { type: 'string', enum: ['material', 'fea'] },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'build_and_verify',
-    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, and return the structured JSON report plus an optional 4-view blueprint PNG.',
+    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, and return JSON report plus optional labeled 4-view blueprint PNG.',
     inputSchema: {
       type: 'object',
       properties: {
-        code: {
-          type: 'string',
-          description: 'Inline JS/ESM codemode source exporting build(forge, params) or direct expressions.',
-        },
-        scriptPath: {
-          type: 'string',
-          description: 'Path to a script file, resolved relative to process.cwd().',
-        },
-        params: {
-          type: 'object',
-          description: 'Optional parameter overrides merged over meta.defaults.',
-          additionalProperties: true,
-        },
-        buildId: {
-          type: 'string',
-          description: 'Cache key for this build (also always stored under "latest").',
-        },
-        includeBlueprintPng: {
-          type: 'boolean',
-          default: true,
-          description: 'Include rendered 4-view blueprint PNG image content (default: true).',
-        },
-        colorBy: {
-          type: 'string',
-          enum: ['material', 'fea'],
-          description: 'Optional coloring mode for the rendered blueprint PNG.',
-        },
+        code: { type: 'string' },
+        scriptPath: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        buildId: { type: 'string' },
+        includeBlueprintPng: { type: 'boolean', default: true },
+        colorBy: { type: 'string', enum: ['material', 'fea'] },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'diff_builds',
-    description: 'Compute a semantic diff between two build reports from cache IDs or inline report objects.',
+    description: 'Compute a semantic diff (metrics, parts, FEA, balance, cut-list, sheet-nest, interference, warnings) between two cached or inline build reports.',
     inputSchema: {
       type: 'object',
       properties: {
-        beforeId: {
-          type: 'string',
-          description: 'Cached build ID for the baseline ("before") report.',
-        },
-        afterId: {
-          type: 'string',
-          description: 'Cached build ID for the updated ("after") report (default: "latest").',
-        },
-        beforeReport: {
-          type: 'object',
-          description: 'Inline JSON report object for the baseline ("before") build.',
-          additionalProperties: true,
-        },
-        afterReport: {
-          type: 'object',
-          description: 'Inline JSON report object for the updated ("after") build.',
-          additionalProperties: true,
-        },
+        beforeId: { type: 'string' },
+        afterId: { type: 'string' },
+        beforeReport: { type: 'object', additionalProperties: true },
+        afterReport: { type: 'object', additionalProperties: true },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'check_interference',
-    description: 'Run pairwise solid-vs-solid collision/interference checks across all parts in a cached or freshly executed build.',
+    description: 'Run pairwise 3D BVH + Moller 1997 solid interference checks across all parts in a cached or freshly executed build.',
     inputSchema: {
       type: 'object',
       properties: {
-        buildId: {
-          type: 'string',
-          description: 'Cached build ID to inspect (default: "latest" when no code/scriptPath is given).',
-        },
-        code: {
-          type: 'string',
-          description: 'Inline JS/ESM codemode source to build and check.',
-        },
-        scriptPath: {
-          type: 'string',
-          description: 'Path to a script file (relative to process.cwd()) to build and check.',
-        },
-        params: {
-          type: 'object',
-          description: 'Optional parameter overrides when executing code or scriptPath.',
-          additionalProperties: true,
-        },
-        tolMm: {
-          type: 'number',
-          default: 0.15,
-          description: 'Penetration/intersection tolerance in mm (default: 0.15).',
-        },
+        buildId: { type: 'string' },
+        code: { type: 'string' },
+        scriptPath: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        tolMm: { type: 'number', default: 0.15 },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'export_artifacts',
-    description: 'Export requested artifacts (STL, 3MF, blueprint SVG, DXF, JSON report, and auto-packed print-bed 3MF/STL) for a cached or freshly executed build.',
+    description: 'Export fabrication files (STL, 3MF, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL) or a complete shop packet (`packet: true`).',
     inputSchema: {
       type: 'object',
       properties: {
-        buildId: {
-          type: 'string',
-          description: 'Cached build ID to export (default: "latest" when no code/scriptPath is given).',
-        },
-        code: {
-          type: 'string',
-          description: 'Inline JS/ESM codemode source to build and export.',
-        },
-        scriptPath: {
-          type: 'string',
-          description: 'Path to a script file (relative to process.cwd()) to build and export.',
-        },
-        params: {
-          type: 'object',
-          description: 'Optional parameter overrides when executing code or scriptPath.',
-          additionalProperties: true,
-        },
-        outDir: {
-          type: 'string',
-          description: 'Output directory (created recursively if needed).',
-        },
-        name: {
-          type: 'string',
-          description: 'Base filename slug (defaults to report.domain or "model").',
-        },
-        stl: { type: 'boolean', description: 'Write <name>.stl.' },
-        threeMf: { type: 'boolean', description: 'Write <name>.3mf.' },
-        blueprintSvg: { type: 'boolean', description: 'Write <name>.blueprint.svg.' },
-        dxf: { type: 'boolean', description: 'Write <name>.dxf.' },
-        json: { type: 'boolean', description: 'Write <name>.report.json.' },
-        printBed: { type: 'boolean', description: 'Pack parts onto print bed(s) and write <name>_bed.3mf and <name>_bed.stl.' },
-        bedW: { type: 'number', description: 'Print bed width in mm (optional override).' },
-        bedD: { type: 'number', description: 'Print bed depth in mm (optional override).' },
+        buildId: { type: 'string' },
+        code: { type: 'string' },
+        scriptPath: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        outDir: { type: 'string' },
+        name: { type: 'string' },
+        stl: { type: 'boolean' },
+        threeMf: { type: 'boolean' },
+        blueprintSvg: { type: 'boolean' },
+        blueprintPng: { type: 'boolean' },
+        sheetNestSvg: { type: 'boolean' },
+        dxf: { type: 'boolean' },
+        json: { type: 'boolean' },
+        codemode: { type: 'boolean' },
+        shopMarkdown: { type: 'boolean' },
+        printBed: { type: 'boolean' },
+        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest if applicable, print-bed if fits).' },
+        bedW: { type: 'number' },
+        bedD: { type: 'number' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -249,48 +279,24 @@ function serializeReport(res) {
     feaWarnings: res.fea?.warnings || [],
     balance: res.balance || null,
     cutListSummary: res.cutList
-      ? {
-          stockLen: res.cutList.stockLen,
-          kerf: res.cutList.kerf,
-          sticksUsed: res.cutList.sticksUsed,
-          wastePct: Number(res.cutList.wastePct.toFixed(2)),
-        }
+      ? { stockLen: res.cutList.stockLen, kerf: res.cutList.kerf, sticksUsed: res.cutList.sticksUsed, wastePct: Number(res.cutList.wastePct.toFixed(2)) }
       : null,
     cutListSticks: res.cutList?.sticks
       ? res.cutList.sticks.map((st) => ({
           stick: st.stick,
           stockLen: st.stockLen,
           rem: Number(st.rem.toFixed(1)),
-          cuts: (st.cuts || []).map((c) => ({
-            label: c.label,
-            length: c.length,
-            miterStart: c.miterStart || 0,
-            miterEnd: c.miterEnd || 0,
-          })),
+          cuts: (st.cuts || []).map((c) => ({ label: c.label, length: c.length, miterStart: c.miterStart || 0, miterEnd: c.miterEnd || 0 })),
         }))
       : null,
     sheetNestSummary: res.sheetNest
-      ? {
-          sheetW: res.sheetNest.sheetW,
-          sheetH: res.sheetNest.sheetH,
-          kerf: res.sheetNest.kerf,
-          margin: res.sheetNest.margin,
-          sheetsUsed: res.sheetNest.sheetsUsed,
-          wastePct: Number(res.sheetNest.wastePct.toFixed(2)),
-        }
+      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)) }
       : null,
     sheetNestSheets: res.sheetNest?.sheets
       ? res.sheetNest.sheets.map((sh) => ({
           sheet: sh.sheet,
           wastePct: Number(sh.wastePct.toFixed(2)),
-          placements: (sh.placements || []).map((p) => ({
-            label: p.label,
-            x: Number(p.x.toFixed(1)),
-            y: Number(p.y.toFixed(1)),
-            width: p.width,
-            height: p.height,
-            rotated: p.rotated,
-          })),
+          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
         }))
       : null,
     bom: res.bom || [],
@@ -300,13 +306,16 @@ function serializeReport(res) {
 }
 
 function extractSolids(report) {
-  if (Array.isArray(report?.exportParts) && report.exportParts.length > 0) {
-    return report.exportParts;
-  }
-  if (Array.isArray(report?.parts)) {
-    return report.parts.map((p) => p?.solid ?? p).filter(Boolean);
-  }
+  if (Array.isArray(report?.exportParts) && report.exportParts.length > 0) return report.exportParts;
+  if (Array.isArray(report?.parts)) return report.parts.map((p) => p?.solid ?? p).filter(Boolean);
   return [];
+}
+
+function cacheEntry(entry, buildId) {
+  const key = buildId || 'latest';
+  buildCache.set(key, entry);
+  buildCache.set('latest', entry);
+  return key;
 }
 
 function getCachedBuild(buildId) {
@@ -314,9 +323,7 @@ function getCachedBuild(buildId) {
   const entry = buildCache.get(id);
   if (!entry) {
     const known = [...buildCache.keys()];
-    throw new Error(
-      `Build "${id}" not found in cache.${known.length ? ` Available: ${known.join(', ')}` : ' Run build_and_verify first or pass code/scriptPath.'}`
-    );
+    throw new Error(`Build "${id}" not found in cache.${known.length ? ` Available: ${known.join(', ')}` : ' Run design or build_and_verify first.'}`);
   }
   return entry;
 }
@@ -327,14 +334,7 @@ function getCatalogPayload() {
     if (k !== 'customRect') sections[k] = v;
   }
   return {
-    units: {
-      length: 'mm',
-      force: 'N',
-      stress: 'MPa',
-      mass: 'kg',
-      density: 'kg/mm^3',
-      axes: 'right-handed Y-up (+Y vertical)',
-    },
+    units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
     materials: Catalog.materials,
     sections,
     customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
@@ -344,7 +344,6 @@ function getCatalogPayload() {
 async function runWithStderrConsole(fn) {
   const origLog = console.log;
   const origInfo = console.info;
-  // Redirect console.log/info to stderr during user script execution so stdout remains pure JSON-RPC.
   console.log = (...args) => console.error(...args);
   console.info = (...args) => console.error(...args);
   try {
@@ -356,9 +355,7 @@ async function runWithStderrConsole(fn) {
 }
 
 async function compileAndRunSource(forge, source, params) {
-  const compileFn = typeof forge.compileCodemodeScript === 'function'
-    ? forge.compileCodemodeScript
-    : compileCodemodeScript;
+  const compileFn = typeof forge.compileCodemodeScript === 'function' ? forge.compileCodemodeScript : compileCodemodeScript;
   const compiled = await compileFn(source, forge, params);
   if (typeof compiled?.build === 'function') {
     const mergedParams = { ...(compiled.meta?.defaults || {}), ...params };
@@ -381,9 +378,7 @@ async function executeBuild(forge, { code, scriptPath, params = {} }) {
       try {
         const modUrl = `${pathToFileURL(absPath).href}?t=${Date.now()}_${++importSeq}`;
         const mod = await import(modUrl);
-        if (typeof mod.build !== 'function') {
-          throw new Error(`Script "${scriptPath}" must export async function build(forge, params)`);
-        }
+        if (typeof mod.build !== 'function') throw new Error(`Script "${scriptPath}" must export async function build(forge, params)`);
         const mergedParams = { ...(mod.meta?.defaults || {}), ...safeParams };
         report = await mod.build(forge, mergedParams);
       } catch (err) {
@@ -397,19 +392,13 @@ async function executeBuild(forge, { code, scriptPath, params = {} }) {
     } else {
       throw new Error('Provide either "code" or "scriptPath".');
     }
-
-    if (!report || typeof report !== 'object') {
-      throw new Error('build() did not return a report object');
-    }
-    const json = serializeReport(report);
-    return { report, json, code: sourceCode };
+    if (!report || typeof report !== 'object') throw new Error('build() did not return a report object');
+    return { report, json: serializeReport(report), code: sourceCode, spec: report.spec || null };
   });
 }
 
 async function resolveBuildInput(forge, args) {
-  const hasCode = typeof args.code === 'string' && args.code.length > 0;
-  const hasPath = typeof args.scriptPath === 'string' && args.scriptPath.length > 0;
-  if (hasCode || hasPath) {
+  if ((typeof args.code === 'string' && args.code.length > 0) || (typeof args.scriptPath === 'string' && args.scriptPath.length > 0)) {
     return await executeBuild(forge, args);
   }
   return getCachedBuild(args.buildId);
@@ -423,119 +412,193 @@ function jsonResult(value) {
   return textResult(JSON.stringify(value, null, 2));
 }
 
+function maybeAppendPng(content, forge, report, includePng, opts = {}) {
+  if (includePng !== false) {
+    const pngBytes = forge.renderBlueprintPNG(report, opts);
+    content.push({ type: 'image', data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' });
+  }
+  return content;
+}
+
 async function callTool(name, rawArgs) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
 
-  if (name === 'get_catalog') {
-    return jsonResult(getCatalogPayload());
-  }
+  if (name === 'get_catalog') return jsonResult(getCatalogPayload());
 
   if (name === 'get_docs') {
     const kind = args.kind ?? 'llms';
+    if (kind === 'builders') return jsonResult(BUILDER_SCHEMAS);
     const relPath = DOC_KIND_TO_FILE[kind];
-    if (!relPath) {
-      throw new Error(`Invalid doc kind "${kind}". Expected one of: llms, skill, types.`);
+    if (!relPath) throw new Error(`Invalid doc kind "${kind}". Expected one of: llms, skill, types, builders.`);
+    return textResult(readFileSync(resolve(ROOT, relPath), 'utf8'));
+  }
+
+  if (name === 'design') {
+    const forge = await getForge();
+    const report = forge.design(args.spec);
+    const json = serializeReport(report);
+    const code = report.toCodemode();
+    const buildId = cacheEntry({ report, json, code, spec: report.spec }, args.buildId);
+    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }, null, 2) }];
+    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+  }
+
+  if (name === 'patch_design') {
+    const forge = await getForge();
+    const prev = getCachedBuild(args.buildId);
+    if (!prev.spec) throw new Error(`Build "${args.buildId || 'latest'}" was not created from a declarative spec and cannot be patched with patch_design.`);
+    const nextSpec = patchSpec(prev.spec, args.patch || {});
+    const report = forge.design(nextSpec);
+    const json = serializeReport(report);
+    const code = report.toCodemode();
+    const diff = diffReports(prev.json, json);
+    const newBuildId = cacheEntry({ report, json, code, spec: report.spec }, args.newBuildId);
+    const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }, null, 2) }];
+    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+  }
+
+  if (name === 'optimize_design') {
+    const forge = await getForge();
+    let target;
+    if (args.spec) target = args.spec;
+    else if (typeof args.code === 'string' && args.code.length > 0) target = { code: args.code, baseParams: args.params || {} };
+    else {
+      const cached = getCachedBuild(args.buildId);
+      target = cached.spec || { code: cached.code, baseParams: args.params || {} };
     }
-    const text = readFileSync(resolve(ROOT, relPath), 'utf8');
-    return textResult(text);
+    const opt = await forge.optimize(target, {
+      constraints: args.goals || {},
+      objective: args.objective || 'mass',
+      direction: args.direction,
+      search: args.search,
+      maxEvaluations: args.maxEvaluations,
+    });
+    const report = opt.bestReport;
+    const json = serializeReport(report);
+    const code = typeof report.toCodemode === 'function' ? report.toCodemode() : '';
+    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null }, args.newBuildId);
+    const payload = {
+      buildId: newBuildId,
+      ok: opt.ok,
+      metAllConstraints: opt.metAllConstraints,
+      iterations: opt.iterations,
+      elapsedMs: opt.elapsedMs,
+      objective: opt.objective,
+      direction: opt.direction,
+      score: opt.score,
+      explanation: opt.explanation,
+      constraintChecks: opt.constraintChecks,
+      searchUsed: opt.searchUsed,
+      bestParams: opt.bestParams,
+      bestSpec: opt.bestSpec,
+      diffFromStart: opt.diffFromStart,
+      topCandidates: opt.topCandidates,
+      report: json,
+    };
+    const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+  }
+
+  if (name === 'inspect_build') {
+    const entry = getCachedBuild(args.buildId);
+    const sec = args.section || 'summary';
+    if (sec === 'summary') return jsonResult(entry.json);
+    if (sec === 'part') {
+      const pName = args.partName;
+      const part = (entry.json.partsSummary || []).find((p) => p.name === pName);
+      if (!part) throw new Error(`Part "${pName}" not found. Available: ${(entry.json.partsSummary || []).map((p) => p.name).join(', ')}`);
+      const hits = (entry.json.interferences || []).filter((it) => it.partA === pName || it.partB === pName);
+      return jsonResult({ part, interferences: hits });
+    }
+    if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
+    if (sec === 'cutlist') return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
+    if (sec === 'sheetnest') return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
+    if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
+    if (sec === 'codemode') return textResult(entry.code || (entry.spec ? specToCodemode(entry.spec) : '// No codemode source available'));
+    if (sec === 'shopMarkdown') {
+      const md = typeof entry.report.toShopMarkdown === 'function' ? entry.report.toShopMarkdown() : renderShopMarkdown(entry.report, entry.spec);
+      return textResult(md);
+    }
+    if (sec === 'view') {
+      const forge = await getForge();
+      const pngOpts = { view: args.view || 'iso', ...(args.colorBy ? { colorBy: args.colorBy } : {}) };
+      const png = forge.renderBlueprintPNG(entry.report, pngOpts);
+      return { content: [{ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' }] };
+    }
+    throw new Error(`Unknown inspect_build section "${sec}".`);
   }
 
   if (name === 'build_and_verify') {
     const forge = await getForge();
     const entry = await executeBuild(forge, args);
-    const cacheKey = args.buildId || 'latest';
-    buildCache.set(cacheKey, entry);
-    buildCache.set('latest', entry);
-
-    const content = [{ type: 'text', text: JSON.stringify(entry.json, null, 2) }];
-    if (args.includeBlueprintPng !== false) {
-      if (typeof forge.renderBlueprintPNG !== 'function') {
-        throw new Error('forge.renderBlueprintPNG is not available in this SDK build');
-      }
-      const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
-      const pngBytes = forge.renderBlueprintPNG(entry.report, pngOpts);
-      content.push({
-        type: 'image',
-        data: Buffer.from(pngBytes).toString('base64'),
-        mimeType: 'image/png',
-      });
-    }
-    return { content };
+    const buildId = cacheEntry(entry, args.buildId);
+    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...entry.json }, null, 2) }];
+    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
+    return { content: maybeAppendPng(content, forge, entry.report, args.includeBlueprintPng, pngOpts) };
   }
 
   if (name === 'diff_builds') {
     const before = args.beforeReport ?? (args.beforeId ? getCachedBuild(args.beforeId).json : null);
-    if (!before) {
-      throw new Error('Provide "beforeReport" or a cached "beforeId".');
-    }
+    if (!before) throw new Error('Provide "beforeReport" or a cached "beforeId".');
     const after = args.afterReport ?? getCachedBuild(args.afterId || 'latest').json;
-    const diff = diffReports(before, after);
-    return jsonResult(diff);
+    return jsonResult(diffReports(before, after));
   }
 
   if (name === 'check_interference') {
     const hasCode = typeof args.code === 'string' && args.code.length > 0;
     const hasPath = typeof args.scriptPath === 'string' && args.scriptPath.length > 0;
     const forge = (hasCode || hasPath) ? await getForge() : null;
-    const entry = hasCode || hasPath
-      ? await executeBuild(forge, args)
-      : getCachedBuild(args.buildId);
+    const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
     const solids = extractSolids(entry.report);
     const tolMm = args.tolMm ?? 0.15;
     const interferences = [];
-
     for (let i = 0; i < solids.length; i++) {
-      const solidA = solids[i];
-      if (typeof solidA.intersects !== 'function') {
-        throw new Error('Solid.prototype.intersects is not available in this SDK build');
-      }
       for (let j = i + 1; j < solids.length; j++) {
-        const solidB = solids[j];
-        const res = solidA.intersects(solidB, tolMm);
+        const res = solids[i].intersects(solids[j], tolMm);
         if (res && res.collides) {
-          interferences.push({
-            partA: solidA.name || `part_${i}`,
-            partB: solidB.name || `part_${j}`,
-            ...res,
-          });
+          interferences.push({ partA: solids[i].name || `part_${i}`, partB: solids[j].name || `part_${j}`, ...res });
         }
       }
     }
-
-    return jsonResult({
-      ok: interferences.length === 0,
-      interferenceCount: interferences.length,
-      interferences,
-    });
+    return jsonResult({ ok: interferences.length === 0, interferenceCount: interferences.length, interferences });
   }
 
   if (name === 'export_artifacts') {
-    if (typeof args.outDir !== 'string' || args.outDir.trim().length === 0) {
-      throw new Error('Missing required string argument "outDir".');
-    }
+    if (typeof args.outDir !== 'string' || args.outDir.trim().length === 0) throw new Error('Missing required string argument "outDir".');
     const forge = await getForge();
     const entry = await resolveBuildInput(forge, args);
     const report = entry.report;
     const absOutDir = resolve(process.cwd(), args.outDir);
     mkdirSync(absOutDir, { recursive: true });
-
     const slug = String(args.name || report.domain || 'model').replace(/[^a-z0-9_-]/gi, '_') || 'model';
     const filesWritten = [];
 
-    if (args.stl) {
+    const wantPacket = Boolean(args.packet);
+    const wantStl = wantPacket || Boolean(args.stl);
+    const want3mf = wantPacket || Boolean(args.threeMf);
+    const wantSvg = wantPacket || Boolean(args.blueprintSvg);
+    const wantPng = wantPacket || Boolean(args.blueprintPng);
+    const wantSheetSvg = wantPacket || Boolean(args.sheetNestSvg);
+    const wantDxf = wantPacket || Boolean(args.dxf);
+    const wantJson = wantPacket || Boolean(args.json);
+    const wantCodemode = wantPacket || Boolean(args.codemode);
+    const wantShopMd = wantPacket || Boolean(args.shopMarkdown);
+    let wantPrintBed = Boolean(args.printBed);
+
+    if (wantStl) {
       const stl = typeof report.toSTL === 'function'
         ? report.toSTL()
-        : (report.exportParts?.length
-            ? (report.exportParts.length === 1 ? report.exportParts[0] : forge.Solid.merge(report.exportParts)).toBinarySTL()
-            : null);
+        : (report.exportParts?.length ? (report.exportParts.length === 1 ? report.exportParts[0] : forge.Solid.merge(report.exportParts)).toBinarySTL() : null);
       if (stl && stl.byteLength > 0) {
         const p = resolve(absOutDir, `${slug}.stl`);
         writeFileSync(p, stl);
         filesWritten.push(p);
       }
     }
-
-    if (args.threeMf) {
+    if (want3mf) {
       const mf = typeof report.to3MF === 'function'
         ? report.to3MF()
         : (report.exportParts?.length ? export3MF(report.exportParts, report.title || slug) : null);
@@ -545,74 +608,91 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
-
-    if (args.blueprintSvg) {
-      const svg = typeof report.toBlueprintSVG === 'function'
-        ? report.toBlueprintSVG()
-        : renderBlueprintSVG(report);
+    if (wantSvg) {
+      const svg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG() : renderBlueprintSVG(report);
       if (typeof svg === 'string' && svg.length > 0) {
         const p = resolve(absOutDir, `${slug}.blueprint.svg`);
         writeFileSync(p, svg, 'utf8');
         filesWritten.push(p);
       }
     }
-
-    if (args.dxf) {
-      let dxfStr;
-      if (typeof report.toDXF === 'function') {
-        dxfStr = report.toDXF();
-      } else if (typeof forge.exportDXF === 'function') {
-        const dxfSource = Array.isArray(report.sheets)
-          ? report
-          : (report.sheetNest || report.nest || report.crossSections || report.exportParts || report);
-        dxfStr = forge.exportDXF(dxfSource);
-      } else {
-        throw new Error('forge.exportDXF is not available in this SDK build');
+    if (wantPng) {
+      const png = forge.renderBlueprintPNG(report);
+      if (png && png.byteLength > 0) {
+        const p = resolve(absOutDir, `${slug}.blueprint.png`);
+        writeFileSync(p, png);
+        filesWritten.push(p);
       }
-      if (typeof dxfStr === 'string' && dxfStr.length > 0) {
+    }
+    if (wantSheetSvg && report.sheetNest) {
+      const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG() : forge.renderSheetNestSVG(report.sheetNest);
+      if (snSvg) {
+        const p = resolve(absOutDir, `${slug}.sheet-nest.svg`);
+        writeFileSync(p, snSvg, 'utf8');
+        filesWritten.push(p);
+      }
+    }
+    if (wantDxf) {
+      let dxfStr = '';
+      if (typeof report.toDXF === 'function') dxfStr = report.toDXF();
+      else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest);
+      if (dxfStr && dxfStr.length > 0) {
         const p = resolve(absOutDir, `${slug}.dxf`);
         writeFileSync(p, dxfStr, 'utf8');
         filesWritten.push(p);
       }
     }
-
-    if (args.json) {
+    if (wantJson) {
       const p = resolve(absOutDir, `${slug}.report.json`);
       writeFileSync(p, JSON.stringify(entry.json, null, 2), 'utf8');
       filesWritten.push(p);
     }
+    if (wantCodemode) {
+      const cm = entry.code || (entry.spec ? specToCodemode(entry.spec) : '');
+      if (cm) {
+        const p = resolve(absOutDir, `${slug}.codemode.mjs`);
+        writeFileSync(p, cm, 'utf8');
+        filesWritten.push(p);
+      }
+    }
+    if (wantShopMd) {
+      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
+      const p = resolve(absOutDir, 'README_SHOP.md');
+      writeFileSync(p, md, 'utf8');
+      filesWritten.push(p);
+    }
 
     let printBedSummary;
-    if (args.printBed) {
-      if (typeof forge.packForPrintBed !== 'function') {
-        throw new Error('forge.packForPrintBed is not available in this SDK build');
-      }
-      const solids = extractSolids(report);
+    const solids = report.printParts?.length ? report.printParts : extractSolids(report);
+    if (wantPacket && !wantPrintBed && solids.length > 0) {
+      wantPrintBed = report.domain === '3d_print' || solids.every((s) => {
+        const sz = s.bbox().size;
+        return Math.min(sz[0], sz[2]) <= 190 && Math.max(sz[0], sz[2]) <= 240;
+      });
+    }
+    if (wantPrintBed && solids.length > 0) {
       const bedOpts = {};
       if (args.bedW !== undefined) bedOpts.bedW = args.bedW;
       if (args.bedD !== undefined) bedOpts.bedD = args.bedD;
-      const bed = forge.packForPrintBed(solids, bedOpts);
-
-      const bed3mf = bed.to3MF();
-      if (bed3mf && (bed3mf.byteLength ?? bed3mf.length ?? 0) > 0) {
-        const p = resolve(absOutDir, `${slug}_bed.3mf`);
-        writeFileSync(p, bed3mf);
-        filesWritten.push(p);
+      try {
+        const bed = forge.packForPrintBed(solids, bedOpts);
+        const bed3mf = bed.to3MF();
+        if (bed3mf && bed3mf.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}_bed.3mf`);
+          writeFileSync(p, bed3mf);
+          filesWritten.push(p);
+        }
+        const bedStl = bed.toSTL();
+        if (bedStl && bedStl.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}_bed.stl`);
+          writeFileSync(p, bedStl);
+          filesWritten.push(p);
+        }
+        printBedSummary = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, partCount: bed.parts?.length ?? solids.length, placements: bed.placements || [] };
+      } catch (err) {
+        if (!wantPacket) throw err;
+        printBedSummary = { skipped: String(err?.message || err) };
       }
-      const bedStl = bed.toSTL();
-      if (bedStl && (bedStl.byteLength ?? bedStl.length ?? 0) > 0) {
-        const p = resolve(absOutDir, `${slug}_bed.stl`);
-        writeFileSync(p, bedStl);
-        filesWritten.push(p);
-      }
-      printBedSummary = {
-        bedW: bed.bedW,
-        bedD: bed.bedD,
-        platesUsed: bed.platesUsed,
-        fitsSinglePlate: bed.fitsSinglePlate,
-        partCount: bed.parts?.length ?? solids.length,
-        placements: bed.placements || [],
-      };
     }
 
     const out = { ok: true, filesWritten };
@@ -623,17 +703,10 @@ async function callTool(name, rawArgs) {
   throw new Error(`Unknown tool: ${name}`);
 }
 
-function sendJson(obj) {
-  process.stdout.write(`${JSON.stringify(obj)}\n`);
-}
-
-function sendResult(id, result) {
-  sendJson({ jsonrpc: '2.0', id, result });
-}
-
+function sendJson(obj) { process.stdout.write(`${JSON.stringify(obj)}\n`); }
+function sendResult(id, result) { sendJson({ jsonrpc: '2.0', id, result }); }
 function sendError(id, code, message, data) {
-  const error = data === undefined ? { code, message } : { code, message, data };
-  sendJson({ jsonrpc: '2.0', id, error });
+  sendJson({ jsonrpc: '2.0', id, error: data === undefined ? { code, message } : { code, message, data } });
 }
 
 async function handleMessage(msg) {
@@ -641,127 +714,80 @@ async function handleMessage(msg) {
     sendError(null, -32600, 'Invalid Request');
     return;
   }
-
   const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
   const id = hasId ? msg.id : null;
   const method = msg.method;
   const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
-
-  // Notifications without an id never receive a response.
   if (!hasId) {
-    if (method && method !== 'notifications/initialized') {
-      console.error(`[blood-forge-mcp] ignored notification: ${method}`);
-    }
+    if (method && method !== 'notifications/initialized') console.error(`[blood-forge-mcp] ignored notification: ${method}`);
     return;
   }
-
   if (typeof method !== 'string') {
     sendError(id, -32600, 'Invalid Request: missing method');
     return;
   }
-
   try {
     if (method === 'initialize') {
-      sendResult(id, {
-        protocolVersion: params.protocolVersion || DEFAULT_PROTOCOL_VERSION,
-        capabilities: { tools: {}, resources: {} },
-        serverInfo: SERVER_INFO,
-      });
+      sendResult(id, { protocolVersion: params.protocolVersion || DEFAULT_PROTOCOL_VERSION, capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo: SERVER_INFO });
       return;
     }
-
-    if (method === 'notifications/initialized') {
-      return;
-    }
-
-    if (method === 'ping') {
-      sendResult(id, {});
-      return;
-    }
-
+    if (method === 'notifications/initialized') return;
+    if (method === 'ping') { sendResult(id, {}); return; }
     if (method === 'resources/list') {
-      sendResult(id, {
-        resources: RESOURCES.map(({ uri, name, description, mimeType }) => ({
-          uri,
-          name,
-          description,
-          mimeType,
-        })),
-      });
+      sendResult(id, { resources: RESOURCES.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })) });
       return;
     }
-
     if (method === 'resources/read') {
-      const uri = params.uri;
-      const res = RESOURCES.find((r) => r.uri === uri);
-      if (!res) {
-        sendError(id, -32002, `Resource not found: ${String(uri ?? '')}`);
-        return;
-      }
-      const text = readFileSync(resolve(ROOT, res.file), 'utf8');
+      const res = RESOURCES.find((r) => r.uri === params.uri);
+      if (!res) { sendError(id, -32002, `Resource not found: ${String(params.uri ?? '')}`); return; }
+      const text = res.dynamic ? res.dynamic() : readFileSync(resolve(ROOT, res.file), 'utf8');
+      sendResult(id, { contents: [{ uri: res.uri, mimeType: res.mimeType, text }] });
+      return;
+    }
+    if (method === 'prompts/list') { sendResult(id, { prompts: PROMPTS }); return; }
+    if (method === 'prompts/get') {
+      const pr = PROMPTS.find((p) => p.name === params.name);
+      if (!pr) { sendError(id, -32602, `Unknown prompt: ${String(params.name ?? '')}`); return; }
+      const goal = params.arguments?.goal || 'Design a watertight, structurally sound physical object';
       sendResult(id, {
-        contents: [{ uri: res.uri, mimeType: res.mimeType, text }],
+        description: pr.description,
+        messages: [{
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Use blood-forge v0.5.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "iso" }) or "codemode" if needed, then export_artifacts({ outDir, packet: true }).`,
+          },
+        }],
       });
       return;
     }
-
-    if (method === 'tools/list') {
-      sendResult(id, { tools: TOOLS });
-      return;
-    }
-
+    if (method === 'tools/list') { sendResult(id, { tools: TOOLS }); return; }
     if (method === 'tools/call') {
       const toolName = params.name;
       if (typeof toolName !== 'string' || !toolName) {
-        sendResult(id, {
-          content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Missing tool name' }) }],
-          isError: true,
-        });
+        sendResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Missing tool name' }) }], isError: true });
         return;
       }
       try {
-        const result = await callTool(toolName, params.arguments);
-        sendResult(id, result);
+        sendResult(id, await callTool(toolName, params.arguments));
       } catch (err) {
-        sendResult(id, {
-          content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }],
-          isError: true,
-        });
+        sendResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }], isError: true });
       }
       return;
     }
-
     sendError(id, -32601, `Method not found: ${method}`);
   } catch (err) {
     sendError(id, -32603, err?.message || String(err));
   }
 }
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
-
-// Serialize message handling so pipelined requests observe prior cache writes and complete before exit.
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let queue = Promise.resolve();
-
 rl.on('line', (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   let msg;
-  try {
-    msg = JSON.parse(trimmed);
-  } catch (err) {
-    sendError(null, -32700, `Parse error: ${err?.message || String(err)}`);
-    return;
-  }
-  queue = queue.then(() => handleMessage(msg)).catch((err) => {
-    console.error('[blood-forge-mcp] unhandled error:', err);
-  });
+  try { msg = JSON.parse(trimmed); } catch (err) { sendError(null, -32700, `Parse error: ${err?.message || String(err)}`); return; }
+  queue = queue.then(() => handleMessage(msg)).catch((err) => console.error('[blood-forge-mcp] unhandled error:', err));
 });
-
-rl.on('close', () => {
-  queue.then(() => {
-    process.exitCode = 0;
-  });
-});
+rl.on('close', () => { queue.then(() => { process.exitCode = 0; }); });

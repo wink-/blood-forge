@@ -9,6 +9,10 @@ import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './c
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
+import { units } from './units.mjs';
+import { renderShopMarkdown } from './packet.mjs';
+import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
+import { optimizeDesign } from './optimize.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -21,6 +25,8 @@ export async function createForge(opts = {}) {
   const stiff = createStiffApi(stiffEx);
   const forge = {
     versions: { poly: poly.version, stiff: stiff.version },
+    units,
+    BUILDER_SCHEMAS,
     earcut: poly.earcut,
     deviation: poly.deviation,
     CrossSection: poly.CrossSection,
@@ -36,7 +42,12 @@ export async function createForge(opts = {}) {
     renderSheetNestSVG,
     renderBlueprintSVG,
     renderBlueprintPNG,
+    renderShopMarkdown,
     packForPrintBed: (parts, pbOpts) => packForPrintBed(forge, parts, pbOpts),
+    design: (spec) => buildDesign(forge, spec),
+    patchSpec,
+    specToCodemode,
+    optimize: (target, goalSpec) => optimizeDesign(forge, target, goalSpec),
     normalizeCodemodeScript,
     compileCodemodeScript,
     diffReports,
@@ -49,6 +60,13 @@ export async function createForge(opts = {}) {
 
 export {
   Catalog,
+  units,
+  BUILDER_SCHEMAS,
+  buildDesign,
+  patchSpec,
+  specToCodemode,
+  optimizeDesign,
+  renderShopMarkdown,
   export3MF,
   exportDXF,
   exportCutSVG,

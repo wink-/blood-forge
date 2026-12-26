@@ -6,6 +6,7 @@ import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { exportDXF } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
+import { renderShopMarkdown } from './packet.mjs';
 
 export function createAssembly(forge, title = 'Assembly', opts = {}) {
   const entries = [];
@@ -344,22 +345,24 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             feaHotspots: report.feaHotspots,
             feaWarnings: report.feaWarnings,
             balance: report.balance,
-            cutListSummary: cutList
-              ? { stockLen: cutList.stockLen, kerf: cutList.kerf, sticksUsed: cutList.sticksUsed, wastePct: Number(cutList.wastePct.toFixed(2)) }
+            cutListSummary: report.cutList
+              ? { stockLen: report.cutList.stockLen, kerf: report.cutList.kerf, sticksUsed: report.cutList.sticksUsed, wastePct: Number(report.cutList.wastePct.toFixed(2)) }
               : null,
-            cutListSticks: cutList
-              ? cutList.sticks.map((st) => ({
+            cutListSticks: report.cutList
+              ? report.cutList.sticks.map((st) => ({
                   stick: st.stick,
+                  ...(st.section ? { section: st.section } : {}),
                   stockLen: st.stockLen,
                   rem: Number(st.rem.toFixed(1)),
                   cuts: st.cuts.map((c) => ({ label: c.label, length: c.length, miterStart: c.miterStart || 0, miterEnd: c.miterEnd || 0 })),
                 }))
               : null,
-            sheetNestSummary: sheetNest
-              ? { sheetW: sheetNest.sheetW, sheetH: sheetNest.sheetH, kerf: sheetNest.kerf, margin: sheetNest.margin, sheetsUsed: sheetNest.sheetsUsed, wastePct: Number(sheetNest.wastePct.toFixed(2)) }
+            ...(report.cutListsBySection ? { cutListsBySection: report.cutListsBySection } : {}),
+            sheetNestSummary: report.sheetNest
+              ? { sheetW: report.sheetNest.sheetW, sheetH: report.sheetNest.sheetH, kerf: report.sheetNest.kerf, margin: report.sheetNest.margin, sheetsUsed: report.sheetNest.sheetsUsed, wastePct: Number(report.sheetNest.wastePct.toFixed(2)) }
               : null,
-            sheetNestSheets: sheetNest
-              ? sheetNest.sheets.map((sh) => ({
+            sheetNestSheets: report.sheetNest
+              ? report.sheetNest.sheets.map((sh) => ({
                   sheet: sh.sheet,
                   wastePct: Number(sh.wastePct.toFixed(2)),
                   placements: sh.placements.map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
@@ -392,7 +395,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           return '';
         },
         toPrintBed(pbOpts = {}) {
-          return packForPrintBed(forge, exportParts, pbOpts);
+          const partsToPack = report.printParts?.length ? report.printParts : exportParts;
+          return packForPrintBed(forge, partsToPack, pbOpts);
+        },
+        toShopMarkdown() {
+          return renderShopMarkdown(report, report.spec || null);
         },
       };
       return report;

@@ -256,6 +256,46 @@ export async function build(forge, params = {}) {
     assert v04_res["rpcNestOk"] and v04_res["rpcDxfOk"], f"Studio v0.4 RPC failed: {v04_res}"
     print("  v0.4 Sheet Nesting SVG, DXF, Blueprint PNG, and RPC bridge verified!")
 
+    # Test v0.5 Studio declarative APIs: design, patchDesign, optimizeDesign, ejectCodemode, getShopMarkdown, RPC design
+    v05_res = await page.evaluate("""async () => {
+        const d = await window.__BLOOD_FORGE_API__.design({
+            kind: 'enclosure',
+            title: 'Studio Pi Case',
+            length: 95, width: 65, height: 32,
+            bossScrew: 'M2.5',
+            cutouts: [{ face: 'front', type: 'roundedRect', x: 0, y: 10, w: 10, h: 4.5, r: 1.6 }],
+        });
+        const p = await window.__BLOOD_FORGE_API__.patchDesign({ length: 105, mountingEars: true });
+        const o = await window.__BLOOD_FORGE_API__.optimizeDesign(
+            { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2600 lb', railSection: 'shs_1_5x1_5x0120' },
+            { constraints: { minSafetyFactor: 2.0, tongueWeightRange: [10, 15] }, objective: 'mass' },
+        );
+        const cm = window.__BLOOD_FORGE_API__.ejectCodemode();
+        const md = window.__BLOOD_FORGE_API__.getShopMarkdown();
+        const call = (action, payload) => new Promise((resolve) => {
+            const id = 'v05_' + Math.random().toString(36).slice(2);
+            const onMsg = (ev) => {
+                if (ev.data && ev.data.source === 'blood-forge-studio' && ev.data.id === id) {
+                    window.removeEventListener('message', onMsg);
+                    resolve(ev.data);
+                }
+            };
+            window.addEventListener('message', onMsg);
+            window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*');
+        });
+        const rpcDesign = await call('design', { spec: { kind: 'fountain', basinRadius: 200, draftDeg: 6 } });
+        return {
+            designOk: d.ok,
+            patchOk: p.ok,
+            optOk: o.ok && o.optimization && o.optimization.metAllConstraints,
+            hasCm: cm.includes('export async function build'),
+            hasMd: md.includes('Shop Build Packet'),
+            rpcDesignOk: rpcDesign.ok && rpcDesign.data && rpcDesign.data.ok,
+        };
+    }""")
+    assert all(v05_res.values()), f"Studio v0.5 declarative API failed: {v05_res}"
+    print("  v0.5 design / patchDesign / optimizeDesign / ejectCodemode / Shop Markdown / RPC verified!")
+
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"

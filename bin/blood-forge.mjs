@@ -1,16 +1,24 @@
 #!/usr/bin/env node
-// Agent-friendly CLI for blood-forge.
+// Agent-friendly CLI for blood-forge v0.5.0.
 // Usage:
-//   blood-forge catalog
-//   blood-forge types
-//   blood-forge docs
-//   blood-forge skill
+//   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
-//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+//   blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]
+//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createForge, Catalog, export3MF, exportDXF, renderBlueprintSVG, compileCodemodeScript, diffReports } from '../sdk/index.mjs';
+import {
+  BUILDER_SCHEMAS,
+  Catalog,
+  compileCodemodeScript,
+  createForge,
+  diffReports,
+  export3MF,
+  exportDXF,
+  renderBlueprintSVG,
+  renderShopMarkdown,
+} from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -26,10 +34,11 @@ function makeHint(err) {
   if (msg.includes("Cannot find package 'blood-forge'")) return 'Remove `import { createForge } from \'blood-forge\';` — `blood-forge run` injects `forge` directly into `export async function build(forge, params)`.';
   if (msg.includes('Unknown material')) return 'Run `node bin/blood-forge.mjs catalog` to list valid MaterialId keys.';
   if (msg.includes('Unknown section')) return 'Run `node bin/blood-forge.mjs catalog` to list valid SectionId keys or use Catalog.sections.customRect(b, h, t).';
+  if (msg.includes('Unknown builder kind')) return 'Run `node bin/blood-forge.mjs builders` to list valid declarative builder schemas.';
   if (msg.includes('empty CrossSection')) return 'Check inward CrossSection.offset() delta — it exceeded half the narrowest wall thickness.';
   if (msg.includes('exceeds stockLen')) return 'Split the long member into shorter segments or pass a larger stockLen to optimizeCutList().';
   if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') return 'Ensure your script is valid JS/ESM exporting `async function build(forge, params)`.';
-  return 'Run `node bin/blood-forge.mjs docs` or `node bin/blood-forge.mjs types` for exact API conventions.';
+  return 'Run `node bin/blood-forge.mjs docs`, `builders`, or `types` for exact API conventions.';
 }
 
 function serializeReport(res) {
@@ -68,6 +77,119 @@ function serializeReport(res) {
   };
 }
 
+function writeRequestedArtifacts(forge, res, summary, opts) {
+  const { outDir, slug, colorBy, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantCodemode, wantJson } = opts;
+  const filesWritten = [];
+  const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantDxf || wantPrintBed || wantCodemode || wantJson;
+  if (!needDir) return filesWritten;
+  mkdirSync(resolve(outDir), { recursive: true });
+
+  const doStl = wantPacket || wantStl;
+  const do3mf = wantPacket || want3mf;
+  const doSvg = wantPacket || wantSvg;
+  const doPng = wantPacket || wantPng;
+  const doDxf = wantPacket || wantDxf;
+  const doJson = wantPacket || wantJson;
+  const doCodemode = wantPacket || wantCodemode;
+
+  if (doStl) {
+    const stl = typeof res.toSTL === 'function'
+      ? res.toSTL()
+      : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL() : null);
+    if (stl && stl.byteLength > 0) {
+      const p = resolve(outDir, `${slug}.stl`);
+      writeFileSync(p, stl);
+      filesWritten.push(p);
+    }
+  }
+  if (do3mf) {
+    const mf = typeof res.to3MF === 'function'
+      ? res.to3MF()
+      : (res.exportParts?.length ? export3MF(res.exportParts, res.title || slug) : null);
+    if (mf) {
+      const p = resolve(outDir, `${slug}.3mf`);
+      writeFileSync(p, mf);
+      filesWritten.push(p);
+    }
+  }
+  if (doSvg) {
+    const svgOpts = (colorBy === 'material' || colorBy === 'fea') ? { colorBy } : {};
+    const svg = typeof res.toBlueprintSVG === 'function' ? res.toBlueprintSVG(svgOpts) : renderBlueprintSVG(res, svgOpts);
+    const p = resolve(outDir, `${slug}.blueprint.svg`);
+    writeFileSync(p, svg, 'utf8');
+    filesWritten.push(p);
+  }
+  if (doPng) {
+    const pngOpts = (colorBy === 'material' || colorBy === 'fea') ? { colorBy } : {};
+    const png = forge.renderBlueprintPNG(res, pngOpts);
+    const p = resolve(outDir, `${slug}.blueprint.png`);
+    writeFileSync(p, png);
+    filesWritten.push(p);
+  }
+  if (wantPacket && res.sheetNest) {
+    const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG() : forge.renderSheetNestSVG(res.sheetNest);
+    if (snSvg) {
+      const p = resolve(outDir, `${slug}.sheet-nest.svg`);
+      writeFileSync(p, snSvg, 'utf8');
+      filesWritten.push(p);
+    }
+  }
+  if (doDxf) {
+    const dxf = typeof res.toDXF === 'function' ? res.toDXF() : (res.sheetNest ? exportDXF(res.sheetNest) : '');
+    if (dxf && dxf.length > 0) {
+      const p = resolve(outDir, `${slug}.dxf`);
+      writeFileSync(p, dxf, 'utf8');
+      filesWritten.push(p);
+    }
+  }
+  if (doCodemode && typeof res.toCodemode === 'function') {
+    const p = resolve(outDir, `${slug}.codemode.mjs`);
+    writeFileSync(p, res.toCodemode(), 'utf8');
+    filesWritten.push(p);
+  }
+  if (wantPacket) {
+    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
+    const p = resolve(outDir, 'README_SHOP.md');
+    writeFileSync(p, md, 'utf8');
+    filesWritten.push(p);
+  }
+
+  const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
+  let doBed = wantPrintBed;
+  if (wantPacket && !doBed && bedParts.length > 0) {
+    doBed = res.domain === '3d_print' || bedParts.every((s) => {
+      const sz = s.bbox().size;
+      return Math.min(sz[0], sz[2]) <= 190 && Math.max(sz[0], sz[2]) <= 240;
+    });
+  }
+  if (doBed && bedParts.length > 0) {
+    try {
+      const bed = forge.packForPrintBed(bedParts, { title: res.title || slug });
+      const b3mf = bed.to3MF();
+      if (b3mf && b3mf.byteLength > 0) {
+        const p = resolve(outDir, `${slug}_bed.3mf`);
+        writeFileSync(p, b3mf);
+        filesWritten.push(p);
+      }
+      const bStl = bed.toSTL();
+      if (bStl && bStl.byteLength > 0) {
+        const p = resolve(outDir, `${slug}_bed.stl`);
+        writeFileSync(p, bStl);
+        filesWritten.push(p);
+      }
+      summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
+    } catch (err) {
+      if (!wantPacket) throw err;
+    }
+  }
+  if (doJson && (wantPacket || opts.hasOutDir)) {
+    const p = resolve(outDir, `${slug}.report.json`);
+    writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
+    filesWritten.push(p);
+  }
+  return filesWritten;
+}
+
 if (cmd === 'catalog') {
   const sections = {};
   for (const [k, v] of Object.entries(Catalog.sections)) {
@@ -82,35 +204,85 @@ if (cmd === 'catalog') {
   process.exit(0);
 }
 
-if (cmd === 'types') {
-  console.log(readFileSync(resolve(ROOT, 'sdk/index.d.ts'), 'utf8'));
+if (cmd === 'builders') {
+  const kind = args[1];
+  if (kind) {
+    const entry = BUILDER_SCHEMAS.builders[kind];
+    if (!entry) {
+      console.log(JSON.stringify({ ok: false, error: { name: 'NotFound', message: `Unknown builder "${kind}". Valid: ${Object.keys(BUILDER_SCHEMAS.builders).join(', ')}` } }, null, 2));
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ kind, unitsNote: BUILDER_SCHEMAS.unitsNote, ...entry }, null, 2));
+  } else {
+    console.log(JSON.stringify(BUILDER_SCHEMAS, null, 2));
+  }
   process.exit(0);
 }
-
-if (cmd === 'docs') {
-  console.log(readFileSync(resolve(ROOT, 'llms.txt'), 'utf8'));
-  process.exit(0);
-}
-
-if (cmd === 'skill') {
-  console.log(readFileSync(resolve(ROOT, 'SKILL.md'), 'utf8'));
-  process.exit(0);
-}
+if (cmd === 'types') { console.log(readFileSync(resolve(ROOT, 'sdk/index.d.ts'), 'utf8')); process.exit(0); }
+if (cmd === 'docs') { console.log(readFileSync(resolve(ROOT, 'llms.txt'), 'utf8')); process.exit(0); }
+if (cmd === 'skill') { console.log(readFileSync(resolve(ROOT, 'SKILL.md'), 'utf8')); process.exit(0); }
 
 if (cmd === 'diff') {
-  const beforePath = args[1];
-  const afterPath = args[2];
+  const beforePath = args[1], afterPath = args[2];
   if (!beforePath || !afterPath) {
-    console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge diff <before.json> <after.json>', hint: 'Pass two report JSON files emitted with --json or stdout redirection.' } }, null, 2));
+    console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge diff <before.json> <after.json>' } }, null, 2));
     process.exit(2);
   }
   try {
-    const before = JSON.parse(readFileSync(resolve(beforePath), 'utf8'));
-    const after = JSON.parse(readFileSync(resolve(afterPath), 'utf8'));
-    console.log(JSON.stringify(diffReports(before, after), null, 2));
+    console.log(JSON.stringify(diffReports(JSON.parse(readFileSync(resolve(beforePath), 'utf8')), JSON.parse(readFileSync(resolve(afterPath), 'utf8'))), null, 2));
     process.exit(0);
   } catch (err) {
-    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: 'Verify both paths exist and contain valid JSON reports.' } }, null, 2));
+    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: 'Verify both paths contain valid JSON reports.' } }, null, 2));
+    process.exit(1);
+  }
+}
+
+if (cmd === 'design') {
+  try {
+    const specRaw = flagVal('--spec');
+    if (!specRaw) {
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
+      process.exit(2);
+    }
+    const spec = existsSync(resolve(specRaw)) ? JSON.parse(readFileSync(resolve(specRaw), 'utf8')) : JSON.parse(specRaw);
+    const optRaw = flagVal('--optimize');
+    const forge = await createForge();
+    let res;
+    let optMeta = null;
+    if (optRaw) {
+      const goal = existsSync(resolve(optRaw)) ? JSON.parse(readFileSync(resolve(optRaw), 'utf8')) : JSON.parse(optRaw);
+      const opt = await forge.optimize(spec, goal);
+      res = opt.bestReport;
+      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
+    } else {
+      res = forge.design(spec);
+    }
+    const outDirFlag = flagVal('--out-dir');
+    const slug = (flagVal('--out-name') || res.domain || spec.kind || 'design').replace(/[^a-z0-9_-]/gi, '_');
+    const summary = serializeReport(res);
+    const filesWritten = writeRequestedArtifacts(forge, res, summary, {
+      outDir: outDirFlag || process.cwd(),
+      hasOutDir: Boolean(outDirFlag),
+      slug,
+      colorBy: flagVal('--color-by'),
+      wantPacket: args.includes('--packet'),
+      wantStl: args.includes('--stl'),
+      want3mf: args.includes('--3mf'),
+      wantSvg: args.includes('--svg'),
+      wantPng: args.includes('--png'),
+      wantDxf: args.includes('--dxf'),
+      wantPrintBed: args.includes('--print-bed'),
+      wantCodemode: args.includes('--codemode'),
+      wantJson: args.includes('--json'),
+    });
+    const diffPath = flagVal('--diff');
+    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
+    if (optMeta) summary.optimization = optMeta;
+    if (filesWritten.length) summary.filesWritten = filesWritten;
+    console.log(JSON.stringify(summary, null, 2));
+    process.exit(res.ok && (!optMeta || optMeta.metAllConstraints) ? 0 : 1);
+  } catch (err) {
+    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err) } }, null, 2));
     process.exit(1);
   }
 }
@@ -120,154 +292,55 @@ if (cmd === 'run') {
     const evalCode = flagVal('--eval');
     const scriptPath = evalCode ? null : args[1];
     if (!evalCode && (!scriptPath || scriptPath.startsWith('--'))) {
-      console.log(JSON.stringify({
-        ok: false,
-        error: {
-          name: 'UsageError',
-          message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]',
-          hint: 'Pass a script path or --eval snippet.',
-        },
-      }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]' } }, null, 2));
       process.exit(2);
     }
     const paramsRaw = flagVal('--params');
     const params = paramsRaw ? JSON.parse(paramsRaw) : {};
-    const outDir = flagVal('--out-dir') || process.cwd();
-    const outNameOverride = flagVal('--out-name');
-    const diffPath = flagVal('--diff');
-    const colorBy = flagVal('--color-by');
-    const wantStl = args.includes('--stl');
-    const want3mf = args.includes('--3mf');
-    const wantSvg = args.includes('--svg');
-    const wantDxf = args.includes('--dxf');
-    const wantPrintBed = args.includes('--print-bed');
-    const wantJson = args.includes('--json');
-
     const forge = await createForge();
     let res;
     if (evalCode) {
       const compiled = await compileCodemodeScript(evalCode, forge, params);
-      if (typeof compiled.build === 'function') {
-        const mergedParams = { ...(compiled.meta?.defaults || {}), ...params };
-        res = await compiled.build(forge, mergedParams);
-      } else {
-        res = compiled.directResult;
-      }
+      res = typeof compiled.build === 'function' ? await compiled.build(forge, { ...(compiled.meta?.defaults || {}), ...params }) : compiled.directResult;
     } else {
       const mod = await import(pathToFileURL(resolve(scriptPath)).href);
-      if (typeof mod.build !== 'function') {
-        throw new Error(`Script "${scriptPath}" must export async function build(forge, params)`);
-      }
-      const mergedParams = { ...(mod.meta?.defaults || {}), ...params };
-      res = await mod.build(forge, mergedParams);
+      if (typeof mod.build !== 'function') throw new Error(`Script "${scriptPath}" must export async function build(forge, params)`);
+      res = await mod.build(forge, { ...(mod.meta?.defaults || {}), ...params });
     }
-
-    if (!res || typeof res !== 'object') {
-      throw new Error('build() did not return a report object');
-    }
-
-    const slug = (outNameOverride || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
-    const filesWritten = [];
+    if (!res || typeof res !== 'object') throw new Error('build() did not return a report object');
+    const outDirFlag = flagVal('--out-dir');
+    const slug = (flagVal('--out-name') || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
-
-    if (wantStl || want3mf || wantSvg || wantDxf || wantPrintBed || wantJson) {
-      mkdirSync(resolve(outDir), { recursive: true });
-      if (wantStl) {
-        const stl = typeof res.toSTL === 'function'
-          ? res.toSTL()
-          : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL() : null);
-        if (stl && stl.byteLength > 0) {
-          const p = resolve(outDir, `${slug}.stl`);
-          writeFileSync(p, stl);
-          filesWritten.push(p);
-        }
-      }
-      if (want3mf) {
-        const mf = typeof res.to3MF === 'function'
-          ? res.to3MF()
-          : (res.exportParts?.length ? export3MF(res.exportParts, res.title || slug) : null);
-        if (mf) {
-          const p = resolve(outDir, `${slug}.3mf`);
-          writeFileSync(p, mf);
-          filesWritten.push(p);
-        }
-      }
-      if (wantSvg) {
-        const svgOpts = (colorBy === 'material' || colorBy === 'fea') ? { colorBy } : {};
-        const svg = typeof res.toBlueprintSVG === 'function' ? res.toBlueprintSVG(svgOpts) : renderBlueprintSVG(res, svgOpts);
-        const p = resolve(outDir, `${slug}.blueprint.svg`);
-        writeFileSync(p, svg, 'utf8');
-        filesWritten.push(p);
-      }
-      if (wantDxf) {
-        const dxf = typeof res.toDXF === 'function'
-          ? res.toDXF()
-          : (res.sheetNest ? exportDXF(res.sheetNest) : '');
-        if (dxf && dxf.length > 0) {
-          const p = resolve(outDir, `${slug}.dxf`);
-          writeFileSync(p, dxf, 'utf8');
-          filesWritten.push(p);
-        }
-      }
-      if (wantPrintBed) {
-        const bedParts = res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []);
-        if (bedParts.length > 0) {
-          const bed = forge.packForPrintBed(bedParts, { title: res.title || slug });
-          const b3mf = bed.to3MF();
-          if (b3mf && b3mf.byteLength > 0) {
-            const p = resolve(outDir, `${slug}_bed.3mf`);
-            writeFileSync(p, b3mf);
-            filesWritten.push(p);
-          }
-          const bStl = bed.toSTL();
-          if (bStl && bStl.byteLength > 0) {
-            const p = resolve(outDir, `${slug}_bed.stl`);
-            writeFileSync(p, bStl);
-            filesWritten.push(p);
-          }
-          summary.printBed = {
-            bedW: bed.bedW,
-            bedD: bed.bedD,
-            platesUsed: bed.platesUsed,
-            fitsSinglePlate: bed.fitsSinglePlate,
-            placements: bed.placements,
-          };
-        }
-      }
-      if (wantJson) {
-        const p = resolve(outDir, `${slug}.report.json`);
-        writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
-        filesWritten.push(p);
-      }
-    }
-
-    if (diffPath) {
-      const prev = JSON.parse(readFileSync(resolve(diffPath), 'utf8'));
-      summary.diff = diffReports(prev, summary);
-    }
+    const filesWritten = writeRequestedArtifacts(forge, res, summary, {
+      outDir: outDirFlag || process.cwd(),
+      hasOutDir: Boolean(outDirFlag),
+      slug,
+      colorBy: flagVal('--color-by'),
+      wantPacket: args.includes('--packet'),
+      wantStl: args.includes('--stl'),
+      want3mf: args.includes('--3mf'),
+      wantSvg: args.includes('--svg'),
+      wantPng: args.includes('--png'),
+      wantDxf: args.includes('--dxf'),
+      wantPrintBed: args.includes('--print-bed'),
+      wantCodemode: args.includes('--codemode'),
+      wantJson: args.includes('--json'),
+    });
+    const diffPath = flagVal('--diff');
+    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     if (filesWritten.length) summary.filesWritten = filesWritten;
     console.log(JSON.stringify(summary, null, 2));
     process.exit(res.ok ? 0 : 1);
   } catch (err) {
-    console.log(JSON.stringify({
-      ok: false,
-      error: {
-        name: err?.name || 'Error',
-        message: String(err?.message || err),
-        hint: makeHint(err),
-      },
-    }, null, 2));
+    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err) } }, null, 2));
     process.exit(1);
   }
 }
 
-console.log(`blood-forge CLI (zero-import Blood WASM CAD + 3D FEA)
+console.log(`blood-forge CLI v0.5.0 (zero-import Blood WASM CAD + 3D FEA + Constraint Optimizer)
 Commands:
-  blood-forge catalog
-  blood-forge types
-  blood-forge docs
-  blood-forge skill
+  blood-forge catalog | builders | types | docs | skill
   blood-forge diff <before.json> <after.json>
-  blood-forge run <script.mjs> [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
-  blood-forge run --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--stl] [--3mf] [--svg] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
+  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]
+  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
 `);

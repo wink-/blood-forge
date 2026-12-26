@@ -269,17 +269,20 @@ function rasterizePanel(parts, projectFn, box, viewDir, feaByName, colorByFea, r
   const ih = Math.max(20, box.h - pad * 2);
 
   let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+  let pMinZ = Infinity, pMaxZ = -Infinity;
   for (const s of parts) {
     const v = s.verts;
     for (let i = 0; i < v.length; i += 3) {
-      const [px, py] = projectFn(v[i], v[i + 1], v[i + 2]);
+      const [px, py, pz] = projectFn(v[i], v[i + 1], v[i + 2]);
       if (px < pMinX) pMinX = px; if (px > pMaxX) pMaxX = px;
       if (py < pMinY) pMinY = py; if (py > pMaxY) pMaxY = py;
+      if (pz < pMinZ) pMinZ = pz; if (pz > pMaxZ) pMaxZ = pz;
     }
   }
   if (!Number.isFinite(pMinX)) {
-    pMinX = -50; pMaxX = 50; pMinY = -50; pMaxY = 50;
+    pMinX = -50; pMaxX = 50; pMinY = -50; pMaxY = 50; pMinZ = -50; pMaxZ = 50;
   }
+  const spanZ = Math.max(1e-3, pMaxZ - pMinZ);
   const spanX = Math.max(1e-3, pMaxX - pMinX);
   const spanY = Math.max(1e-3, pMaxY - pMinY);
   const scale = Math.min(iw / spanX, ih / spanY);
@@ -372,10 +375,12 @@ function rasterizePanel(parts, projectFn, box, viewDir, feaByName, colorByFea, r
           const idx = rowOff + px;
           if (z > zbuf[idx]) {
             zbuf[idx] = z;
+            const dNorm = Math.max(0, Math.min(1, (z - pMinZ) / spanZ));
+            const df = feaMem ? 1.0 : (0.62 + 0.38 * dNorm);
             const cOff = idx * 3;
-            rgb2[cOff] = cr;
-            rgb2[cOff + 1] = cg;
-            rgb2[cOff + 2] = cb;
+            rgb2[cOff] = Math.round(cr * df);
+            rgb2[cOff + 1] = Math.round(cg * df);
+            rgb2[cOff + 2] = Math.round(cb * df);
           }
         }
       }
@@ -613,11 +618,200 @@ function _bpStrokeRect(dst, dstW, dstH, x, y, w, h, rgb) {
   _bpFillRect(dst, dstW, dstH, x + w - 1, y, 1, h, rgb);
 }
 
+// Compact 5x7 bitmap pixel font (uppercase ASCII, digits, and engineering symbols)
+const _BP_FONT_5X7 = {
+  ' ': ['00000','00000','00000','00000','00000','00000','00000'],
+  '0': ['01110','10001','10011','10101','11001','10001','01110'],
+  '1': ['00100','01100','00100','00100','00100','00100','01110'],
+  '2': ['01110','10001','00001','00110','01000','10000','11111'],
+  '3': ['11110','00001','00001','01110','00001','00001','11110'],
+  '4': ['00010','00110','01010','10010','11111','00010','00010'],
+  '5': ['11111','10000','11110','00001','00001','10001','01110'],
+  '6': ['00110','01000','10000','11110','10001','10001','01110'],
+  '7': ['11111','00001','00010','00100','01000','01000','01000'],
+  '8': ['01110','10001','10001','01110','10001','10001','01110'],
+  '9': ['01110','10001','10001','01111','00001','00010','01100'],
+  'A': ['01110','10001','10001','11111','10001','10001','10001'],
+  'B': ['11110','10001','10001','11110','10001','10001','11110'],
+  'C': ['01110','10001','10000','10000','10000','10001','01110'],
+  'D': ['11110','10001','10001','10001','10001','10001','11110'],
+  'E': ['11111','10000','10000','11110','10000','10000','11111'],
+  'F': ['11111','10000','10000','11110','10000','10000','10000'],
+  'G': ['01110','10001','10000','10111','10001','10001','01110'],
+  'H': ['10001','10001','10001','11111','10001','10001','10001'],
+  'I': ['01110','00100','00100','00100','00100','00100','01110'],
+  'J': ['00111','00010','00010','00010','10010','10010','01100'],
+  'K': ['10001','10010','10100','11000','10100','10010','10001'],
+  'L': ['10000','10000','10000','10000','10000','10000','11111'],
+  'M': ['10001','11011','10101','10101','10001','10001','10001'],
+  'N': ['10001','11001','10101','10011','10001','10001','10001'],
+  'O': ['01110','10001','10001','10001','10001','10001','01110'],
+  'P': ['11110','10001','10001','11110','10000','10000','10000'],
+  'Q': ['01110','10001','10001','10001','10101','10010','01101'],
+  'R': ['11110','10001','10001','11110','10100','10010','10001'],
+  'S': ['01111','10000','10000','01110','00001','00001','11110'],
+  'T': ['11111','00100','00100','00100','00100','00100','00100'],
+  'U': ['10001','10001','10001','10001','10001','10001','01110'],
+  'V': ['10001','10001','10001','10001','10001','01010','00100'],
+  'W': ['10001','10001','10001','10101','10101','11011','10001'],
+  'X': ['10001','10001','01010','00100','01010','10001','10001'],
+  'Y': ['10001','10001','01010','00100','00100','00100','00100'],
+  'Z': ['11111','00001','00010','00100','01000','10000','11111'],
+  '.': ['00000','00000','00000','00000','00000','01100','01100'],
+  ',': ['00000','00000','00000','00000','00100','00100','01000'],
+  ':': ['00000','01100','01100','00000','01100','01100','00000'],
+  '-': ['00000','00000','00000','11111','00000','00000','00000'],
+  '+': ['00000','00100','00100','11111','00100','00100','00000'],
+  '/': ['00001','00010','00010','00100','01000','01000','10000'],
+  '(': ['00010','00100','01000','01000','01000','00100','00010'],
+  ')': ['01000','00100','00010','00010','00010','00100','01000'],
+  '%': ['11001','11010','00010','00100','01000','01011','10011'],
+  '_': ['00000','00000','00000','00000','00000','00000','11111'],
+  "'": ['00100','00100','01000','00000','00000','00000','00000'],
+  '"': ['01010','01010','00000','00000','00000','00000','00000'],
+  '&': ['01100','10010','10100','01000','10101','10010','01101'],
+  '=': ['00000','00000','11111','00000','11111','00000','00000'],
+};
+
+function _bpNormFontText(str) {
+  return String(str ?? '')
+    .replace(/[×]/g, 'X')
+    .replace(/[·•]/g, ' - ')
+    .replace(/[—–]/g, '-')
+    .replace(/[°]/g, 'DEG')
+    .toUpperCase();
+}
+
+function _bpTextWidth(text, scale = 1) {
+  const s = _bpNormFontText(text);
+  if (!s.length) return 0;
+  return s.length * 6 * scale - scale;
+}
+
+function _bpDrawText(dst, dstW, dstH, x, y, text, rgb, scale = 1, align = 'left') {
+  const s = _bpNormFontText(text);
+  const w = _bpTextWidth(s, scale);
+  let cx = Math.round(align === 'center' ? x - w * 0.5 : (align === 'right' ? x - w : x));
+  const cy = Math.round(y);
+  for (let i = 0; i < s.length; i++) {
+    const glyph = _BP_FONT_5X7[s[i]] || _BP_FONT_5X7[' '];
+    for (let gy = 0; gy < 7; gy++) {
+      const row = glyph[gy];
+      for (let gx = 0; gx < 5; gx++) {
+        if (row[gx] === '1') {
+          _bpFillRect(dst, dstW, dstH, cx + gx * scale, cy + gy * scale, scale, scale, rgb);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+
+function _bpDrawLine(dst, dstW, dstH, x0, y0, x1, y1, rgb) {
+  let ix0 = Math.round(x0), iy0 = Math.round(y0);
+  const ix1 = Math.round(x1), iy1 = Math.round(y1);
+  const dx = Math.abs(ix1 - ix0), dy = -Math.abs(iy1 - iy0);
+  const sx = ix0 < ix1 ? 1 : -1, sy = iy0 < iy1 ? 1 : -1;
+  let err = dx + dy;
+  for (;;) {
+    if (ix0 >= 0 && ix0 < dstW && iy0 >= 0 && iy0 < dstH) {
+      const o = (iy0 * dstW + ix0) * 3;
+      dst[o] = rgb[0]; dst[o + 1] = rgb[1]; dst[o + 2] = rgb[2];
+    }
+    if (ix0 === ix1 && iy0 === iy1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; ix0 += sx; }
+    if (e2 <= dx) { err += dx; iy0 += sy; }
+  }
+}
+
+function _bpDrawDimH(dst, dstW, dstH, x0, x1, y, label, clipBox) {
+  const cyan = [56, 189, 248];
+  const txtCol = [125, 211, 252];
+  const pillBg = [11, 14, 20];
+  const ly = Math.max(clipBox.y + 24, Math.min(clipBox.y + clipBox.h - 14, Math.round(y)));
+  const lx0 = Math.max(clipBox.x + 8, Math.round(x0));
+  const lx1 = Math.min(clipBox.x + clipBox.w - 8, Math.round(x1));
+  if (lx1 - lx0 < 16) return;
+  _bpDrawLine(dst, dstW, dstH, lx0, ly, lx1, ly, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx0, ly - 5, lx0, ly + 5, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx1, ly - 5, lx1, ly + 5, cyan);
+  // Small arrowheads
+  _bpDrawLine(dst, dstW, dstH, lx0, ly, lx0 + 4, ly - 2, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx0, ly, lx0 + 4, ly + 2, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx1, ly, lx1 - 4, ly - 2, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx1, ly, lx1 - 4, ly + 2, cyan);
+  const tw = _bpTextWidth(label, 1);
+  const pw = tw + 10;
+  const mx = Math.round((lx0 + lx1) * 0.5);
+  _bpFillRect(dst, dstW, dstH, mx - pw * 0.5, ly - 6, pw, 13, pillBg);
+  _bpStrokeRect(dst, dstW, dstH, mx - pw * 0.5, ly - 6, pw, 13, [37, 49, 69]);
+  _bpDrawText(dst, dstW, dstH, mx, ly - 3, label, txtCol, 1, 'center');
+}
+
+function _bpDrawDimV(dst, dstW, dstH, x, y0, y1, label, clipBox) {
+  const cyan = [56, 189, 248];
+  const txtCol = [125, 211, 252];
+  const pillBg = [11, 14, 20];
+  const lx = Math.max(clipBox.x + 12, Math.min(clipBox.x + clipBox.w - 30, Math.round(x)));
+  const ly0 = Math.max(clipBox.y + 24, Math.round(y0));
+  const ly1 = Math.min(clipBox.y + clipBox.h - 8, Math.round(y1));
+  if (ly1 - ly0 < 16) return;
+  _bpDrawLine(dst, dstW, dstH, lx, ly0, lx, ly1, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx - 5, ly0, lx + 5, ly0, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx - 5, ly1, lx + 5, ly1, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx, ly0, lx - 2, ly0 + 4, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx, ly0, lx + 2, ly0 + 4, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx, ly1, lx - 2, ly1 - 4, cyan);
+  _bpDrawLine(dst, dstW, dstH, lx, ly1, lx + 2, ly1 - 4, cyan);
+  const tw = _bpTextWidth(label, 1);
+  const pw = tw + 10;
+  const my = Math.round((ly0 + ly1) * 0.5);
+  const px = Math.min(clipBox.x + clipBox.w - pw - 4, Math.max(clipBox.x + 4, Math.round(lx - pw * 0.5)));
+  _bpFillRect(dst, dstW, dstH, px, my - 6, pw, 13, pillBg);
+  _bpStrokeRect(dst, dstW, dstH, px, my - 6, pw, 13, [37, 49, 69]);
+  _bpDrawText(dst, dstW, dstH, px + 5, my - 3, label, txtCol, 1, 'left');
+}
+
+function _bpStatPairs(input, parts, b, totalTris) {
+  const statPairs = [
+    ['ENVELOPE (MM)', `${Math.round(b.sx)}X${Math.round(b.sy)}X${Math.round(b.sz)}`],
+    ['PARTS / TRIS', `${parts.length} / ${totalTris}`],
+  ];
+  if (input?.fea?.ok && input.fea.summary) {
+    statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)}MPA SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
+    statPairs.push(['MAX DISP', `${input.fea.summary.maxDisp.toFixed(2)} MM`]);
+  }
+  if (input?.balance) {
+    statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% ${input.balance.inSafeBand ? 'SAFE' : 'CHK'}`]);
+  }
+  if (input?.cutList) {
+    statPairs.push(['CUT-LIST', `${input.cutList.sticksUsed} STKS ${input.cutList.wastePct.toFixed(1)}%`]);
+  }
+  if (input?.sheetNest) {
+    statPairs.push(['SHEETS', `${input.sheetNest.sheetsUsed} SHT ${input.sheetNest.wastePct.toFixed(1)}%`]);
+  }
+  if (input?.metrics?.estimatedMassG !== undefined) {
+    statPairs.push(['EST MASS', `${input.metrics.estimatedMassG} G`]);
+  } else if (input?.metrics?.curedWeightKg !== undefined) {
+    statPairs.push(['CURED WT', `${input.metrics.curedWeightKg} KG`]);
+  }
+  if (Array.isArray(input?.interferences) && input.interferences.length > 0) {
+    statPairs.push(['INTERFERE', `${input.interferences.length} PAIRS`]);
+  }
+  return statPairs.slice(0, 5);
+}
+
 export function renderBlueprintPNG(input, opts = {}) {
   const parts = extractParts(input);
-  const W = Math.max(240, Math.round(opts.width || 1200));
-  const H = Math.max(160, Math.round(opts.height || 800));
+  const b = computeBounds(parts);
+  const W = Math.max(320, Math.round(opts.width || 1200));
+  const H = Math.max(240, Math.round(opts.height || 800));
+  const title = opts.title || input?.title || 'BLOOD-FORGE BLUEPRINT';
+  const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
+  const viewMode = (opts.view || 'all').toLowerCase();
+  const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
 
   const hasFea = !!(input?.fea?.ok && input.fea.members?.length);
   let feaByName = null;
@@ -639,14 +833,6 @@ export function renderBlueprintPNG(input, opts = {}) {
 
   const headerH = 38;
   const footerH = 74;
-  const gw = Math.floor((W - 24) / 2);
-  const gh = Math.floor((H - headerH - footerH - 24) / 2);
-  const boxes = [
-    { x: 8, y: headerH + 8, w: gw, h: gh },
-    { x: 16 + gw, y: headerH + 8, w: gw, h: gh },
-    { x: 8, y: headerH + 16 + gh, w: gw, h: gh },
-    { x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh },
-  ];
 
   const projTop = (x, y, z) => [x, -z, y];
   const projFront = (x, y, z) => [x, y, z];
@@ -662,32 +848,81 @@ export function renderBlueprintPNG(input, opts = {}) {
   };
   const isoDir = [sy * cp, sp, cy * cp];
 
-  const panels = [
-    rasterizePanel(parts, projTop, boxes[0], [0, 1, 0], feaByName, false, true),
-    rasterizePanel(parts, projIso, boxes[1], isoDir, feaByName, colorByFea, true),
-    rasterizePanel(parts, projFront, boxes[2], [0, 0, 1], feaByName, false, true),
-    rasterizePanel(parts, projRight, boxes[3], [1, 0, 0], feaByName, false, true),
-  ];
+  const viewDefs = {
+    top: { key: 'TOP', label: 'TOP VIEW (XZ)', proj: projTop, dir: [0, 1, 0], fea: false, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
+    iso: { key: 'ISO', label: colorByFea ? 'ISOMETRIC 3D (FEA)' : 'ISOMETRIC 3D', proj: projIso, dir: isoDir, fea: colorByFea, dims: null },
+    front: { key: 'FRONT', label: 'FRONT VIEW (XY)', proj: projFront, dir: [0, 0, 1], fea: false, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
+    right: { key: 'RIGHT', label: 'RIGHT VIEW (ZY)', proj: projRight, dir: [1, 0, 0], fea: false, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
+  };
+
+  let layout;
+  if (viewMode !== 'all' && viewDefs[viewMode]) {
+    layout = [{ ...viewDefs[viewMode], x: 8, y: headerH + 8, w: W - 16, h: H - headerH - footerH - 16 }];
+  } else {
+    const gw = Math.floor((W - 24) / 2);
+    const gh = Math.floor((H - headerH - footerH - 24) / 2);
+    layout = [
+      { ...viewDefs.top, x: 8, y: headerH + 8, w: gw, h: gh },
+      { ...viewDefs.iso, x: 16 + gw, y: headerH + 8, w: gw, h: gh },
+      { ...viewDefs.front, x: 8, y: headerH + 16 + gh, w: gw, h: gh },
+      { ...viewDefs.right, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh },
+    ];
+  }
 
   const canvas = new Uint8Array(W * H * 3);
   const borderCol = [37, 49, 69]; // #253145
   for (let i = 0; i < canvas.length; i += 3) {
-    canvas[i] = 11;      // #0b0e14
-    canvas[i + 1] = 14;
-    canvas[i + 2] = 20;
+    canvas[i] = 11; canvas[i + 1] = 14; canvas[i + 2] = 20; // #0b0e14
   }
   _bpFillRect(canvas, W, H, 0, 0, W, 3, ok ? [74, 222, 128] : [248, 113, 113]);
   _bpStrokeRect(canvas, W, H, 0, 0, W, H, borderCol);
 
-  for (let i = 0; i < boxes.length; i++) {
-    const box = boxes[i];
-    const p = panels[i];
+  // Header text
+  _bpDrawText(canvas, W, H, 14, 14, title, [241, 245, 249], 2, 'left');
+  const statusTxt = `${domain.toUpperCase()} - ${ok ? 'PASS' : 'CHECK'} - Y-UP MM`;
+  _bpDrawText(canvas, W, H, W - 16, 17, statusTxt, ok ? [74, 222, 128] : [248, 113, 113], 1, 'right');
+
+  // Render panels, borders, labels, and cyan dimensions
+  for (const box of layout) {
+    const p = rasterizePanel(parts, box.proj, box, box.dir, feaByName, box.fea, true);
     _bpStrokeRect(canvas, W, H, box.x, box.y, box.w, box.h, borderCol);
     _bpBlitRgb(canvas, W, H, p.rgb, p.pw, p.ph, box.x + 1, box.y + 1);
+    if (box.dims) {
+      _bpDrawDimH(canvas, W, H, p.rect.x0, p.rect.x1, p.rect.y0 - 16, box.dims[0], box);
+      _bpDrawDimV(canvas, W, H, p.rect.x1 + 24, p.rect.y0, p.rect.y1, box.dims[1], box);
+    }
+    if (box.fea) {
+      // Compact FEA utilization gradient legend bar (bottom-right of ISO panel)
+      const lx = box.x + box.w - 170;
+      const ly = box.y + box.h - 22;
+      _bpFillRect(canvas, W, H, lx - 6, ly - 5, 166, 20, [11, 14, 20]);
+      _bpStrokeRect(canvas, W, H, lx - 6, ly - 5, 166, 20, borderCol);
+      _bpDrawText(canvas, W, H, lx, ly + 1, 'LOW', [148, 163, 184], 1, 'left');
+      for (let gx = 0; gx < 90; gx++) {
+        const sc = stressColor(gx / 89);
+        _bpFillRect(canvas, W, H, lx + 24 + gx, ly + 1, 1, 7, [Math.round(sc[0] * 255), Math.round(sc[1] * 255), Math.round(sc[2] * 255)]);
+      }
+      _bpDrawText(canvas, W, H, lx + 120, ly + 1, 'PEAK', [248, 113, 113], 1, 'left');
+    }
+    _bpFillRect(canvas, W, H, box.x + 6, box.y + 5, _bpTextWidth(box.label, 1) + 8, 13, [11, 14, 20]);
+    _bpDrawText(canvas, W, H, box.x + 10, box.y + 8, box.label, [148, 163, 184], 1, 'left');
   }
 
+  // Footer engineering stats table
   _bpFillRect(canvas, W, H, 8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
   _bpStrokeRect(canvas, W, H, 8, H - footerH, W - 16, footerH - 8, borderCol);
+  const cols = _bpStatPairs(input, parts, b, totalTris);
+  const colW = (W - 24) / Math.max(1, cols.length);
+  for (let i = 0; i < cols.length; i++) {
+    const [k, v] = cols[i];
+    const cx = Math.round(14 + i * colW);
+    if (i > 0) _bpFillRect(canvas, W, H, cx - 2, H - footerH + 8, 1, footerH - 22, [35, 47, 66]);
+    _bpDrawText(canvas, W, H, cx + 10, H - footerH + 16, k, [127, 145, 170], 1, 'left');
+    const maxW = colW - 20;
+    const sc = _bpTextWidth(v, 2) <= maxW ? 2 : 1;
+    const vy = sc === 2 ? H - footerH + 34 : H - footerH + 38;
+    _bpDrawText(canvas, W, H, cx + 10, vy, v, [226, 232, 240], sc, 'left');
+  }
 
   return _bpEncodePngRgb(canvas, W, H);
 }

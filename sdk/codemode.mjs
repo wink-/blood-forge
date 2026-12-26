@@ -166,6 +166,29 @@ export function diffReports(beforeRaw, afterRaw) {
     };
   })() : null;
 
+  const bs = b.sheetNestSummary || (b.sheetNest ? { sheetsUsed: b.sheetNest.sheetsUsed, wastePct: b.sheetNest.wastePct } : null);
+  const as = a.sheetNestSummary || (a.sheetNest ? { sheetsUsed: a.sheetNest.sheetsUsed, wastePct: a.sheetNest.wastePct } : null);
+  const sheetNestDelta = (bs || as) ? (() => {
+    const beforeWastePct = bs ? round(bs.wastePct, 2) : null;
+    const afterWastePct = as ? round(as.wastePct, 2) : null;
+    return {
+      beforeSheets: bs ? bs.sheetsUsed : null,
+      afterSheets: as ? as.sheetsUsed : null,
+      deltaSheets: bs && as ? as.sheetsUsed - bs.sheetsUsed : null,
+      beforeWastePct,
+      afterWastePct,
+      deltaWastePct: beforeWastePct !== null && afterWastePct !== null ? round(afterWastePct - beforeWastePct, 2) : null,
+    };
+  })() : null;
+
+  const bInter = Array.isArray(b.interferences) ? b.interferences.length : 0;
+  const aInter = Array.isArray(a.interferences) ? a.interferences.length : 0;
+  const interferenceDelta = {
+    beforeCount: bInter,
+    afterCount: aInter,
+    deltaCount: aInter - bInter,
+  };
+
   const bw = new Set(b.warnings || []);
   const aw = new Set(a.warnings || []);
   const warningsAdded = [...aw].filter((w) => !bw.has(w));
@@ -182,6 +205,8 @@ export function diffReports(beforeRaw, afterRaw) {
     feaDelta,
     balanceDelta,
     cutListDelta,
+    sheetNestDelta,
+    interferenceDelta,
     warningsAdded,
     warningsResolved,
   };

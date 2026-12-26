@@ -376,6 +376,7 @@ export interface CutListResult {
   wastePct: number;
   sticks: Array<{
     stick: number;
+    section?: string;
     stockLen: number;
     cuts: CutItem[];
     used: number;
@@ -440,6 +441,13 @@ export interface ReportDiff {
     beforeSticks: number | null; afterSticks: number | null; deltaSticks: number | null;
     beforeWastePct: number | null; afterWastePct: number | null; deltaWastePct: number | null;
   } | null;
+  sheetNestDelta: {
+    beforeSheets: number | null; afterSheets: number | null; deltaSheets: number | null;
+    beforeWastePct: number | null; afterWastePct: number | null; deltaWastePct: number | null;
+  } | null;
+  interferenceDelta: {
+    beforeCount: number; afterCount: number; deltaCount: number;
+  };
   warningsAdded: string[];
   warningsResolved: string[];
 }
@@ -476,6 +484,8 @@ export interface AssemblyReport {
   feaWarnings: string[];
   balance: TrailerBalanceResult | null;
   cutList: CutListResult | null;
+  cutListsBySection?: Record<string, CutListResult>;
+  printParts?: Solid[];
   sheetNest: SheetNestResult | null;
   bom: BomItem[];
   warnings: string[];
@@ -487,13 +497,79 @@ export interface AssemblyReport {
   /** Pure-JS 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
   toBlueprintSVG(opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
   /** Pure-JS 4-view composite PNG blueprint (zero-dep RGB PNG bytes). */
-  toBlueprintPNG(opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' }): Uint8Array;
+  toBlueprintPNG(opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' }): Uint8Array;
   /** Dimensioned dark-theme SVG cutting map for sheetNest (empty string if none). */
   toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
   toDXF(opts?: DxfExportOptions): string;
   /** Auto-orient and MaxRects-pack exportable parts onto 3D printer build plate(s). */
   toPrintBed(opts?: PrintBedOptions): PrintBedResult;
+  /** Ready-to-fabricate shop build packet Markdown (`README_SHOP.md`). */
+  toShopMarkdown(): string;
+  /** Ejected runnable ESM codemode script (present on declarative builds). */
+  toCodemode?(): string;
+  /** Normalized declarative design spec (present on declarative builds). */
+  spec?: DesignSpec;
+}
+
+export type LengthInput = number | string;
+export type MassInput = number | string;
+export type ForceInput = number | string;
+export type AngleInput = number | string;
+
+export interface BuilderSchemaEntry {
+  description: string;
+  params: Record<string, { type: string; default: unknown; note?: string }>;
+  example: Record<string, unknown>;
+}
+
+export interface DesignSpec {
+  kind: 'enclosure' | 'workbench' | 'trailer' | 'planter' | 'fountain' | 'frame' | 'assembly';
+  title?: string;
+  [key: string]: unknown;
+}
+
+export interface OptimizeGoalSpec {
+  constraints?: {
+    ok?: boolean;
+    minSafetyFactor?: number;
+    maxDeflectionMm?: number;
+    tongueWeightRange?: [number, number];
+    maxSheets?: number;
+    maxSticks?: number;
+    maxWeightKg?: number;
+    maxMassG?: number;
+    zeroInterference?: boolean;
+    zeroUndercuts?: boolean;
+    fitsSinglePrintPlate?: boolean;
+    bedW?: number;
+    bedD?: number;
+  };
+  /** Alias for constraints. */
+  goals?: OptimizeGoalSpec['constraints'];
+  objective?: 'mass' | 'waste' | 'sheets' | 'sticks' | 'deflection' | 'volume' | 'safetyFactor' | string;
+  direction?: 'min' | 'max';
+  search?: Record<string, unknown[] | { min: number; max: number; step?: number; steps?: number }>;
+  maxEvaluations?: number;
+}
+
+export interface OptimizeResult {
+  ok: boolean;
+  metAllConstraints: boolean;
+  iterations: number;
+  elapsedMs: number;
+  objective: string;
+  direction: 'min' | 'max';
+  score: number | null;
+  searchUsed: unknown;
+  bestSpec: DesignSpec | null;
+  bestParams: Record<string, unknown>;
+  bestReport: AssemblyReport;
+  startReport: AssemblyReport;
+  diffFromStart: ReportDiff;
+  constraintChecks: Array<{ name: string; pass: boolean; actual: unknown; target: unknown }>;
+  topCandidates: Array<{ patch: Record<string, unknown>; score: number | null; metAllConstraints: boolean; failedConstraints: string[] }>;
+  explanation: string;
 }
 
 export interface AssemblyBuilder {
@@ -509,6 +585,14 @@ export interface AssemblyBuilder {
 
 export interface Forge {
   versions: { poly: number; stiff: number };
+  units: {
+    parseLengthMm(val: LengthInput, fallback?: number): number;
+    parseMassKg(val: MassInput, fallback?: number): number;
+    parseForceN(val: ForceInput, fallback?: number): number;
+    parseAngleDeg(val: AngleInput, fallback?: number): number;
+    formatMmImperial(mm: number): string;
+  };
+  BUILDER_SCHEMAS: { version: string; unitsNote: string; builders: Record<string, BuilderSchemaEntry> };
   earcut(coords: ArrayLike<number>, holes?: ArrayLike<number> | null, dim?: number): number[];
   deviation(coords: ArrayLike<number>, holes: ArrayLike<number> | null, dim: number, tris: ArrayLike<number>): number;
   CrossSection: {
@@ -545,8 +629,15 @@ export interface Forge {
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
-  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' }): Uint8Array;
+  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' }): Uint8Array;
+  renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
   packForPrintBed(parts: Solid | Array<Solid | { solid: Solid; name?: string }>, opts?: PrintBedOptions): PrintBedResult;
+  /** Declarative human-unit builder (enclosure | workbench | trailer | planter | fountain | frame | assembly). */
+  design(spec: DesignSpec): AssemblyReport;
+  patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
+  specToCodemode(spec: DesignSpec): string;
+  /** Goal-driven WASM constraint auto-solver. */
+  optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec): Promise<OptimizeResult>;
   normalizeCodemodeScript(source: string): string;
   compileCodemodeScript(source: string, forge: Forge, params?: Record<string, unknown>): Promise<{ meta: Record<string, unknown> | null; build: ((forge: Forge, params?: Record<string, unknown>) => Promise<AssemblyReport>) | null; directResult: unknown }>;
   diffReports(before: AssemblyReport | Record<string, unknown>, after: AssemblyReport | Record<string, unknown>): ReportDiff;
@@ -556,6 +647,14 @@ export function createForge(opts?: {
   polyWasm?: BufferSource | WebAssembly.Module | string;
   stiffWasm?: BufferSource | WebAssembly.Module | string;
 }): Promise<Forge>;
+
+export const units: Forge['units'];
+export const BUILDER_SCHEMAS: Forge['BUILDER_SCHEMAS'];
+export function buildDesign(forge: Forge, spec: DesignSpec): AssemblyReport;
+export function patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
+export function specToCodemode(spec: DesignSpec): string;
+export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec): Promise<OptimizeResult>;
+export function renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
 
 export function exportDXF(
   source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
@@ -579,7 +678,7 @@ export function renderBlueprintSVG(
 
 export function renderBlueprintPNG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
-  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea' },
+  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' },
 ): Uint8Array;
 
 export function packForPrintBed(

@@ -1,6 +1,13 @@
 export {
   createForge,
   Catalog,
+  units,
+  BUILDER_SCHEMAS,
+  buildDesign,
+  patchSpec,
+  specToCodemode,
+  optimizeDesign,
+  renderShopMarkdown,
   export3MF,
   exportDXF,
   exportCutSVG,

@@ -99,15 +99,16 @@ export function packForPrintBed(forge, parts, opts = {}) {
     solid = solid.align({ minX, minY: 0, minZ });
     const bb = solid.bbox();
 
+    const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
     placedSolids[idx] = solid;
     placements[idx] = {
       plate: p.sheet,
       // x, z are plate-local bed coordinates inside [0, bedW] x [0, bedD].
-      x: p.x,
-      z: p.y,
-      width: bb.size[0],
-      depth: bb.size[2],
-      height: bb.size[1],
+      x: r2(p.x),
+      z: r2(p.y),
+      width: r2(bb.size[0]),
+      depth: r2(bb.size[2]),
+      height: r2(bb.size[1]),
       rotated: Boolean(p.rotated),
       flipped: entry.flipped,
       name: solid.name,

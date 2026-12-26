@@ -1,32 +1,39 @@
 ---
 name: blood-forge
-description: Design, structurally verify (3D FEA), interference-check (BVH + Möller 1997), DFM-check, nest 1D cut-lists & 2D sheets, render Z-buffered 4-view blueprints (SVG/PNG), diff revisions, and export watertight .STL/.3MF/.DXF & print-bed layouts using blood-forge's zero-import Blood WASM SDK and MCP server.
+description: Design declaratively in natural human units, auto-optimize structural/material constraints in WASM, patch & diff revisions, render labeled Z-buffered blueprint PNGs (4-view & zoomed single-view with FEA legend), emit shop-ready README_SHOP.md packets, and export watertight .STL/.3MF/.DXF & slice-ready print-bed layouts using blood-forge v0.5.0.
 ---
 
-# blood-forge Agent Skill
+# blood-forge Agent Skill (v0.5.0)
 
-Use `blood-forge` whenever building, analyzing, iterating on, or exporting physical-world CAD parts, molds, timber/furniture builds, sheet-goods layouts, or welded steel frames.
+Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exporting physical-world CAD parts, molds, timber/furniture builds, sheet-goods layouts, or welded steel frames.
 
-## Workflow
-1. **Discover exact keys & conventions (first time only):**
-   - Run `node bin/blood-forge.mjs catalog` (JSON materials, sections, units), `docs` (`llms.txt`), or `types` (`sdk/index.d.ts`), or read MCP resources `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`.
-2. **Author a build script exporting `async function build(forge, params = {})`:**
-   - Do **not** `import { createForge } from 'blood-forge'` for CLI/MCP/Studio scripts (`forge` is injected directly).
-   - Use right-handed **Y-up** (`mm`, `N`, `N/mm`, `MPa`, `kg`, normalized `[0..1]` RGB colors).
-   - Place solids with `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, and `.align({ ... })`.
-   - Use `Solid.wallWithCutouts(w, h, t, cutouts, meta)` for vertical walls with USB/vent/window openings.
-   - Note: `FrameModel.solve()` does not add gravity self-weight automatically; match solid names to FEA member names to color the blueprint ISO panel and Studio FEA view by von Mises utilization.
-   - Finish with `forge.assembly(title).addMany([...]).withFrame(...).withCutList(...).withSheetNest(...).verify(domain, { minSafetyFactor, checkInterference: true })`.
-3. **Run, interference-check, diff & self-repair in one loop:**
-   - **CLI:** `node bin/blood-forge.mjs run script.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --dxf --print-bed --json` (omit `--print-bed` on large furniture/trailers that exceed a `250×210 mm` print bed).
-   - **MCP (`node bin/blood-forge-mcp.mjs`):** call `build_and_verify` (returns JSON report + composite `1200×800` `image/png` blueprint directly), `check_interference`, `diff_builds`, and `export_artifacts`.
-   - On revisions, add `--out-name v2 --diff ./out/v1.report.json` (or call `diff_builds` / `node bin/blood-forge.mjs diff`).
-   - Read the stdout/MCP JSON:
-     - If `feaDiagnostic` is present (`SINGULAR_DOF`, `SINGULAR_MEMBER_RELEASE`, `DEGENERATE_SECTION`, `ZERO_LENGTH_MEMBER`, `NO_SUPPORTS`), follow its exact `hint`.
-     - Check `feaHotspots`, `feaWarnings` (combo-case typos / zero active load), `detachedParts` (`gapMm > 1.5 mm`), `interferences` (`solidA.intersects(solidB)` crossing triangles or enclosed solids), `warnings`, and `hints`.
-     - Per-stick 1D cut plan is under `cutListSticks`; 2D sheet-goods nesting plan is under `sheetNestSummary` / `sheetNestSheets`.
-4. **Visual self-check without a browser:**
-   - Inspect `./out/<out-name>.blueprint.svg` (4-view `1200×800` SVG with 2× SSAA Z-buffered inline PNG panels + vector dims) or the `image/png` returned directly by MCP `build_and_verify` / `report.toBlueprintPNG()`.
-   - For sheet-goods cuts, render `report.toSheetNestSVG()` and export 1:1 mm AutoCAD R12 `.dxf` / hairline laser `.svg` via `crossSection.toDXF()` / `crossSection.toSVG()` / `report.toDXF()`.
-5. **Interactive WebGPU Studio & RPC Bridge:**
-   - Open `docs/index.html` or `https://wink-.github.io/blood-forge/`, paste the script into the Codemode editor, or drive it programmatically via `window.__BLOOD_FORGE_API__` / `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (including `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF`).
+## Primary Workflow (Declarative Fast Path)
+1. **Discover schemas & units (first time only):**
+   - MCP: read resource `blood-forge://builders.json` (or `get_docs({ kind: 'builders' })`), `blood-forge://llms.txt`, `get_catalog`, or invoke prompt `design-physical-object`.
+   - CLI: `node bin/blood-forge.mjs builders [kind]`, `catalog`, `docs`, `skill`, or `types`.
+2. **Design in one call using natural human units (`"5 ft"`, `"24 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`):**
+   - **MCP:** call `design({ spec, buildId })` — returns verified JSON + labeled `1200×800` `image/png` 4-view blueprint.
+   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --out-dir ./out --out-name v1 --packet` (omit `--out-dir` with `--json` for pure stdout JSON without writing stray files).
+   - **7 builder kinds:** `enclosure`, `workbench`, `trailer`, `planter`, `fountain`, `frame`, `assembly`.
+   - Enclosure notes: `cutouts` on side walls use `x=0` centered, `y=0` floor top (`top` maps `(x,y) -> (X,Z)`); `bosses` are internal PCB standoffs stopping below the lid lip; side cutouts use square 4-wall construction (`cornerRApplied: 0`); `report.printParts` merges into 2 slice-ready bodies (`enclosure_body`, `enclosure_lid_assembly`).
+   - Trailer notes: continuous full-length side rails (`rail_L`, `rail_R`), per-section 1D cut-lists (`cutListsBySection` — never mixes HSS profiles on one stick), true A-frame miter half-angle (`atan2(hw, tongueL)`), real catalog IDs in `feaHotspots`, and `steelVolumeCm3` excluding running gear.
+3. **Iterate with targeted patches (never rewrite the whole spec):**
+   - **MCP:** `patch_design({ buildId, newBuildId, patch })` — supports scalar overrides plus `addCutouts`, `removeCutoutIndex`, `addParts`, `removeParts`, `addMembers`, `addLoads`. Returns updated report, semantic `diff` (`partsMoved`, `sheetNestDelta`, `interferenceDelta`), and PNG.
+4. **Auto-solve constraints directly in WASM:**
+   - **MCP:** `optimize_design({ spec | code | buildId, goals, objective, direction, search?, maxEvaluations?, newBuildId })` (returns `searchUsed`, `topCandidates`, `diffFromStart`, `explanation`, and PNG).
+   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"minSafetyFactor":2.5,"tongueWeightRange":[11,13]},"objective":"mass"}' --packet`.
+   - Oversized Cartesian grids are evenly stride-sampled (up to `maxEvaluations <= 600`) so boundary candidates are always evaluated.
+5. **Inspect specific sections & zoomed views without bloat:**
+   - **MCP:** `inspect_build({ buildId, section })` where `section` is `'summary' | 'part' | 'fea' | 'cutlist' | 'sheetnest' | 'bom' | 'codemode' | 'shopMarkdown' | 'view'` (`view`: `'all' | 'top' | 'iso' | 'front' | 'right'`).
+   - `cutlist` includes `bySection` for multi-profile steel frames.
+6. **Export a complete shop-ready packet in one call:**
+   - **MCP:** `export_artifacts({ buildId, outDir, name, packet: true })` writes `README_SHOP.md`, `.report.json`, `.blueprint.svg`, `.blueprint.png`, `.stl`, `.3mf`, `.codemode.mjs`, plus `.sheet-nest.svg`/`.dxf` (when sheet-nested) and `_bed.3mf`/`_bed.stl` (when print-bed sized, using merged `report.printParts`).
+
+## Power Layer (Eject to Codemode Anytime)
+- Call `inspect_build({ buildId, section: 'codemode' })` or `report.toCodemode()` to eject any declarative design into a self-contained runnable ESM script (`export const meta`, `BASE_SPEC`, `export async function build(forge, params)`) preserving exact decimal defaults.
+- Run custom codemode scripts via MCP `build_and_verify` or CLI `node bin/blood-forge.mjs run script.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --dxf --print-bed --json`. Do **not** `import` `blood-forge` in injected scripts (`forge` is passed directly).
+- Use `check_interference` / `diff_builds` to inspect custom assemblies; follow `feaDiagnostic.hint` (`SINGULAR_DOF`, `SINGULAR_MEMBER_RELEASE`, `DEGENERATE_SECTION`, `ZERO_LENGTH_MEMBER`, `NO_SUPPORTS`), `feaHotspots`, `detachedParts`, and `interferences`.
+
+## Interactive WebGPU Studio v0.5 & RPC Bridge
+- Open `docs/index.html` or `https://wink-.github.io/blood-forge/`.
+- Drive programmatically via `window.__BLOOD_FORGE_API__` or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` including `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF`.

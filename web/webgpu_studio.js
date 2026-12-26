@@ -645,7 +645,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.4</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.5</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
@@ -1210,6 +1210,32 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     exportDXF: exportDXFText,
     exportSTL: exportSTLBytes,
     export3MF: export3MFBytes,
+    async design(spec, opts = {}) {
+      const code = forge.specToCodemode(spec);
+      return await api.setCode(code, opts);
+    },
+    async patchDesign(patch, opts = {}) {
+      const curSpec = state.res?.spec;
+      if (!curSpec) return { ok: false, error: 'Active build was not created from a declarative spec.' };
+      const next = forge.patchSpec(curSpec, patch || {});
+      return await api.design(next, opts);
+    },
+    async optimizeDesign(specOrNull, goalSpec = {}, opts = {}) {
+      const target = specOrNull || state.res?.spec;
+      if (!target) return { ok: false, error: 'Provide a declarative spec or run design() first.' };
+      const opt = await forge.optimize(target, goalSpec);
+      if (opt.bestSpec) {
+        const res = await api.design(opt.bestSpec, opts);
+        return { ...res, optimization: { ok: opt.ok, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, explanation: opt.explanation, constraintChecks: opt.constraintChecks, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart } };
+      }
+      return { ok: opt.ok, error: null, optimization: opt };
+    },
+    ejectCodemode() {
+      return state.res?.toCodemode ? state.res.toCodemode() : api.getCode();
+    },
+    getShopMarkdown() {
+      return state.res?.toShopMarkdown ? state.res.toShopMarkdown() : (state.res ? forge.renderShopMarkdown(state.res, state.res.spec || null) : '');
+    },
     getCatalog() {
       const sections = {};
       for (const [k, v] of Object.entries(forge.Catalog.sections)) {
@@ -1246,6 +1272,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       let data = null;
       if (action === 'selectRecipe') data = await api.selectRecipe(payload?.id, payload?.mode);
       else if (action === 'setCode') data = await api.setCode(payload?.source, payload?.opts || {});
+      else if (action === 'design') data = await api.design(payload?.spec || payload, payload?.opts || {});
+      else if (action === 'patchDesign') data = await api.patchDesign(payload?.patch || payload, payload?.opts || {});
+      else if (action === 'optimizeDesign') data = await api.optimizeDesign(payload?.spec || null, payload?.goalSpec || payload, payload?.opts || {});
+      else if (action === 'ejectCodemode') data = api.ejectCodemode();
+      else if (action === 'getShopMarkdown') data = api.getShopMarkdown();
       else if (action === 'getCode') data = api.getCode();
       else if (action === 'setParam') data = await api.setParam(payload?.key, payload?.value);
       else if (action === 'setParams') data = await api.setParams(payload || {});
