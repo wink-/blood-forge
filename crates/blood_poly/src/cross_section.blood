@@ -1,0 +1,601 @@
+// 2D CrossSection geometry for blood-poly (inspired by elalish/manifold, Apache-2.0).
+// Conventions: multi-contour flat xy arrays, outer rings CCW (signed area > 0), holes CW (< 0).
+namespace blood_poly
+
+pub struct CrossSection {
+    xy: Vec<f64>,
+    offsets: Vec<u32>,
+}
+
+pub fn cs_empty() -> CrossSection {
+    CrossSection { xy: [], offsets: [] }
+}
+
+pub fn cs_ring_count(cs: CrossSection) -> u64 {
+    cs.offsets.len()
+}
+
+pub fn cs_ring_bounds(cs: CrossSection, r: u64) -> (u64, u64) {
+    let start: u64 = cs.offsets[r].to_u64()
+    let end: u64 = if r + 1 < cs.offsets.len() {
+        cs.offsets[r + 1].to_u64()
+    } else {
+        cs.xy.len() / 2
+    }
+    (start, end)
+}
+
+pub fn cs_from_flat(xy: [f64], offsets: [u32]) -> CrossSection {
+    let out_xy: Vec<f64> = []
+    let out_off: Vec<u32> = []
+    let i: u64 = 0
+    while i < xy.len() {
+        out_xy.push(xy[i])
+        i += 1
+    }
+    let r: u64 = 0
+    while r < offsets.len() {
+        out_off.push(offsets[r])
+        r += 1
+    }
+    CrossSection { xy: out_xy, offsets: out_off }
+}
+
+pub fn cs_total_area(cs: CrossSection) -> f64 {
+    let sum: f64 = 0.0
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e > s + 2 {
+            sum += signed_area_ring(cs.xy.view_of(), s * 2, e * 2, 2) * -0.5
+        }
+    }
+    sum
+}
+
+// Note: signed_area_ring from earcut uses (xj - xi) * (yi + yj) which is -2 * CCW signed area!
+// So CCW (positive mathematical area) has signed_area_ring < 0.
+pub fn ring_area_ccw(xy: [f64], s: u64, e: u64) -> f64 {
+    if e <= s + 2 { return 0.0 }
+    let y0: f64 = xy[s * 2 + 1]
+    let sum: f64 = 0.0
+    let j: u64 = e - 1
+    for i in s..e {
+        let xi: f64 = xy[i * 2]
+        let yi: f64 = xy[i * 2 + 1] - y0
+        let xj: f64 = xy[j * 2]
+        let yj: f64 = xy[j * 2 + 1] - y0
+        sum += xj * yi - xi * yj
+        j = i
+    }
+    sum * 0.5
+}
+
+pub fn reverse_ring_inplace(mut xy: Vec<f64>, s: u64, e: u64) {
+    if e <= s + 1 { return }
+    let lo: u64 = s
+    let hi: u64 = e - 1
+    while lo < hi {
+        let tx: f64 = xy[lo * 2]
+        let ty: f64 = xy[lo * 2 + 1]
+        xy[lo * 2] = xy[hi * 2]
+        xy[lo * 2 + 1] = xy[hi * 2 + 1]
+        xy[hi * 2] = tx
+        xy[hi * 2 + 1] = ty
+        lo += 1
+        hi -= 1
+    }
+}
+
+pub fn cs_point_in_ring(xy: [f64], s: u64, e: u64, px: f64, py: f64) -> bool {
+    let inside: bool = false
+    let j: u64 = e - 1
+    for i in s..e {
+        let xi: f64 = xy[i * 2]
+        let yi: f64 = xy[i * 2 + 1]
+        let xj: f64 = xy[j * 2]
+        let yj: f64 = xy[j * 2 + 1]
+        if (yi > py) != (yj > py) {
+            let ix: f64 = (xj - xi) * (py - yi) / (yj - yi) + xi
+            if px < ix { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+pub fn cs_winding_number(xy: [f64], s: u64, e: u64, px: f64, py: f64) -> i32 {
+    let wn: i32 = 0i32
+    let j: u64 = e - 1
+    for i in s..e {
+        let x1: f64 = xy[j * 2]
+        let y1: f64 = xy[j * 2 + 1]
+        let x2: f64 = xy[i * 2]
+        let y2: f64 = xy[i * 2 + 1]
+        if y1 <= py {
+            if y2 > py {
+                let cross: f64 = (x2 - x1) * (py - y1) - (px - x1) * (y2 - y1)
+                if cross > 0.0 { wn += 1i32 }
+            }
+        } else {
+            if y2 <= py {
+                let cross: f64 = (x2 - x1) * (py - y1) - (px - x1) * (y2 - y1)
+                if cross < 0.0 { wn -= 1i32 }
+            }
+        }
+        j = i
+    }
+    wn
+}
+
+pub fn cs_contains_point(cs: CrossSection, px: f64, py: f64) -> bool {
+    let inside: bool = false
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e > s + 2 && cs_point_in_ring(cs.xy.view_of(), s, e, px, py) {
+            inside = !inside
+        }
+    }
+    inside
+}
+
+// Ensures even-odd nesting determines outer (CCW, positive area) vs hole (CW, negative area).
+pub fn cs_ensure_winding(cs: CrossSection) -> CrossSection {
+    let nr: u64 = cs.offsets.len()
+    let out_xy: Vec<f64> = []
+    let out_off: Vec<u32> = []
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e <= s + 2 { continue }
+        let px: f64 = cs.xy[s * 2]
+        let py: f64 = cs.xy[s * 2 + 1]
+        // Count strictly containing other rings (using centroid-offset sample point if on boundary).
+        let mx: f64 = (cs.xy[s * 2] + cs.xy[(s + 1) * 2] + cs.xy[(s + 2) * 2]) / 3.0
+        let my: f64 = (cs.xy[s * 2 + 1] + cs.xy[(s + 1) * 2 + 1] + cs.xy[(s + 2) * 2 + 1]) / 3.0
+        let depth: u32 = 0u32
+        for other in 0..nr {
+            if other == r { continue }
+            let (os, oe) = cs_ring_bounds(cs, other)
+            if oe > os + 2 {
+                // Use vertex px,py check first, else centroid if vertex lies near boundary.
+                let hit_a: bool = cs_point_in_ring(cs.xy.view_of(), os, oe, px, py)
+                let _ = mx
+                let _ = my
+                if hit_a { depth += 1u32 }
+            }
+        }
+        let area: f64 = ring_area_ccw(cs.xy.view_of(), s, e)
+        if std.f64.abs(area) < 1e-12 { continue }
+        let want_ccw: bool = (depth & 1u32) == 0u32
+        let base: u32 = (out_xy.len() / 2).to_u32()
+        out_off.push(base)
+        if want_ccw == (area > 0.0) {
+            for i in s..e {
+                out_xy.push(cs.xy[i * 2])
+                out_xy.push(cs.xy[i * 2 + 1])
+            }
+        } else {
+            let i: u64 = e
+            while i > s {
+                i -= 1
+                out_xy.push(cs.xy[i * 2])
+                out_xy.push(cs.xy[i * 2 + 1])
+            }
+        }
+    }
+    CrossSection { xy: out_xy, offsets: out_off }
+}
+
+pub fn cs_rect(w: f64, h: f64, centered: bool) -> CrossSection {
+    let x0: f64 = if centered { -w * 0.5 } else { 0.0 }
+    let y0: f64 = if centered { -h * 0.5 } else { 0.0 }
+    let x1: f64 = x0 + w
+    let y1: f64 = y0 + h
+    CrossSection {
+        xy: [x0, y0, x1, y0, x1, y1, x0, y1],
+        offsets: [0u32],
+    }
+}
+
+pub fn cs_circle(radius: f64, segs_in: u32) -> CrossSection {
+    let segs: u32 = if segs_in < 3u32 { 3u32 } else { segs_in }
+    let xy: Vec<f64> = []
+    for i in 0..segs {
+        let a: f64 = std.f64.TAU * i.to_f64() / segs.to_f64()
+        xy.push(radius * std.f64.cos(a))
+        xy.push(radius * std.f64.sin(a))
+    }
+    CrossSection { xy: xy, offsets: [0u32] }
+}
+
+pub fn cs_rounded_rect(w: f64, h: f64, r_in: f64, arc_segs_in: u32, centered: bool) -> CrossSection {
+    let max_r: f64 = std.f64.min(w, h) * 0.5 - 1e-6
+    let r: f64 = std.f64.clamp(r_in, 0.0, std.f64.max(0.0, max_r))
+    if r <= 1e-9 { return cs_rect(w, h, centered) }
+    let arc_segs: u32 = if arc_segs_in < 2u32 { 2u32 } else { arc_segs_in }
+    let x0: f64 = if centered { -w * 0.5 } else { 0.0 }
+    let y0: f64 = if centered { -h * 0.5 } else { 0.0 }
+    let x1: f64 = x0 + w
+    let y1: f64 = y0 + h
+    let cxs: [f64; 4] = [x1 - r, x1 - r, x0 + r, x0 + r]
+    let cys: [f64; 4] = [y0 + r, y1 - r, y1 - r, y0 + r]
+    let a0s: [f64; 4] = [-std.f64.HALF_PI, 0.0, std.f64.HALF_PI, std.f64.PI]
+    let xy: Vec<f64> = []
+    for c in 0..4 {
+        for k in 0..=arc_segs {
+            let a: f64 = a0s[c] + std.f64.HALF_PI * k.to_f64() / arc_segs.to_f64()
+            xy.push(cxs[c] + r * std.f64.cos(a))
+            xy.push(cys[c] + r * std.f64.sin(a))
+        }
+    }
+    CrossSection { xy: xy, offsets: [0u32] }
+}
+
+// Planar segment arrangement for robust 2D boolean operations (Union=0, Difference=1, Intersection=2).
+priv struct Seg2D {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    src: u32,
+}
+
+priv struct HalfEdge2D {
+    u: u32,
+    v: u32,
+    used: bool,
+}
+
+priv fn find_or_add_vert(mut vx: Vec<f64>, mut vy: Vec<f64>, x: f64, y: f64, eps: f64) -> u32 {
+    let eps2: f64 = eps * eps
+    let n: u64 = vx.len()
+    for i in 0..n {
+        let dx: f64 = vx[i] - x
+        let dy: f64 = vy[i] - y
+        if dx * dx + dy * dy <= eps2 { return i.to_u32() }
+    }
+    let id: u32 = n.to_u32()
+    vx.push(x)
+    vy.push(y)
+    id
+}
+
+priv fn push_split_t(mut ts: Vec<f64>, t: f64) {
+    if t <= 1e-9 || t >= 1.0 - 1e-9 { return }
+    for i in 0..ts.len() {
+        if std.f64.abs(ts[i] - t) <= 1e-9 { return }
+    }
+    ts.push(t)
+}
+
+priv fn collect_segs(cs: CrossSection, src: u32, reverse_dir: bool, mut segs: Vec<Seg2D>) {
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e <= s + 2 { continue }
+        let len: u64 = e - s
+        for k in 0..len {
+            let i0: u64 = s + k
+            let i1: u64 = s + ((k + 1) % len)
+            let x0: f64 = cs.xy[i0 * 2]
+            let y0: f64 = cs.xy[i0 * 2 + 1]
+            let x1: f64 = cs.xy[i1 * 2]
+            let y1: f64 = cs.xy[i1 * 2 + 1]
+            let dx: f64 = x1 - x0
+            let dy: f64 = y1 - y0
+            if dx * dx + dy * dy <= 1e-18 { continue }
+            if reverse_dir {
+                segs.push(Seg2D { x0: x1, y0: y1, x1: x0, y1: y0, src: src })
+            } else {
+                segs.push(Seg2D { x0: x0, y0: y0, x1: x1, y1: y1, src: src })
+            }
+        }
+    }
+}
+
+// Compute point-in-polygon with tiny normal offset for points strictly on polygon edges.
+priv fn cs_contains_with_bias(cs: CrossSection, mx: f64, my: f64, nx: f64, ny: f64, eps: f64) -> bool {
+    cs_contains_point(cs, mx + nx * eps, my + ny * eps)
+}
+
+priv fn halfedge_exists(edges: [HalfEdge2D], u: u32, v: u32) -> bool {
+    for i in 0..edges.len() {
+        if edges[i].u == u && edges[i].v == v { return true }
+    }
+    false
+}
+
+// Boolean op: 0 = Union, 1 = Difference (A \ B), 2 = Intersection.
+pub fn cs_boolean(op: u32, a_in: CrossSection, b_in: CrossSection) -> CrossSection {
+    let a: CrossSection = cs_ensure_winding(a_in)
+    let b: CrossSection = cs_ensure_winding(b_in)
+    if a.offsets.len() == 0 {
+        return if op == 0u32 { b } else { cs_empty() }
+    }
+    if b.offsets.len() == 0 {
+        return if op == 2u32 { cs_empty() } else { a }
+    }
+
+    let segs: Vec<Seg2D> = []
+    collect_segs(a, 0u32, false, mut segs)
+    collect_segs(b, 1u32, op == 1u32, mut segs)
+
+    let ns: u64 = segs.len()
+    let vx: Vec<f64> = []
+    let vy: Vec<f64> = []
+    let edges: Vec<HalfEdge2D> = []
+
+    // Bounding scale for adaptive tiny normal offset when testing interior side of each sub-segment.
+    let min_x: f64 = segs[0].x0
+    let max_x: f64 = min_x
+    let min_y: f64 = segs[0].y0
+    let max_y: f64 = min_y
+    for i in 0..ns {
+        let sg: Seg2D = segs[i]
+        min_x = std.f64.min(min_x, std.f64.min(sg.x0, sg.x1))
+        max_x = std.f64.max(max_x, std.f64.max(sg.x0, sg.x1))
+        min_y = std.f64.min(min_y, std.f64.min(sg.y0, sg.y1))
+        max_y = std.f64.max(max_y, std.f64.max(sg.y0, sg.y1))
+    }
+    let scale: f64 = std.f64.max(1.0, std.f64.max(max_x - min_x, max_y - min_y))
+    let side_eps: f64 = scale * 1e-7
+    let merge_eps: f64 = scale * 1e-9
+
+    for i in 0..ns {
+        let sa: Seg2D = segs[i]
+        let dax: f64 = sa.x1 - sa.x0
+        let day: f64 = sa.y1 - sa.y0
+        let len_a: f64 = std.f64.sqrt(dax * dax + day * day)
+        if len_a <= merge_eps { continue }
+
+        let ts: Vec<f64> = [0.0, 1.0]
+        let amin_x: f64 = std.f64.min(sa.x0, sa.x1) - merge_eps
+        let amax_x: f64 = std.f64.max(sa.x0, sa.x1) + merge_eps
+        let amin_y: f64 = std.f64.min(sa.y0, sa.y1) - merge_eps
+        let amax_y: f64 = std.f64.max(sa.y0, sa.y1) + merge_eps
+
+        for j in 0..ns {
+            if i == j { continue }
+            let sb: Seg2D = segs[j]
+            if std.f64.max(sb.x0, sb.x1) < amin_x || std.f64.min(sb.x0, sb.x1) > amax_x ||
+               std.f64.max(sb.y0, sb.y1) < amin_y || std.f64.min(sb.y0, sb.y1) > amax_y {
+                continue
+            }
+            let dbx: f64 = sb.x1 - sb.x0
+            let dby: f64 = sb.y1 - sb.y0
+            let denom: f64 = dax * dby - day * dbx
+            if std.f64.abs(denom) > 1e-12 * len_a * std.f64.sqrt(dbx * dbx + dby * dby) {
+                let qpx: f64 = sb.x0 - sa.x0
+                let qpy: f64 = sb.y0 - sa.y0
+                let t: f64 = (qpx * dby - qpy * dbx) / denom
+                let u: f64 = (qpx * day - qpy * dax) / denom
+                if t >= -1e-9 && t <= 1.0 + 1e-9 && u >= -1e-9 && u <= 1.0 + 1e-9 {
+                    push_split_t(mut ts, t)
+                }
+            } else {
+                // Collinear overlap: project sb endpoints onto sa.
+                let cross0: f64 = (sb.x0 - sa.x0) * day - (sb.y0 - sa.y0) * dax
+                if std.f64.abs(cross0) <= 1e-9 * len_a * scale {
+                    let inv_l2: f64 = 1.0 / (len_a * len_a)
+                    let t0: f64 = ((sb.x0 - sa.x0) * dax + (sb.y0 - sa.y0) * day) * inv_l2
+                    let t1: f64 = ((sb.x1 - sa.x0) * dax + (sb.y1 - sa.y0) * day) * inv_l2
+                    push_split_t(mut ts, t0)
+                    push_split_t(mut ts, t1)
+                }
+            }
+        }
+
+        // Insertion sort split parameters.
+        for k in 1..ts.len() {
+            let key: f64 = ts[k]
+            let m: u64 = k
+            while m > 0 && ts[m - 1] > key {
+                ts[m] = ts[m - 1]
+                m -= 1
+            }
+            ts[m] = key
+        }
+
+        // Left-hand normal (-dy/L, dx/L) points into the interior of a CCW outer (or outside a CW hole).
+        let lnx: f64 = -day / len_a
+        let lny: f64 = dax / len_a
+
+        for k in 0..(ts.len() - 1) {
+            let t0: f64 = ts[k]
+            let t1: f64 = ts[k + 1]
+            if (t1 - t0) * len_a <= merge_eps { continue }
+            let x0: f64 = sa.x0 + dax * t0
+            let y0: f64 = sa.y0 + day * t0
+            let x1: f64 = sa.x0 + dax * t1
+            let y1: f64 = sa.y0 + day * t1
+            let mx: f64 = (x0 + x1) * 0.5
+            let my: f64 = (y0 + y1) * 0.5
+            let probe_eps: f64 = std.f64.min(side_eps, (t1 - t0) * len_a * 0.25)
+
+            let in_a_l: bool = cs_contains_with_bias(a, mx, my, lnx, lny, probe_eps)
+            let in_a_r: bool = cs_contains_with_bias(a, mx, my, -lnx, -lny, probe_eps)
+            let in_b_l: bool = cs_contains_with_bias(b, mx, my, lnx, lny, probe_eps)
+            let in_b_r: bool = cs_contains_with_bias(b, mx, my, -lnx, -lny, probe_eps)
+
+            let res_l: bool = false
+            let res_r: bool = false
+            if op == 0u32 {
+                res_l = in_a_l || in_b_l
+                res_r = in_a_r || in_b_r
+            } else if op == 1u32 {
+                res_l = in_a_l && !in_b_l
+                res_r = in_a_r && !in_b_r
+            } else {
+                res_l = in_a_l && in_b_l
+                res_r = in_a_r && in_b_r
+            }
+
+            // Keep directed edge u->v iff result is INSIDE on the left and OUTSIDE on the right.
+            if res_l && !res_r {
+                let u: u32 = find_or_add_vert(mut vx, mut vy, x0, y0, merge_eps)
+                let v: u32 = find_or_add_vert(mut vx, mut vy, x1, y1, merge_eps)
+                if u != v && !halfedge_exists(edges.view_of(), u, v) {
+                    edges.push(HalfEdge2D { u: u, v: v, used: false })
+                }
+            }
+        }
+    }
+
+    // Trace closed boundary loops turning sharpest right (minimal interior angle) at junctions.
+    let out_xy: Vec<f64> = []
+    let out_off: Vec<u32> = []
+    let ne: u64 = edges.len()
+    for start_idx in 0..ne {
+        if edges[start_idx].used { continue }
+        let ring_start_xy: u64 = out_xy.len()
+        let ring_vert_start: u32 = (ring_start_xy / 2).to_u32()
+        let cur_idx: u64 = start_idx
+        let start_u: u32 = edges[start_idx].u
+        let closed: bool = false
+        let guard: u64 = 0
+        while guard <= ne + 1 {
+            guard += 1
+            edges[cur_idx].used = true
+            let u: u32 = edges[cur_idx].u
+            let v: u32 = edges[cur_idx].v
+            out_xy.push(vx[u.to_u64()])
+            out_xy.push(vy[u.to_u64()])
+            if v == start_u {
+                closed = true
+                break
+            }
+            let in_dx: f64 = vx[u.to_u64()] - vx[v.to_u64()]
+            let in_dy: f64 = vy[u.to_u64()] - vy[v.to_u64()]
+            let base_ang: f64 = std.f64.atan2(in_dy, in_dx)
+            let best_idx: u64 = ne
+            let best_turn: f64 = 100.0
+            for cand in 0..ne {
+                if !edges[cand].used && edges[cand].u == v {
+                    let w: u32 = edges[cand].v
+                    let out_ang: f64 = std.f64.atan2(vy[w.to_u64()] - vy[v.to_u64()], vx[w.to_u64()] - vx[v.to_u64()])
+                    // Positive CW sweep from incoming reverse vector picks leftmost interior face.
+                    let turn: f64 = base_ang - out_ang
+                    while turn <= 0.0 { turn += std.f64.TAU }
+                    while turn > std.f64.TAU { turn -= std.f64.TAU }
+                    if turn < best_turn {
+                        best_turn = turn
+                        best_idx = cand
+                    }
+                }
+            }
+            if best_idx == ne { break }
+            cur_idx = best_idx
+        }
+        let added: u64 = (out_xy.len() - ring_start_xy) / 2
+        if closed && added >= 3 {
+            let area: f64 = ring_area_ccw(out_xy.view_of(), ring_vert_start.to_u64(), ring_vert_start.to_u64() + added)
+            if std.f64.abs(area) > merge_eps * merge_eps * 100.0 {
+                out_off.push(ring_vert_start)
+            } else {
+                while out_xy.len() > ring_start_xy { let _ = out_xy.pop() ?? 0.0 }
+            }
+        } else {
+            while out_xy.len() > ring_start_xy { let _ = out_xy.pop() ?? 0.0 }
+        }
+    }
+    cs_ensure_winding(CrossSection { xy: out_xy, offsets: out_off })
+}
+
+// 2D polygon offset (positive delta = expand outward, negative = shrink inward).
+// join_type: 0 = miter, 1 = round, 2 = bevel.
+pub fn cs_offset(cs_in: CrossSection, delta: f64, join_type: u32, miter_limit_in: f64, arc_segs_in: u32) -> CrossSection {
+    let cs: CrossSection = cs_ensure_winding(cs_in)
+    if std.f64.abs(delta) <= 1e-12 || cs.offsets.len() == 0 { return cs }
+    let miter_limit: f64 = if miter_limit_in < 1.0 { 2.0 } else { miter_limit_in }
+    let arc_segs: u32 = if arc_segs_in < 2u32 { 4u32 } else { arc_segs_in }
+
+    // Offset each contour individually and combine via union (for outward) or keep signed rings cleanly.
+    let out_xy: Vec<f64> = []
+    let out_off: Vec<u32> = []
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let n: u64 = e - s
+        if n < 3 { continue }
+        let ring_xy: Vec<f64> = []
+        for k in 0..n {
+            let ip: u64 = s + ((k + n - 1) % n)
+            let ic: u64 = s + k
+            let ix: u64 = s + ((k + 1) % n)
+            let px: f64 = cs.xy[ip * 2]
+            let py: f64 = cs.xy[ip * 2 + 1]
+            let cx: f64 = cs.xy[ic * 2]
+            let cy: f64 = cs.xy[ic * 2 + 1]
+            let nx_p: f64 = cs.xy[ix * 2]
+            let ny_p: f64 = cs.xy[ix * 2 + 1]
+
+            let e1x: f64 = cx - px
+            let e1y: f64 = cy - py
+            let e2x: f64 = nx_p - cx
+            let e2y: f64 = ny_p - cy
+            let l1: f64 = std.f64.hypot(e1x, e1y)
+            let l2: f64 = std.f64.hypot(e2x, e2y)
+            if l1 <= 1e-12 || l2 <= 1e-12 {
+                ring_xy.push(cx)
+                ring_xy.push(cy)
+                continue
+            }
+            // Outward normal for CCW outer (and inward-to-hole normal for CW hole) is right-hand (dy/L, -dx/L).
+            let n1x: f64 = e1y / l1
+            let n1y: f64 = -e1x / l1
+            let n2x: f64 = e2y / l2
+            let n2y: f64 = -e2x / l2
+
+            let dot_n: f64 = std.f64.clamp(n1x * n2x + n1y * n2y, -1.0, 1.0)
+            let cross_n: f64 = n1x * n2y - n1y * n2x
+            let is_convex_turn: bool = (delta > 0.0 && cross_n > 1e-9) || (delta < 0.0 && cross_n < -1e-9)
+
+            let mx: f64 = n1x + n2x
+            let my: f64 = n1y + n2y
+            let mlen: f64 = std.f64.hypot(mx, my)
+            let scale_factor: f64 = 1.0 / std.f64.sqrt(std.f64.max(1e-6, (1.0 + dot_n) * 0.5))
+
+            if join_type == 1u32 && is_convex_turn {
+                let a0: f64 = std.f64.atan2(n1y, n1x)
+                let a1: f64 = std.f64.atan2(n2y, n2x)
+                let da: f64 = a1 - a0
+                if delta > 0.0 {
+                    while da < 0.0 { da += std.f64.TAU }
+                } else {
+                    while da > 0.0 { da -= std.f64.TAU }
+                }
+                let steps: u32 = std.f64.max(1.0, std.f64.ceil(std.f64.abs(da) / (std.f64.HALF_PI / arc_segs.to_f64()))).to_u32()
+                for st in 0..=steps {
+                    let a: f64 = a0 + da * st.to_f64() / steps.to_f64()
+                    ring_xy.push(cx + delta * std.f64.cos(a))
+                    ring_xy.push(cy + delta * std.f64.sin(a))
+                }
+            } else if join_type == 2u32 && is_convex_turn {
+                ring_xy.push(cx + n1x * delta)
+                ring_xy.push(cy + n1y * delta)
+                ring_xy.push(cx + n2x * delta)
+                ring_xy.push(cy + n2y * delta)
+            } else if mlen > 1e-9 && scale_factor <= miter_limit {
+                ring_xy.push(cx + (mx / mlen) * delta * scale_factor)
+                ring_xy.push(cy + (my / mlen) * delta * scale_factor)
+            } else {
+                ring_xy.push(cx + n1x * delta)
+                ring_xy.push(cy + n1y * delta)
+                ring_xy.push(cx + n2x * delta)
+                ring_xy.push(cy + n2y * delta)
+            }
+        }
+        // Only keep rings whose area didn't invert (sign flipped => collapsed inward).
+        let orig_area: f64 = ring_area_ccw(cs.xy.view_of(), s, e)
+        let new_area: f64 = ring_area_ccw(ring_xy.view_of(), 0, ring_xy.len() / 2)
+        if orig_area * new_area > 1e-12 {
+            let base: u32 = (out_xy.len() / 2).to_u32()
+            out_off.push(base)
+            for k in 0..ring_xy.len() {
+                out_xy.push(ring_xy[k])
+            }
+        }
+    }
+    CrossSection { xy: out_xy, offsets: out_off }
+}

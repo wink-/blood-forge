@@ -1,0 +1,42 @@
+{
+  "name": "blood-forge",
+  "version": "0.1.0",
+  "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wink-/blood-forge.git"
+  },
+  "exports": {
+    ".": "./sdk/index.mjs",
+    "./poly": "./sdk/poly.mjs",
+    "./stiff": "./sdk/stiff.mjs",
+    "./3mf": "./sdk/export_3mf.mjs"
+  },
+  "types": "./sdk/index.d.ts",
+  "files": [
+    "sdk/",
+    "dist/blood_poly.wasm",
+    "dist/blood_stiff.wasm",
+    "dist/blood_poly.d.ts",
+    "dist/blood_stiff.d.ts",
+    "examples/",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bash scripts/build_all.sh",
+    "test:earcut": "node tests/test_earcut_upstream.mjs",
+    "test:pynite": "node tests/test_pynite_upstream.mjs",
+    "test:recipes": "node tests/test_recipes.mjs",
+    "test:wgsl": "node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_recipes.mjs && node tests/test_wgsl_lint.mjs",
+    "pack": "node scripts/pack_studio.mjs",
+    "verify": "npm run test && npm run pack"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

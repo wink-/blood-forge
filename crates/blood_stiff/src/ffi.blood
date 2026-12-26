@@ -1,0 +1,207 @@
+// Zero-import WASM32 FFI exports for blood_stiff (`stiff_*`).
+namespace blood_stiff
+
+const STIFF_ROOT_MAGIC: u32 = 0x5354_4946u32
+
+@export("stiff_version")
+pub fn stiff_version() -> u32 { 100u32 }
+
+@export("stiff_solve_frame")
+pub fn stiff_solve_frame(
+    nodes_f64: [f64],
+    mats_f64: [f64],
+    secs_f64: [f64],
+    mems_f64: [f64],
+    nodal_loads_f64: [f64],
+    pt_loads_f64: [f64],
+    dist_loads_f64: [f64],
+    combo_factors: [f64],
+    n_stations_in: u32,
+    mut out_disp: [f64],
+    mut out_rxn: [f64],
+    mut out_end_forces: [f64],
+    mut out_stations: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    let nn: u64 = nodes_f64.len() / 9
+    let nmat: u64 = mats_f64.len() / 4
+    let nsec: u64 = secs_f64.len() / 7
+    let nm: u64 = mems_f64.len() / 17
+    let n_st: u64 = if n_stations_in < 2u32 { 2 } else { n_stations_in.to_u64() }
+    if nn < 2 || nmat == 0 || nsec == 0 || nm == 0 { return 2u32 }
+    if out_disp.len() < nn * 6 || out_rxn.len() < nn * 6 || out_end_forces.len() < nm * 12 ||
+       out_stations.len() < nm * n_st * 12 || out_summary.len() < 4 {
+        return 2u32
+    }
+
+    let nodes: Vec<Node3D> = []
+    for i in 0..nn {
+        let b: u64 = i * 9
+        nodes.push(make_node(
+            nodes_f64[b], nodes_f64[b + 1], nodes_f64[b + 2],
+            nodes_f64[b + 3] > 0.5, nodes_f64[b + 4] > 0.5, nodes_f64[b + 5] > 0.5,
+            nodes_f64[b + 6] > 0.5, nodes_f64[b + 7] > 0.5, nodes_f64[b + 8] > 0.5,
+        ))
+    }
+    let mats: Vec<Material> = []
+    for i in 0..nmat {
+        let b: u64 = i * 4
+        mats.push(Material {
+            e: mats_f64[b], g: mats_f64[b + 1], rho: mats_f64[b + 2], fy: mats_f64[b + 3],
+        })
+    }
+    let secs: Vec<Section> = []
+    for i in 0..nsec {
+        let b: u64 = i * 7
+        secs.push(Section {
+            a: secs_f64[b], iy: secs_f64[b + 1], iz: secs_f64[b + 2], j: secs_f64[b + 3],
+            sy: secs_f64[b + 4], sz: secs_f64[b + 5], ct: secs_f64[b + 6],
+        })
+    }
+    let mems: Vec<Member3D> = []
+    for i in 0..nm {
+        let b: u64 = i * 17
+        let rel: [bool; 12] = [false; 12]
+        for r in 0..12 { rel[r] = mems_f64[b + 5 + r] > 0.5 }
+        mems.push(Member3D {
+            ni: mems_f64[b].to_u32(),
+            nj: mems_f64[b + 1].to_u32(),
+            mat_idx: mems_f64[b + 2].to_u32(),
+            sec_idx: mems_f64[b + 3].to_u32(),
+            rotation_deg: mems_f64[b + 4],
+            releases: rel,
+        })
+    }
+    let nls: Vec<NodalLoad> = []
+    let nnl: u64 = nodal_loads_f64.len() / 4
+    for i in 0..nnl {
+        let b: u64 = i * 4
+        nls.push(NodalLoad {
+            node: nodal_loads_f64[b].to_u32(),
+            dir: nodal_loads_f64[b + 1].to_u32(),
+            mag: nodal_loads_f64[b + 2],
+            load_case: nodal_loads_f64[b + 3].to_u32(),
+        })
+    }
+    let pls: Vec<MemberPtLoad> = []
+    let npl: u64 = pt_loads_f64.len() / 5
+    for i in 0..npl {
+        let b: u64 = i * 5
+        pls.push(MemberPtLoad {
+            member: pt_loads_f64[b].to_u32(),
+            dir: pt_loads_f64[b + 1].to_u32(),
+            mag: pt_loads_f64[b + 2],
+            x: pt_loads_f64[b + 3],
+            load_case: pt_loads_f64[b + 4].to_u32(),
+        })
+    }
+    let dls: Vec<MemberDistLoad> = []
+    let ndl: u64 = dist_loads_f64.len() / 7
+    for i in 0..ndl {
+        let b: u64 = i * 7
+        dls.push(MemberDistLoad {
+            member: dist_loads_f64[b].to_u32(),
+            dir: dist_loads_f64[b + 1].to_u32(),
+            w1: dist_loads_f64[b + 2],
+            w2: dist_loads_f64[b + 3],
+            x1: dist_loads_f64[b + 4],
+            x2: dist_loads_f64[b + 5],
+            load_case: dist_loads_f64[b + 6].to_u32(),
+        })
+    }
+
+    let res: SolveOutput = solve_frame(
+        nodes.view_of(), mats.view_of(), secs.view_of(), mems.view_of(),
+        nls.view_of(), pls.view_of(), dls.view_of(), combo_factors,
+    )
+    if res.status != 0u32 { return res.status }
+
+    for i in 0..(nn * 6) {
+        out_disp[i] = res.d_global[i]
+        out_rxn[i] = res.reactions[i]
+    }
+    for mi in 0..nm {
+        let mr: MemberResults = res.members[mi]
+        let mem: Member3D = mems[mi]
+        let ni: Node3D = nodes[mem.ni.to_u64()]
+        let nj: Node3D = nodes[mem.nj.to_u64()]
+        let sec: Section = secs[mem.sec_idx.to_u64()]
+        for k in 0..12 { out_end_forces[mi * 12 + k] = mr.f[k] }
+        for st in 0..n_st {
+            let frac: f64 = st.to_f64() / (n_st - 1).to_f64()
+            let x_loc: f64 = mr.length * frac
+            let (ax, vy, vz, my, mz, tq, ldx, ldy, ldz) = eval_member_station(mr, x_loc)
+            let tm: [f64; 144] = mr.t_mat
+            let ugx: f64 = tm[0] * ldx + tm[12] * ldy + tm[24] * ldz
+            let ugy: f64 = tm[1] * ldx + tm[13] * ldy + tm[25] * ldz
+            let ugz: f64 = tm[2] * ldx + tm[14] * ldy + tm[26] * ldz
+            let vm: f64 = calc_vm_stress(sec, ax, vy, vz, my, mz, tq)
+            let ob: u64 = (mi * n_st + st) * 12
+            out_stations[ob] = ni.x + (nj.x - ni.x) * frac
+            out_stations[ob + 1] = ni.y + (nj.y - ni.y) * frac
+            out_stations[ob + 2] = ni.z + (nj.z - ni.z) * frac
+            out_stations[ob + 3] = ugx
+            out_stations[ob + 4] = ugy
+            out_stations[ob + 5] = ugz
+            out_stations[ob + 6] = ax
+            out_stations[ob + 7] = vy
+            out_stations[ob + 8] = vz
+            out_stations[ob + 9] = my
+            out_stations[ob + 10] = mz
+            out_stations[ob + 11] = vm
+        }
+    }
+    out_summary[0] = res.max_disp
+    out_summary[1] = res.max_vm_stress
+    out_summary[2] = res.min_safety_factor
+    out_summary[3] = res.total_mass
+    0u32
+}
+
+@export("stiff_optimize_cutlist")
+pub fn stiff_optimize_cutlist(
+    cut_lens: [f64],
+    stock_len: f64,
+    kerf: f64,
+    mut out_stick: [u32],
+    mut out_summary: [f64],
+) -> u32 {
+    optimize_cutlist_ffd(cut_lens, stock_len, kerf, mut out_stick, mut out_summary)
+}
+
+@export("stiff_trailer_balance")
+pub fn stiff_trailer_balance(
+    masses: [f64],
+    xs: [f64],
+    hitch_x: f64,
+    axle_x: f64,
+    mut out_summary: [f64],
+) -> u32 {
+    trailer_balance(masses, xs, hitch_x, axle_x, mut out_summary)
+}
+
+@export("stiff_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == STIFF_ROOT_MAGIC {
+        let nodes: [f64; 18] = [0.0; 18]
+        let mats: [f64; 4] = [0.0; 4]
+        let secs: [f64; 7] = [0.0; 7]
+        let mems: [f64; 17] = [0.0; 17]
+        let nls: [f64; 4] = [0.0; 4]
+        let pls: [f64; 5] = [0.0; 5]
+        let dls: [f64; 7] = [0.0; 7]
+        let fac: [f64; 1] = [1.0]
+        let out_d: [f64; 12] = [0.0; 12]
+        let out_r: [f64; 12] = [0.0; 12]
+        let out_f: [f64; 12] = [0.0; 12]
+        let out_s: [f64; 24] = [0.0; 24]
+        let out_sum: [f64; 4] = [0.0; 4]
+        let sticks: [u32; 4] = [0u32; 4]
+        let tsum: [f64; 6] = [0.0; 6]
+        let _ = stiff_version()
+        let _ = stiff_solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac, 2u32, mut out_d, mut out_r, mut out_f, mut out_s, mut out_sum)
+        let _ = stiff_optimize_cutlist(fac, 10.0, 0.1, mut sticks, mut out_sum)
+        let _ = stiff_trailer_balance(fac, fac, 0.0, 10.0, mut tsum)
+    }
+    stiff_version()
+}

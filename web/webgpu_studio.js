@@ -1,0 +1,999 @@
+// blood-forge All-in-WebGPU CAD & 3D Structural FEA Studio
+// Supports 5 live GPU visual modes: PBR Solid, Section Cut, Overhang DFM, Mold Draft DFM, FEA Stress & Deflection.
+// Zero external dependencies; works standalone with embedded base64 WASM or served over HTTP.
+
+const WGSL_SOLID_SHADER = `
+struct Uniforms {
+  viewProj: mat4x4<f32>,
+  eyePos: vec4<f32>,
+  clipParams: vec4<f32>,   // x: clipY world value, y: clipEnabled (0/1), z: visualMode (0=pbr,1=section,2=overhang,3=draft,4=fea), w: time
+  lightDirA: vec4<f32>,
+  lightDirB: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VertIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) col: vec3<f32>,
+  @location(3) matRisk: vec4<f32>, // x: roughness, y: metalness, z: dfmRisk, w: feaUtil
+}
+
+struct VertOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+  @location(1) worldNrm: vec3<f32>,
+  @location(2) baseCol: vec3<f32>,
+  @location(3) matRisk: vec4<f32>,
+}
+
+@vertex
+fn vsMain(vi: VertIn) -> VertOut {
+  var vo: VertOut;
+  vo.clipPos = u.viewProj * vec4<f32>(vi.pos, 1.0);
+  vo.worldPos = vi.pos;
+  vo.worldNrm = vi.nrm;
+  vo.baseCol = vi.col;
+  vo.matRisk = vi.matRisk;
+  return vo;
+}
+
+fn riskRamp(val: f32, isDraft: f32) -> vec3<f32> {
+  let t = clamp(val, 0.0, 1.0);
+  let safeCol = vec3<f32>(0.10, 0.72, 0.45);
+  let warnCol = vec3<f32>(0.96, 0.66, 0.12);
+  let badCol = mix(vec3<f32>(0.94, 0.18, 0.22), vec3<f32>(0.88, 0.14, 0.78), isDraft);
+  if (t < 0.5) {
+    return mix(safeCol, warnCol, t * 2.0);
+  }
+  return mix(warnCol, badCol, (t - 0.5) * 2.0);
+}
+
+fn feaRamp(utilVal: f32) -> vec3<f32> {
+  let t = clamp(utilVal, 0.0, 1.0);
+  let c0 = vec3<f32>(0.12, 0.36, 0.92);
+  let c1 = vec3<f32>(0.08, 0.80, 0.86);
+  let c2 = vec3<f32>(0.22, 0.86, 0.36);
+  let c3 = vec3<f32>(0.98, 0.78, 0.12);
+  let c4 = vec3<f32>(0.94, 0.16, 0.18);
+  if (t < 0.25) { return mix(c0, c1, t * 4.0); }
+  if (t < 0.50) { return mix(c1, c2, (t - 0.25) * 4.0); }
+  if (t < 0.75) { return mix(c2, c3, (t - 0.50) * 4.0); }
+  return mix(c3, c4, (t - 0.75) * 4.0);
+}
+
+@fragment
+fn fsMain(fi: VertOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  let modeIdx = u.clipParams.z;
+  if (u.clipParams.y > 0.5 && fi.worldPos.y > u.clipParams.x) {
+    discard;
+  }
+
+  var nVec = normalize(fi.worldNrm);
+  if (!isFront) {
+    nVec = -nVec;
+  }
+  let vVec = normalize(u.eyePos.xyz - fi.worldPos);
+  let lA = normalize(u.lightDirA.xyz);
+  let lB = normalize(u.lightDirB.xyz);
+
+  var albedo = fi.baseCol;
+  var rough = clamp(fi.matRisk.x, 0.08, 0.98);
+  var metal = clamp(fi.matRisk.y, 0.0, 1.0);
+
+  if (!isFront && u.clipParams.y > 0.5) {
+    // Highlight section-cut interior walls cleanly in warm forge amber-slate
+    albedo = vec3<f32>(0.96, 0.52, 0.18);
+    rough = 0.65;
+    metal = 0.0;
+  } else if (modeIdx > 1.5 && modeIdx < 2.5) {
+    // Overhang DFM heatmap
+    albedo = riskRamp(fi.matRisk.z, 0.0);
+    rough = 0.42;
+    metal = 0.05;
+  } else if (modeIdx > 2.5 && modeIdx < 3.5) {
+    // Mold draft & undercut DFM heatmap
+    albedo = riskRamp(fi.matRisk.z, 1.0);
+    rough = 0.42;
+    metal = 0.05;
+  } else if (modeIdx > 3.5) {
+    // FEA von Mises stress colormap (negative util means non-structural ghost part)
+    if (fi.matRisk.w >= 0.0) {
+      albedo = feaRamp(fi.matRisk.w);
+      rough = 0.32;
+      metal = 0.12;
+    } else {
+      albedo = vec3<f32>(0.09, 0.11, 0.15);
+      rough = 0.82;
+      metal = 0.05;
+    }
+  }
+
+  let ndlA = max(dot(nVec, lA), 0.0);
+  let ndlB = max(dot(nVec, lB), 0.0);
+  let hemi = 0.5 + 0.5 * nVec.y;
+
+  let hA = normalize(lA + vVec);
+  let shininess = mix(96.0, 8.0, rough * rough);
+  let specA = pow(max(dot(nVec, hA), 0.0), shininess) * mix(0.28, 0.85, metal) * (1.0 - rough * 0.65);
+
+  let hB = normalize(lB + vVec);
+  let specB = pow(max(dot(nVec, hB), 0.0), shininess * 0.6) * 0.18 * (1.0 - rough * 0.5);
+
+  let rimPow = pow(1.0 - max(dot(nVec, vVec), 0.0), 3.0) * 0.22;
+  let amb = mix(vec3<f32>(0.09, 0.11, 0.15), vec3<f32>(0.22, 0.26, 0.32), hemi);
+
+  let diffCol = albedo * (1.0 - metal * 0.55);
+  let specCol = mix(vec3<f32>(1.0, 0.99, 0.96), albedo, metal);
+
+  var lit = diffCol * (amb + ndlA * vec3<f32>(0.96, 0.93, 0.88) * 1.12 + ndlB * vec3<f32>(0.44, 0.58, 0.80) * 0.62)
+          + specCol * (specA + specB)
+          + vec3<f32>(0.36, 0.62, 0.92) * rimPow;
+
+  // Section cut edge highlight band
+  if (u.clipParams.y > 0.5 && abs(fi.worldPos.y - u.clipParams.x) < u.clipParams.w) {
+    lit = mix(lit, vec3<f32>(1.0, 0.72, 0.22), 0.65);
+  }
+
+  // ACES-like filmic tone map + gamma
+  let mapped = lit / (lit + vec3<f32>(0.85));
+  let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  return vec4<f32>(srgb, 1.0);
+}
+`;
+
+const WGSL_LINE_SHADER = `
+struct Uniforms {
+  viewProj: mat4x4<f32>,
+  eyePos: vec4<f32>,
+  clipParams: vec4<f32>,
+  lightDirA: vec4<f32>,
+  lightDirB: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct LineIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) col: vec3<f32>,
+}
+
+struct LineOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) col: vec3<f32>,
+}
+
+@vertex
+fn vsLine(li: LineIn) -> LineOut {
+  var lo: LineOut;
+  lo.clipPos = u.viewProj * vec4<f32>(li.pos, 1.0);
+  lo.col = li.col;
+  return lo;
+}
+
+@fragment
+fn fsLine(li: LineOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(li.col, 1.0);
+}
+`;
+
+export const WGSL_SHADERS = { solid: WGSL_SOLID_SHADER, line: WGSL_LINE_SHADER };
+
+// Compact 4x4 matrix math (column-major Float32Array for WebGPU).
+function mat4Perspective(fovy, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovy * 0.5);
+  const m = new Float32Array(16);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = far / (near - far);
+  m[11] = -1;
+  m[14] = (far * near) / (near - far);
+  return m;
+}
+
+function mat4LookAt(eye, focus, up = [0, 1, 0]) {
+  let zx = eye[0] - focus[0], zy = eye[1] - focus[1], zz = eye[2] - focus[2];
+  let zl = Math.hypot(zx, zy, zz) || 1;
+  zx /= zl; zy /= zl; zz /= zl;
+  let xx = up[1] * zz - up[2] * zy;
+  let xy = up[2] * zx - up[0] * zz;
+  let xz = up[0] * zy - up[1] * zx;
+  let xl = Math.hypot(xx, xy, xz) || 1;
+  xx /= xl; xy /= xl; xz /= xl;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const m = new Float32Array(16);
+  m[0] = xx; m[4] = xy; m[8] = xz;  m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+  m[1] = yx; m[5] = yy; m[9] = yz;  m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+  m[2] = zx; m[6] = zy; m[10] = zz; m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+  m[15] = 1;
+  return m;
+}
+
+function mat4Mul(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+
+// Expand indexed Solid triangles into flat non-indexed vertex buffer (13 floats/vert: pos3, nrm3, col3, rough, metal, risk, util)
+function buildSolidVertices(recipeRes, visualMode, feaExag) {
+  const parts = recipeRes.parts || [];
+  const data = [];
+  let minY = Infinity, maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  const updateBounds = (x, y, z) => {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  };
+
+  const pushTriVert = (x, y, z, nx, ny, nz, cr, cg, cb, rough, metal, risk, util) => {
+    updateBounds(x, y, z);
+    data.push(x, y, z, nx, ny, nz, cr, cg, cb, rough, metal, risk, util);
+  };
+
+  const feaMode = visualMode === 'fea' && recipeRes.fea && recipeRes.fea.ok;
+  const useDraft = visualMode === 'mold_draft';
+  const useOverhang = visualMode === 'overhang';
+
+  // In FEA mode, show non-frame solids subdued AND add deformed 3D beam prisms driven by blood-stiff stations!
+  for (const p of parts) {
+    const s = p.solid;
+    const v = s.verts;
+    const t = s.tris;
+    const col = s.color;
+    const rough = s.roughness;
+    const metal = s.metalness;
+    const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
+
+    // If FEA mode is active and we have a member matching this solid, skip undeformed member solid (we draw deformed tube + ghost wireframe!)
+    if (feaMode && recipeRes.fea.members.some((m) => m.name === s.name)) {
+      continue;
+    }
+
+    for (let i = 0; i < t.length; i += 3) {
+      const a = t[i], b = t[i + 1], c = t[i + 2];
+      const ax = v[a * 3], ay = v[a * 3 + 1], az = v[a * 3 + 2];
+      const bx = v[b * 3], by = v[b * 3 + 1], bz = v[b * 3 + 2];
+      const cx = v[c * 3], cy = v[c * 3 + 1], cz = v[c * 3 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      const ra = riskArr ? riskArr[a] : 0;
+      const rb = riskArr ? riskArr[b] : 0;
+      const rc = riskArr ? riskArr[c] : 0;
+      const uFlag = feaMode ? -1.0 : 0.0;
+      pushTriVert(ax, ay, az, nx, ny, nz, col[0], col[1], col[2], rough, metal, ra, uFlag);
+      pushTriVert(bx, by, bz, nx, ny, nz, col[0], col[1], col[2], rough, metal, rb, uFlag);
+      pushTriVert(cx, cy, cz, nx, ny, nz, col[0], col[1], col[2], rough, metal, rc, uFlag);
+    }
+  }
+
+  const lines = [];
+  if (feaMode) {
+    // Normalize stress utilization relative to yield (capped at 1.0, amplified slightly if very low so gradients pop cleanly!)
+    const maxUtilRaw = Math.max(0.01, ...recipeRes.fea.members.map((m) => m.peakUtilization));
+    const utilScale = maxUtilRaw < 0.25 ? (0.85 / maxUtilRaw) : 1.0;
+
+    for (const mem of recipeRes.fea.members) {
+      const sts = mem.stations;
+      const bw = Math.max(18, (mem.sectionDims?.[0] || 50) * 0.55);
+      const bh = Math.max(18, (mem.sectionDims?.[1] || 50) * 0.55);
+      // Ghost undeformed centerline
+      for (let k = 0; k < sts.length - 1; k++) {
+        const p0 = sts[k].pos, p1 = sts[k + 1].pos;
+        lines.push(p0[0], p0[1], p0[2], 0.45, 0.55, 0.72, p1[0], p1[1], p1[2], 0.45, 0.55, 0.72);
+      }
+      // Deformed extruded rectangular beam segments colored by von Mises utilization!
+      for (let k = 0; k < sts.length - 1; k++) {
+        const s0 = sts[k], s1 = sts[k + 1];
+        const q0 = [s0.pos[0] + s0.disp[0] * feaExag, s0.pos[1] + s0.disp[1] * feaExag, s0.pos[2] + s0.disp[2] * feaExag];
+        const q1 = [s1.pos[0] + s1.disp[0] * feaExag, s1.pos[1] + s1.disp[1] * feaExag, s1.pos[2] + s1.disp[2] * feaExag];
+        const dx = q1[0] - q0[0], dy = q1[1] - q0[1], dz = q1[2] - q0[2];
+        const dl = Math.hypot(dx, dy, dz) || 1;
+        const ux = dx / dl, uy = dy / dl, uz = dz / dl;
+        let vx, vy, vz;
+        if (Math.abs(ux) < 1e-4 && Math.abs(uz) < 1e-4) { vx = 1; vy = 0; vz = 0; }
+        else { vx = -uy * ux; vy = 1 - uy * uy; vz = -uy * uz; const m = Math.hypot(vx, vy, vz) || 1; vx /= m; vy /= m; vz /= m; }
+        const wx = uy * vz - uz * vy, wy = uz * vx - ux * vz, wz = ux * vy - uy * vx;
+        const off = [[-bw, -bh], [bw, -bh], [bw, bh], [-bw, bh]];
+        const ring0 = off.map(([a, b]) => [q0[0] + vx * a + wx * b, q0[1] + vy * a + wy * b, q0[2] + vz * a + wz * b]);
+        const ring1 = off.map(([a, b]) => [q1[0] + vx * a + wx * b, q1[1] + vy * a + wy * b, q1[2] + vz * a + wz * b]);
+        const u0 = Math.min(1.0, s0.utilization * utilScale);
+        const u1 = Math.min(1.0, s1.utilization * utilScale);
+        for (let f = 0; f < 4; f++) {
+          const fn = (f + 1) % 4;
+          const a = ring0[f], b = ring0[fn], c = ring1[fn], d = ring1[f];
+          const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+          const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+          let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          pushTriVert(a[0], a[1], a[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
+          pushTriVert(b[0], b[1], b[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
+          pushTriVert(c[0], c[1], c[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
+          pushTriVert(a[0], a[1], a[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
+          pushTriVert(c[0], c[1], c[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
+          pushTriVert(d[0], d[1], d[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(minY)) { minX = -50; maxX = 50; minY = 0; maxY = 50; minZ = -50; maxZ = 50; }
+  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 100);
+  const gridY = minY - 0.5;
+  const gHalf = Math.ceil(span * 0.9 / 50) * 50;
+  const gStep = Math.max(20, Math.round(gHalf / 10));
+  const cx = Math.round((minX + maxX) * 0.5 / gStep) * gStep;
+  const cz = Math.round((minZ + maxZ) * 0.5 / gStep) * gStep;
+  for (let i = -gHalf; i <= gHalf; i += gStep) {
+    const major = i === 0;
+    const c = major ? [0.22, 0.45, 0.68] : [0.16, 0.21, 0.29];
+    lines.push(cx + i, gridY, cz - gHalf, ...c, cx + i, gridY, cz + gHalf, ...c);
+    lines.push(cx - gHalf, gridY, cz + i, ...c, cx + gHalf, gridY, cz + i, ...c);
+  }
+
+  return {
+    verts: new Float32Array(data),
+    vertCount: data.length / 13,
+    lines: new Float32Array(lines),
+    lineVertCount: lines.length / 6,
+    bounds: { minX, maxX, minY, maxY, minZ, maxZ, span },
+  };
+}
+
+async function createRenderer(canvas, onGpuError) {
+  if (typeof navigator !== 'undefined' && navigator.gpu) {
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error('No WebGPU adapter');
+      const device = await adapter.requestDevice();
+      device.addEventListener('uncapturederror', (ev) => onGpuError(ev.error?.message || String(ev)));
+      const ctx = canvas.getContext('webgpu');
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+
+      device.pushErrorScope('validation');
+      const solidMod = device.createShaderModule({ label: 'bf_solid_mod', code: WGSL_SOLID_SHADER });
+      const lineMod = device.createShaderModule({ label: 'bf_line_mod', code: WGSL_LINE_SHADER });
+      const uniBuf = device.createBuffer({ label: 'bf_uni', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+      const solidPipe = device.createRenderPipeline({
+        label: 'bf_solid_pipe',
+        layout: 'auto',
+        vertex: {
+          module: solidMod,
+          entryPoint: 'vsMain',
+          buffers: [{
+            arrayStride: 13 * 4,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x3' },
+              { shaderLocation: 3, offset: 36, format: 'float32x4' },
+            ],
+          }],
+        },
+        fragment: { module: solidMod, entryPoint: 'fsMain', targets: [{ format }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+
+      const linePipe = device.createRenderPipeline({
+        label: 'bf_line_pipe',
+        layout: 'auto',
+        vertex: {
+          module: lineMod,
+          entryPoint: 'vsLine',
+          buffers: [{
+            arrayStride: 6 * 4,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          }],
+        },
+        fragment: { module: lineMod, entryPoint: 'fsLine', targets: [{ format }] },
+        primitive: { topology: 'line-list' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+      });
+
+      const solidBind = device.createBindGroup({
+        layout: solidPipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uniBuf } }],
+      });
+      const lineBind = device.createBindGroup({
+        layout: linePipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uniBuf } }],
+      });
+
+      const err = await device.popErrorScope();
+      if (err) throw new Error(`WebGPU init validation error: ${err.message}`);
+
+      let solidBuf = null;
+      let solidCount = 0;
+      let lineBuf = null;
+      let lineCount = 0;
+      let depthTex = null;
+
+      return {
+        backend: 'WebGPU',
+        upload(meshData) {
+          if (solidBuf) solidBuf.destroy();
+          if (lineBuf) lineBuf.destroy();
+          solidCount = meshData.vertCount;
+          lineCount = meshData.lineVertCount;
+          if (solidCount > 0) {
+            solidBuf = device.createBuffer({ label: 'bf_solid_vb', size: Math.max(64, meshData.verts.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+            device.queue.writeBuffer(solidBuf, 0, meshData.verts);
+          } else {
+            solidBuf = null;
+          }
+          if (lineCount > 0) {
+            lineBuf = device.createBuffer({ label: 'bf_line_vb', size: Math.max(64, meshData.lines.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+            device.queue.writeBuffer(lineBuf, 0, meshData.lines);
+          } else {
+            lineBuf = null;
+          }
+        },
+        render(uniF32) {
+          const curTex = ctx.getCurrentTexture();
+          if (!depthTex || depthTex.width !== curTex.width || depthTex.height !== curTex.height) {
+            if (depthTex) depthTex.destroy();
+            depthTex = device.createTexture({
+              label: 'bf_depth',
+              size: [Math.max(1, curTex.width), Math.max(1, curTex.height)],
+              format: 'depth24plus',
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+          }
+          device.queue.writeBuffer(uniBuf, 0, uniF32);
+          const enc = device.createCommandEncoder();
+          const pass = enc.beginRenderPass({
+            colorAttachments: [{
+              view: curTex.createView(),
+              clearValue: { r: 0.048, g: 0.062, b: 0.092, a: 1.0 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            }],
+            depthStencilAttachment: {
+              view: depthTex.createView(),
+              depthClearValue: 1.0,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          });
+          if (lineBuf && lineCount > 0) {
+            pass.setPipeline(linePipe);
+            pass.setBindGroup(0, lineBind);
+            pass.setVertexBuffer(0, lineBuf);
+            pass.draw(lineCount);
+          }
+          if (solidBuf && solidCount > 0) {
+            pass.setPipeline(solidPipe);
+            pass.setBindGroup(0, solidBind);
+            pass.setVertexBuffer(0, solidBuf);
+            pass.draw(solidCount);
+          }
+          pass.end();
+          device.queue.submit([enc.finish()]);
+        },
+      };
+    } catch (e) {
+      onGpuError(`WebGPU fallback: ${e.message}`);
+    }
+  }
+
+  // Minimal WebGL2 fallback only when navigator.gpu is unavailable
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  if (!gl) throw new Error('Neither WebGPU nor WebGL2 available');
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, `#version 300 es
+    layout(location=0) in vec3 pos; layout(location=1) in vec3 nrm; layout(location=2) in vec3 col; layout(location=3) in vec4 mr;
+    uniform mat4 vp; out vec3 vN; out vec3 vC; out vec4 vM; out vec3 vP;
+    void main(){ vP=pos; vN=nrm; vC=col; vM=mr; gl_Position=vp*vec4(pos,1.0); }`));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; in vec3 vN; in vec3 vC; in vec4 vM; in vec3 vP; uniform vec4 cp; out vec4 o;
+    void main(){ if(cp.y>0.5 && vP.y>cp.x) discard; vec3 n=normalize(vN); float l=max(dot(n,normalize(vec3(0.5,0.8,0.6))),0.0);
+    vec3 c=vC*(0.28+l*0.85); if(cp.z>3.5 && vM.w>=0.0) c=mix(vec3(0.1,0.4,0.9),vec3(0.95,0.2,0.15),clamp(vM.w,0.0,1.0));
+    o=vec4(pow(max(c,0.0),vec3(1.0/2.2)),1.0); }`));
+  gl.linkProgram(prog);
+  const vbo = gl.createBuffer();
+  let count = 0;
+  return {
+    backend: 'WebGL2',
+    upload(m) {
+      count = m.vertCount;
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, m.verts, gl.STATIC_DRAW);
+    },
+    render(u) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(0.048, 0.062, 0.092, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(prog);
+      gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'vp'), false, u.subarray(0, 16));
+      gl.uniform4fv(gl.getUniformLocation(prog, 'cp'), u.subarray(20, 24));
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      for (const [loc, sz, off] of [[0, 3, 0], [1, 3, 12], [2, 3, 24], [3, 4, 36]]) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, sz, gl.FLOAT, false, 52, off);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, count);
+    },
+  };
+}
+
+function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
+  const blob = new Blob([bytes], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export async function mountStudio({ forge, recipes, wasmInfo }) {
+  const root = document.getElementById('app');
+  const style = document.createElement('style');
+  style.textContent = `
+    :root { --bg:#0b0e14; --panel:#111620; --panel2:#161d2a; --line:#232c3d; --ink:#e8eef7; --muted:#8c9ab0; --cyan:#38bdf8; --amber:#f97316; --ok:#22c55e; --bad:#ef4444; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    html,body,#app { height:100%; width:100%; background:var(--bg); color:var(--ink); font:12px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif; overflow:hidden; }
+    .shell { display:grid; grid-template-rows:46px 1fr; height:100vh; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; padding:0 12px; background:#0d121b; border-bottom:1px solid var(--line); gap:8px; }
+    .brand { display:flex; align-items:center; gap:8px; font-weight:700; letter-spacing:0.04em; font-size:13px; white-space:nowrap; }
+    .brand-dot { width:10px; height:10px; border-radius:2px; background:linear-gradient(135deg,var(--amber),var(--cyan)); }
+    .recipes { display:flex; gap:5px; overflow-x:auto; }
+    .rbtn { background:var(--panel2); border:1px solid var(--line); color:var(--muted); padding:5px 10px; border-radius:5px; cursor:pointer; font-size:11px; font-weight:600; white-space:nowrap; transition:all .15s; }
+    .rbtn:hover { color:var(--ink); border-color:#3a4a66; }
+    .rbtn.active { background:rgba(56,189,248,0.14); border-color:var(--cyan); color:#fff; }
+    .badges { display:flex; gap:6px; align-items:center; white-space:nowrap; }
+    .badge { font:600 10px/1 ui-monospace,monospace; padding:4px 7px; border-radius:4px; border:1px solid var(--line); background:var(--panel); color:var(--muted); }
+    .badge.gpu { color:#4ade80; border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.08); }
+    .workspace { display:grid; grid-template-columns:270px 1fr 310px; min-height:0; height:100%; }
+    .side { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+    .side.right { border-right:none; border-left:1px solid var(--line); }
+    .sec { padding:10px 12px; border-bottom:1px solid var(--line); }
+    .sec-title { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted); margin-bottom:7px; display:flex; justify-content:space-between; }
+    .slider-row { margin-bottom:7px; }
+    .slider-lbl { display:flex; justify-content:space-between; font-size:11px; color:#c8d4e6; margin-bottom:2px; }
+    .slider-lbl span:last-child { font-family:ui-monospace,monospace; color:var(--cyan); }
+    input[type=range] { width:100%; accent-color:var(--cyan); height:14px; cursor:pointer; }
+    .code-wrap { flex:1; display:flex; flex-direction:column; min-height:0; padding:10px 12px; gap:6px; }
+    textarea.code { flex:1; width:100%; background:#080b10; color:#b8d4f5; border:1px solid var(--line); border-radius:5px; padding:8px; font:10.5px/1.45 ui-monospace,Menlo,monospace; resize:none; outline:none; }
+    .btn { background:var(--cyan); color:#041019; border:none; border-radius:5px; padding:6px 10px; font-weight:700; font-size:11px; cursor:pointer; }
+    .btn:hover { filter:brightness(1.08); }
+    .btn.sec-b { background:var(--panel2); color:var(--ink); border:1px solid var(--line); }
+    .btn.amber { background:var(--amber); color:#150800; }
+    .viewport { position:relative; background:#0c1018; overflow:hidden; min-width:0; min-height:0; }
+    canvas#gl { width:100%; height:100%; display:block; cursor:grab; }
+    canvas#gl:active { cursor:grabbing; }
+    .hud-top { position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-start; pointer-events:none; gap:8px; }
+    .modes { display:flex; gap:3px; background:rgba(13,18,27,0.88); backdrop-filter:blur(6px); padding:3px; border:1px solid var(--line); border-radius:6px; pointer-events:auto; flex-wrap:nowrap; }
+    .mbtn { background:transparent; border:1px solid transparent; color:var(--muted); padding:4px 7px; border-radius:4px; cursor:pointer; font-size:10px; font-weight:600; white-space:nowrap; }
+    .mbtn:hover { color:var(--ink); }
+    .mbtn.active { background:rgba(249,115,22,0.18); border-color:var(--amber); color:#fff; }
+    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; }
+    .hud-title b { font-size:12px; display:block; }
+    .hud-title small { color:var(--muted); font-size:10px; }
+    .hud-bot { position:absolute; bottom:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-end; pointer-events:none; gap:8px; }
+    .hud-ctl { background:rgba(13,18,27,0.88); border:1px solid var(--line); border-radius:6px; padding:6px 10px; pointer-events:auto; display:flex; align-items:center; gap:8px; font-size:10.5px; }
+    .legend { display:flex; align-items:center; gap:6px; }
+    .bar-grad { width:92px; height:8px; border-radius:3px; }
+    .tabs { display:flex; border-bottom:1px solid var(--line); background:#0d121b; }
+    .tab { flex:1; padding:8px 4px; text-align:center; background:none; border:none; color:var(--muted); cursor:pointer; font-size:11px; font-weight:600; border-bottom:2px solid transparent; }
+    .tab.active { color:#fff; border-bottom-color:var(--cyan); }
+    .tab-body { flex:1; overflow-y:auto; padding:10px 12px; min-height:0; }
+    .kv { display:grid; grid-template-columns:1fr auto; gap:4px 8px; padding:3px 0; border-bottom:1px solid rgba(35,44,61,0.55); font-size:11px; }
+    .kv .k { color:var(--muted); }
+    .kv .v { font-family:ui-monospace,monospace; color:var(--ink); font-weight:600; }
+    .kv .v.ok { color:#4ade80; }
+    .kv .v.warn { color:#fbbf24; }
+    .kv .v.bad { color:#f87171; }
+    .pill-status { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; font-weight:700; font-size:10.5px; margin-bottom:8px; }
+    .pill-status.ok { background:rgba(34,197,94,0.14); color:#4ade80; border:1px solid rgba(34,197,94,0.4); }
+    .pill-status.bad { background:rgba(239,68,68,0.14); color:#f87171; border:1px solid rgba(239,68,68,0.4); }
+    .gauge { margin:8px 0; }
+    .gauge-track { position:relative; height:12px; background:#090c12; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+    .gauge-safe { position:absolute; top:0; bottom:0; left:40%; width:20%; background:rgba(34,197,94,0.28); border-left:1px solid #22c55e; border-right:1px solid #22c55e; }
+    .gauge-pin { position:absolute; top:0; bottom:0; width:3px; background:#fff; }
+    .stick-row { margin-bottom:7px; }
+    .stick-bar { display:flex; height:18px; background:#090c12; border:1px solid var(--line); border-radius:3px; overflow:hidden; gap:1px; margin-top:2px; }
+    .cut-seg { background:linear-gradient(180deg,#0284c7,#0369a1); color:#fff; font:600 9px/18px ui-monospace,monospace; text-align:center; overflow:hidden; white-space:nowrap; }
+    .cut-rem { background:#18202c; }
+    pre.json { background:#080b10; border:1px solid var(--line); border-radius:5px; padding:8px; font:10px/1.4 ui-monospace,monospace; color:#9bd1ff; white-space:pre-wrap; word-break:break-word; }
+    .exp-row { display:flex; gap:6px; padding:9px 12px; border-top:1px solid var(--line); background:#0d121b; }
+    .exp-row .btn { flex:1; }
+    .bom-item { padding:5px 0; border-bottom:1px solid rgba(35,44,61,0.5); }
+    .bom-item b { display:flex; justify-content:space-between; font-size:11px; }
+    .bom-item small { color:var(--muted); font-size:10px; }
+    .warn-box { background:rgba(249,115,22,0.12); border:1px solid rgba(249,115,22,0.45); color:#fdba74; padding:6px 8px; border-radius:5px; margin-top:8px; font-size:10.5px; }
+  `;
+  document.head.appendChild(style);
+
+  root.innerHTML = `
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.1</span></div>
+        <div class="recipes" id="recipeBar"></div>
+        <div class="badges">
+          <span class="badge gpu" id="gpuBadge">GPU: init...</span>
+          <span class="badge">${esc(wasmInfo)}</span>
+        </div>
+      </div>
+      <div class="workspace">
+        <div class="side">
+          <div class="sec">
+            <div class="sec-title"><span>Parameters</span><span id="runTime">—</span></div>
+            <div id="sliderBox"></div>
+          </div>
+          <div class="code-wrap">
+            <div class="sec-title" style="margin:0"><span>Codemode Script (JS → Blood WASM)</span></div>
+            <textarea class="code" id="codeBox" spellcheck="false"></textarea>
+            <div style="display:flex;gap:6px">
+              <button class="btn" id="runBtn" style="flex:1">Run in Blood WASM</button>
+              <button class="btn sec-b" id="resetCodeBtn">Reset</button>
+            </div>
+            <div id="codeErr" style="color:#f87171;font-size:10px;display:none"></div>
+          </div>
+        </div>
+        <div class="viewport">
+          <canvas id="gl"></canvas>
+          <div class="hud-top">
+            <div class="modes" id="modeBar">
+              <button class="mbtn" data-mode="pbr">PBR Solid</button>
+              <button class="mbtn" data-mode="section">Section Cut</button>
+              <button class="mbtn" data-mode="overhang">Overhang DFM</button>
+              <button class="mbtn" data-mode="mold_draft">Mold Draft DFM</button>
+              <button class="mbtn" data-mode="fea">FEA Stress</button>
+            </div>
+            <div class="hud-title">
+              <b id="hudTitle">Blood Forge</b>
+              <small id="hudSub">Select a build</small>
+            </div>
+          </div>
+          <div class="hud-bot">
+            <div class="hud-ctl" id="modeCtl" style="display:none"></div>
+            <div class="hud-ctl legend" id="legendBox" style="display:none"></div>
+          </div>
+        </div>
+        <div class="side right">
+          <div class="tabs">
+            <button class="tab active" data-tab="analysis">Analysis</button>
+            <button class="tab" data-tab="cutlist">Cut-List & BOM</button>
+            <button class="tab" data-tab="json">Agent JSON</button>
+          </div>
+          <div class="tab-body" id="tabBody"></div>
+          <div class="exp-row">
+            <button class="btn sec-b" id="dlStl">Export .STL</button>
+            <button class="btn amber" id="dl3mf">Export .3MF</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const state = {
+    backend: 'init',
+    gpuErrors: [],
+    consoleErrors: [],
+    activeRecipe: recipes[0].meta.id,
+    activeMode: recipes[0].meta.defaultMode || 'pbr',
+    activeTab: 'analysis',
+    params: {},
+    clipPct: 68,
+    feaExag: 18,
+    cam: { yaw: 0.65, pitch: 0.42, dist: 350, target: [0, 20, 0] },
+    res: null,
+    meshData: null,
+    lastRunMs: 0,
+    lastMetrics: null,
+  };
+  window.__BLOOD_FORGE_STATE__ = state;
+
+  const canvas = document.getElementById('gl');
+  const renderer = await createRenderer(canvas, (msg) => {
+    state.gpuErrors.push(msg);
+    console.error('[GPU]', msg);
+  });
+  state.backend = renderer.backend;
+  document.getElementById('gpuBadge').textContent = `${renderer.backend} Ready`;
+
+  const recipeMap = new Map(recipes.map((r) => [r.meta.id, r]));
+  const recipeBar = document.getElementById('recipeBar');
+  for (const r of recipes) {
+    const b = document.createElement('button');
+    b.className = 'rbtn';
+    b.dataset.recipe = r.meta.id;
+    b.textContent = r.meta.title;
+    b.onclick = () => selectRecipe(r.meta.id);
+    recipeBar.appendChild(b);
+  }
+
+  function resizeCanvas() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(2, Math.floor(rect.width * dpr));
+    const h = Math.max(2, Math.floor(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  // Orbit / zoom controls
+  let dragging = false, lx = 0, ly = 0;
+  canvas.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    state.cam.yaw -= (e.clientX - lx) * 0.008;
+    state.cam.pitch = Math.max(-1.2, Math.min(1.45, state.cam.pitch + (e.clientY - ly) * 0.008));
+    lx = e.clientX; ly = e.clientY;
+    renderFrame();
+  });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    state.cam.dist = Math.max(40, Math.min(12000, state.cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
+    renderFrame();
+  }, { passive: false });
+
+  function renderFrame() {
+    resizeCanvas();
+    if (!state.meshData) return;
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const { yaw, pitch, dist, target } = state.cam;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const eye = [target[0] + dist * cp * cy, target[1] + dist * sp, target[2] + dist * cp * sy];
+    const view = mat4LookAt(eye, target);
+    const proj = mat4Perspective(42 * Math.PI / 180, aspect, Math.max(1, dist * 0.02), Math.max(8000, dist * 12));
+    const vp = mat4Mul(proj, view);
+
+    const b = state.meshData.bounds;
+    const clipY = b.minY + (b.maxY - b.minY) * (state.clipPct / 100);
+    const modeMap = { pbr: 0, section: 1, overhang: 2, mold_draft: 3, fea: 4 };
+    const u = new Float32Array(32);
+    u.set(vp, 0);
+    u.set([eye[0], eye[1], eye[2], 1.0], 16);
+    u.set([clipY, state.activeMode === 'section' ? 1 : 0, modeMap[state.activeMode] ?? 0, Math.max(1.5, b.span * 0.008)], 20);
+    u.set([0.55, 0.82, 0.60, 0.0], 24);
+    u.set([-0.68, 0.35, -0.52, 0.0], 28);
+    renderer.render(u);
+  }
+
+  function rebuildMesh() {
+    if (!state.res) return;
+    state.meshData = buildSolidVertices(state.res, state.activeMode, state.feaExag);
+    renderer.upload(state.meshData);
+    updateHudControls();
+    renderFrame();
+  }
+
+  function updateHudControls() {
+    document.querySelectorAll('.mbtn').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.activeMode));
+    const ctl = document.getElementById('modeCtl');
+    const leg = document.getElementById('legendBox');
+    ctl.style.display = 'none';
+    leg.style.display = 'none';
+
+    if (state.activeMode === 'section') {
+      ctl.style.display = 'flex';
+      ctl.innerHTML = `<span>Cut Plane Y</span><input type="range" id="clipRng" min="12" max="100" step="1" value="${state.clipPct}" style="width:130px"><span style="color:var(--cyan);font-family:monospace">${state.clipPct}%</span>`;
+      ctl.querySelector('#clipRng').oninput = (e) => {
+        state.clipPct = Number(e.target.value);
+        ctl.querySelector('span:last-child').textContent = `${state.clipPct}%`;
+        renderFrame();
+      };
+    } else if (state.activeMode === 'fea') {
+      if (state.res?.fea?.ok) {
+        ctl.style.display = 'flex';
+        ctl.innerHTML = `<span>Deflection Scale</span><input type="range" id="exagRng" min="0" max="45" step="1" value="${state.feaExag}" style="width:120px"><span style="color:var(--cyan);font-family:monospace">${state.feaExag}×</span>`;
+        ctl.querySelector('#exagRng').oninput = (e) => {
+          state.feaExag = Number(e.target.value);
+          ctl.querySelector('span:last-child').textContent = `${state.feaExag}×`;
+          rebuildMesh();
+        };
+        leg.style.display = 'flex';
+        leg.innerHTML = `<span>Low Stress</span><div class="bar-grad" style="background:linear-gradient(90deg,#1f5ceb,#14ccdb,#38db5c,#fac71f,#f0292e)"></div><span>Peak / Yield</span>`;
+      } else {
+        ctl.style.display = 'flex';
+        ctl.innerHTML = `<span style="color:var(--muted)">No FEA frame model in this recipe (try Cedar Planter, Bench, or Trailer)</span>`;
+      }
+    } else if (state.activeMode === 'overhang') {
+      leg.style.display = 'flex';
+      leg.innerHTML = `<span>Safe ≤45°</span><div class="bar-grad" style="background:linear-gradient(90deg,#1ab873,#f5a81f,#f02e38)"></div><span>>55° Support</span>`;
+    } else if (state.activeMode === 'mold_draft') {
+      leg.style.display = 'flex';
+      leg.innerHTML = `<span>Draft ≥3°</span><div class="bar-grad" style="background:linear-gradient(90deg,#1ab873,#f5a81f,#e024c7)"></div><span>Undercut</span>`;
+    }
+  }
+
+  function renderInspector() {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.activeTab));
+    const body = document.getElementById('tabBody');
+    const r = state.res;
+    if (!r) { body.innerHTML = ''; return; }
+
+    if (state.activeTab === 'analysis') {
+      const mRows = Object.entries(r.metrics || {}).map(([k, v]) => {
+        let cls = '';
+        if (k === 'watertight') cls = v ? 'ok' : 'bad';
+        if (k === 'safetyFactor') cls = v >= 2 ? 'ok' : (v >= 1.5 ? 'warn' : 'bad');
+        if (k === 'tongueWeightPct') cls = (v >= 10 && v <= 15) ? 'ok' : 'bad';
+        return `<div class="kv"><span class="k">${esc(k)}</span><span class="v ${cls}">${esc(String(v))}</span></div>`;
+      }).join('');
+      const dfmHtml = r.dfm ? `<div class="sec-title" style="margin-top:12px">DFM Check</div>${Object.entries(r.dfm).map(([k, v]) => `<div class="kv"><span class="k">${esc(k)}</span><span class="v">${esc(String(v))}</span></div>`).join('')}` : '';
+      let balHtml = '';
+      if (r.balance) {
+        const pinLeft = Math.max(0, Math.min(100, (r.balance.tongueWeightPct / 25) * 100));
+        balHtml = `<div class="sec-title" style="margin-top:12px"><span>Trailer Tongue Weight</span><span style="color:${r.balance.inSafeBand ? '#4ade80' : '#f87171'}">${r.balance.tongueWeightPct.toFixed(1)}%</span></div>
+          <div class="gauge"><div class="gauge-track"><div class="gauge-safe"></div><div class="gauge-pin" style="left:${pinLeft}%"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted);margin-top:2px"><span>0%</span><span>Safe 10–15%</span><span>25%</span></div></div>`;
+      }
+      const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
+      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓ PASS · WATERTIGHT' : '⚠ CHECK WARNINGS'}</div>${mRows}${balHtml}${dfmHtml}${warnHtml}`;
+    } else if (state.activeTab === 'cutlist') {
+      let html = '';
+      if (r.cutList) {
+        html += `<div class="sec-title"><span>Stock Nesting (${r.cutList.sticksUsed} sticks)</span><span>${r.cutList.wastePct.toFixed(1)}% waste</span></div>`;
+        for (const st of r.cutList.sticks) {
+          const segs = st.cuts.map((c) => {
+            const pct = (c.length / st.stockLen) * 100;
+            const mit = (c.miterStart || c.miterEnd) ? ` ∠${c.miterStart}/${c.miterEnd}°` : '';
+            return `<div class="cut-seg" style="width:${pct.toFixed(2)}%" title="${esc(c.label)}: ${c.length}mm${mit}">${c.length}mm</div>`;
+          }).join('');
+          const remPct = Math.max(0, (st.rem / st.stockLen) * 100);
+          html += `<div class="stick-row"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted)"><span>Stick #${st.stick} (${st.stockLen} mm)</span><span>rem ${Math.round(st.rem)} mm</span></div><div class="stick-bar">${segs}<div class="cut-rem" style="width:${remPct.toFixed(2)}%"></div></div></div>`;
+        }
+      } else {
+        html += `<div style="color:var(--muted);margin-bottom:10px">No 1D lumber/tube stock cuts required for this build.</div>`;
+      }
+      html += `<div class="sec-title" style="margin-top:12px">Bill of Materials</div>`;
+      for (const b of (r.bom || [])) {
+        html += `<div class="bom-item"><b><span>${esc(b.item)}</span><span style="color:var(--cyan)">${esc(b.qty)}</span></b><small>${esc(b.note || '')}</small></div>`;
+      }
+      body.innerHTML = html;
+    } else {
+      const cleanJson = {
+        ok: r.ok,
+        domain: r.domain,
+        title: r.title,
+        metrics: r.metrics,
+        dfm: r.dfm,
+        feaSummary: r.fea?.ok ? r.fea.summary : null,
+        balance: r.balance || null,
+        cutListSummary: r.cutList ? { stockLen: r.cutList.stockLen, kerf: r.cutList.kerf, sticksUsed: r.cutList.sticksUsed, wastePct: Number(r.cutList.wastePct.toFixed(2)) } : null,
+        bom: r.bom,
+        warnings: r.warnings,
+      };
+      const text = JSON.stringify(cleanJson, null, 2);
+      body.innerHTML = `<button class="btn sec-b" id="copyJson" style="width:100%;margin-bottom:7px">Copy Agent JSON</button><pre class="json">${esc(text)}</pre>`;
+      body.querySelector('#copyJson').onclick = () => navigator.clipboard?.writeText(text);
+    }
+  }
+
+  function renderSliders(recipe) {
+    const box = document.getElementById('sliderBox');
+    box.innerHTML = '';
+    for (const s of recipe.meta.sliders) {
+      const row = document.createElement('div');
+      row.className = 'slider-row';
+      const val = state.params[s.key];
+      row.innerHTML = `<div class="slider-lbl"><span>${esc(s.label)}</span><span id="sv_${s.key}">${val}</span></div><input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${val}">`;
+      const inp = row.querySelector('input');
+      inp.oninput = () => {
+        state.params[s.key] = Number(inp.value);
+        row.querySelector(`#sv_${s.key}`).textContent = inp.value;
+        runActiveCode();
+      };
+      box.appendChild(row);
+    }
+  }
+
+  async function runActiveCode(resetCam = false) {
+    const errEl = document.getElementById('codeErr');
+    errEl.style.display = 'none';
+    const src = document.getElementById('codeBox').value;
+    const t0 = performance.now();
+    try {
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      // Convert ES module exports to plain script bindings so meta.defaults stays available in build().
+      const body = src.replace(/export\s+const\s+meta\b/, 'const meta')
+        .replace(/export\s+async\s+function\s+build\b/, 'async function build')
+        .replace(/if\s*\(import\.meta\.url[\s\S]*$/, '');
+      const runner = new AsyncFn('forge', 'params', `${body}\nreturn await build(forge, params);`);
+      const res = await runner(forge, state.params);
+      const ms = performance.now() - t0;
+      state.res = res;
+      state.lastRunMs = Number(ms.toFixed(1));
+      state.lastMetrics = res.metrics;
+      document.getElementById('runTime').textContent = `${state.lastRunMs} ms`;
+      if (resetCam && res.camera) state.cam = { ...res.camera, target: [...res.camera.target] };
+      rebuildMesh();
+      renderInspector();
+    } catch (e) {
+      errEl.textContent = e.message || String(e);
+      errEl.style.display = 'block';
+      state.consoleErrors.push(errEl.textContent);
+    }
+  }
+
+  async function selectRecipe(id, overrideMode = null) {
+    const rec = recipeMap.get(id);
+    if (!rec) return;
+    state.activeRecipe = id;
+    state.params = { ...rec.meta.defaults };
+    state.activeMode = overrideMode || rec.meta.defaultMode || 'pbr';
+    document.querySelectorAll('.rbtn').forEach((b) => b.classList.toggle('active', b.dataset.recipe === id));
+    document.getElementById('hudTitle').textContent = rec.meta.title;
+    document.getElementById('hudSub').textContent = rec.meta.subtitle;
+    document.getElementById('codeBox').value = rec.source || `// Live Codemode build(forge, params)\nasync function build(forge, params) { return await presetBuild(forge, params); }`;
+    renderSliders(rec);
+    await runActiveCode(true);
+  }
+
+  document.querySelectorAll('.mbtn').forEach((b) => {
+    b.onclick = () => {
+      state.activeMode = b.dataset.mode;
+      rebuildMesh();
+    };
+  });
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.onclick = () => {
+      state.activeTab = t.dataset.tab;
+      renderInspector();
+    };
+  });
+  document.getElementById('runBtn').onclick = () => runActiveCode(false);
+  document.getElementById('resetCodeBtn').onclick = () => {
+    const rec = recipeMap.get(state.activeRecipe);
+    document.getElementById('codeBox').value = rec.source;
+    state.params = { ...rec.meta.defaults };
+    renderSliders(rec);
+    runActiveCode(true);
+  };
+  document.getElementById('dlStl').onclick = () => {
+    if (!state.res?.exportParts?.length) return;
+    const merged = state.res.exportParts.length === 1 ? state.res.exportParts[0] : forge.Solid.merge(state.res.exportParts);
+    downloadBlob(merged.toBinarySTL(), `${state.activeRecipe}.stl`, 'model/stl');
+  };
+  document.getElementById('dl3mf').onclick = () => {
+    if (!state.res?.exportParts?.length) return;
+    downloadBlob(forge.export3MF(state.res.exportParts, state.res.title), `${state.activeRecipe}.3mf`, 'model/3mf');
+  };
+
+  window.__BLOOD_FORGE_API__ = { selectRecipe, setMode: (m) => { state.activeMode = m; rebuildMesh(); }, setTab: (t) => { state.activeTab = t; renderInspector(); }, run: () => runActiveCode(false), setParam: (k, v) => { state.params[k] = v; return runActiveCode(false); }, setCamera: (c) => { Object.assign(state.cam, c); renderFrame(); } };
+
+  await selectRecipe(recipes[0].meta.id);
+}

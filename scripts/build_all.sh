@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_CC=clang-20
+export BLOOD_WASM_LD=wasm-ld-20
+
+WS="/home/antigravity/.local/bin/wasmshake"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+mkdir -p dist/raw dist/attest
+
+echo "=== 1. Blood workspace check & test ==="
+blood check
+blood test
+
+echo "=== 2. Build raw wasm32 kernels (--opt z) ==="
+blood build blood_poly.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/blood_poly.wasm
+blood build blood_stiff.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/blood_stiff.wasm
+
+POLY_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,poly_version,poly_earcut_f64,poly_deviation_f64,poly_offset_2d,poly_boolean_2d,poly_extrude,poly_revolve,poly_mitered_prism,poly_validate_mesh,poly_analyze_dfm,poly_write_stl"
+STIFF_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,stiff_version,stiff_solve_frame,stiff_optimize_cutlist,stiff_trailer_balance"
+
+echo "=== 3. wasmshake shake + superopt + attest + dts + check ==="
+for pair in "blood_poly:${POLY_EXPORTS}" "blood_stiff:${STIFF_EXPORTS}"; do
+  NAME="${pair%%:*}"
+  EXPORTS="${pair#*:}"
+  RAW="dist/raw/${NAME}.wasm"
+  OUT="dist/${NAME}.wasm"
+  STATIC="dist/attest/${NAME}.static.wasm"
+  ATT="dist/attest/${NAME}.attest.json"
+
+  "$WS" shake "$RAW" -o "$OUT" \
+    --exports="$EXPORTS" \
+    --opt --superopt --icf=safe --trim-data-zeros --strip-custom --quiet
+
+  "$WS" attest "$RAW" -o "$STATIC" --attest="$ATT" --exports="$EXPORTS" --quiet
+  "$WS" verify-attest "$ATT" --input="$RAW" --output="$STATIC" --quiet
+  "$WS" dts "$OUT" -o "dist/${NAME}.d.ts" --quiet
+  "$WS" check "$OUT"
+
+  RAW_B=$(wc -c < "$RAW")
+  OUT_B=$(wc -c < "$OUT")
+  GZ_B=$(gzip -9c "$OUT" | wc -c)
+  printf "  %-14s raw=%7d B  shaken=%7d B  gzip9=%6d B\n" "$NAME" "$RAW_B" "$OUT_B" "$GZ_B"
+done
+
+echo "=== 4. Done ==="

@@ -1,0 +1,820 @@
+// 3D watertight manifold solid builders, halfedge validator, DFM analyzers, and binary STL writer.
+// All meshes are right-handed Y-up with CCW outward triangle winding (positive signed volume).
+namespace blood_poly
+
+pub struct Mesh {
+    verts: Vec<f64>,
+    tris: Vec<u32>,
+}
+
+pub struct MeshReport {
+    vert_count: u32,
+    tri_count: u32,
+    edge_count: u32,
+    open_edges: u32,
+    non_manifold_edges: u32,
+    components: u32,
+    euler: i32,
+    genus: i32,
+    is_manifold: bool,
+    volume: f64,
+    surface_area: f64,
+    cx: f64,
+    cy: f64,
+    cz: f64,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+}
+
+pub fn mesh_empty() -> Mesh {
+    Mesh { verts: [], tris: [] }
+}
+
+priv fn push_v3(mut verts: Vec<f64>, x: f64, y: f64, z: f64) -> u32 {
+    let id: u32 = (verts.len() / 3).to_u32()
+    verts.push(x)
+    verts.push(y)
+    verts.push(z)
+    id
+}
+
+priv fn push_tri(mut tris: Vec<u32>, a: u32, b: u32, c: u32) {
+    if a == b || b == c || c == a { return }
+    tris.push(a)
+    tris.push(b)
+    tris.push(c)
+}
+
+// Extrudes a 2D CrossSection (in XZ plane, or XY mapped to (x, y_height, z=-y2d)) along +Y.
+// Wait: for standard CAD consistency with Y-up:
+// Map 2D (px, py) -> 3D (px, h, -py) so CCW in 2D (looking down -Y) gives outward CCW 3D caps!
+// Check normal of 2D CCW triangle (0,0), (1,0), (0,1) mapped to (0,h,0), (1,h,0), (0,h,-1):
+// e1 = (1,0,0), e2 = (0,0,-1), e1 x e2 = (0, +1, 0) => +Y UP! Exact outward normal!
+pub fn solid_extrude(
+    cs_in: CrossSection,
+    height: f64,
+    divisions_in: u32,
+    twist_deg: f64,
+    scale_x: f64,
+    scale_y: f64,
+) -> Mesh {
+    let cs: CrossSection = cs_ensure_winding(cs_in)
+    if cs.offsets.len() == 0 || height <= 1e-12 { return mesh_empty() }
+    let divisions: u32 = if divisions_in < 1u32 { 1u32 } else { divisions_in }
+    let nv2: u64 = cs.xy.len() / 2
+    if nv2 < 3 { return mesh_empty() }
+
+    // Prepare earcut input: first ring must be outer (assume single outer + holes OR handle per-outer group).
+    // Split rings into groups: each CCW outer ring owns all CW hole rings whose first vertex lies inside it.
+    let nr: u64 = cs.offsets.len()
+    let is_outer: Vec<bool> = []
+    let owner: Vec<u64> = []
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let a: f64 = ring_area_ccw(cs.xy.view_of(), s, e)
+        is_outer.push(a > 0.0)
+        owner.push(r)
+    }
+    for r in 0..nr {
+        if is_outer[r] { continue }
+        let (s, _e) = cs_ring_bounds(cs, r)
+        let px: f64 = cs.xy[s * 2]
+        let py: f64 = cs.xy[s * 2 + 1]
+        let best_outer: u64 = r
+        let best_area: f64 = std.f64.INFINITY
+        for o in 0..nr {
+            if !is_outer[o] { continue }
+            let (os, oe) = cs_ring_bounds(cs, o)
+            if cs_point_in_ring(cs.xy.view_of(), os, oe, px, py) {
+                let oa: f64 = ring_area_ccw(cs.xy.view_of(), os, oe)
+                if oa < best_area {
+                    best_area = oa
+                    best_outer = o
+                }
+            }
+        }
+        owner[r] = best_outer
+    }
+
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    let twist_rad: f64 = twist_deg * std.f64.PI / 180.0
+
+    // Create vertex layers 0..=divisions for all 2D vertices.
+    for layer in 0..=divisions {
+        let t: f64 = layer.to_f64() / divisions.to_f64()
+        let y: f64 = height * t
+        let ang: f64 = twist_rad * t
+        let ca: f64 = std.f64.cos(ang)
+        let sa: f64 = std.f64.sin(ang)
+        let sx_t: f64 = 1.0 + (scale_x - 1.0) * t
+        let sy_t: f64 = 1.0 + (scale_y - 1.0) * t
+        for v in 0..nv2 {
+            let px: f64 = cs.xy[v * 2] * sx_t
+            let py: f64 = cs.xy[v * 2 + 1] * sy_t
+            let rx: f64 = px * ca - py * sa
+            let rz: f64 = -(px * sa + py * ca)
+            let _ = push_v3(mut verts, rx, y, rz)
+        }
+    }
+
+    // Side walls for every ring across all divisions.
+    // For CCW outer ring: (p0 -> p1) mapped to 3D at layer 0->1:
+    // quad (b0, b1, t1, t0) has normal (b1-b0) x (t0-b0) = (dx,0,-dz) x (0,h,0) = (dz*h, 0, dx*h) => OUTWARD!
+    // Check: (0,0)->(1,0): e1=(1,0,0), e2=(0,1,0), e1xe2 = (0,0,1). In 2D (0,0)->(1,0) bottom edge of CCW square,
+    // outward normal is (0,-1) in 2D => (0,+1) in 3D Z! EXACT!
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let len: u64 = e - s
+        if len < 3 { continue }
+        for layer in 0..divisions {
+            let base_b: u32 = (layer.to_u64() * nv2).to_u32()
+            let base_t: u32 = ((layer + 1u32).to_u64() * nv2).to_u32()
+            for k in 0..len {
+                let i0: u32 = (s + k).to_u32()
+                let i1: u32 = (s + ((k + 1) % len)).to_u32()
+                let b0: u32 = base_b + i0
+                let b1: u32 = base_b + i1
+                let t0: u32 = base_t + i0
+                let t1: u32 = base_t + i1
+                push_tri(mut tris, b0, b1, t1)
+                push_tri(mut tris, b0, t1, t0)
+            }
+        }
+    }
+
+    // Triangulate bottom and top caps per outer group via earcut.
+    let top_base: u32 = (divisions.to_u64() * nv2).to_u32()
+    for o in 0..nr {
+        if !is_outer[o] { continue }
+        let coords: Vec<f64> = []
+        let holes: Vec<u32> = []
+        let map_idx: Vec<u32> = []
+        let (os, oe) = cs_ring_bounds(cs, o)
+        for v in os..oe {
+            coords.push(cs.xy[v * 2])
+            coords.push(cs.xy[v * 2 + 1])
+            map_idx.push(v.to_u32())
+        }
+        for r in 0..nr {
+            if is_outer[r] || owner[r] != o { continue }
+            holes.push((coords.len() / 2).to_u32())
+            let (hs, he) = cs_ring_bounds(cs, r)
+            for v in hs..he {
+                coords.push(cs.xy[v * 2])
+                coords.push(cs.xy[v * 2 + 1])
+                map_idx.push(v.to_u32())
+            }
+        }
+        let cap: Vec<u32> = earcut(coords.view_of(), holes.view_of(), 2u32)
+        // Note: mapbox/earcut outputs CW triangles in 2D (area < 0), so reverse (a, c, b) for +Y top cap!
+        let k: u64 = 0
+        while k + 2 < cap.len() {
+            let a: u32 = map_idx[cap[k].to_u64()]
+            let b: u32 = map_idx[cap[k + 1].to_u64()]
+            let c: u32 = map_idx[cap[k + 2].to_u64()]
+            // Check 2D winding explicitly so top cap ALWAYS points +Y and bottom cap ALWAYS points -Y.
+            let ax: f64 = cs.xy[a.to_u64() * 2]
+            let ay: f64 = cs.xy[a.to_u64() * 2 + 1]
+            let bx: f64 = cs.xy[b.to_u64() * 2]
+            let by: f64 = cs.xy[b.to_u64() * 2 + 1]
+            let cx: f64 = cs.xy[c.to_u64() * 2]
+            let cy: f64 = cs.xy[c.to_u64() * 2 + 1]
+            let cr: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+            if cr > 0.0 {
+                push_tri(mut tris, top_base + a, top_base + b, top_base + c)
+                push_tri(mut tris, a, c, b)
+            } else if cr < 0.0 {
+                push_tri(mut tris, top_base + a, top_base + c, top_base + b)
+                push_tri(mut tris, a, b, c)
+            }
+            k += 3
+        }
+    }
+
+    Mesh { verts: verts, tris: tris }
+}
+
+// Revolves a 2D CrossSection (x >= 0 radius, y height) around the +Y axis.
+// Points with x <= 1e-9 share a single pole vertex (strictly watertight manifold!).
+pub fn solid_revolve(cs_in: CrossSection, segs_in: u32, revolve_deg: f64) -> Mesh {
+    let cs: CrossSection = cs_ensure_winding(cs_in)
+    if cs.offsets.len() == 0 { return mesh_empty() }
+    let full: bool = revolve_deg >= 360.0 - 1e-9
+    let deg: f64 = std.f64.clamp(revolve_deg, 1.0, 360.0)
+    let segs: u32 = if segs_in < 3u32 { 3u32 } else { segs_in }
+    let nv2: u64 = cs.xy.len() / 2
+    let n_rings: u32 = if full { segs } else { segs + 1u32 }
+    let total_rad: f64 = deg * std.f64.PI / 180.0
+
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    // Map (ring * nv2 + v) -> vertex id. Pole vertices (x <= 1e-9) reuse ring 0 id across all rings.
+    let vmap: Vec<u32> = []
+    let is_pole: Vec<bool> = []
+    for v in 0..nv2 {
+        is_pole.push(cs.xy[v * 2] <= 1e-9)
+    }
+
+    for ri in 0..n_rings {
+        let ang: f64 = if full {
+            std.f64.TAU * ri.to_f64() / segs.to_f64()
+        } else {
+            total_rad * ri.to_f64() / segs.to_f64()
+        }
+        let ca: f64 = std.f64.cos(ang)
+        let sa: f64 = std.f64.sin(ang)
+        for v in 0..nv2 {
+            let rx: f64 = std.f64.max(0.0, cs.xy[v * 2])
+            let py: f64 = cs.xy[v * 2 + 1]
+            if is_pole[v] && ri > 0u32 {
+                vmap.push(vmap[v])
+            } else if is_pole[v] {
+                let id: u32 = push_v3(mut verts, 0.0, py, 0.0)
+                vmap.push(id)
+            } else {
+                // Revolve CCW around +Y: x = r*cos(a), z = -r*sin(a) (matches right-hand rule around +Y).
+                let id: u32 = push_v3(mut verts, rx * ca, py, -rx * sa)
+                vmap.push(id)
+            }
+        }
+    }
+
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let len: u64 = e - s
+        if len < 3 { continue }
+        for ri in 0..segs {
+            let r_next: u32 = if full { (ri + 1u32) % segs } else { ri + 1u32 }
+            for k in 0..len {
+                let v0: u64 = s + k
+                let v1: u64 = s + ((k + 1) % len)
+                // Skip degenerate pole-to-pole edges (axis segments).
+                if is_pole[v0] && is_pole[v1] { continue }
+                let a: u32 = vmap[ri.to_u64() * nv2 + v0]
+                let b: u32 = vmap[ri.to_u64() * nv2 + v1]
+                let c: u32 = vmap[r_next.to_u64() * nv2 + v1]
+                let d: u32 = vmap[r_next.to_u64() * nv2 + v0]
+                // Verify outward winding for CCW profile revolved CCW around +Y:
+                // profile edge (0,0)->(1,0) at a=0: a=(0,0,0), b=(1,0,0), d=(0,0,-eps).
+                // Tri (a, b, c) has (b-a)x(c-a) = (1,0,0)x(1,0,-eps) = (0,+eps,0) wait: bottom edge wants -Y!
+                // So outward winding is (a, c, b) and (a, d, c)!
+                push_tri(mut tris, a, c, b)
+                push_tri(mut tris, a, d, c)
+            }
+        }
+    }
+
+    // If partial revolve (< 360°), add start and end planar caps using earcut.
+    if !full {
+        let is_outer: Vec<bool> = []
+        let owner: Vec<u64> = []
+        for r in 0..nr {
+            let (s, e) = cs_ring_bounds(cs, r)
+            is_outer.push(ring_area_ccw(cs.xy.view_of(), s, e) > 0.0)
+            owner.push(r)
+        }
+        for r in 0..nr {
+            if is_outer[r] { continue }
+            let (s, _e) = cs_ring_bounds(cs, r)
+            let px: f64 = cs.xy[s * 2]
+            let py: f64 = cs.xy[s * 2 + 1]
+            let best_outer: u64 = r
+            let best_area: f64 = std.f64.INFINITY
+            for o in 0..nr {
+                if !is_outer[o] { continue }
+                let (os, oe) = cs_ring_bounds(cs, o)
+                if cs_point_in_ring(cs.xy.view_of(), os, oe, px, py) {
+                    let oa: f64 = ring_area_ccw(cs.xy.view_of(), os, oe)
+                    if oa < best_area {
+                        best_area = oa
+                        best_outer = o
+                    }
+                }
+            }
+            owner[r] = best_outer
+        }
+        for o in 0..nr {
+            if !is_outer[o] { continue }
+            let coords: Vec<f64> = []
+            let holes: Vec<u32> = []
+            let map_idx: Vec<u64> = []
+            let (os, oe) = cs_ring_bounds(cs, o)
+            for v in os..oe {
+                coords.push(cs.xy[v * 2])
+                coords.push(cs.xy[v * 2 + 1])
+                map_idx.push(v)
+            }
+            for r in 0..nr {
+                if is_outer[r] || owner[r] != o { continue }
+                holes.push((coords.len() / 2).to_u32())
+                let (hs, he) = cs_ring_bounds(cs, r)
+                for v in hs..he {
+                    coords.push(cs.xy[v * 2])
+                    coords.push(cs.xy[v * 2 + 1])
+                    map_idx.push(v)
+                }
+            }
+            let cap: Vec<u32> = earcut(coords.view_of(), holes.view_of(), 2u32)
+            let k: u64 = 0
+            while k + 2 < cap.len() {
+                let va: u64 = map_idx[cap[k].to_u64()]
+                let vb: u64 = map_idx[cap[k + 1].to_u64()]
+                let vc: u64 = map_idx[cap[k + 2].to_u64()]
+                let cr: f64 = (cs.xy[vb * 2] - cs.xy[va * 2]) * (cs.xy[vc * 2 + 1] - cs.xy[va * 2 + 1]) -
+                              (cs.xy[vb * 2 + 1] - cs.xy[va * 2 + 1]) * (cs.xy[vc * 2] - cs.xy[va * 2])
+                if cr > 0.0 {
+                    // Start cap at a=0 faces +Z (2D CCW mapped to XY plane).
+                    push_tri(mut tris, vmap[va], vmap[vb], vmap[vc])
+                    // End cap faces outward along -tangent.
+                    let ebase: u64 = segs.to_u64() * nv2
+                    push_tri(mut tris, vmap[ebase + va], vmap[ebase + vc], vmap[ebase + vb])
+                } else if cr < 0.0 {
+                    push_tri(mut tris, vmap[va], vmap[vc], vmap[vb])
+                    let ebase: u64 = segs.to_u64() * nv2
+                    push_tri(mut tris, vmap[ebase + va], vmap[ebase + vb], vmap[ebase + vc])
+                }
+                k += 3
+            }
+        }
+    }
+
+    Mesh { verts: verts, tris: tris }
+}
+
+// Extrudes a solid or hollow rectangular prism along X in [-length/2, +length/2]
+// with angled miter cut planes at both ends (angle in degrees relative to Y-Z plane).
+pub fn solid_mitered_prism(
+    w: f64,
+    h: f64,
+    wall_t: f64,
+    length: f64,
+    start_miter_deg: f64,
+    end_miter_deg: f64,
+) -> Mesh {
+    let hw: f64 = w * 0.5
+    let hh: f64 = h * 0.5
+    let hl: f64 = length * 0.5
+    let ts: f64 = std.f64.sin(start_miter_deg * std.f64.PI / 180.0) / std.f64.cos(start_miter_deg * std.f64.PI / 180.0)
+    let te: f64 = std.f64.sin(end_miter_deg * std.f64.PI / 180.0) / std.f64.cos(end_miter_deg * std.f64.PI / 180.0)
+
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    let ys: [f64; 4] = [-hh, -hh, hh, hh]
+    let zs: [f64; 4] = [-hw, hw, hw, -hw]
+
+    let hollow: bool = wall_t > 1e-6 && wall_t * 2.0 < std.f64.min(w, h)
+    if !hollow {
+        // 0..3: start end (x = -hl + z * ts), 4..7: end (x = +hl + z * te)
+        for k in 0..4 {
+            let _ = push_v3(mut verts, -hl + zs[k] * ts, ys[k], zs[k])
+        }
+        for k in 0..4 {
+            let _ = push_v3(mut verts, hl + zs[k] * te, ys[k], zs[k])
+        }
+        // Check side winding: (y,z) loop (-hh,-hw)->(-hh,+hw)->(+hh,+hw)->(+hh,-hw) goes CCW looking from +X!
+        for k in 0..4 {
+            let k1: u32 = ((k + 1) % 4).to_u32()
+            let s0: u32 = k.to_u32()
+            let s1: u32 = k1
+            let e0: u32 = 4u32 + k.to_u32()
+            let e1: u32 = 4u32 + k1
+            // k=0: (-hh,-hw)->(-hh,+hw) bottom face wants -Y!
+            // (s0, e0, e1): (+X) x (+Z) = -Y! Exact!
+            push_tri(mut tris, s0, e0, e1)
+            push_tri(mut tris, s0, e1, s1)
+        }
+        // Start cap (-X normal): (0, 1, 2) has (+Z) x (+Y) = -X! Exact!
+        push_tri(mut tris, 0u32, 1u32, 2u32)
+        push_tri(mut tris, 0u32, 2u32, 3u32)
+        // End cap (+X normal): (4, 6, 5) has (+Y) x (+Z) = +X! Exact!
+        push_tri(mut tris, 4u32, 6u32, 5u32)
+        push_tri(mut tris, 4u32, 7u32, 6u32)
+    } else {
+        let iys: [f64; 4] = [-(hh - wall_t), -(hh - wall_t), hh - wall_t, hh - wall_t]
+        let izs: [f64; 4] = [-(hw - wall_t), hw - wall_t, hw - wall_t, -(hw - wall_t)]
+        // 0..3 outer start, 4..7 outer end, 8..11 inner start, 12..15 inner end
+        for k in 0..4 { let _ = push_v3(mut verts, -hl + zs[k] * ts, ys[k], zs[k]) }
+        for k in 0..4 { let _ = push_v3(mut verts, hl + zs[k] * te, ys[k], zs[k]) }
+        for k in 0..4 { let _ = push_v3(mut verts, -hl + izs[k] * ts, iys[k], izs[k]) }
+        for k in 0..4 { let _ = push_v3(mut verts, hl + izs[k] * te, iys[k], izs[k]) }
+        for k in 0..4 {
+            let k1: u32 = ((k + 1) % 4).to_u32()
+            let os0: u32 = k.to_u32()
+            let os1: u32 = k1
+            let oe0: u32 = 4u32 + k.to_u32()
+            let oe1: u32 = 4u32 + k1
+            push_tri(mut tris, os0, oe0, oe1)
+            push_tri(mut tris, os0, oe1, os1)
+
+            let is0: u32 = 8u32 + k.to_u32()
+            let is1: u32 = 8u32 + k1
+            let ie0: u32 = 12u32 + k.to_u32()
+            let ie1: u32 = 12u32 + k1
+            // Inner walls point inward (opposite outer).
+            push_tri(mut tris, is0, ie1, ie0)
+            push_tri(mut tris, is0, is1, ie1)
+
+            // Start cap ring (-X normal).
+            push_tri(mut tris, os0, os1, is1)
+            push_tri(mut tris, os0, is1, is0)
+            // End cap ring (+X normal).
+            push_tri(mut tris, oe0, ie1, oe1)
+            push_tri(mut tris, oe0, ie0, ie1)
+        }
+    }
+    Mesh { verts: verts, tris: tris }
+}
+
+pub fn solid_box(sx: f64, sy: f64, sz: f64, centered: bool) -> Mesh {
+    let hx: f64 = if centered { -sx * 0.5 } else { 0.0 }
+    let hy: f64 = if centered { -sy * 0.5 } else { 0.0 }
+    let hz: f64 = if centered { -sz * 0.5 } else { 0.0 }
+    let x1: f64 = hx + sx
+    let y1: f64 = hy + sy
+    let z1: f64 = hz + sz
+    let verts: Vec<f64> = [
+        hx, hy, hz,  x1, hy, hz,  x1, y1, hz,  hx, y1, hz,
+        hx, hy, z1,  x1, hy, z1,  x1, y1, z1,  hx, y1, z1,
+    ]
+    let tris: Vec<u32> = [
+        4u32, 5u32, 6u32,  4u32, 6u32, 7u32, // +Z
+        1u32, 0u32, 3u32,  1u32, 3u32, 2u32, // -Z
+        5u32, 1u32, 2u32,  5u32, 2u32, 6u32, // +X
+        0u32, 4u32, 7u32,  0u32, 7u32, 3u32, // -X
+        7u32, 6u32, 2u32,  7u32, 2u32, 3u32, // +Y
+        0u32, 1u32, 5u32,  0u32, 5u32, 4u32, // -Y
+    ]
+    Mesh { verts: verts, tris: tris }
+}
+
+// Halfedge Manifold Validator & volumetric properties.
+priv fn edge_key(u: u32, v: u32) -> u64 {
+    (u.to_u64() << 32u64) | v.to_u64()
+}
+
+priv fn ufind(mut parent: Vec<u32>, x: u32) -> u32 {
+    let r: u32 = x
+    while parent[r.to_u64()] != r {
+        r = parent[r.to_u64()]
+    }
+    let c: u32 = x
+    while parent[c.to_u64()] != r {
+        let nxt: u32 = parent[c.to_u64()]
+        parent[c.to_u64()] = r
+        c = nxt
+    }
+    r
+}
+
+pub fn validate_mesh(verts: [f64], tris: [u32]) -> MeshReport {
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv == 0 || nt == 0 {
+        return MeshReport {
+            vert_count: 0u32, tri_count: 0u32, edge_count: 0u32,
+            open_edges: 0u32, non_manifold_edges: 0u32, components: 0u32,
+            euler: 0i32, genus: 0i32, is_manifold: false,
+            volume: 0.0, surface_area: 0.0, cx: 0.0, cy: 0.0, cz: 0.0,
+            min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0,
+        }
+    }
+
+    let min_x: f64 = verts[0]
+    let min_y: f64 = verts[1]
+    let min_z: f64 = verts[2]
+    let max_x: f64 = min_x
+    let max_y: f64 = min_y
+    let max_z: f64 = min_z
+    for i in 1..nv {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if x < min_x { min_x = x }
+        if y < min_y { min_y = y }
+        if z < min_z { min_z = z }
+        if x > max_x { max_x = x }
+        if y > max_y { max_y = y }
+        if z > max_z { max_z = z }
+    }
+
+    let used_vert: Vec<bool> = []
+    let parent: Vec<u32> = []
+    for i in 0..nv {
+        used_vert.push(false)
+        parent.push(i.to_u32())
+    }
+
+    let dir_counts: Map<u64, u32> = Map.new()
+    let vol6: f64 = 0.0
+    let area2: f64 = 0.0
+    let cmx: f64 = 0.0
+    let cmy: f64 = 0.0
+    let cmz: f64 = 0.0
+
+    for t in 0..nt {
+        let a: u32 = tris[t * 3]
+        let b: u32 = tris[t * 3 + 1]
+        let c: u32 = tris[t * 3 + 2]
+        used_vert[a.to_u64()] = true
+        used_vert[b.to_u64()] = true
+        used_vert[c.to_u64()] = true
+
+        // Union-find vertices for connected component count.
+        let ra: u32 = ufind(mut parent, a)
+        let rb: u32 = ufind(mut parent, b)
+        if ra != rb { parent[rb.to_u64()] = ra }
+        let rc: u32 = ufind(mut parent, c)
+        if ra != rc { parent[rc.to_u64()] = ra }
+
+        let k0: u64 = edge_key(a, b)
+        let k1: u64 = edge_key(b, c)
+        let k2: u64 = edge_key(c, a)
+        dir_counts.insert(k0, (dir_counts.lookup(k0) ?? 0u32) + 1u32)
+        dir_counts.insert(k1, (dir_counts.lookup(k1) ?? 0u32) + 1u32)
+        dir_counts.insert(k2, (dir_counts.lookup(k2) ?? 0u32) + 1u32)
+
+        let ax: f64 = verts[a.to_u64() * 3]
+        let ay: f64 = verts[a.to_u64() * 3 + 1]
+        let az: f64 = verts[a.to_u64() * 3 + 2]
+        let bx: f64 = verts[b.to_u64() * 3]
+        let by: f64 = verts[b.to_u64() * 3 + 1]
+        let bz: f64 = verts[b.to_u64() * 3 + 2]
+        let cx: f64 = verts[c.to_u64() * 3]
+        let cy: f64 = verts[c.to_u64() * 3 + 1]
+        let cz: f64 = verts[c.to_u64() * 3 + 2]
+
+        // Signed volume of tetrahedron with origin: a . (b x c) / 6.
+        let bcx: f64 = by * cz - bz * cy
+        let bcy: f64 = bz * cx - bx * cz
+        let bcz: f64 = bx * cy - by * cx
+        let dv6: f64 = ax * bcx + ay * bcy + az * bcz
+        vol6 += dv6
+        cmx += dv6 * (ax + bx + cx) * 0.25
+        cmy += dv6 * (ay + by + cy) * 0.25
+        cmz += dv6 * (az + bz + cz) * 0.25
+
+        let e1x: f64 = bx - ax
+        let e1y: f64 = by - ay
+        let e1z: f64 = bz - az
+        let e2x: f64 = cx - ax
+        let e2y: f64 = cy - ay
+        let e2z: f64 = cz - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        area2 += std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+    }
+
+    let keys: [u64] = dir_counts.keys_view()
+    let open_edges: u32 = 0u32
+    let non_manifold: u32 = 0u32
+    let undir_edges: u32 = 0u32
+    for i in 0..keys.len() {
+        let k: u64 = keys[i]
+        let cnt: u32 = dir_counts.lookup(k) ?? 0u32
+        let u: u32 = (k >> 32u64).to_u32()
+        let v: u32 = (k & 0xFFFF_FFFFu64).to_u32()
+        if cnt > 1u32 { non_manifold += 1u32 }
+        let twin_cnt: u32 = dir_counts.lookup(edge_key(v, u)) ?? 0u32
+        if twin_cnt == 0u32 {
+            open_edges += 1u32
+            undir_edges += 1u32
+        } else if u < v {
+            undir_edges += 1u32
+        }
+    }
+
+    let v_used: u32 = 0u32
+    let comps: u32 = 0u32
+    for i in 0..nv {
+        if used_vert[i] {
+            v_used += 1u32
+            if ufind(mut parent, i.to_u32()) == i.to_u32() {
+                comps += 1u32
+            }
+        }
+    }
+
+    let euler: i32 = v_used.to_i32() - undir_edges.to_i32() + nt.to_i32()
+    let is_manifold: bool = nt > 0 && open_edges == 0u32 && non_manifold == 0u32
+    let genus: i32 = if is_manifold { (2i32 * comps.to_i32() - euler) / 2i32 } else { 0i32 }
+    let volume: f64 = vol6 / 6.0
+    let cx_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmx / vol6 } else { (min_x + max_x) * 0.5 }
+    let cy_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmy / vol6 } else { (min_y + max_y) * 0.5 }
+    let cz_out: f64 = if std.f64.abs(vol6) > 1e-18 { cmz / vol6 } else { (min_z + max_z) * 0.5 }
+
+    MeshReport {
+        vert_count: v_used,
+        tri_count: nt.to_u32(),
+        edge_count: undir_edges,
+        open_edges: open_edges,
+        non_manifold_edges: non_manifold,
+        components: comps,
+        euler: euler,
+        genus: genus,
+        is_manifold: is_manifold,
+        volume: volume,
+        surface_area: area2 * 0.5,
+        cx: cx_out,
+        cy: cy_out,
+        cz: cz_out,
+        min_x: min_x,
+        min_y: min_y,
+        min_z: min_z,
+        max_x: max_x,
+        max_y: max_y,
+        max_z: max_z,
+    }
+}
+
+// DFM analysis:
+// mode 0: 3D-print overhangs (p0 = max_overhang_deg, p1 = bed_y_tol).
+//   Overhang angle = asin(clamp(-ny, 0, 1)) * 180/PI (0=vertical, 45=45° overhang, 90=flat ceiling).
+// mode 1: Mold pull-axis draft & undercuts (p0,p1,p2 = pull dir xyz, p3 = min_draft_deg).
+//   Draft angle = asin(clamp(dot(n, pull), -1, 1)) * 180/PI (<0 undercut, <min shallow).
+// Writes per-vertex risk [0..1] into out_risk and 4 summary f64s into out_summary:
+//   [flagged_tris, flagged_area, worst_angle_deg, severe_tris]
+pub fn analyze_dfm(
+    mode: u32,
+    verts: [f64],
+    tris: [u32],
+    p0: f64,
+    p1: f64,
+    p2: f64,
+    p3: f64,
+    mut out_risk: [f32],
+    mut out_summary: [f64],
+) -> u32 {
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv == 0 || nt == 0 || out_risk.len() < nv || out_summary.len() < 4 { return 0u32 }
+    for i in 0..nv { out_risk[i] = 0.0 }
+
+    let min_y: f64 = verts[1]
+    for i in 1..nv {
+        if verts[i * 3 + 1] < min_y { min_y = verts[i * 3 + 1] }
+    }
+
+    let plen: f64 = std.f64.sqrt(p0 * p0 + p1 * p1 + p2 * p2)
+    let px: f64 = if plen > 1e-12 { p0 / plen } else { 0.0 }
+    let py: f64 = if plen > 1e-12 { p1 / plen } else { 1.0 }
+    let pz: f64 = if plen > 1e-12 { p2 / plen } else { 0.0 }
+
+    let flagged_tris: u32 = 0u32
+    let severe_tris: u32 = 0u32
+    let flagged_area: f64 = 0.0
+    let worst_deg: f64 = if mode == 0u32 { 0.0 } else { 90.0 }
+    let rad_to_deg: f64 = 180.0 / std.f64.PI
+
+    for t in 0..nt {
+        let a: u64 = tris[t * 3].to_u64()
+        let b: u64 = tris[t * 3 + 1].to_u64()
+        let c: u64 = tris[t * 3 + 2].to_u64()
+        let ax: f64 = verts[a * 3]
+        let ay: f64 = verts[a * 3 + 1]
+        let az: f64 = verts[a * 3 + 2]
+        let e1x: f64 = verts[b * 3] - ax
+        let e1y: f64 = verts[b * 3 + 1] - ay
+        let e1z: f64 = verts[b * 3 + 2] - az
+        let e2x: f64 = verts[c * 3] - ax
+        let e2y: f64 = verts[c * 3 + 1] - ay
+        let e2z: f64 = verts[c * 3 + 2] - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen <= 1e-15 { continue }
+        let area: f64 = nlen * 0.5
+        nx /= nlen
+        ny /= nlen
+        nz /= nlen
+
+        let risk: f32 = 0.0
+        if mode == 0u32 {
+            // Skip triangles resting directly on the build plate (within p1 tolerance).
+            let max_tri_y: f64 = std.f64.max(ay, std.f64.max(verts[b * 3 + 1], verts[c * 3 + 1]))
+            if max_tri_y > min_y + p1 && ny < -1e-6 {
+                let ov_deg: f64 = std.f64.asin(std.f64.clamp(-ny, 0.0, 1.0)) * rad_to_deg
+                if ov_deg > worst_deg { worst_deg = ov_deg }
+                if ov_deg > p0 + 10.0 {
+                    risk = 1.0
+                    flagged_tris += 1u32
+                    severe_tris += 1u32
+                    flagged_area += area
+                } else if ov_deg > p0 {
+                    risk = 0.6
+                    flagged_tris += 1u32
+                    flagged_area += area
+                } else if ov_deg > p0 - 10.0 {
+                    risk = 0.25
+                }
+            }
+        } else {
+            // Mold pull-axis draft/undercut check; skip bottom face sitting flat on parting plane.
+            let d: f64 = nx * px + ny * py + nz * pz
+            let draft_deg: f64 = std.f64.asin(std.f64.clamp(d, -1.0, 1.0)) * rad_to_deg
+            if draft_deg < worst_deg { worst_deg = draft_deg }
+            if d < -1e-4 {
+                risk = 1.0
+                flagged_tris += 1u32
+                severe_tris += 1u32
+                flagged_area += area
+            } else if draft_deg < p3 {
+                risk = 0.55
+                flagged_tris += 1u32
+                flagged_area += area
+            } else {
+                risk = 0.0
+            }
+        }
+
+        if risk > out_risk[a] { out_risk[a] = risk }
+        if risk > out_risk[b] { out_risk[b] = risk }
+        if risk > out_risk[c] { out_risk[c] = risk }
+    }
+
+    out_summary[0] = flagged_tris.to_f64()
+    out_summary[1] = flagged_area
+    out_summary[2] = worst_deg
+    out_summary[3] = severe_tris.to_f64()
+    1u32
+}
+
+priv fn put_u32_le(mut out: [u8], pos: u64, val: u32) {
+    out[pos] = (val & 0xFFu32).to_u8()
+    out[pos + 1] = ((val >> 8u32) & 0xFFu32).to_u8()
+    out[pos + 2] = ((val >> 16u32) & 0xFFu32).to_u8()
+    out[pos + 3] = ((val >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn put_f32_le(mut out: [u8], pos: u64, val: f64) {
+    put_u32_le(mut out, pos, std.f32.to_bits(val.to_f32()))
+}
+
+// Writes binary STL (80B header + u32 tri_count + 50B per triangle). Returns byte length or 0 if buffer too small.
+pub fn write_binary_stl(verts: [f64], tris: [u32], mut out: [u8]) -> u32 {
+    let nt: u64 = tris.len() / 3
+    let total: u64 = 84 + nt * 50
+    if out.len() < total { return 0u32 }
+    let hdr: [u8] = "blood-forge binary STL (Y-up mm)"
+    for i in 0..80 {
+        out[i] = if i < hdr.len() { hdr[i] } else { 32u8 }
+    }
+    put_u32_le(mut out, 80, nt.to_u32())
+    let off: u64 = 84
+    for t in 0..nt {
+        let a: u64 = tris[t * 3].to_u64()
+        let b: u64 = tris[t * 3 + 1].to_u64()
+        let c: u64 = tris[t * 3 + 2].to_u64()
+        let ax: f64 = verts[a * 3]
+        let ay: f64 = verts[a * 3 + 1]
+        let az: f64 = verts[a * 3 + 2]
+        let bx: f64 = verts[b * 3]
+        let by: f64 = verts[b * 3 + 1]
+        let bz: f64 = verts[b * 3 + 2]
+        let cx: f64 = verts[c * 3]
+        let cy: f64 = verts[c * 3 + 1]
+        let cz: f64 = verts[c * 3 + 2]
+        let e1x: f64 = bx - ax
+        let e1y: f64 = by - ay
+        let e1z: f64 = bz - az
+        let e2x: f64 = cx - ax
+        let e2y: f64 = cy - ay
+        let e2z: f64 = cz - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen > 1e-15 {
+            nx /= nlen
+            ny /= nlen
+            nz /= nlen
+        } else {
+            nx = 0.0
+            ny = 0.0
+            nz = 0.0
+        }
+        put_f32_le(mut out, off, nx)
+        put_f32_le(mut out, off + 4, ny)
+        put_f32_le(mut out, off + 8, nz)
+        put_f32_le(mut out, off + 12, ax)
+        put_f32_le(mut out, off + 16, ay)
+        put_f32_le(mut out, off + 20, az)
+        put_f32_le(mut out, off + 24, bx)
+        put_f32_le(mut out, off + 28, by)
+        put_f32_le(mut out, off + 32, bz)
+        put_f32_le(mut out, off + 36, cx)
+        put_f32_le(mut out, off + 40, cy)
+        put_f32_le(mut out, off + 44, cz)
+        out[off + 48] = 0u8
+        out[off + 49] = 0u8
+        off += 50
+    }
+    total.to_u32()
+}

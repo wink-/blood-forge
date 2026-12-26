@@ -1,0 +1,372 @@
+// Port of 10 real JWock82/Pynite upstream textbook verification tests + cut-list & trailer balance.
+namespace blood_stiff
+
+priv fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+    std.f64.abs(a - b) <= tol
+}
+
+priv fn rel_eq(a: f64, b: f64, rel: f64) -> bool {
+    std.f64.abs(a - b) <= std.f64.max(1e-9, std.f64.abs(b) * rel)
+}
+
+// 1. Pynite Testing/test_continuous_beam.py: test_3_support_beam_moments
+test "pynite 3-support continuous beam max moment = 18000" {
+    let nodes: [Node3D; 3] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, false),
+        make_node(120.0, 0.0, 0.0, false, true, false, false, false, false),
+        make_node(240.0, 0.0, 0.0, false, true, false, false, false, false),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0, g: 7700.0, rho: 0.001, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 20.0, iy: 100.0, iz: 150.0, j: 250.0, sy: 20.0, sz: 30.0, ct: 5.0 }]
+    // Model as 2 continuous elements sharing interior support node N2.
+    let mems: [Member3D; 2] = [
+        make_member(0u32, 1u32, 0u32, 0u32, 0.0),
+        make_member(1u32, 2u32, 0u32, 0u32, 0.0),
+    ]
+    let dls: [MemberDistLoad; 2] = [
+        MemberDistLoad { member: 0u32, dir: 1u32, w1: -10.0, w2: -10.0, x1: 0.0, x2: 120.0, load_case: 0u32 },
+        MemberDistLoad { member: 1u32, dir: 1u32, w1: -10.0, w2: -10.0, x1: 0.0, x2: 120.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let pls: [MemberPtLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    let (_ax, _vy, _vz, _my, mz_mid, _t, _dx, _dy, _dz) = eval_member_station(res.members[0], 120.0)
+    assert rel_eq(mz_mid, 18000.0, 1e-6)
+}
+
+// 2. Pynite Testing/test_continuous_beam.py: test_2_support_beam_moments (overhanging beam)
+test "pynite 2-support overhanging beam analytic moments" {
+    let nodes: [Node3D; 3] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, false),
+        make_node(10.0, 0.0, 0.0, false, true, false, false, false, false),
+        make_node(13.0, 0.0, 0.0, false, false, false, false, false, false),
+    ]
+    let mats: [Material; 1] = [Material { e: 1.0, g: 1.0, rho: 1.0, fy: 1.0 }]
+    let secs: [Section; 1] = [Section { a: 1.0, iy: 1.0, iz: 1.0, j: 1.0, sy: 1.0, sz: 1.0, ct: 1.0 }]
+    let mems: [Member3D; 2] = [
+        make_member(0u32, 1u32, 0u32, 0u32, 0.0),
+        make_member(1u32, 2u32, 0u32, 0u32, 0.0),
+    ]
+    let dls: [MemberDistLoad; 2] = [
+        MemberDistLoad { member: 0u32, dir: 1u32, w1: -10.0, w2: -10.0, x1: 0.0, x2: 10.0, load_case: 0u32 },
+        MemberDistLoad { member: 1u32, dir: 1u32, w1: -10.0, w2: -10.0, x1: 0.0, x2: 3.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let pls: [MemberPtLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    let (_ax1, _v1, _vz1, _my1, mz_sup, _t1, _dx1, _dy1, _dz1) = eval_member_station(res.members[0], 10.0)
+    // Analytic max over support: -w * a^2 / 2 = 45.0
+    assert rel_eq(mz_sup, 45.0, 1e-6)
+    // Analytic min in span: (w * (l+a)^2 * (l-a)^2) / (8 * l^2) = (-10 * 169 * 49) / 800 = -103.5125
+    let min_mz: f64 = 0.0
+    for st in 0..=100 {
+        let (_, _, _, _, mz, _, _, _, _) = eval_member_station(res.members[0], 10.0 * st.to_f64() / 100.0)
+        if mz < min_mz { min_mz = mz }
+    }
+    assert approx_eq(min_mz, -103.5125, 0.05)
+}
+
+// 3. Pynite Testing/test_torsion.py
+test "pynite torsion fixed-fixed beam reactions and torque" {
+    let nodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, false, true, true, true, true, true),
+        make_node(168.0, 0.0, 0.0, true, true, true, true, true, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0, g: 11400.0, rho: 0.000284, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 20.0, iy: 100.0, iz: 150.0, j: 250.0, sy: 20.0, sz: 30.0, ct: 5.0 }]
+    let mems: [Member3D; 1] = [make_member(0u32, 1u32, 0u32, 0u32, 0.0)]
+    let pls: [MemberPtLoad; 2] = [
+        MemberPtLoad { member: 0u32, dir: 3u32, mag: 5.0, x: 36.0, load_case: 0u32 },
+        MemberPtLoad { member: 0u32, dir: 3u32, mag: 10.0, x: 132.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    assert approx_eq(res.reactions[3], -6.0714, 0.01)
+    assert approx_eq(res.reactions[9], -8.9286, 0.01)
+    let (_, _, _, _, _, t_left, _, _, _) = eval_member_station(res.members[0], 10.0)
+    let (_, _, _, _, _, t_right, _, _, _) = eval_member_station(res.members[0], 150.0)
+    assert approx_eq(t_left, -6.0714, 0.01)
+    assert approx_eq(t_right, 8.9286, 0.01)
+}
+
+// 4. Pynite Testing/test_end_releases.py
+test "pynite end releases Rzi Rzj static condensation = -wL^2/8" {
+    let nodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, true),
+        make_node(120.0, 0.0, 0.0, true, true, true, true, true, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0, g: 11200.0, rho: 0.000284, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 10.0, iy: 100.0, iz: 150.0, j: 250.0, sy: 20.0, sz: 30.0, ct: 5.0 }]
+    let m: Member3D = make_member(0u32, 1u32, 0u32, 0u32, 0.0)
+    m.releases[5] = true
+    m.releases[11] = true
+    let mems: [Member3D; 1] = [m]
+    let dls: [MemberDistLoad; 1] = [
+        MemberDistLoad { member: 0u32, dir: 1u32, w1: -0.5, w2: -0.5, x1: 0.0, x2: 120.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let pls: [MemberPtLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    let (_, _, _, _, mz_mid, _, _, _, _) = eval_member_station(res.members[0], 60.0)
+    assert approx_eq(mz_mid, -900.0, 1e-4)
+}
+
+// 5. Pynite Testing/test_2D_frames.py: Logan Problem 5.30
+test "pynite 2D frame Logan 5.30 reactions" {
+    let nodes: [Node3D; 6] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, true),
+        make_node(0.0, 360.0, 0.0, false, false, false, false, false, false),
+        make_node(180.0, 480.0, 0.0, false, false, false, false, false, false),
+        make_node(420.0, 480.0, 0.0, false, false, false, false, false, false),
+        make_node(600.0, 360.0, 0.0, false, false, false, false, false, false),
+        make_node(600.0, 0.0, 0.0, true, true, true, true, true, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 30000.0, g: 250.0, rho: 0.000284, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 12.0, iy: 250.0, iz: 200.0, j: 250.0, sy: 20.0, sz: 20.0, ct: 5.0 }]
+    let mems: [Member3D; 5] = [
+        make_member(0u32, 1u32, 0u32, 0u32, 0.0),
+        make_member(1u32, 2u32, 0u32, 0u32, 0.0),
+        make_member(2u32, 3u32, 0u32, 0u32, 0.0),
+        make_member(3u32, 4u32, 0u32, 0u32, 0.0),
+        make_member(4u32, 5u32, 0u32, 0u32, 0.0),
+    ]
+    let nls: [NodalLoad; 2] = [
+        NodalLoad { node: 2u32, dir: 1u32, mag: -30.0, load_case: 0u32 },
+        NodalLoad { node: 3u32, dir: 1u32, mag: -30.0, load_case: 0u32 },
+    ]
+    let pls: [MemberPtLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    assert rel_eq(res.reactions[0], 11.6877, 0.005)
+    assert rel_eq(res.reactions[1], 30.0, 0.005)
+    assert rel_eq(res.reactions[5], -1810.0745, 0.005)
+    assert rel_eq(res.reactions[30], -11.6877, 0.005)
+    assert rel_eq(res.reactions[31], 30.0, 0.005)
+    assert rel_eq(res.reactions[35], 1810.0745, 0.005)
+}
+
+// 6. Pynite Testing/test_sloped_beam.py
+test "pynite sloped beam global FY loads and reactions" {
+    let len: f64 = std.f64.sqrt(200.0)
+    let nodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, true),
+        make_node(10.0, 10.0, 0.0, true, true, true, true, true, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0 * 144.0, g: 11200.0 * 144.0, rho: 0.49, fy: 50.0 * 144.0 }]
+    let secs: [Section; 1] = [Section { a: 12.0 / 144.0, iy: 200.0 / 20736.0, iz: 200.0 / 20736.0, j: 400.0 / 20736.0, sy: 1.0, sz: 1.0, ct: 1.0 }]
+    let m: Member3D = make_member(0u32, 1u32, 0u32, 0u32, 0.0)
+    m.releases[4] = true
+    m.releases[5] = true
+    m.releases[10] = true
+    m.releases[11] = true
+    let mems: [Member3D; 1] = [m]
+    let pls: [MemberPtLoad; 2] = [
+        MemberPtLoad { member: 0u32, dir: 7u32, mag: -5.0, x: len / 3.0, load_case: 0u32 },
+        MemberPtLoad { member: 0u32, dir: 7u32, mag: -5.0, x: 2.0 * len / 3.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.4]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    assert rel_eq(res.reactions[1], 7.0, 0.005)
+    assert rel_eq(res.reactions[7], 7.0, 0.005)
+}
+
+// 7. Pynite Testing/test_member_rotation.py (45 deg beam + 90 deg column)
+test "pynite member rotation 45deg beam and 90deg column" {
+    let nodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, false, false),
+        make_node(10.0, 0.0, 0.0, false, true, true, false, false, false),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0 / 144.0, g: 11200.0 / 144.0, rho: 0.49, fy: 60.0 }]
+    let secs: [Section; 1] = [Section { a: 7.65 / 144.0, iy: 17.3 / 20736.0, iz: 204.0 / 20736.0, j: 0.3 / 20736.0, sy: 1.0, sz: 1.0, ct: 1.0 }]
+    let mems: [Member3D; 1] = [make_member(0u32, 1u32, 0u32, 0u32, 45.0)]
+    let dls: [MemberDistLoad; 1] = [
+        MemberDistLoad { member: 0u32, dir: 4u32, w1: -2.0, w2: -2.0, x1: 0.0, x2: 10.0, load_case: 0u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let pls: [MemberPtLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    let (_, _, _, my_mid, mz_mid, _, _, _, _) = eval_member_station(res.members[0], 5.0)
+    assert rel_eq(mz_mid, -17.67767, 0.005)
+    assert rel_eq(my_mid, 17.67767, 0.005)
+
+    // Column 90 deg rotation with global FZ point load at midheight => Mz = -2.5, My = 0.
+    let cnodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, false, true, false),
+        make_node(0.0, 10.0, 0.0, true, true, true, false, false, false),
+    ]
+    let cmats: [Material; 1] = [Material { e: 29000.0, g: 11200.0, rho: 0.0002836, fy: 50.0 }]
+    let csecs: [Section; 1] = [Section { a: 26.5, iy: 362.0, iz: 999.0, j: 6.14, sy: 1.0, sz: 1.0, ct: 1.0 }]
+    let cmems: [Member3D; 1] = [make_member(0u32, 1u32, 0u32, 0u32, 90.0)]
+    let cpls: [MemberPtLoad; 1] = [
+        MemberPtLoad { member: 0u32, dir: 8u32, mag: -1.0, x: 5.0, load_case: 0u32 },
+    ]
+    let cdls: [MemberDistLoad; 0] = []
+    let cres: SolveOutput = solve_frame(cnodes, cmats, csecs, cmems, nls, cpls, cdls, fac)
+    assert cres.status == 0u32
+    let (_, _, _, cmy, cmz, _, _, _, _) = eval_member_station(cres.members[0], 5.0)
+    assert approx_eq(cmz, -2.5, 1e-6)
+    assert approx_eq(cmy, 0.0, 1e-6)
+}
+
+// 8. Pynite Testing/test_member_internal_results.py (shear, moment, deflection, load combo 1.2D+1.6L)
+test "pynite internal shear moment deflection and load combo 1.2D+1.6L" {
+    let e: f64 = 29000.0 * 144.0
+    let iy: f64 = 200.0 / 20736.0
+    let iz: f64 = 200.0 / 20736.0
+    let nodes: [Node3D; 2] = [
+        make_node(0.0, 0.0, 0.0, true, true, true, true, false, false),
+        make_node(10.0, 0.0, 0.0, true, true, true, true, false, false),
+    ]
+    let mats: [Material; 1] = [Material { e: e, g: 11200.0 * 144.0, rho: 0.49, fy: 50.0 * 144.0 }]
+    let secs: [Section; 1] = [Section { a: 12.0 / 144.0, iy: iy, iz: iz, j: 400.0 / 20736.0, sy: 1.0, sz: 1.0, ct: 1.0 }]
+    let mems: [Member3D; 1] = [make_member(0u32, 1u32, 0u32, 0u32, 0.0)]
+    let dls: [MemberDistLoad; 4] = [
+        MemberDistLoad { member: 0u32, dir: 4u32, w1: -0.5, w2: -0.5, x1: 0.0, x2: 10.0, load_case: 0u32 },
+        MemberDistLoad { member: 0u32, dir: 4u32, w1: -0.75, w2: -0.75, x1: 0.0, x2: 10.0, load_case: 1u32 },
+        MemberDistLoad { member: 0u32, dir: 5u32, w1: -0.5, w2: -0.5, x1: 0.0, x2: 10.0, load_case: 0u32 },
+        MemberDistLoad { member: 0u32, dir: 5u32, w1: -0.75, w2: -0.75, x1: 0.0, x2: 10.0, load_case: 1u32 },
+    ]
+    let nls: [NodalLoad; 0] = []
+    let pls: [MemberPtLoad; 0] = []
+    let fac_d: [f64; 2] = [1.0, 0.0]
+    let rd: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac_d)
+    assert rd.status == 0u32
+    let (_, vy0, vz0, _, _, _, _, _, _) = eval_member_station(rd.members[0], 0.0)
+    let (_, vy5, vz5, my5, mz5, _, _, dy5, dz5) = eval_member_station(rd.members[0], 5.0)
+    assert approx_eq(vy0, 2.5, 1e-4)
+    assert approx_eq(vz0, 2.5, 1e-4)
+    assert approx_eq(vy5, 0.0, 1e-4)
+    assert approx_eq(vz5, 0.0, 1e-4)
+    assert approx_eq(mz5, -6.25, 1e-4)
+    assert approx_eq(my5, -6.25, 1e-4)
+    let exact_d: f64 = 5.0 * (-0.5) * 10000.0 / (384.0 * e * iz)
+    assert approx_eq(dy5, exact_d, 1e-7)
+    assert approx_eq(dz5, exact_d, 1e-7)
+
+    let fac_s: [f64; 2] = [1.2, 1.6]
+    let rs: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac_s)
+    let (_, vys0, _, _, mzs5, _, _, _, _) = eval_member_station(rs.members[0], 5.0)
+    let (_, vy_start, _, _, _, _, _, _, _) = eval_member_station(rs.members[0], 0.0)
+    assert approx_eq(vy_start, 9.0, 1e-4)
+    assert approx_eq(vys0, 0.0, 1e-4)
+    assert approx_eq(mzs5, -22.5, 1e-4)
+}
+
+// 9. Pynite Testing/test_unstable_structure.py
+test "pynite unstable frame detected cleanly" {
+    let nodes: [Node3D; 4] = [
+        make_node(0.0, 0.0, 0.0, false, false, false, false, false, true),
+        make_node(0.0, 144.0, 0.0, false, false, false, false, false, false),
+        make_node(180.0, 144.0, 0.0, false, false, false, false, false, false),
+        make_node(180.0, 0.0, 0.0, false, false, false, false, false, true),
+    ]
+    let mats: [Material; 1] = [Material { e: 29000.0, g: 11400.0, rho: 0.000284, fy: 50.0 }]
+    let secs: [Section; 1] = [Section { a: 10.0, iy: 100.0, iz: 150.0, j: 250.0, sy: 10.0, sz: 10.0, ct: 5.0 }]
+    let mems: [Member3D; 3] = [
+        make_member(0u32, 1u32, 0u32, 0u32, 0.0),
+        make_member(3u32, 2u32, 0u32, 0u32, 0.0),
+        make_member(1u32, 2u32, 0u32, 0u32, 0.0),
+    ]
+    let nls: [NodalLoad; 1] = [NodalLoad { node: 1u32, dir: 0u32, mag: 50.0, load_case: 0u32 }]
+    let pls: [MemberPtLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 1u32
+}
+
+// 10. Cut-list FFD + Trailer CG/tongue weight % balance
+test "cutlist FFD kerf packing and trailer tongue weight" {
+    let cuts: [f64; 5] = [1200.0, 1200.0, 900.0, 900.0, 400.0]
+    let sticks: [u32; 5] = [0u32; 5]
+    let summary: [f64; 4] = [0.0; 4]
+    let ok: u32 = optimize_cutlist_ffd(cuts, 2438.0, 3.2, mut sticks, mut summary)
+    assert ok == 1u32
+    assert summary[0] == 2.0
+    assert approx_eq(summary[2], 4600.0, 1e-6)
+
+    // Trailer: hitch at 0, axle at 2700 mm, total 1000 kg with CG at 2376 mm => 12.0% tongue weight!
+    let ms: [f64; 2] = [500.0, 500.0]
+    let xs: [f64; 2] = [2000.0, 2752.0]
+    let tsum: [f64; 6] = [0.0; 6]
+    assert trailer_balance(ms, xs, 0.0, 2700.0, mut tsum) == 1u32
+    assert approx_eq(tsum[4], 12.0, 0.05)
+    assert tsum[5] == 1.0
+}
+
+// 11. Pynite Testing/T Matrix Test.py: McGuire/Gallagher/Ziemian Example 5.4 3D Space Truss
+test "pynite T matrix McGuire Ex 5.4 3D space truss" {
+    let nodes: [Node3D; 5] = [
+        make_node(2.0, 4.0, 8.0, false, false, false, false, false, false),
+        make_node(0.0, 0.0, 0.0, true, true, true, true, true, true),
+        make_node(8.0, 0.0, 0.0, true, true, true, true, true, true),
+        make_node(8.0, 6.0, 0.0, true, true, true, true, true, true),
+        make_node(0.0, 6.0, 0.0, true, true, true, true, true, true),
+    ]
+    let e: f64 = 200000000.0
+    let mats: [Material; 1] = [Material { e: e, g: 0.4 * e, rho: 78.5, fy: 250000.0 }]
+    let secs: [Section; 3] = [
+        Section { a: 0.02, iy: 100.0, iz: 100.0, j: 100.0, sy: 1.0, sz: 1.0, ct: 1.0 },
+        Section { a: 0.03, iy: 100.0, iz: 100.0, j: 100.0, sy: 1.0, sz: 1.0, ct: 1.0 },
+        Section { a: 0.04, iy: 100.0, iz: 100.0, j: 100.0, sy: 1.0, sz: 1.0, ct: 1.0 },
+    ]
+    let m0: Member3D = make_member(0u32, 1u32, 0u32, 0u32, 0.0)
+    let m1: Member3D = make_member(0u32, 2u32, 0u32, 1u32, 0.0)
+    let m2: Member3D = make_member(0u32, 3u32, 0u32, 2u32, 0.0)
+    let m3: Member3D = make_member(0u32, 4u32, 0u32, 1u32, 0.0)
+    m0.releases[4] = true
+    m0.releases[5] = true
+    m0.releases[10] = true
+    m0.releases[11] = true
+    m1.releases[4] = true
+    m1.releases[5] = true
+    m1.releases[10] = true
+    m1.releases[11] = true
+    m2.releases[4] = true
+    m2.releases[5] = true
+    m2.releases[10] = true
+    m2.releases[11] = true
+    m3.releases[4] = true
+    m3.releases[5] = true
+    m3.releases[10] = true
+    m3.releases[11] = true
+    let mems: [Member3D; 4] = [m0, m1, m2, m3]
+    let nls: [NodalLoad; 3] = [
+        NodalLoad { node: 0u32, dir: 0u32, mag: 200.0, load_case: 0u32 },
+        NodalLoad { node: 0u32, dir: 1u32, mag: 600.0, load_case: 0u32 },
+        NodalLoad { node: 0u32, dir: 2u32, mag: -800.0, load_case: 0u32 },
+    ]
+    let pls: [MemberPtLoad; 0] = []
+    let dls: [MemberDistLoad; 0] = []
+    let fac: [f64; 1] = [1.0]
+    let res: SolveOutput = solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac)
+    assert res.status == 0u32
+    assert approx_eq(res.d_global[0], 0.000177867, 1e-6)
+    assert approx_eq(res.d_global[1], 0.002721959, 1e-6)
+    assert approx_eq(res.d_global[2], -0.000486521, 1e-6)
+    // Verify global equilibrium sum of reactions = -load
+    assert approx_eq(res.reactions[6] + res.reactions[12] + res.reactions[18] + res.reactions[24], -200.0, 1e-3)
+    assert approx_eq(res.reactions[7] + res.reactions[13] + res.reactions[19] + res.reactions[25], -600.0, 1e-3)
+    assert approx_eq(res.reactions[8] + res.reactions[14] + res.reactions[20] + res.reactions[26], 800.0, 1e-3)
+    assert approx_eq(res.reactions[6], -76.3908, 0.05)
+    assert approx_eq(res.reactions[12], 170.8275, 0.05)
+    assert approx_eq(res.reactions[18], -470.8275, 0.05)
+    assert approx_eq(res.reactions[24], 176.3908, 0.05)
+}
+

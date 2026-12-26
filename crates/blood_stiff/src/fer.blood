@@ -1,0 +1,121 @@
+// Exact Blood port of JWock82/Pynite FixedEndReactions.py (MIT License).
+// Upstream: https://github.com/JWock82/Pynite/blob/main/Pynite/FixedEndReactions.py
+namespace blood_stiff
+
+// dir: 0 = Fy, 1 = Fz
+pub fn fer_pt_load(p: f64, x: f64, len: f64, is_fz: bool) -> [f64; 12] {
+    let b: f64 = len - x
+    let l2: f64 = len * len
+    let l3: f64 = l2 * len
+    let fer: [f64; 12] = [0.0; 12]
+    if !is_fz {
+        fer[1] = -p * b * b * (len + 2.0 * x) / l3
+        fer[5] = -p * x * b * b / l2
+        fer[7] = -p * x * x * (len + 2.0 * b) / l3
+        fer[11] = p * x * x * b / l2
+    } else {
+        fer[2] = -p * b * b * (len + 2.0 * x) / l3
+        fer[4] = p * x * b * b / l2
+        fer[8] = -p * x * x * (len + 2.0 * b) / l3
+        fer[10] = -p * x * x * b / l2
+    }
+    fer
+}
+
+pub fn fer_moment(m: f64, x: f64, len: f64, is_my: bool) -> [f64; 12] {
+    let b: f64 = len - x
+    let l2: f64 = len * len
+    let l3: f64 = l2 * len
+    let fer: [f64; 12] = [0.0; 12]
+    if !is_my {
+        // Mz
+        fer[1] = 6.0 * m * x * b / l3
+        fer[5] = m * b * (2.0 * x - b) / l2
+        fer[7] = -6.0 * m * x * b / l3
+        fer[11] = m * x * (2.0 * b - x) / l2
+    } else {
+        // My
+        fer[2] = -6.0 * m * x * b / l3
+        fer[4] = m * b * (2.0 * x - b) / l2
+        fer[8] = 6.0 * m * x * b / l3
+        fer[10] = m * x * (2.0 * b - x) / l2
+    }
+    fer
+}
+
+pub fn fer_lin_load(w1: f64, w2: f64, x1: f64, x2: f64, len: f64, is_fz: bool) -> [f64; 12] {
+    let dx: f64 = x1 - x2
+    let l2: f64 = len * len
+    let l3: f64 = l2 * len
+    let x1_2: f64 = x1 * x1
+    let x2_2: f64 = x2 * x2
+    let x1_3: f64 = x1_2 * x1
+    let x2_3: f64 = x2_2 * x2
+
+    let t1_mid: f64 =
+        -15.0 * len * w1 * x1_2 - 10.0 * len * w1 * x1 * x2 - 5.0 * len * w1 * x2_2
+        - 5.0 * len * w2 * x1_2 - 10.0 * len * w2 * x1 * x2 - 15.0 * len * w2 * x2_2
+        + 8.0 * w1 * x1_3 + 6.0 * w1 * x1_2 * x2 + 4.0 * w1 * x1 * x2_2 + 2.0 * w1 * x2_3
+        + 2.0 * w2 * x1_3 + 4.0 * w2 * x1_2 * x2 + 6.0 * w2 * x1 * x2_2 + 8.0 * w2 * x2_3
+
+    let m_tail: f64 =
+        12.0 * w1 * x1_3 + 9.0 * w1 * x1_2 * x2 + 6.0 * w1 * x1 * x2_2 + 3.0 * w1 * x2_3
+        + 3.0 * w2 * x1_3 + 6.0 * w2 * x1_2 * x2 + 9.0 * w2 * x1 * x2_2 + 12.0 * w2 * x2_3
+
+    let m1_num: f64 =
+        20.0 * l2 * w1 * x1 + 10.0 * l2 * w1 * x2 + 10.0 * l2 * w2 * x1 + 20.0 * l2 * w2 * x2
+        - 30.0 * len * w1 * x1_2 - 20.0 * len * w1 * x1 * x2 - 10.0 * len * w1 * x2_2
+        - 10.0 * len * w2 * x1_2 - 20.0 * len * w2 * x1 * x2 - 30.0 * len * w2 * x2_2
+        + m_tail
+
+    let m2_num: f64 =
+        -15.0 * len * w1 * x1_2 - 10.0 * len * w1 * x1 * x2 - 5.0 * len * w1 * x2_2
+        - 5.0 * len * w2 * x1_2 - 10.0 * len * w2 * x1 * x2 - 15.0 * len * w2 * x2_2
+        + m_tail
+
+    let v1: f64 = dx * (10.0 * l3 * w1 + 10.0 * l3 * w2 + t1_mid) / (20.0 * l3)
+    let v2: f64 = -dx * t1_mid / (20.0 * l3)
+    let m1: f64 = dx * m1_num / (60.0 * l2)
+    let m2: f64 = dx * m2_num / (60.0 * l2)
+
+    let fer: [f64; 12] = [0.0; 12]
+    if !is_fz {
+        fer[1] = v1
+        fer[5] = m1
+        fer[7] = v2
+        fer[11] = m2
+    } else {
+        fer[2] = v1
+        fer[4] = -m1
+        fer[8] = v2
+        fer[10] = -m2
+    }
+    fer
+}
+
+pub fn fer_axial_pt_load(p: f64, x: f64, len: f64) -> [f64; 12] {
+    let fer: [f64; 12] = [0.0; 12]
+    fer[0] = -p * (len - x) / len
+    fer[6] = -p * x / len
+    fer
+}
+
+pub fn fer_axial_lin_load(p1: f64, p2: f64, x1: f64, x2: f64, len: f64) -> [f64; 12] {
+    let dx: f64 = x1 - x2
+    let tail: f64 = 2.0 * p1 * x1 + p1 * x2 + p2 * x1 + 2.0 * p2 * x2
+    let fer: [f64; 12] = [0.0; 12]
+    fer[0] = (dx * (3.0 * len * p1 + 3.0 * len * p2 - tail)) / (6.0 * len)
+    fer[6] = (dx * tail) / (6.0 * len)
+    fer
+}
+
+pub fn fer_torque(t: f64, x: f64, len: f64) -> [f64; 12] {
+    let fer: [f64; 12] = [0.0; 12]
+    fer[3] = -t * (len - x) / len
+    fer[9] = -t * x / len
+    fer
+}
+
+pub fn fer_add(mut acc: [f64; 12], add_v: [f64; 12]) {
+    for i in 0..12 { acc[i] += add_v[i] }
+}

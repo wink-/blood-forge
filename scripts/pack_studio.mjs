@@ -1,0 +1,115 @@
+// Single-file bundler for blood-forge All-in-WebGPU Studio.
+// Embeds shaken zero-import base64 WASM kernels + SDK + 5 flagship recipes + WebGPU studio
+// into docs/index.html (GitHub Pages) and the standalone artifact HTML file.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ARTIFACT_OUT = '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0/blood_forge_studio.html';
+
+function read(rel) {
+  return readFileSync(resolve(ROOT, rel), 'utf8');
+}
+
+function loadWasmB64(rel) {
+  const buf = readFileSync(resolve(ROOT, rel));
+  const mod = new WebAssembly.Module(buf);
+  const imps = WebAssembly.Module.imports(mod);
+  if (imps.length !== 0) throw new Error(`${rel} has ${imps.length} imports (expected 0)`);
+  return { raw: buf.length, gz: gzipSync(buf, { level: 9 }).length, b64: buf.toString('base64') };
+}
+
+function stripModule(src, isRecipe = false) {
+  let out = src
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
+    .replace(/^export\s+\{[^}]*\};?\s*$/gm, '');
+  if (isRecipe) {
+    out = out
+      .replace(/export\s+const\s+meta\b/, 'const meta')
+      .replace(/export\s+async\s+function\s+build\b/, 'async function build')
+      .replace(/if\s*\(import\.meta\.url[\s\S]*$/, '');
+  } else {
+    out = out.replace(/^export\s+(?=(?:async\s+)?function|const|class)/gm, '');
+  }
+  return out;
+}
+
+const polyWasm = loadWasmB64('dist/blood_poly.wasm');
+const stiffWasm = loadWasmB64('dist/blood_stiff.wasm');
+const totalGzKb = ((polyWasm.gz + stiffWasm.gz) / 1024).toFixed(1);
+const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
+
+const sdkCode = [
+  stripModule(read('sdk/wasm_loader.mjs')),
+  stripModule(read('sdk/export_3mf.mjs')),
+  stripModule(read('sdk/poly.mjs')),
+  stripModule(read('sdk/stiff.mjs')),
+  stripModule(read('sdk/forge.mjs')),
+].join('\n\n');
+
+const recipeFiles = [
+  'examples/01_plastic_enclosure.mjs',
+  'examples/02_cement_water_feature.mjs',
+  'examples/03_cedar_planter.mjs',
+  'examples/04_workshop_bench.mjs',
+  'examples/05_trailer_frame.mjs',
+];
+
+const recipeBundles = recipeFiles.map((rel, i) => {
+  const raw = read(rel);
+  const stripped = stripModule(raw, true);
+  const editable = raw.replace(/if\s*\(import\.meta\.url[\s\S]*$/, '').trim();
+  return `(() => {\n${stripped}\nreturn { meta, build, source: ${JSON.stringify(editable)} };\n})()`;
+});
+
+const studioCode = stripModule(read('web/webgpu_studio.js'));
+
+const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blood Forge — Codemode Blood WASM + WebGPU Builder</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+const __BF_POLY_B64__ = ${JSON.stringify(polyWasm.b64)};
+const __BF_STIFF_B64__ = ${JSON.stringify(stiffWasm.b64)};
+const __BF_WASM_INFO__ = ${JSON.stringify(wasmInfo)};
+
+${sdkCode}
+
+${studioCode}
+
+const __BF_RECIPES__ = [
+${recipeBundles.join(',\n')}
+];
+
+(async () => {
+  try {
+    const forge = await createForge({
+      polyWasm: __BF_POLY_B64__,
+      stiffWasm: __BF_STIFF_B64__,
+    });
+    await mountStudio({ forge, recipes: __BF_RECIPES__, wasmInfo: __BF_WASM_INFO__ });
+  } catch (e) {
+    document.getElementById('app').innerHTML = '<pre style="color:#f87171;padding:24px">' + String(e.stack || e) + '</pre>';
+    console.error(e);
+  }
+})();
+  </script>
+</body>
+</html>
+`;
+
+// Guard against literal </script> inside inline JS payload
+const scriptCount = (html.match(/<\/script>/gi) || []).length;
+if (scriptCount !== 1) throw new Error(`Expected exactly 1 </script>, found ${scriptCount}`);
+
+mkdirSync(resolve(ROOT, 'docs/assets'), { recursive: true });
+writeFileSync(resolve(ROOT, 'docs/index.html'), html, 'utf8');
+writeFileSync(ARTIFACT_OUT, html, 'utf8');
+console.log(`Packed Blood Forge Studio: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${polyWasm.raw}+${stiffWasm.raw} B raw, ${totalGzKb} KB gzip9, 0 imports)`);

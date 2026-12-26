@@ -1,0 +1,109 @@
+// 1D stock cut-list optimizer (First-Fit Decreasing with saw kerf) and trailer CG/tongue-weight analyzer.
+namespace blood_stiff
+
+// Packs cut lengths into fixed stock lengths using FFD.
+// Writes owning stock stick index into out_stick[i] (same order as input cut_lens!).
+// Writes summary into out_summary[0..4]: [sticks_used, total_stock, total_used, waste_pct]
+pub fn optimize_cutlist_ffd(
+    cut_lens: [f64],
+    stock_len: f64,
+    kerf: f64,
+    mut out_stick: [u32],
+    mut out_summary: [f64],
+) -> u32 {
+    let n: u64 = cut_lens.len()
+    if stock_len <= 1e-6 || out_stick.len() < n || out_summary.len() < 4 { return 0u32 }
+
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    // Insertion sort indices descending by cut length.
+    for i in 1..n {
+        let key: u64 = order[i]
+        let key_len: f64 = cut_lens[key]
+        let j: u64 = i
+        while j > 0 && cut_lens[order[j - 1]] < key_len {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key
+    }
+
+    let rem: Vec<f64> = []
+    let cuts_in_stick: Vec<u32> = []
+    let total_used: f64 = 0.0
+
+    for k in 0..n {
+        let idx: u64 = order[k]
+        let c: f64 = cut_lens[idx]
+        if c <= 0.0 || c > stock_len { return 0u32 }
+        total_used += c
+        let placed: bool = false
+        for s in 0..rem.len() {
+            let need: f64 = if cuts_in_stick[s] == 0u32 { c } else { c + kerf }
+            if rem[s] + 1e-6 >= need {
+                rem[s] = rem[s] - need
+                cuts_in_stick[s] += 1u32
+                out_stick[idx] = s.to_u32()
+                placed = true
+                break
+            }
+        }
+        if !placed {
+            let sid: u32 = rem.len().to_u32()
+            rem.push(stock_len - c)
+            cuts_in_stick.push(1u32)
+            out_stick[idx] = sid
+        }
+    }
+
+    let sticks: u64 = rem.len()
+    let total_stock: f64 = sticks.to_f64() * stock_len
+    let waste_pct: f64 = if total_stock > 0.0 {
+        (total_stock - total_used) / total_stock * 100.0
+    } else {
+        0.0
+    }
+    out_summary[0] = sticks.to_f64()
+    out_summary[1] = total_stock
+    out_summary[2] = total_used
+    out_summary[3] = waste_pct
+    1u32
+}
+
+// Computes trailer CG longitudinal coordinate, hitch (tongue) load, axle load,
+// tongue-weight percentage, and safe-band flag (10.0% ..= 15.0%).
+// out_summary[0..6]: [total_mass, cg_x, hitch_load, axle_load, tongue_pct, in_safe_band]
+pub fn trailer_balance(
+    masses: [f64],
+    xs: [f64],
+    hitch_x: f64,
+    axle_x: f64,
+    mut out_summary: [f64],
+) -> u32 {
+    let n: u64 = masses.len()
+    if n == 0 || xs.len() < n || out_summary.len() < 6 { return 0u32 }
+    let span: f64 = axle_x - hitch_x
+    if std.f64.abs(span) <= 1e-9 { return 0u32 }
+
+    let total_m: f64 = 0.0
+    let moment: f64 = 0.0
+    for i in 0..n {
+        total_m += masses[i]
+        moment += masses[i] * xs[i]
+    }
+    if total_m <= 1e-12 { return 0u32 }
+    let cg_x: f64 = moment / total_m
+    // Static equilibrium around axle: hitch_load * (hitch_x - axle_x) = total_m * (cg_x - axle_x)
+    let hitch_load: f64 = total_m * (axle_x - cg_x) / span
+    let axle_load: f64 = total_m - hitch_load
+    let pct: f64 = (hitch_load / total_m) * 100.0
+    let safe: f64 = if pct >= 10.0 && pct <= 15.0 { 1.0 } else { 0.0 }
+
+    out_summary[0] = total_m
+    out_summary[1] = cg_x
+    out_summary[2] = hitch_load
+    out_summary[3] = axle_load
+    out_summary[4] = pct
+    out_summary[5] = safe
+    1u32
+}

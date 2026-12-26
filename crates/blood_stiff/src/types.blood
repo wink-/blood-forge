@@ -1,0 +1,133 @@
+// Core data structures for blood_stiff 3D Direct Stiffness Method FEA.
+// Ported from JWock82/Pynite (MIT License, Copyright (c) 2018 D. Craig Brinck).
+// Right-handed Y-up global coordinate system (unit-consistent: N/mm/MPa or kip/in/ksi).
+namespace blood_stiff
+
+pub struct Node3D {
+    x: f64,
+    y: f64,
+    z: f64,
+    // Support restraint flags: [DX, DY, DZ, RX, RY, RZ]
+    sup: [bool; 6],
+    // Optional spring stiffnesses (0.0 if none)
+    spring: [f64; 6],
+    // Prescribed support displacement (0.0 if none)
+    disp_set: [f64; 6],
+}
+
+pub struct Material {
+    e: f64,
+    g: f64,
+    rho: f64,
+    fy: f64,
+}
+
+pub struct Section {
+    a: f64,
+    iy: f64,
+    iz: f64,
+    j: f64,
+    sy: f64,
+    sz: f64,
+    ct: f64,
+}
+
+pub struct Member3D {
+    ni: u32,
+    nj: u32,
+    mat_idx: u32,
+    sec_idx: u32,
+    rotation_deg: f64,
+    // Release flags in local DOFs: [dxi,dyi,dzi,rxi,ryi,rzi, dxj,dyj,dzj,rxj,ryj,rzj]
+    releases: [bool; 12],
+}
+
+// dir: 0=FX, 1=FY, 2=FZ, 3=MX, 4=MY, 5=MZ
+pub struct NodalLoad {
+    node: u32,
+    dir: u32,
+    mag: f64,
+    load_case: u32,
+}
+
+// dir: 0=Fx, 1=Fy, 2=Fz, 3=Mx, 4=My, 5=Mz, 6=FX, 7=FY, 8=FZ, 9=MX, 10=MY, 11=MZ
+pub struct MemberPtLoad {
+    member: u32,
+    dir: u32,
+    mag: f64,
+    x: f64,
+    load_case: u32,
+}
+
+// dir: 0=Fx, 1=Fy, 2=Fz, 3=FX, 4=FY, 5=FZ
+pub struct MemberDistLoad {
+    member: u32,
+    dir: u32,
+    w1: f64,
+    w2: f64,
+    x1: f64,
+    x2: f64,
+    load_case: u32,
+}
+
+pub struct BeamSeg {
+    x1: f64,
+    x2: f64,
+    w1: f64,
+    w2: f64,
+    p1: f64,
+    p2: f64,
+    v1: f64,
+    m1: f64,
+    p_start: f64,
+    t1: f64,
+    theta1: f64,
+    delta1: f64,
+    delta_x1: f64,
+    ei: f64,
+    ea: f64,
+}
+
+pub struct MemberResults {
+    // Local end forces [f0..f11]
+    f: [f64; 12],
+    // Local end displacements [d0..d11]
+    d: [f64; 12],
+    segs_z: Vec<BeamSeg>,
+    segs_y: Vec<BeamSeg>,
+    segs_x: Vec<BeamSeg>,
+    length: f64,
+    t_mat: [f64; 144],
+}
+
+pub struct SolveOutput {
+    // 0 = OK, 1 = UNSTABLE, 2 = INVALID
+    status: u32,
+    // Global nodal displacements (6 * num_nodes)
+    d_global: Vec<f64>,
+    // Global support reactions (6 * num_nodes)
+    reactions: Vec<f64>,
+    // Member detailed results
+    members: Vec<MemberResults>,
+    max_disp: f64,
+    max_vm_stress: f64,
+    min_safety_factor: f64,
+    total_mass: f64,
+}
+
+pub fn make_node(x: f64, y: f64, z: f64, s0: bool, s1: bool, s2: bool, s3: bool, s4: bool, s5: bool) -> Node3D {
+    Node3D {
+        x: x, y: y, z: z,
+        sup: [s0, s1, s2, s3, s4, s5],
+        spring: [0.0; 6],
+        disp_set: [0.0; 6],
+    }
+}
+
+pub fn make_member(ni: u32, nj: u32, mat_idx: u32, sec_idx: u32, rotation_deg: f64) -> Member3D {
+    Member3D {
+        ni: ni, nj: nj, mat_idx: mat_idx, sec_idx: sec_idx,
+        rotation_deg: rotation_deg,
+        releases: [false; 12],
+    }
+}

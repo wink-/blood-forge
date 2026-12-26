@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blood Forge — Codemode Blood WASM + WebGPU Builder</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { createForge } from '../sdk/index.mjs';
+    import * as r1 from '../examples/01_plastic_enclosure.mjs';
+    import * as r2 from '../examples/02_cement_water_feature.mjs';
+    import * as r3 from '../examples/03_cedar_planter.mjs';
+    import * as r4 from '../examples/04_workshop_bench.mjs';
+    import * as r5 from '../examples/05_trailer_frame.mjs';
+    import { mountStudio } from './webgpu_studio.js';
+
+    const forge = await createForge();
+    const recipes = [r1, r2, r3, r4, r5].map((m) => ({
+      meta: m.meta,
+      build: m.build,
+      source: `// Live edit params or build() and press Run in Blood WASM\nasync function build(forge, params) {\n  // See sdk/index.d.ts for CrossSection, Solid, FrameModel, Catalog, optimizeCutList\n  const { Solid } = forge;\n  return { ok: true, domain: 'custom', title: 'Custom', metrics: {}, parts: [{ solid: Solid.box(80, 40, 60), overhangRisk: new Float32Array(24), draftRisk: new Float32Array(24) }], exportParts: [], bom: [], warnings: [] };\n}`,
+    }));
+    await mountStudio({ forge, recipes, wasmInfo: 'Blood WASM · 0 imports' });
+  </script>
+</body>
+</html>

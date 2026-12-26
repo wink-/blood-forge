@@ -1,0 +1,441 @@
+// Codemode JS API wrapping the zero-import Blood `blood_poly.wasm` kernel.
+import { withArena } from './wasm_loader.mjs';
+
+function normalizeRings(rings) {
+  // Accepts [{xy, offsets}] (CrossSection), or array of [[x,y], ...] rings, or single ring [[x,y], ...]
+  if (rings && rings.xy && rings.offsets) return rings;
+  const list = Array.isArray(rings[0]?.[0]) ? rings : [rings];
+  const xy = [];
+  const offsets = [];
+  for (const ring of list) {
+    if (!ring || ring.length < 3) continue;
+    offsets.push(xy.length / 2);
+    for (const p of ring) {
+      xy.push(Number(p[0]), Number(p[1]));
+    }
+  }
+  return { xy: Float64Array.from(xy), offsets: Uint32Array.from(offsets) };
+}
+
+export function createPolyApi(ex) {
+  const earcut = (coords, holes = null, dim = 2) => withArena(ex, (a) => {
+    const cArr = coords instanceof Float64Array ? coords : Float64Array.from(coords);
+    const hArr = holes && holes.length ? (holes instanceof Uint32Array ? holes : Uint32Array.from(holes)) : new Uint32Array(0);
+    const nVerts = Math.floor(cArr.length / dim);
+    if (nVerts < 3) return [];
+    const maxIndices = Math.max(12, nVerts * 9);
+    const cIn = a.f64In(cArr);
+    const hIn = a.u32In(hArr);
+    const out = a.u32Out(maxIndices);
+    const count = ex.poly_earcut_f64(cIn.ptr, cIn.len, hIn.ptr, hIn.len, dim >>> 0, out.ptr, out.len) >>> 0;
+    return Array.from(out.read(count));
+  });
+
+  const deviation = (coords, holes, dim, tris) => withArena(ex, (a) => {
+    const cIn = a.f64In(coords);
+    const hIn = a.u32In(holes && holes.length ? holes : new Uint32Array(0));
+    const tIn = a.u32In(tris);
+    return ex.poly_deviation_f64(cIn.ptr, cIn.len, hIn.ptr, hIn.len, dim >>> 0, tIn.ptr, tIn.len);
+  });
+
+  function callCsOut(fn, initXyCap = 2048, initOffCap = 64) {
+    let xyCap = initXyCap;
+    let offCap = initOffCap;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = withArena(ex, (a) => {
+        const outXy = a.f64Out(xyCap);
+        const outOff = a.u32Out(offCap);
+        const counts = a.u32Out(2);
+        const ok = fn(a, outXy, outOff, counts) >>> 0;
+        const [needXy, needOff] = counts.read(2);
+        if (ok === 1) {
+          return { ok: true, xy: outXy.read(needXy), offsets: outOff.read(needOff) };
+        }
+        return { ok: false, needXy, needOff };
+      });
+      if (res.ok) return new CrossSection(res.xy, res.offsets);
+      xyCap = Math.max(xyCap * 2, res.needXy + 16);
+      offCap = Math.max(offCap * 2, res.needOff + 8);
+    }
+    throw new Error('CrossSection buffer expansion exceeded retries');
+  }
+
+  function callMeshOut(fn, initV = 4096 * 3, initT = 8192 * 3) {
+    let vCap = initV;
+    let tCap = initT;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = withArena(ex, (a) => {
+        const outV = a.f64Out(vCap);
+        const outT = a.u32Out(tCap);
+        const counts = a.u32Out(2);
+        const ok = fn(a, outV, outT, counts) >>> 0;
+        const [needV, needT] = counts.read(2);
+        if (ok === 1) {
+          return { ok: true, verts: outV.read(needV), tris: outT.read(needT) };
+        }
+        return { ok: false, needV, needT };
+      });
+      if (res.ok) return new Solid(res.verts, res.tris);
+      vCap = Math.max(vCap * 2, res.needV + 64);
+      tCap = Math.max(tCap * 2, res.needT + 64);
+    }
+    throw new Error('Solid mesh buffer expansion exceeded retries');
+  }
+
+  class CrossSection {
+    constructor(xy, offsets) {
+      this.xy = xy instanceof Float64Array ? xy : Float64Array.from(xy);
+      this.offsets = offsets instanceof Uint32Array ? offsets : Uint32Array.from(offsets);
+    }
+    static from(rings) {
+      const n = normalizeRings(rings);
+      return new CrossSection(n.xy, n.offsets);
+    }
+    static rect(w, h, centered = true) {
+      const x0 = centered ? -w / 2 : 0;
+      const y0 = centered ? -h / 2 : 0;
+      return new CrossSection([x0, y0, x0 + w, y0, x0 + w, y0 + h, x0, y0 + h], [0]);
+    }
+    static circle(r, segs = 32) {
+      const xy = new Float64Array(segs * 2);
+      for (let i = 0; i < segs; i++) {
+        const a = (Math.PI * 2 * i) / segs;
+        xy[i * 2] = r * Math.cos(a);
+        xy[i * 2 + 1] = r * Math.sin(a);
+      }
+      return new CrossSection(xy, [0]);
+    }
+    static roundedRect(w, h, r, arcSegs = 6, centered = true) {
+      const rr = Math.max(0, Math.min(r, Math.min(w, h) * 0.5 - 1e-4));
+      if (rr < 1e-6) return CrossSection.rect(w, h, centered);
+      const x0 = centered ? -w / 2 : 0;
+      const y0 = centered ? -h / 2 : 0;
+      const x1 = x0 + w;
+      const y1 = y0 + h;
+      const cxs = [x1 - rr, x1 - rr, x0 + rr, x0 + rr];
+      const cys = [y0 + rr, y1 - rr, y1 - rr, y0 + rr];
+      const a0s = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
+      const xy = [];
+      for (let c = 0; c < 4; c++) {
+        for (let k = 0; k <= arcSegs; k++) {
+          const a = a0s[c] + (Math.PI / 2) * (k / arcSegs);
+          xy.push(cxs[c] + rr * Math.cos(a), cys[c] + rr * Math.sin(a));
+        }
+      }
+      return new CrossSection(xy, [0]);
+    }
+    static slot(len, width, arcSegs = 10) {
+      const r = width * 0.5;
+      const half = Math.max(0, len * 0.5 - r);
+      const xy = [];
+      for (let k = 0; k <= arcSegs; k++) {
+        const a = -Math.PI / 2 + Math.PI * (k / arcSegs);
+        xy.push(half + r * Math.cos(a), r * Math.sin(a));
+      }
+      for (let k = 0; k <= arcSegs; k++) {
+        const a = Math.PI / 2 + Math.PI * (k / arcSegs);
+        xy.push(-half + r * Math.cos(a), r * Math.sin(a));
+      }
+      return new CrossSection(xy, [0]);
+    }
+    translate(tx, ty) {
+      const xy = this.xy.slice();
+      for (let i = 0; i < xy.length; i += 2) { xy[i] += tx; xy[i + 1] += ty; }
+      return new CrossSection(xy, this.offsets.slice());
+    }
+    rotate(deg) {
+      const rad = (deg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const xy = this.xy.slice();
+      for (let i = 0; i < xy.length; i += 2) {
+        const x = xy[i], y = xy[i + 1];
+        xy[i] = x * c - y * s;
+        xy[i + 1] = x * s + y * c;
+      }
+      return new CrossSection(xy, this.offsets.slice());
+    }
+    offset(delta, joinType = 'miter', miterLimit = 2.0, arcSegs = 6) {
+      const jt = joinType === 'round' ? 1 : joinType === 'bevel' ? 2 : 0;
+      return callCsOut((a, outXy, outOff, counts) => {
+        const xIn = a.f64In(this.xy);
+        const oIn = a.u32In(this.offsets);
+        return ex.poly_offset_2d(
+          xIn.ptr, xIn.len, oIn.ptr, oIn.len,
+          delta, jt, miterLimit, arcSegs >>> 0,
+          outXy.ptr, outXy.len, outOff.ptr, outOff.len, counts.ptr, counts.len,
+        );
+      }, Math.max(512, this.xy.length * 4), Math.max(32, this.offsets.length * 2));
+    }
+    boolean(op, other) {
+      const code = op === 'union' ? 0 : op === 'difference' ? 1 : 2;
+      const b = other instanceof CrossSection ? other : CrossSection.from(other);
+      return callCsOut((a, outXy, outOff, counts) => {
+        const ax = a.f64In(this.xy);
+        const ao = a.u32In(this.offsets);
+        const bx = a.f64In(b.xy);
+        const bo = a.u32In(b.offsets);
+        return ex.poly_boolean_2d(
+          code, ax.ptr, ax.len, ao.ptr, ao.len, bx.ptr, bx.len, bo.ptr, bo.len,
+          outXy.ptr, outXy.len, outOff.ptr, outOff.len, counts.ptr, counts.len,
+        );
+      }, Math.max(1024, (this.xy.length + b.xy.length) * 6), Math.max(32, (this.offsets.length + b.offsets.length) * 4));
+    }
+    union(other) { return this.boolean('union', other); }
+    subtract(other) { return this.boolean('difference', other); }
+    intersect(other) { return this.boolean('intersection', other); }
+    extrude(height, opts = {}) {
+      const { divisions = 1, twistDeg = 0, scaleX = 1, scaleY = 1 } = opts;
+      return callMeshOut((a, outV, outT, counts) => {
+        const xIn = a.f64In(this.xy);
+        const oIn = a.u32In(this.offsets);
+        return ex.poly_extrude(
+          xIn.ptr, xIn.len, oIn.ptr, oIn.len,
+          height, divisions >>> 0, twistDeg, scaleX, scaleY,
+          outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+        );
+      }, Math.max(1024, this.xy.length * (divisions + 2) * 3), Math.max(1024, this.xy.length * (divisions + 2) * 6));
+    }
+    revolve(segs = 48, deg = 360) {
+      return callMeshOut((a, outV, outT, counts) => {
+        const xIn = a.f64In(this.xy);
+        const oIn = a.u32In(this.offsets);
+        return ex.poly_revolve(
+          xIn.ptr, xIn.len, oIn.ptr, oIn.len, segs >>> 0, deg,
+          outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+        );
+      }, Math.max(1024, this.xy.length * (segs + 2) * 3), Math.max(1024, this.xy.length * (segs + 2) * 6));
+    }
+  }
+
+  class Solid {
+    constructor(verts, tris, meta = {}) {
+      this.verts = verts instanceof Float64Array ? verts : Float64Array.from(verts);
+      this.tris = tris instanceof Uint32Array ? tris : Uint32Array.from(tris);
+      this.name = meta.name || 'solid';
+      this.color = meta.color || [0.68, 0.72, 0.78];
+      this.roughness = meta.roughness ?? 0.45;
+      this.metalness = meta.metalness ?? 0.05;
+      this.material = meta.material || 'generic';
+    }
+    withMeta(meta) {
+      return new Solid(this.verts, this.tris, {
+        name: meta.name ?? this.name,
+        color: meta.color ?? this.color,
+        roughness: meta.roughness ?? this.roughness,
+        metalness: meta.metalness ?? this.metalness,
+        material: meta.material ?? this.material,
+      });
+    }
+    static box(sx, sy, sz, centered = true, meta = {}) {
+      const s = CrossSection.rect(sx, sz, centered).extrude(sy);
+      const out = centered ? s.translate(0, -sy * 0.5, 0) : s;
+      return out.withMeta(meta);
+    }
+    static cylinder(height, rBot, rTop = rBot, segs = 32, centered = false, meta = {}) {
+      const y0 = centered ? -height * 0.5 : 0;
+      const y1 = y0 + height;
+      const pts = [];
+      pts.push([0, y0]);
+      if (rBot > 1e-6) pts.push([rBot, y0]);
+      if (rTop > 1e-6) pts.push([rTop, y1]);
+      pts.push([0, y1]);
+      return CrossSection.from(pts).revolve(segs, 360).withMeta(meta);
+    }
+    static sphere(radius, segs = 28, stacks = 16, meta = {}) {
+      const pts = [];
+      for (let i = 0; i <= stacks; i++) {
+        const a = -Math.PI / 2 + (Math.PI * i) / stacks;
+        const r = (i === 0 || i === stacks) ? 0 : radius * Math.cos(a);
+        pts.push([r, radius * Math.sin(a)]);
+      }
+      return CrossSection.from(pts).revolve(segs, 360).withMeta(meta);
+    }
+    static miteredPrism(w, h, wallT, length, startDeg = 0, endDeg = 0, meta = {}) {
+      return callMeshOut((a, outV, outT, counts) => ex.poly_mitered_prism(
+        w, h, wallT, length, startDeg, endDeg,
+        outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+      ), 256, 256).withMeta(meta);
+    }
+    static merge(solids, meta = {}) {
+      const list = solids.filter(Boolean);
+      let vTotal = 0, tTotal = 0;
+      for (const s of list) { vTotal += s.verts.length; tTotal += s.tris.length; }
+      const verts = new Float64Array(vTotal);
+      const tris = new Uint32Array(tTotal);
+      let vOff = 0, tOff = 0, vBase = 0;
+      for (const s of list) {
+        verts.set(s.verts, vOff);
+        for (let i = 0; i < s.tris.length; i++) tris[tOff + i] = s.tris[i] + vBase;
+        vOff += s.verts.length;
+        tOff += s.tris.length;
+        vBase += s.verts.length / 3;
+      }
+      return new Solid(verts, tris, meta);
+    }
+    static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}) {
+      const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+      const len = Math.hypot(dx, dy, dz);
+      const s = Solid.miteredPrism(w, h, wallT, len, startDeg, endDeg, meta);
+      const ux = dx / len, uy = dy / len, uz = dz / len;
+      let vx, vy, vz;
+      if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) {
+        vx = uy > 0 ? -1 : 1; vy = 0; vz = 0;
+      } else {
+        // Orthogonal up vector projected onto plane normal to u
+        const d = uy;
+        vx = -d * ux; vy = 1 - d * uy; vz = -d * uz;
+        const m = Math.hypot(vx, vy, vz);
+        vx /= m; vy /= m; vz /= m;
+      }
+      const wx = uy * vz - uz * vy;
+      const wy = uz * vx - ux * vz;
+      const wz = ux * vy - uy * vx;
+      const mx = (p0[0] + p1[0]) * 0.5;
+      const my = (p0[1] + p1[1]) * 0.5;
+      const mz = (p0[2] + p1[2]) * 0.5;
+      const verts = new Float64Array(s.verts.length);
+      for (let i = 0; i < s.verts.length; i += 3) {
+        const lx = s.verts[i], ly = s.verts[i + 1], lz = s.verts[i + 2];
+        verts[i] = mx + lx * ux + ly * vx + lz * wx;
+        verts[i + 1] = my + lx * uy + ly * vy + lz * wy;
+        verts[i + 2] = mz + lx * uz + ly * vz + lz * wz;
+      }
+      return new Solid(verts, s.tris.slice(), s);
+    }
+    translate(tx, ty, tz) {
+      const v = this.verts.slice();
+      for (let i = 0; i < v.length; i += 3) { v[i] += tx; v[i + 1] += ty; v[i + 2] += tz; }
+      return new Solid(v, this.tris.slice(), this);
+    }
+    rotateX(deg) {
+      const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+      const v = this.verts.slice();
+      for (let i = 0; i < v.length; i += 3) {
+        const y = v[i + 1], z = v[i + 2];
+        v[i + 1] = y * c - z * s;
+        v[i + 2] = y * s + z * c;
+      }
+      return new Solid(v, this.tris.slice(), this);
+    }
+    rotateY(deg) {
+      const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+      const v = this.verts.slice();
+      for (let i = 0; i < v.length; i += 3) {
+        const x = v[i], z = v[i + 2];
+        v[i] = x * c + z * s;
+        v[i + 2] = -x * s + z * c;
+      }
+      return new Solid(v, this.tris.slice(), this);
+    }
+    rotateZ(deg) {
+      const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+      const v = this.verts.slice();
+      for (let i = 0; i < v.length; i += 3) {
+        const x = v[i], y = v[i + 1];
+        v[i] = x * c - y * s;
+        v[i + 1] = x * s + y * c;
+      }
+      return new Solid(v, this.tris.slice(), this);
+    }
+    scale(sx, sy = sx, sz = sx) {
+      const v = this.verts.slice();
+      const flip = sx * sy * sz < 0;
+      for (let i = 0; i < v.length; i += 3) { v[i] *= sx; v[i + 1] *= sy; v[i + 2] *= sz; }
+      const t = this.tris.slice();
+      if (flip) {
+        for (let i = 0; i < t.length; i += 3) { const tmp = t[i + 1]; t[i + 1] = t[i + 2]; t[i + 2] = tmp; }
+      }
+      return new Solid(v, t, this);
+    }
+    validate() {
+      return withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const stats = a.f64Out(11);
+        const flags = a.u32Out(9);
+        const ok = ex.poly_validate_mesh(vIn.ptr, vIn.len, tIn.ptr, tIn.len, stats.ptr, stats.len, flags.ptr, flags.len) >>> 0;
+        if (!ok) throw new Error('poly_validate_mesh failed');
+        const st = stats.read(11);
+        const fl = flags.read(9);
+        const i32 = new Int32Array(fl.buffer, fl.byteOffset, fl.length);
+        return {
+          vertCount: fl[0],
+          triCount: fl[1],
+          edgeCount: fl[2],
+          openEdges: fl[3],
+          nonManifoldEdges: fl[4],
+          components: fl[5],
+          euler: i32[6],
+          genus: i32[7],
+          isManifold: fl[8] === 1,
+          volumeMm3: st[0],
+          volumeCm3: st[0] / 1000,
+          volumeLiters: st[0] / 1e6,
+          surfaceAreaMm2: st[1],
+          centerOfMass: [st[2], st[3], st[4]],
+          bbox: { min: [st[5], st[6], st[7]], max: [st[8], st[9], st[10]] },
+        };
+      });
+    }
+    analyzeOverhangs(maxOverhangDeg = 45, bedYTol = 0.5) {
+      return withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const risk = a.f32Out(this.verts.length / 3);
+        const sum = a.f64Out(4);
+        ex.poly_analyze_dfm(0, vIn.ptr, vIn.len, tIn.ptr, tIn.len, maxOverhangDeg, bedYTol, 0, 0, risk.ptr, risk.len, sum.ptr, sum.len);
+        const s = sum.read(4);
+        return {
+          mode: 'overhang',
+          maxAllowedDeg: maxOverhangDeg,
+          flaggedTris: Math.round(s[0]),
+          flaggedAreaMm2: s[1],
+          worstAngleDeg: s[2],
+          severeTris: Math.round(s[3]),
+          vertRisk: risk.read(),
+        };
+      });
+    }
+    analyzeMoldDraft(pullDir = [0, 1, 0], minDraftDeg = 3.0) {
+      return withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const risk = a.f32Out(this.verts.length / 3);
+        const sum = a.f64Out(4);
+        ex.poly_analyze_dfm(1, vIn.ptr, vIn.len, tIn.ptr, tIn.len, pullDir[0], pullDir[1], pullDir[2], minDraftDeg, risk.ptr, risk.len, sum.ptr, sum.len);
+        const s = sum.read(4);
+        return {
+          mode: 'mold_draft',
+          pullDir,
+          minDraftDeg,
+          flaggedTris: Math.round(s[0]),
+          flaggedAreaMm2: s[1],
+          minFoundDeg: s[2],
+          undercutTris: Math.round(s[3]),
+          vertRisk: risk.read(),
+        };
+      });
+    }
+    toBinarySTL() {
+      const nt = Math.floor(this.tris.length / 3);
+      const byteLen = 84 + nt * 50;
+      return withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const out = a.u8Out(byteLen);
+        const written = ex.poly_write_stl(vIn.ptr, vIn.len, tIn.ptr, tIn.len, out.ptr, out.len) >>> 0;
+        if (written !== byteLen) throw new Error(`poly_write_stl returned ${written}, expected ${byteLen}`);
+        return out.read(written);
+      });
+    }
+  }
+
+  return {
+    version: ex.poly_version() >>> 0,
+    earcut,
+    deviation,
+    CrossSection,
+    Solid,
+  };
+}

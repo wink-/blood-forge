@@ -1,0 +1,30 @@
+# Third-Party Notices and Attributions
+
+`blood-forge` ports algorithms and verification fixtures from the following
+proven open-source projects:
+
+1. **mapbox/earcut** (ISC License)
+   - Upstream: https://github.com/mapbox/earcut
+   - Used in: `crates/blood_poly/src/earcut.blood` and
+     `tests/fixtures/earcut/` (61 official polygon triangulation fixtures and
+     `expected.json`).
+   - Copyright (c) 2024, Mapbox. Licensed under the ISC License.
+
+2. **elalish/manifold** (Apache License 2.0)
+   - Upstream: https://github.com/elalish/manifold
+   - Design and topological concepts (2D `CrossSection` winding, offsetting,
+     booleans, watertight `Extrude` / `Revolve`, halfedge manifold validation,
+     Euler characteristic, signed volume / surface area / center of mass)
+     inspired `crates/blood_poly/src/cross_section.blood` and `solid.blood`.
+   - Copyright 2020-2024 Emmett Lalish and contributors. Licensed under the
+     Apache License, Version 2.0.
+
+3. **JWock82/Pynite** (MIT License)
+   - Upstream: https://github.com/JWock82/Pynite
+   - 3D Direct Stiffness Method formulation (`Member3D` `T`, `_ke_unc`, static
+     condensation `ke`/`fer`, `FixedEndReactions`, `BeamSegZ`/`BeamSegY`
+     internal shear/moment/axial/torque/deflection equations) and textbook
+     verification cases ported into `crates/blood_stiff/` and
+     `tests/test_pynite_upstream.mjs`.
+   - Copyright (c) D. Craig Brinck, SE and Pynite contributors. Licensed under
+     the MIT License.

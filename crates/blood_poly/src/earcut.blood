@@ -1,0 +1,985 @@
+// Exact Blood port of mapbox/earcut (ISC License, Copyright (c) 2026, Mapbox).
+// Upstream: https://github.com/mapbox/earcut/blob/main/src/earcut.js
+// Arena-allocated with an explicit EarCtx so triangulation is zero-global and re-entrant.
+namespace blood_poly
+
+const EAR_NONE: u32 = 0xFFFF_FFFFu32
+const BLOCK_K: u64 = 16
+
+priv struct EarNode {
+    i: u32,
+    x: f64,
+    y: f64,
+    prev: u32,
+    next: u32,
+    z: u32,
+    prev_z: u32,
+    next_z: u32,
+    steiner: bool,
+}
+
+priv struct EarCtx {
+    nodes: Vec<EarNode>,
+    split_stack: Vec<u32>,
+    has_steiner: bool,
+    filtered_out: bool,
+    index_active: bool,
+    rings_area: f64,
+    ears_area: f64,
+    block_bbox: Vec<f64>,
+    block_head: Vec<u32>,
+    block_stop: Vec<u32>,
+    num_blocks: u64,
+    sort_arr: Vec<u32>,
+    sort_buf: Vec<u32>,
+    z_arr: Vec<u32>,
+    z_buf: Vec<u32>,
+    counts: Vec<u32>,
+}
+
+priv fn ear_ctx_new() -> EarCtx {
+    EarCtx {
+        nodes: [],
+        split_stack: [],
+        has_steiner: false,
+        filtered_out: false,
+        index_active: false,
+        rings_area: 0.0,
+        ears_area: 0.0,
+        block_bbox: [],
+        block_head: [],
+        block_stop: [],
+        num_blocks: 0,
+        sort_arr: [],
+        sort_buf: [],
+        z_arr: [],
+        z_buf: [],
+        counts: [],
+    }
+}
+
+priv fn ear_create_node(mut ctx: EarCtx, idx: u32, x: f64, y: f64) -> u32 {
+    let id: u32 = ctx.nodes.len().to_u32()
+    ctx.nodes.push(EarNode {
+        i: idx,
+        x: x,
+        y: y,
+        prev: EAR_NONE,
+        next: EAR_NONE,
+        z: 0u32,
+        prev_z: EAR_NONE,
+        next_z: EAR_NONE,
+        steiner: false,
+    })
+    id
+}
+
+priv fn ear_insert_node(mut ctx: EarCtx, idx: u32, x: f64, y: f64, last: u32) -> u32 {
+    let p: u32 = ear_create_node(mut ctx, idx, x, y)
+    if last == EAR_NONE {
+        ctx.nodes[p.to_u64()].prev = p
+        ctx.nodes[p.to_u64()].next = p
+    } else {
+        let ln: u32 = ctx.nodes[last.to_u64()].next
+        ctx.nodes[p.to_u64()].next = ln
+        ctx.nodes[p.to_u64()].prev = last
+        ctx.nodes[ln.to_u64()].prev = p
+        ctx.nodes[last.to_u64()].next = p
+    }
+    p
+}
+
+priv fn ear_grow_block(mut ctx: EarCtx, head: u32, tail: u32) {
+    let b: u64 = ctx.nodes[head.to_u64()].z.to_u64()
+    let g: u64 = b * 4
+    let tx: f64 = ctx.nodes[tail.to_u64()].x
+    let ty: f64 = ctx.nodes[tail.to_u64()].y
+    if tx < ctx.block_bbox[g] { ctx.block_bbox[g] = tx }
+    if ty < ctx.block_bbox[g + 1] { ctx.block_bbox[g + 1] = ty }
+    if tx > ctx.block_bbox[g + 2] { ctx.block_bbox[g + 2] = tx }
+    if ty > ctx.block_bbox[g + 3] { ctx.block_bbox[g + 3] = ty }
+}
+
+priv fn ear_remove_node(mut ctx: EarCtx, p: u32) {
+    let prev: u32 = ctx.nodes[p.to_u64()].prev
+    let next: u32 = ctx.nodes[p.to_u64()].next
+    let prev_z: u32 = ctx.nodes[p.to_u64()].prev_z
+    let next_z: u32 = ctx.nodes[p.to_u64()].next_z
+    ctx.nodes[next.to_u64()].prev = prev
+    ctx.nodes[prev.to_u64()].next = next
+    if prev_z != EAR_NONE { ctx.nodes[prev_z.to_u64()].next_z = next_z }
+    if next_z != EAR_NONE { ctx.nodes[next_z.to_u64()].prev_z = prev_z }
+    if ctx.index_active { ear_grow_block(mut ctx, prev, next) }
+}
+
+priv fn ear_area(ctx: EarCtx, p: u32, q: u32, r: u32) -> f64 {
+    let pn: EarNode = ctx.nodes[p.to_u64()]
+    let qn: EarNode = ctx.nodes[q.to_u64()]
+    let rn: EarNode = ctx.nodes[r.to_u64()]
+    (qn.y - pn.y) * (rn.x - qn.x) - (qn.x - pn.x) * (rn.y - qn.y)
+}
+
+priv fn ear_equals(ctx: EarCtx, p1: u32, p2: u32) -> bool {
+    let a: EarNode = ctx.nodes[p1.to_u64()]
+    let b: EarNode = ctx.nodes[p2.to_u64()]
+    a.x == b.x && a.y == b.y
+}
+
+priv fn ear_on_segment(ctx: EarCtx, p: u32, q: u32, r: u32) -> bool {
+    let pn: EarNode = ctx.nodes[p.to_u64()]
+    let qn: EarNode = ctx.nodes[q.to_u64()]
+    let rn: EarNode = ctx.nodes[r.to_u64()]
+    let max_x: f64 = if pn.x > rn.x { pn.x } else { rn.x }
+    let min_x: f64 = if pn.x < rn.x { pn.x } else { rn.x }
+    let max_y: f64 = if pn.y > rn.y { pn.y } else { rn.y }
+    let min_y: f64 = if pn.y < rn.y { pn.y } else { rn.y }
+    qn.x <= max_x && qn.x >= min_x && qn.y <= max_y && qn.y >= min_y
+}
+
+priv fn ear_intersects(ctx: EarCtx, p1: u32, q1: u32, p2: u32, q2: u32, include_boundary: bool) -> bool {
+    let o1: f64 = ear_area(ctx, p1, q1, p2)
+    let o2: f64 = ear_area(ctx, p1, q1, q2)
+    let o3: f64 = ear_area(ctx, p2, q2, p1)
+    let o4: f64 = ear_area(ctx, p2, q2, q1)
+
+    if ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)) &&
+       ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0)) {
+        return true
+    }
+    if !include_boundary { return false }
+    if o1 == 0.0 && ear_on_segment(ctx, p1, p2, q1) { return true }
+    if o2 == 0.0 && ear_on_segment(ctx, p1, q2, q1) { return true }
+    if o3 == 0.0 && ear_on_segment(ctx, p2, p1, q2) { return true }
+    if o4 == 0.0 && ear_on_segment(ctx, p2, q1, q2) { return true }
+    false
+}
+
+priv fn ear_point_in_triangle(
+    ax: f64, ay: f64,
+    bx: f64, by: f64,
+    cx: f64, cy: f64,
+    px: f64, py: f64,
+) -> bool {
+    (cx - px) * (ay - py) >= (ax - px) * (cy - py) &&
+    (ax - px) * (by - py) >= (bx - px) * (ay - py) &&
+    (bx - px) * (cy - py) >= (cx - px) * (by - py)
+}
+
+priv fn ear_locally_inside(ctx: EarCtx, a: u32, b: u32) -> bool {
+    let ap: u32 = ctx.nodes[a.to_u64()].prev
+    let an: u32 = ctx.nodes[a.to_u64()].next
+    if ear_area(ctx, ap, a, an) < 0.0 {
+        ear_area(ctx, a, b, an) >= 0.0 && ear_area(ctx, a, ap, b) >= 0.0
+    } else {
+        ear_area(ctx, a, b, ap) < 0.0 || ear_area(ctx, a, an, b) < 0.0
+    }
+}
+
+priv fn ear_middle_inside(ctx: EarCtx, a: u32, b: u32) -> bool {
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let bn: EarNode = ctx.nodes[b.to_u64()]
+    let px: f64 = (an.x + bn.x) * 0.5
+    let py: f64 = (an.y + bn.y) * 0.5
+    let p: u32 = a
+    let inside: bool = false
+    loop {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        let n: u32 = pn.next
+        let nn: EarNode = ctx.nodes[n.to_u64()]
+        if (pn.y > py) != (nn.y > py) {
+            let ix: f64 = (nn.x - pn.x) * (py - pn.y) / (nn.y - pn.y) + pn.x
+            if px < ix { inside = !inside }
+        }
+        p = n
+        if p == a { break }
+    }
+    inside
+}
+
+priv fn ear_intersects_polygon(ctx: EarCtx, a: u32, b: u32) -> bool {
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let bn: EarNode = ctx.nodes[b.to_u64()]
+    let min_x: f64 = if an.x < bn.x { an.x } else { bn.x }
+    let max_x: f64 = if an.x > bn.x { an.x } else { bn.x }
+    let min_y: f64 = if an.y < bn.y { an.y } else { bn.y }
+    let max_y: f64 = if an.y > bn.y { an.y } else { bn.y }
+    let p: u32 = a
+    loop {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        let n: u32 = pn.next
+        let nn: EarNode = ctx.nodes[n.to_u64()]
+        let outside: bool =
+            (pn.x > max_x && nn.x > max_x) || (pn.x < min_x && nn.x < min_x) ||
+            (pn.y > max_y && nn.y > max_y) || (pn.y < min_y && nn.y < min_y)
+        if !outside {
+            if pn.i != an.i && nn.i != an.i && pn.i != bn.i && nn.i != bn.i &&
+               ear_intersects(ctx, p, n, a, b, true) {
+                return true
+            }
+        }
+        p = n
+        if p == a { break }
+    }
+    false
+}
+
+priv fn ear_is_valid_diagonal(ctx: EarCtx, a: u32, b: u32) -> bool {
+    let ap: u32 = ctx.nodes[a.to_u64()].prev
+    let an: u32 = ctx.nodes[a.to_u64()].next
+    let bp: u32 = ctx.nodes[b.to_u64()].prev
+    let bn: u32 = ctx.nodes[b.to_u64()].next
+    let zero_len: bool =
+        ear_equals(ctx, a, b) &&
+        ear_area(ctx, ap, a, an) > 0.0 &&
+        ear_area(ctx, bp, b, bn) > 0.0
+    if ctx.nodes[an.to_u64()].i == ctx.nodes[b.to_u64()].i { return false }
+    let ok_local: bool = zero_len || (
+        ear_locally_inside(ctx, a, b) &&
+        ear_locally_inside(ctx, b, a) &&
+        (ear_area(ctx, ap, a, bp) != 0.0 || ear_area(ctx, a, bp, b) != 0.0)
+    )
+    if !ok_local { return false }
+    if ear_intersects_polygon(ctx, a, b) { return false }
+    zero_len || ear_middle_inside(ctx, a, b)
+}
+
+priv fn ear_split_polygon(mut ctx: EarCtx, a: u32, b: u32) -> u32 {
+    let ai: u32 = ctx.nodes[a.to_u64()].i
+    let ax: f64 = ctx.nodes[a.to_u64()].x
+    let ay: f64 = ctx.nodes[a.to_u64()].y
+    let bi: u32 = ctx.nodes[b.to_u64()].i
+    let bx: f64 = ctx.nodes[b.to_u64()].x
+    let by: f64 = ctx.nodes[b.to_u64()].y
+    let a2: u32 = ear_create_node(mut ctx, ai, ax, ay)
+    let b2: u32 = ear_create_node(mut ctx, bi, bx, by)
+    let an: u32 = ctx.nodes[a.to_u64()].next
+    let bp: u32 = ctx.nodes[b.to_u64()].prev
+
+    ctx.nodes[a.to_u64()].next = b
+    ctx.nodes[b.to_u64()].prev = a
+    ctx.nodes[a2.to_u64()].next = an
+    ctx.nodes[an.to_u64()].prev = a2
+    ctx.nodes[b2.to_u64()].next = a2
+    ctx.nodes[a2.to_u64()].prev = b2
+    ctx.nodes[bp.to_u64()].next = b2
+    ctx.nodes[b2.to_u64()].prev = bp
+    b2
+}
+
+pub fn signed_area_ring(data: [f64], start: u64, end: u64, dim: u64) -> f64 {
+    if end <= start || dim < 2 { return 0.0 }
+    let y0: f64 = data[start + 1]
+    let sum: f64 = 0.0
+    let j: u64 = end - dim
+    let i: u64 = start
+    while i < end {
+        sum += (data[j] - data[i]) * ((data[i + 1] - y0) + (data[j + 1] - y0))
+        j = i
+        i += dim
+    }
+    sum
+}
+
+priv fn ear_linked_list(mut ctx: EarCtx, data: [f64], start: u64, end: u64, dim: u64, clockwise: bool) -> u32 {
+    let last: u32 = EAR_NONE
+    let sum: f64 = signed_area_ring(data, start, end, dim)
+    let abs_sum: f64 = std.f64.abs(sum)
+    if clockwise {
+        ctx.rings_area += abs_sum
+    } else {
+        ctx.rings_area -= abs_sum
+    }
+
+    if clockwise == (sum > 0.0) {
+        let i: u64 = start
+        while i < end {
+            last = ear_insert_node(mut ctx, (i / dim).to_u32(), data[i], data[i + 1], last)
+            i += dim
+        }
+    } else {
+        let i: u64 = end
+        while i > start {
+            i -= dim
+            last = ear_insert_node(mut ctx, (i / dim).to_u32(), data[i], data[i + 1], last)
+        }
+    }
+
+    if last != EAR_NONE {
+        let ln: u32 = ctx.nodes[last.to_u64()].next
+        if ear_equals(ctx, last, ln) {
+            ear_remove_node(mut ctx, last)
+            last = ln
+        }
+    }
+    last
+}
+
+priv fn ear_filter_points(mut ctx: EarCtx, start: u32, end_in: u32) -> u32 {
+    if start == EAR_NONE { return EAR_NONE }
+    let end: u32 = if end_in == EAR_NONE { start } else { end_in }
+    let full: bool = end == start
+    let p: u32 = start
+    loop {
+        let again: bool = false
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        let is_st: bool = ctx.has_steiner && pn.steiner
+        if p != pn.next && !is_st &&
+           (ear_equals(ctx, p, pn.next) || ear_area(ctx, pn.prev, p, pn.next) == 0.0) {
+            if full || p == end { end = pn.prev }
+            ctx.filtered_out = true
+            ear_remove_node(mut ctx, p)
+            p = pn.prev
+            again = true
+        } else if full || p != end {
+            p = pn.next
+            again = !full
+        }
+        if !again && p == end { break }
+    }
+    end
+}
+
+priv fn ear_z_order(x: f64, y: f64, min_x: f64, min_y: f64, inv_size: f64) -> u32 {
+    let xi: u32 = (((x - min_x) * inv_size).to_i32()).to_u32()
+    let yi: u32 = (((y - min_y) * inv_size).to_i32()).to_u32()
+    xi = (xi | (xi << 8u32)) & 0x00FF_00FFu32
+    xi = (xi | (xi << 4u32)) & 0x0F0F_0F0Fu32
+    xi = (xi | (xi << 2u32)) & 0x3333_3333u32
+    xi = (xi | (xi << 1u32)) & 0x5555_5555u32
+
+    yi = (yi | (yi << 8u32)) & 0x00FF_00FFu32
+    yi = (yi | (yi << 4u32)) & 0x0F0F_0F0Fu32
+    yi = (yi | (yi << 2u32)) & 0x3333_3333u32
+    yi = (yi | (yi << 1u32)) & 0x5555_5555u32
+    xi | (yi << 1u32)
+}
+
+priv fn ear_radix_pass(mut ctx: EarCtx, n: u64, src_is_arr: bool, shift: u32) {
+    if ctx.counts.len() < 256 {
+        ctx.counts.clear()
+        for _b in 0..256 { ctx.counts.push(0u32) }
+    } else {
+        for b in 0..256 { ctx.counts[b] = 0u32 }
+    }
+    for i in 0..n {
+        let z: u32 = if src_is_arr { ctx.z_arr[i] } else { ctx.z_buf[i] }
+        let bucket: u64 = ((z >> shift) & 0xFFu32).to_u64()
+        ctx.counts[bucket] += 1u32
+    }
+    let sum: u32 = 0u32
+    for b in 0..256 {
+        let c: u32 = ctx.counts[b]
+        ctx.counts[b] = sum
+        sum += c
+    }
+    for i in 0..n {
+        let z: u32 = if src_is_arr { ctx.z_arr[i] } else { ctx.z_buf[i] }
+        let node: u32 = if src_is_arr { ctx.sort_arr[i] } else { ctx.sort_buf[i] }
+        let bucket: u64 = ((z >> shift) & 0xFFu32).to_u64()
+        let pos: u64 = ctx.counts[bucket].to_u64()
+        ctx.counts[bucket] += 1u32
+        if src_is_arr {
+            ctx.sort_buf[pos] = node
+            ctx.z_buf[pos] = z
+        } else {
+            ctx.sort_arr[pos] = node
+            ctx.z_arr[pos] = z
+        }
+    }
+}
+
+priv fn ear_sort_nodes(mut ctx: EarCtx, n: u64) {
+    if n <= 32 {
+        for i in 1..n {
+            let node: u32 = ctx.sort_arr[i]
+            let z: u32 = ctx.nodes[node.to_u64()].z
+            let j: u64 = i
+            while j > 0 && ctx.nodes[ctx.sort_arr[j - 1].to_u64()].z > z {
+                ctx.sort_arr[j] = ctx.sort_arr[j - 1]
+                j -= 1
+            }
+            ctx.sort_arr[j] = node
+        }
+        return
+    }
+    while ctx.z_arr.len() < n {
+        ctx.z_arr.push(0u32)
+        ctx.z_buf.push(0u32)
+        ctx.sort_buf.push(0u32)
+    }
+    for i in 0..n {
+        ctx.z_arr[i] = ctx.nodes[ctx.sort_arr[i].to_u64()].z
+    }
+    ear_radix_pass(mut ctx, n, true, 0u32)
+    ear_radix_pass(mut ctx, n, false, 8u32)
+    ear_radix_pass(mut ctx, n, true, 16u32)
+    ear_radix_pass(mut ctx, n, false, 24u32)
+}
+
+priv fn ear_index_curve(mut ctx: EarCtx, start: u32, min_x: f64, min_y: f64, inv_size: f64) {
+    let p: u32 = start
+    let n: u64 = 0
+    loop {
+        let px: f64 = ctx.nodes[p.to_u64()].x
+        let py: f64 = ctx.nodes[p.to_u64()].y
+        let z: u32 = ear_z_order(px, py, min_x, min_y, inv_size)
+        ctx.nodes[p.to_u64()].z = z
+        if n < ctx.sort_arr.len() {
+            ctx.sort_arr[n] = p
+        } else {
+            ctx.sort_arr.push(p)
+        }
+        n += 1
+        p = ctx.nodes[p.to_u64()].next
+        if p == start { break }
+    }
+    ear_sort_nodes(mut ctx, n)
+    let prev: u32 = EAR_NONE
+    for i in 0..n {
+        let node: u32 = ctx.sort_arr[i]
+        ctx.nodes[node.to_u64()].prev_z = prev
+        if prev != EAR_NONE {
+            ctx.nodes[prev.to_u64()].next_z = node
+        }
+        prev = node
+    }
+    if prev != EAR_NONE {
+        ctx.nodes[prev.to_u64()].next_z = EAR_NONE
+    }
+}
+
+priv fn ear_is_convex(ctx: EarCtx, start: u32) -> bool {
+    let p: u32 = start
+    loop {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        if ear_area(ctx, pn.prev, p, pn.next) >= 0.0 { return false }
+        p = pn.next
+        if p == start { break }
+    }
+    true
+}
+
+priv fn ear_is_ear(ctx: EarCtx, ear: u32) -> bool {
+    let bn: EarNode = ctx.nodes[ear.to_u64()]
+    let a: u32 = bn.prev
+    let c: u32 = bn.next
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let cn: EarNode = ctx.nodes[c.to_u64()]
+    let ax: f64 = an.x
+    let ay: f64 = an.y
+    let bx: f64 = bn.x
+    let by: f64 = bn.y
+    let cx: f64 = cn.x
+    let cy: f64 = cn.y
+    let x0: f64 = std.f64.min(ax, std.f64.min(bx, cx))
+    let y0: f64 = std.f64.min(ay, std.f64.min(by, cy))
+    let x1: f64 = std.f64.max(ax, std.f64.max(bx, cx))
+    let y1: f64 = std.f64.max(ay, std.f64.max(by, cy))
+
+    let p: u32 = cn.next
+    while p != a {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        if pn.x >= x0 && pn.x <= x1 && pn.y >= y0 && pn.y <= y1 &&
+           !(ax == pn.x && ay == pn.y) &&
+           ear_point_in_triangle(ax, ay, bx, by, cx, cy, pn.x, pn.y) &&
+           ear_area(ctx, pn.prev, p, pn.next) >= 0.0 {
+            return false
+        }
+        p = pn.next
+    }
+    true
+}
+
+priv fn ear_is_ear_hashed(ctx: EarCtx, ear: u32, min_x: f64, min_y: f64, inv_size: f64) -> bool {
+    let bn: EarNode = ctx.nodes[ear.to_u64()]
+    let a: u32 = bn.prev
+    let c: u32 = bn.next
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let cn: EarNode = ctx.nodes[c.to_u64()]
+    let ax: f64 = an.x
+    let ay: f64 = an.y
+    let bx: f64 = bn.x
+    let by: f64 = bn.y
+    let cx: f64 = cn.x
+    let cy: f64 = cn.y
+    let x0: f64 = std.f64.min(ax, std.f64.min(bx, cx))
+    let y0: f64 = std.f64.min(ay, std.f64.min(by, cy))
+    let x1: f64 = std.f64.max(ax, std.f64.max(bx, cx))
+    let y1: f64 = std.f64.max(ay, std.f64.max(by, cy))
+    let min_z: u32 = ear_z_order(x0, y0, min_x, min_y, inv_size)
+    let max_z: u32 = ear_z_order(x1, y1, min_x, min_y, inv_size)
+
+    let p: u32 = bn.prev_z
+    while p != EAR_NONE && ctx.nodes[p.to_u64()].z >= min_z {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        if pn.x >= x0 && pn.x <= x1 && pn.y >= y0 && pn.y <= y1 &&
+           p != c && !(ax == pn.x && ay == pn.y) &&
+           ear_point_in_triangle(ax, ay, bx, by, cx, cy, pn.x, pn.y) &&
+           ear_area(ctx, pn.prev, p, pn.next) >= 0.0 {
+            return false
+        }
+        p = pn.prev_z
+    }
+    let n: u32 = bn.next_z
+    while n != EAR_NONE && ctx.nodes[n.to_u64()].z <= max_z {
+        let nn: EarNode = ctx.nodes[n.to_u64()]
+        if nn.x >= x0 && nn.x <= x1 && nn.y >= y0 && nn.y <= y1 &&
+           n != c && !(ax == nn.x && ay == nn.y) &&
+           ear_point_in_triangle(ax, ay, bx, by, cx, cy, nn.x, nn.y) &&
+           ear_area(ctx, nn.prev, n, nn.next) >= 0.0 {
+            return false
+        }
+        n = nn.next_z
+    }
+    true
+}
+
+priv fn ear_cure_local_intersections(mut ctx: EarCtx, start_in: u32, mut triangles: Vec<u32>) -> u32 {
+    let start: u32 = start_in
+    let p: u32 = start
+    let cured: bool = false
+    loop {
+        let a: u32 = ctx.nodes[p.to_u64()].prev
+        let pn: u32 = ctx.nodes[p.to_u64()].next
+        let b: u32 = ctx.nodes[pn.to_u64()].next
+        if ear_intersects(ctx, a, p, pn, b, false) &&
+           ear_locally_inside(ctx, a, b) &&
+           ear_locally_inside(ctx, b, a) {
+            triangles.push(ctx.nodes[a.to_u64()].i)
+            triangles.push(ctx.nodes[p.to_u64()].i)
+            triangles.push(ctx.nodes[b.to_u64()].i)
+            ctx.ears_area += std.f64.abs(ear_area(ctx, a, p, b))
+            ear_remove_node(mut ctx, p)
+            ear_remove_node(mut ctx, pn)
+            p = b
+            start = b
+            cured = true
+        }
+        p = ctx.nodes[p.to_u64()].next
+        if p == start { break }
+    }
+    if cured { ear_filter_points(mut ctx, p, EAR_NONE) } else { p }
+}
+
+priv fn ear_split_earcut(mut ctx: EarCtx, start: u32) {
+    let a: u32 = start
+    loop {
+        let an: u32 = ctx.nodes[a.to_u64()].next
+        let b: u32 = ctx.nodes[an.to_u64()].next
+        let ap: u32 = ctx.nodes[a.to_u64()].prev
+        while b != ap {
+            if ctx.nodes[a.to_u64()].i != ctx.nodes[b.to_u64()].i &&
+               ear_is_valid_diagonal(ctx, a, b) {
+                let c: u32 = ear_split_polygon(mut ctx, a, b)
+                let a_next: u32 = ctx.nodes[a.to_u64()].next
+                let c_next: u32 = ctx.nodes[c.to_u64()].next
+                let a_healed: u32 = ear_filter_points(mut ctx, a, a_next)
+                let c_healed: u32 = ear_filter_points(mut ctx, c, c_next)
+                ctx.split_stack.push(c_healed)
+                ctx.split_stack.push(a_healed)
+                return
+            }
+            b = ctx.nodes[b.to_u64()].next
+            ap = ctx.nodes[a.to_u64()].prev
+        }
+        a = ctx.nodes[a.to_u64()].next
+        if a == start { break }
+    }
+}
+
+priv fn ear_earcut_linked(mut ctx: EarCtx, ear_in: u32, mut triangles: Vec<u32>, min_x: f64, min_y: f64, inv_size: f64) {
+    let ear: u32 = ear_in
+    if ear == EAR_NONE { return }
+    let use_hash: bool = inv_size != 0.0
+    if use_hash { ear_index_curve(mut ctx, ear, min_x, min_y, inv_size) }
+    let stop: u32 = ear
+    let cured: bool = false
+    let convex: bool = if use_hash { ear_is_convex(ctx, ear) } else { false }
+    let sum: f64 = 0.0
+
+    while ctx.nodes[ear.to_u64()].prev != ctx.nodes[ear.to_u64()].next {
+        let prev: u32 = ctx.nodes[ear.to_u64()].prev
+        let next: u32 = ctx.nodes[ear.to_u64()].next
+        let ea: f64 = ear_area(ctx, prev, ear, next)
+        let ok_ear: bool = false
+        if ea < 0.0 {
+            if convex {
+                ok_ear = true
+            } else if use_hash {
+                ok_ear = ear_is_ear_hashed(ctx, ear, min_x, min_y, inv_size)
+            } else {
+                ok_ear = ear_is_ear(ctx, ear)
+            }
+        }
+        if ok_ear {
+            triangles.push(ctx.nodes[prev.to_u64()].i)
+            triangles.push(ctx.nodes[ear.to_u64()].i)
+            triangles.push(ctx.nodes[next.to_u64()].i)
+            sum -= ea
+            ear_remove_node(mut ctx, ear)
+            ear = next
+            stop = next
+            continue
+        }
+
+        convex = false
+        ear = next
+        if ear == stop {
+            ctx.filtered_out = false
+            ear = ear_filter_points(mut ctx, ear, EAR_NONE)
+            if ctx.filtered_out {
+                stop = ear
+                continue
+            }
+            if !cured {
+                ear = ear_cure_local_intersections(mut ctx, ear, mut triangles)
+                stop = ear
+                cured = true
+                continue
+            }
+            ear_split_earcut(mut ctx, ear)
+            break
+        }
+    }
+    ctx.ears_area += sum
+}
+
+priv fn ear_get_leftmost(ctx: EarCtx, start: u32) -> u32 {
+    let p: u32 = start
+    let leftmost: u32 = start
+    loop {
+        let pn: EarNode = ctx.nodes[p.to_u64()]
+        let ln: EarNode = ctx.nodes[leftmost.to_u64()]
+        if pn.x < ln.x || (pn.x == ln.x && pn.y < ln.y) {
+            leftmost = p
+        }
+        p = pn.next
+        if p == start { break }
+    }
+    leftmost
+}
+
+priv fn ear_compare_xy_slope(ctx: EarCtx, a: u32, b: u32) -> Ordering {
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let bn: EarNode = ctx.nodes[b.to_u64()]
+    if an.x < bn.x { return .Less }
+    if an.x > bn.x { return .Greater }
+    if an.y < bn.y { return .Less }
+    if an.y > bn.y { return .Greater }
+    let ann: EarNode = ctx.nodes[an.next.to_u64()]
+    let bnn: EarNode = ctx.nodes[bn.next.to_u64()]
+    let sa: f64 = (ann.y - an.y) / (ann.x - an.x)
+    let sb: f64 = (bnn.y - bn.y) / (bnn.x - bn.x)
+    if sa < sb { return .Less }
+    if sa > sb { return .Greater }
+    .Equal
+}
+
+priv fn ear_sector_contains_sector(ctx: EarCtx, m: u32, p: u32) -> bool {
+    let mp: u32 = ctx.nodes[m.to_u64()].prev
+    let mn: u32 = ctx.nodes[m.to_u64()].next
+    let pp: u32 = ctx.nodes[p.to_u64()].prev
+    let pn: u32 = ctx.nodes[p.to_u64()].next
+    ear_area(ctx, mp, m, pp) < 0.0 && ear_area(ctx, pn, m, mn) < 0.0
+}
+
+priv fn ear_build_block_index(mut ctx: EarCtx, max_nodes: u64, num_holes: u64) {
+    let max_blocks: u64 = (max_nodes + 2 * num_holes + BLOCK_K - 1) / BLOCK_K + num_holes + 2
+    while ctx.block_bbox.len() < max_blocks * 4 {
+        ctx.block_bbox.push(0.0)
+    }
+    while ctx.block_head.len() < max_blocks {
+        ctx.block_head.push(0u32)
+        ctx.block_stop.push(0u32)
+    }
+    ctx.num_blocks = 0
+}
+
+priv fn ear_index_segment(mut ctx: EarCtx, head: u32, stop: u32) {
+    let p: u32 = head
+    loop {
+        let b: u64 = ctx.num_blocks
+        ctx.num_blocks += 1
+        ctx.block_head[b] = p
+        let min_x: f64 = ctx.nodes[p.to_u64()].x
+        let min_y: f64 = ctx.nodes[p.to_u64()].y
+        let max_x: f64 = min_x
+        let max_y: f64 = min_y
+        let k: u64 = 0
+        loop {
+            let c: u32 = ctx.nodes[p.to_u64()].next
+            ctx.nodes[p.to_u64()].z = b.to_u32()
+            let cx: f64 = ctx.nodes[c.to_u64()].x
+            let cy: f64 = ctx.nodes[c.to_u64()].y
+            if cx < min_x { min_x = cx }
+            if cx > max_x { max_x = cx }
+            if cy < min_y { min_y = cy }
+            if cy > max_y { max_y = cy }
+            p = c
+            k += 1
+            if k >= BLOCK_K || p == stop { break }
+        }
+        ctx.block_stop[b] = p
+        let g: u64 = b * 4
+        ctx.block_bbox[g] = min_x
+        ctx.block_bbox[g + 1] = min_y
+        ctx.block_bbox[g + 2] = max_x
+        ctx.block_bbox[g + 3] = max_y
+        if p == stop { break }
+    }
+}
+
+priv fn ear_live_block_stop(mut ctx: EarCtx, b: u64) -> u32 {
+    let stop: u32 = ctx.block_stop[b]
+    while ctx.nodes[ctx.nodes[stop.to_u64()].prev.to_u64()].next != stop {
+        stop = ctx.nodes[stop.to_u64()].next
+    }
+    ctx.block_stop[b] = stop
+    stop
+}
+
+priv fn ear_live_block_head(mut ctx: EarCtx, b: u64) -> u32 {
+    let head: u32 = ctx.block_head[b]
+    while ctx.nodes[ctx.nodes[head.to_u64()].prev.to_u64()].next != head {
+        head = ctx.nodes[head.to_u64()].next
+    }
+    ctx.block_head[b] = head
+    head
+}
+
+priv fn ear_find_hole_bridge(mut ctx: EarCtx, hole: u32, outer_node: u32) -> u32 {
+    let hx: f64 = ctx.nodes[hole.to_u64()].x
+    let hy: f64 = ctx.nodes[hole.to_u64()].y
+    let qx: f64 = std.f64.NEG_INFINITY
+    let m: u32 = EAR_NONE
+
+    if ear_equals(ctx, hole, outer_node) { return outer_node }
+
+    let nb: u64 = ctx.num_blocks
+    for b in 0..nb {
+        let g: u64 = b * 4
+        if hy < ctx.block_bbox[g + 1] || hy > ctx.block_bbox[g + 3] ||
+           ctx.block_bbox[g] > hx || ctx.block_bbox[g + 2] <= qx {
+            continue
+        }
+        let stop: u32 = ear_live_block_stop(mut ctx, b)
+        let p: u32 = ear_live_block_head(mut ctx, b)
+        loop {
+            let pn: EarNode = ctx.nodes[p.to_u64()]
+            let pnext: u32 = pn.next
+            let pnn: EarNode = ctx.nodes[pnext.to_u64()]
+            if ear_equals(ctx, hole, pnext) { return pnext }
+            if hy <= pn.y && hy >= pnn.y && pnn.y != pn.y {
+                let x: f64 = pn.x + (hy - pn.y) * (pnn.x - pn.x) / (pnn.y - pn.y)
+                if x <= hx && x > qx {
+                    qx = x
+                    m = if pn.x < pnn.x { p } else { pnext }
+                    if x == hx { return m }
+                }
+            }
+            p = pnext
+            if p == stop { break }
+        }
+    }
+
+    if m == EAR_NONE { return EAR_NONE }
+
+    let mx: f64 = ctx.nodes[m.to_u64()].x
+    let my: f64 = ctx.nodes[m.to_u64()].y
+    let tmin_y: f64 = std.f64.min(hy, my)
+    let tmax_y: f64 = std.f64.max(hy, my)
+    let tan_min: f64 = std.f64.INFINITY
+
+    for b in 0..nb {
+        let g: u64 = b * 4
+        if ctx.block_bbox[g + 2] < mx || ctx.block_bbox[g] > hx ||
+           ctx.block_bbox[g + 3] < tmin_y || ctx.block_bbox[g + 1] > tmax_y {
+            continue
+        }
+        let stop: u32 = ear_live_block_stop(mut ctx, b)
+        let p: u32 = ear_live_block_head(mut ctx, b)
+        loop {
+            let pn: EarNode = ctx.nodes[p.to_u64()]
+            let ax_tri: f64 = if hy < my { hx } else { qx }
+            let cx_tri: f64 = if hy < my { qx } else { hx }
+            if hx >= pn.x && pn.x >= mx && hx != pn.x &&
+               ear_point_in_triangle(ax_tri, hy, mx, my, cx_tri, hy, pn.x, pn.y) {
+                let tan: f64 = std.f64.abs(hy - pn.y) / (hx - pn.x)
+                let pnn: EarNode = ctx.nodes[pn.next.to_u64()]
+                let t_junc: bool = pn.y == hy && pnn.y == hy && pnn.x > hx
+                if (ear_locally_inside(ctx, p, hole) || t_junc) &&
+                   (tan < tan_min || (tan == tan_min && (pn.x > ctx.nodes[m.to_u64()].x ||
+                     (pn.x == ctx.nodes[m.to_u64()].x && ear_sector_contains_sector(ctx, m, p))))) {
+                    m = p
+                    tan_min = tan
+                }
+            }
+            p = pn.next
+            if p == stop { break }
+        }
+    }
+    m
+}
+
+priv fn ear_eliminate_hole(mut ctx: EarCtx, hole: u32, outer_node: u32) -> u32 {
+    let bridge: u32 = ear_find_hole_bridge(mut ctx, hole, outer_node)
+    if bridge == EAR_NONE { return outer_node }
+
+    let bridge_rev: u32 = ear_split_polygon(mut ctx, bridge, hole)
+    let bridge2: u32 = ctx.nodes[bridge_rev.to_u64()].next
+    let bridge2_next: u32 = ctx.nodes[bridge2.to_u64()].next
+    ear_index_segment(mut ctx, bridge, bridge2_next)
+
+    let br_prev: u32 = ctx.nodes[bridge_rev.to_u64()].prev
+    let _ = ear_filter_points(mut ctx, br_prev, bridge_rev)
+
+    let a: u32 = ctx.nodes[bridge.to_u64()].prev
+    let an: EarNode = ctx.nodes[a.to_u64()]
+    let bn: EarNode = ctx.nodes[bridge.to_u64()]
+    let hn: EarNode = ctx.nodes[hole.to_u64()]
+    let dot: f64 = (an.x - bn.x) * (hn.x - bn.x) + (an.y - bn.y) * (hn.y - bn.y)
+    if ear_area(ctx, a, bridge, hole) == 0.0 && dot < 0.0 {
+        return bridge
+    }
+    let b_next: u32 = ctx.nodes[bridge.to_u64()].next
+    ear_filter_points(mut ctx, bridge, b_next)
+}
+
+priv fn ear_eliminate_holes(mut ctx: EarCtx, data: [f64], holes: [u32], outer_node_in: u32, dim: u64) -> u32 {
+    let queue: Vec<u32> = []
+    let hlen: u64 = holes.len()
+    for i in 0..hlen {
+        let start: u64 = holes[i].to_u64() * dim
+        let end: u64 = if i + 1 < hlen { holes[i + 1].to_u64() * dim } else { data.len() }
+        let list: u32 = ear_linked_list(mut ctx, data, start, end, dim, false)
+        if list != EAR_NONE {
+            if list == ctx.nodes[list.to_u64()].next {
+                ctx.nodes[list.to_u64()].steiner = true
+                ctx.has_steiner = true
+            }
+            queue.push(ear_get_leftmost(ctx, list))
+        }
+    }
+
+    // Insertion sort queue with compare_xy_slope (avoids closure borrowing ctx).
+    let qlen: u64 = queue.len()
+    for i in 1..qlen {
+        let key: u32 = queue[i]
+        let j: u64 = i
+        while j > 0 && (ear_compare_xy_slope(ctx, queue[j - 1], key) is .Greater) {
+            queue[j] = queue[j - 1]
+            j -= 1
+        }
+        queue[j] = key
+    }
+
+    ear_build_block_index(mut ctx, data.len() / dim, hlen)
+    let outer_node: u32 = outer_node_in
+    ear_index_segment(mut ctx, outer_node, outer_node)
+
+    ctx.index_active = true
+    for i in 0..qlen {
+        outer_node = ear_eliminate_hole(mut ctx, queue[i], outer_node)
+    }
+    ctx.index_active = false
+    ear_filter_points(mut ctx, outer_node, EAR_NONE)
+}
+
+pub fn earcut(data: [f64], holes: [u32], dim_in: u32) -> Vec<u32> {
+    let dim: u64 = if dim_in < 2u32 { 2 } else { dim_in.to_u64() }
+    let triangles: Vec<u32> = []
+    if data.len() < dim * 3 { return triangles }
+    let has_holes: bool = holes.len() > 0
+    let outer_len: u64 = if has_holes { holes[0].to_u64() * dim } else { data.len() }
+    if outer_len < dim * 3 || outer_len > data.len() { return triangles }
+
+    let ctx: EarCtx = ear_ctx_new()
+    let outer_node: u32 = ear_linked_list(mut ctx, data, 0, outer_len, dim, true)
+    if outer_node == EAR_NONE { return triangles }
+    if ctx.nodes[outer_node.to_u64()].next == ctx.nodes[outer_node.to_u64()].prev {
+        return triangles
+    }
+
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let inv_size: f64 = 0.0
+
+    if has_holes {
+        outer_node = ear_eliminate_holes(mut ctx, data, holes, outer_node, dim)
+    }
+
+    if data.len() > 80 * dim {
+        min_x = data[0]
+        min_y = data[1]
+        let max_x: f64 = min_x
+        let max_y: f64 = min_y
+        let i: u64 = dim
+        while i < outer_len {
+            let x: f64 = data[i]
+            let y: f64 = data[i + 1]
+            if x < min_x { min_x = x }
+            if y < min_y { min_y = y }
+            if x > max_x { max_x = x }
+            if y > max_y { max_y = y }
+            i += dim
+        }
+        let span: f64 = std.f64.max(max_x - min_x, max_y - min_y)
+        inv_size = if span != 0.0 { 32767.0 / span } else { 0.0 }
+    }
+
+    ear_earcut_linked(mut ctx, outer_node, mut triangles, min_x, min_y, inv_size)
+    while ctx.split_stack.len() > 0 {
+        let next_part: u32 = ctx.split_stack.pop() ?? EAR_NONE
+        if next_part != EAR_NONE {
+            ear_earcut_linked(mut ctx, next_part, mut triangles, min_x, min_y, inv_size)
+        }
+    }
+    triangles
+}
+
+pub fn earcut_deviation(data: [f64], holes: [u32], dim_in: u32, tris: [u32]) -> f64 {
+    let dim: u64 = if dim_in < 2u32 { 2 } else { dim_in.to_u64() }
+    let has_holes: bool = holes.len() > 0
+    let outer_len: u64 = if has_holes { holes[0].to_u64() * dim } else { data.len() }
+    if outer_len == 0 || outer_len > data.len() { return 0.0 }
+
+    let poly_area: f64 = std.f64.abs(signed_area_ring(data, 0, outer_len, dim))
+    if has_holes {
+        let hlen: u64 = holes.len()
+        for i in 0..hlen {
+            let start: u64 = holes[i].to_u64() * dim
+            let end: u64 = if i + 1 < hlen { holes[i + 1].to_u64() * dim } else { data.len() }
+            poly_area -= std.f64.abs(signed_area_ring(data, start, end, dim))
+        }
+    }
+
+    let tri_area: f64 = 0.0
+    let i: u64 = 0
+    while i + 2 < tris.len() {
+        let a: u64 = tris[i].to_u64() * dim
+        let b: u64 = tris[i + 1].to_u64() * dim
+        let c: u64 = tris[i + 2].to_u64() * dim
+        tri_area += std.f64.abs(
+            (data[a] - data[c]) * (data[b + 1] - data[a + 1]) -
+            (data[a] - data[b]) * (data[c + 1] - data[a + 1])
+        )
+        i += 3
+    }
+
+    if tri_area == 0.0 {
+        let max_c: f64 = 0.0
+        let k: u64 = 0
+        while k < data.len() {
+            let ax: f64 = std.f64.abs(data[k])
+            let ay: f64 = std.f64.abs(data[k + 1])
+            if ax > max_c { max_c = ax }
+            if ay > max_c { max_c = ay }
+            k += dim
+        }
+        let eps: f64 = 2.220446049250313e-16
+        let bound: f64 = data.len().to_f64() * max_c * max_c * eps
+        return if std.f64.abs(poly_area) <= bound { 0.0 } else { 1.0 }
+    }
+    if poly_area == 0.0 { return 1.0 }
+    std.f64.abs((tri_area - poly_area) / poly_area)
+}

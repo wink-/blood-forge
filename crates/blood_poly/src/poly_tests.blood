@@ -1,0 +1,119 @@
+// Blood unit tests for blood_poly (Earcut, CrossSection, watertight solids, DFM, STL).
+namespace blood_poly
+
+test "earcut basic quad and empty" {
+    let q: [f64; 8] = [10.0, 0.0, 0.0, 50.0, 60.0, 60.0, 70.0, 10.0]
+    let h: [u32; 0] = []
+    let t: Vec<u32> = earcut(q, h, 2u32)
+    assert t.len() == 6
+    assert t[0] == 1u32 && t[1] == 0u32 && t[2] == 3u32
+    assert t[3] == 1u32 && t[4] == 3u32 && t[5] == 2u32
+    assert earcut_deviation(q, h, 2u32, t.view_of()) < 1e-12
+
+    let e: [f64; 0] = []
+    assert earcut(e, h, 2u32).len() == 0
+}
+
+test "earcut square with hole exact area" {
+    let coords: [f64; 16] = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        2.0, 2.0, 8.0, 2.0, 8.0, 8.0, 2.0, 8.0,
+    ]
+    let holes: [u32; 1] = [4u32]
+    let tris: Vec<u32> = earcut(coords, holes, 2u32)
+    assert tris.len() == 24
+    assert earcut_deviation(coords, holes, 2u32, tris.view_of()) < 1e-12
+}
+
+test "cross_section boolean diff union intersect and offset" {
+    let outer: CrossSection = cs_rect(100.0, 60.0, true)
+    let inner: CrossSection = cs_rect(80.0, 40.0, true)
+    let shell: CrossSection = cs_boolean(1u32, outer, inner)
+    let area: f64 = 0.0
+    for r in 0..cs_ring_count(shell) {
+        let (s, e) = cs_ring_bounds(shell, r)
+        area += ring_area_ccw(shell.xy.view_of(), s, e)
+    }
+    assert std.f64.abs(area - (6000.0 - 3200.0)) < 1e-6
+
+    let big: CrossSection = cs_offset(cs_rect(10.0, 10.0, true), 2.0, 0u32, 2.0, 4u32)
+    let (bs, be) = cs_ring_bounds(big, 0)
+    assert std.f64.abs(ring_area_ccw(big.xy.view_of(), bs, be) - 196.0) < 1e-6
+
+    let shifted: CrossSection = cs_rect(10.0, 10.0, false)
+    let overlap: CrossSection = cs_boolean(2u32, cs_rect(10.0, 10.0, true), shifted)
+    let oa: f64 = 0.0
+    for r in 0..cs_ring_count(overlap) {
+        let (s, e) = cs_ring_bounds(overlap, r)
+        oa += ring_area_ccw(overlap.xy.view_of(), s, e)
+    }
+    assert std.f64.abs(oa - 25.0) < 1e-6
+}
+
+test "extrude solid box and hollow shell watertight manifold" {
+    let box_m: Mesh = solid_box(10.0, 20.0, 30.0, true)
+    let br: MeshReport = validate_mesh(box_m.verts.view_of(), box_m.tris.view_of())
+    assert br.is_manifold
+    assert br.open_edges == 0u32
+    assert br.non_manifold_edges == 0u32
+    assert br.euler == 2i32
+    assert br.genus == 0i32
+    assert std.f64.abs(br.volume - 6000.0) < 1e-6
+    assert std.f64.abs(br.surface_area - 2200.0) < 1e-6
+
+    let ring: CrossSection = cs_boolean(1u32, cs_rect(20.0, 20.0, true), cs_rect(10.0, 10.0, true))
+    let tube: Mesh = solid_extrude(ring, 5.0, 1u32, 0.0, 1.0, 1.0)
+    let tr: MeshReport = validate_mesh(tube.verts.view_of(), tube.tris.view_of())
+    assert tr.is_manifold
+    assert tr.open_edges == 0u32
+    assert tr.euler == 0i32
+    assert tr.genus == 1i32
+    assert std.f64.abs(tr.volume - 1500.0) < 1e-5
+}
+
+test "revolve watertight torus and cylinder with poles" {
+    // Cylinder profile touching Y axis at x=0 => exercises pole vertex dedup!
+    let prof: CrossSection = CrossSection {
+        xy: [0.0, 0.0, 5.0, 0.0, 5.0, 10.0, 0.0, 10.0],
+        offsets: [0u32],
+    }
+    let cyl: Mesh = solid_revolve(prof, 24u32, 360.0)
+    let r: MeshReport = validate_mesh(cyl.verts.view_of(), cyl.tris.view_of())
+    assert r.is_manifold
+    assert r.open_edges == 0u32
+    assert r.non_manifold_edges == 0u32
+    assert r.euler == 2i32
+    assert r.genus == 0i32
+    assert std.f64.abs(r.volume - std.f64.PI * 25.0 * 10.0) < 25.0
+
+    // Partial revolve (180 deg) with end caps.
+    let half: Mesh = solid_revolve(prof, 16u32, 180.0)
+    let hr: MeshReport = validate_mesh(half.verts.view_of(), half.tris.view_of())
+    assert hr.is_manifold
+    assert hr.open_edges == 0u32
+    assert std.f64.abs(hr.volume - r.volume * 0.5) < 20.0
+}
+
+test "mitered hollow tube watertight and DFM + STL" {
+    let tube: Mesh = solid_mitered_prism(50.0, 75.0, 3.0, 1000.0, 45.0, -45.0)
+    let r: MeshReport = validate_mesh(tube.verts.view_of(), tube.tris.view_of())
+    assert r.is_manifold
+    assert r.euler == 0i32
+    assert r.genus == 1i32
+    let expected_area: f64 = 50.0 * 75.0 - 44.0 * 69.0
+    assert std.f64.abs(r.volume - expected_area * 1000.0) < 1e-3
+
+    let risk: Vec<f32> = []
+    for _i in 0..(tube.verts.len() / 3) { risk.push(0.0) }
+    let sum: [f64; 4] = [0.0; 4]
+    let ok: u32 = analyze_dfm(0u32, tube.verts.view_of(), tube.tris.view_of(), 45.0, 0.5, 0.0, 0.0, mut risk.items.slice_mut(0, risk.len()), mut sum)
+    assert ok == 1u32
+    assert sum[0] >= 1.0
+
+    let stl_bytes: Vec<u8> = []
+    let need: u64 = 84 + (tube.tris.len() / 3) * 50
+    for _i in 0..need { stl_bytes.push(0u8) }
+    let written: u32 = write_binary_stl(tube.verts.view_of(), tube.tris.view_of(), mut stl_bytes.items.slice_mut(0, need))
+    assert written == need.to_u32()
+    assert stl_bytes[80] == r.tri_count.to_u8()
+}

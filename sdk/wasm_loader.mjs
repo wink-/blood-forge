@@ -1,0 +1,133 @@
+// Universal zero-import Blood WASM loader (Node 20+, Browser, Cloudflare Workers).
+// Uses Blood's exact 2-arg allocator ABI: blood_alloc(bytes, align), blood_free(ptr, bytes).
+
+export function decodeBase64(b64) {
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    const buf = Buffer.from(b64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function instantiateKernel(source) {
+  let mod;
+  if (source instanceof WebAssembly.Module) {
+    mod = source;
+  } else if (typeof source === 'string') {
+    if (source.startsWith('data:application/wasm;base64,')) {
+      mod = await WebAssembly.compile(decodeBase64(source.slice(29)));
+    } else if (/^[A-Za-z0-9+/=]+$/.test(source) && source.length > 64) {
+      mod = await WebAssembly.compile(decodeBase64(source));
+    } else {
+      const res = await fetch(source);
+      if (!res.ok) throw new Error(`Failed to fetch WASM ${source}: HTTP ${res.status}`);
+      mod = await WebAssembly.compile(await res.arrayBuffer());
+    }
+  } else {
+    mod = await WebAssembly.compile(source);
+  }
+  const imports = WebAssembly.Module.imports(mod);
+  if (imports.length !== 0) {
+    throw new Error(`Expected zero-import Blood WASM kernel, found ${imports.length} imports`);
+  }
+  const instance = await WebAssembly.instantiate(mod, {});
+  const ex = instance.exports;
+  if (typeof ex.__wasm_call_ctors === 'function') ex.__wasm_call_ctors();
+  return ex;
+}
+
+export function createArena(ex) {
+  const allocs = [];
+  const alloc = (byteLen, align = 16) => {
+    const safeBytes = Math.max(8, byteLen | 0);
+    const ptr = ex.blood_alloc(safeBytes, align) >>> 0;
+    if (!ptr) throw new Error(`blood_alloc(${safeBytes}, ${align}) returned null`);
+    allocs.push([ptr, safeBytes]);
+    return ptr;
+  };
+  return {
+    f64In(arr) {
+      const src = arr instanceof Float64Array ? arr : Float64Array.from(arr);
+      const len = src.length;
+      if (len === 0) return { ptr: 0, len: 0 };
+      const ptr = alloc(len * 8, 8);
+      new Float64Array(ex.memory.buffer, ptr, len).set(src);
+      return { ptr, len };
+    },
+    f64Out(len) {
+      if (len <= 0) return { ptr: 0, len: 0, read: () => new Float64Array(0) };
+      const ptr = alloc(len * 8, 8);
+      return {
+        ptr,
+        len,
+        read: (n = len) => new Float64Array(ex.memory.buffer, ptr, n).slice(),
+      };
+    },
+    f32Out(len) {
+      if (len <= 0) return { ptr: 0, len: 0, read: () => new Float32Array(0) };
+      const ptr = alloc(len * 4, 8);
+      return {
+        ptr,
+        len,
+        read: (n = len) => new Float32Array(ex.memory.buffer, ptr, n).slice(),
+      };
+    },
+    u32In(arr) {
+      const src = arr instanceof Uint32Array ? arr : Uint32Array.from(arr);
+      const len = src.length;
+      if (len === 0) return { ptr: 0, len: 0 };
+      const ptr = alloc(len * 4, 8);
+      new Uint32Array(ex.memory.buffer, ptr, len).set(src);
+      return { ptr, len };
+    },
+    u32Out(len) {
+      if (len <= 0) return { ptr: 0, len: 0, read: () => new Uint32Array(0) };
+      const ptr = alloc(len * 4, 8);
+      return {
+        ptr,
+        len,
+        read: (n = len) => new Uint32Array(ex.memory.buffer, ptr, n).slice(),
+      };
+    },
+    u8Out(len) {
+      if (len <= 0) return { ptr: 0, len: 0, read: () => new Uint8Array(0) };
+      const ptr = alloc(len, 8);
+      return {
+        ptr,
+        len,
+        read: (n = len) => new Uint8Array(ex.memory.buffer, ptr, n).slice(),
+      };
+    },
+    free() {
+      for (let i = allocs.length - 1; i >= 0; i--) {
+        const [ptr, bytes] = allocs[i];
+        ex.blood_free(ptr, bytes);
+      }
+      allocs.length = 0;
+    },
+  };
+}
+
+export function withArena(ex, fn) {
+  const arena = createArena(ex);
+  try {
+    return fn(arena);
+  } finally {
+    arena.free();
+  }
+}
+
+export async function loadDefaultWasmBytes(filename) {
+  const url = new URL(`../dist/${filename}`, import.meta.url);
+  if (typeof process !== 'undefined' && process.versions?.node && url.protocol === 'file:') {
+    const fsMod = 'node:fs/promises';
+    const { readFile } = await import(/* @vite-ignore */ fsMod);
+    return new Uint8Array(await readFile(url));
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}

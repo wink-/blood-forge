@@ -1,0 +1,344 @@
+// Member local-to-global transformation matrix T, stiffness ke_unc, static condensation,
+// and partial-pivoting Gaussian elimination linear solver.
+// Ported from JWock82/Pynite Member3D.py (MIT License).
+namespace blood_stiff
+
+pub fn member_length(ni: Node3D, nj: Node3D) -> f64 {
+    let dx: f64 = nj.x - ni.x
+    let dy: f64 = nj.y - ni.y
+    let dz: f64 = nj.z - ni.z
+    std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+priv fn vec3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+priv fn vec3_norm(v: [f64; 3]) -> [f64; 3] {
+    let m: f64 = std.f64.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if m <= 1e-18 { [0.0, 0.0, 0.0] } else { [v[0] / m, v[1] / m, v[2] / m] }
+}
+
+// Exact port of Pynite Member3D.T() including Rodrigues roll rotation around local x.
+pub fn member_t(ni: Node3D, nj: Node3D, rotation_deg: f64) -> [f64; 144] {
+    let len: f64 = member_length(ni, nj)
+    let x: [f64; 3] = [(nj.x - ni.x) / len, (nj.y - ni.y) / len, (nj.z - ni.z) / len]
+    let y: [f64; 3] = [0.0; 3]
+    let z: [f64; 3] = [0.0; 3]
+
+    if std.f64.abs(ni.x - nj.x) <= 1e-9 && std.f64.abs(ni.z - nj.z) <= 1e-9 {
+        // Vertical member
+        if nj.y > ni.y {
+            y = [-1.0, 0.0, 0.0]
+            z = [0.0, 0.0, 1.0]
+        } else {
+            y = [1.0, 0.0, 0.0]
+            z = [0.0, 0.0, 1.0]
+        }
+    } else if std.f64.abs(ni.y - nj.y) <= 1e-9 {
+        // Horizontal member
+        y = [0.0, 1.0, 0.0]
+        z = vec3_norm(vec3_cross(x, y))
+    } else {
+        // Sloped member
+        let proj: [f64; 3] = [nj.x - ni.x, 0.0, nj.z - ni.z]
+        let z_raw: [f64; 3] = if nj.y > ni.y {
+            vec3_cross(proj, x)
+        } else {
+            vec3_cross(x, proj)
+        }
+        z = vec3_norm(z_raw)
+        y = vec3_norm(vec3_cross(z, x))
+    }
+
+    if std.f64.abs(rotation_deg) > 1e-12 {
+        let th: f64 = rotation_deg * std.f64.PI / 180.0
+        let c: f64 = std.f64.cos(th)
+        let s: f64 = std.f64.sin(th)
+        let cy: [f64; 3] = vec3_cross(x, y)
+        let dy: f64 = x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+        y = vec3_norm([
+            y[0] * c + cy[0] * s + x[0] * dy * (1.0 - c),
+            y[1] * c + cy[1] * s + x[1] * dy * (1.0 - c),
+            y[2] * c + cy[2] * s + x[2] * dy * (1.0 - c),
+        ])
+        let cz: [f64; 3] = vec3_cross(x, z)
+        let dz_dot: f64 = x[0] * z[0] + x[1] * z[1] + x[2] * z[2]
+        z = vec3_norm([
+            z[0] * c + cz[0] * s + x[0] * dz_dot * (1.0 - c),
+            z[1] * c + cz[1] * s + x[1] * dz_dot * (1.0 - c),
+            z[2] * c + cz[2] * s + x[2] * dz_dot * (1.0 - c),
+        ])
+    }
+
+    let t: [f64; 144] = [0.0; 144]
+    let dcos: [f64; 9] = [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]]
+    for blk in 0..4 {
+        let base: u64 = blk * 3
+        for r in 0..3 {
+            for col in 0..3 {
+                t[(base + r) * 12 + (base + col)] = dcos[r * 3 + col]
+            }
+        }
+    }
+    t
+}
+
+pub fn t_rot_vec3(t_mat: [f64; 144], vx: f64, vy: f64, vz: f64) -> [f64; 3] {
+    [
+        t_mat[0] * vx + t_mat[1] * vy + t_mat[2] * vz,
+        t_mat[12] * vx + t_mat[13] * vy + t_mat[14] * vz,
+        t_mat[24] * vx + t_mat[25] * vy + t_mat[26] * vz,
+    ]
+}
+
+// Exact 12x12 local elastic stiffness matrix from Pynite Member3D._ke_unc().
+pub fn member_ke_unc(e: f64, g: f64, a: f64, iy: f64, iz: f64, j: f64, len: f64) -> [f64; 144] {
+    let l2: f64 = len * len
+    let l3: f64 = l2 * len
+    let ae_l: f64 = a * e / len
+    let gj_l: f64 = g * j / len
+    let eiz12: f64 = 12.0 * e * iz / l3
+    let eiz6: f64 = 6.0 * e * iz / l2
+    let eiz4: f64 = 4.0 * e * iz / len
+    let eiz2: f64 = 2.0 * e * iz / len
+    let eiy12: f64 = 12.0 * e * iy / l3
+    let eiy6: f64 = 6.0 * e * iy / l2
+    let eiy4: f64 = 4.0 * e * iy / len
+    let eiy2: f64 = 2.0 * e * iy / len
+
+    let k: [f64; 144] = [0.0; 144]
+    // Axial (0, 6)
+    k[0] = ae_l
+    k[6] = -ae_l
+    k[72] = -ae_l
+    k[78] = ae_l
+    // Torsion (3, 9)
+    k[3 * 12 + 3] = gj_l
+    k[3 * 12 + 9] = -gj_l
+    k[9 * 12 + 3] = -gj_l
+    k[9 * 12 + 9] = gj_l
+    // Bending in x-y plane about z (1, 5, 7, 11)
+    k[1 * 12 + 1] = eiz12
+    k[1 * 12 + 5] = eiz6
+    k[1 * 12 + 7] = -eiz12
+    k[1 * 12 + 11] = eiz6
+
+    k[5 * 12 + 1] = eiz6
+    k[5 * 12 + 5] = eiz4
+    k[5 * 12 + 7] = -eiz6
+    k[5 * 12 + 11] = eiz2
+
+    k[7 * 12 + 1] = -eiz12
+    k[7 * 12 + 5] = -eiz6
+    k[7 * 12 + 7] = eiz12
+    k[7 * 12 + 11] = -eiz6
+
+    k[11 * 12 + 1] = eiz6
+    k[11 * 12 + 5] = eiz2
+    k[11 * 12 + 7] = -eiz6
+    k[11 * 12 + 11] = eiz4
+
+    // Bending in x-z plane about y (2, 4, 8, 10)
+    k[2 * 12 + 2] = eiy12
+    k[2 * 12 + 4] = -eiy6
+    k[2 * 12 + 8] = -eiy12
+    k[2 * 12 + 10] = -eiy6
+
+    k[4 * 12 + 2] = -eiy6
+    k[4 * 12 + 4] = eiy4
+    k[4 * 12 + 8] = eiy6
+    k[4 * 12 + 10] = eiy2
+
+    k[8 * 12 + 2] = -eiy12
+    k[8 * 12 + 4] = eiy6
+    k[8 * 12 + 8] = eiy12
+    k[8 * 12 + 10] = eiy6
+
+    k[10 * 12 + 2] = -eiy6
+    k[10 * 12 + 4] = eiy2
+    k[10 * 12 + 8] = eiy6
+    k[10 * 12 + 10] = eiy4
+    k
+}
+
+// Gaussian elimination with partial pivoting for dense A x = b (row-major n x n).
+// Returns None if singular / unstable.
+pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>> {
+    if n == 0 { return .Some([]) }
+    // Estimate overall matrix norm for scale-aware singularity detection.
+    let max_entry: f64 = 0.0
+    for i in 0..(n * n) {
+        let av: f64 = std.f64.abs(a[i])
+        if av > max_entry { max_entry = av }
+    }
+    if max_entry <= 1e-30 || !std.f64.is_finite(max_entry) { return .None }
+    let tol: f64 = max_entry * 1e-12
+
+    for k in 0..n {
+        let piv_row: u64 = k
+        let piv_abs: f64 = std.f64.abs(a[k * n + k])
+        for i in (k + 1)..n {
+            let av: f64 = std.f64.abs(a[i * n + k])
+            if av > piv_abs {
+                piv_abs = av
+                piv_row = i
+            }
+        }
+        if piv_abs <= tol || !std.f64.is_finite(piv_abs) {
+            return .None
+        }
+        if piv_row != k {
+            for j in k..n {
+                let tmp: f64 = a[k * n + j]
+                a[k * n + j] = a[piv_row * n + j]
+                a[piv_row * n + j] = tmp
+            }
+            let tb: f64 = b[k]
+            b[k] = b[piv_row]
+            b[piv_row] = tb
+        }
+        let diag: f64 = a[k * n + k]
+        for i in (k + 1)..n {
+            let factor: f64 = a[i * n + k] / diag
+            if factor == 0.0 { continue }
+            a[i * n + k] = 0.0
+            for j in (k + 1)..n {
+                a[i * n + j] -= factor * a[k * n + j]
+            }
+            b[i] -= factor * b[k]
+        }
+    }
+
+    let x: Vec<f64> = []
+    for _i in 0..n { x.push(0.0) }
+    let ii: u64 = n
+    while ii > 0 {
+        ii -= 1
+        let sum: f64 = b[ii]
+        for j in (ii + 1)..n {
+            sum -= a[ii * n + j] * x[j]
+        }
+        let v: f64 = sum / a[ii * n + ii]
+        if !std.f64.is_finite(v) { return .None }
+        x[ii] = v
+    }
+    .Some(x)
+}
+
+// Static condensation of member end releases:
+//   k_cond = k11 - k12 * inv(k22) * k21
+//   fer_cond = fer1 - k12 * inv(k22) * fer2
+pub fn condense_member(
+    ke_unc: [f64; 144],
+    fer_unc: [f64; 12],
+    releases: [bool; 12],
+) -> Option<([f64; 144], [f64; 12])> {
+    let r1: Vec<u64> = []
+    let r2: Vec<u64> = []
+    for i in 0..12 {
+        if releases[i] { r2.push(i) } else { r1.push(i) }
+    }
+    if r2.len() == 0 {
+        return .Some((ke_unc, fer_unc))
+    }
+    if r1.len() == 0 {
+        return .Some(([0.0; 144], [0.0; 12]))
+    }
+
+    let n1: u64 = r1.len()
+    let n2: u64 = r2.len()
+    let k22: Vec<f64> = []
+    for i in 0..n2 {
+        for j in 0..n2 {
+            k22.push(ke_unc[r2[i] * 12 + r2[j]])
+        }
+    }
+
+    // Solve k22 * fer_sol = fer2
+    let fer2: Vec<f64> = []
+    for i in 0..n2 { fer2.push(fer_unc[r2[i]]) }
+    let k22_f: Vec<f64> = k22.clone()
+    let .Some(fer_sol) = solve_linear(mut k22_f, mut fer2, n2) else { return .None }
+
+    // Solve k22 * x_col = k21[:, col] for each col in 0..n1
+    let x_mat: Vec<f64> = []
+    for _k in 0..(n2 * n1) { x_mat.push(0.0) }
+    for col in 0..n1 {
+        let rhs: Vec<f64> = []
+        for i in 0..n2 { rhs.push(ke_unc[r2[i] * 12 + r1[col]]) }
+        let k22_c: Vec<f64> = k22.clone()
+        let .Some(x_col) = solve_linear(mut k22_c, mut rhs, n2) else { return .None }
+        for i in 0..n2 { x_mat[i * n1 + col] = x_col[i] }
+    }
+
+    let ke_out: [f64; 144] = [0.0; 144]
+    let fer_out: [f64; 12] = [0.0; 12]
+    for i in 0..n1 {
+        let fi: u64 = r1[i]
+        let fsum: f64 = fer_unc[fi]
+        for k in 0..n2 {
+            fsum -= ke_unc[fi * 12 + r2[k]] * fer_sol[k]
+        }
+        fer_out[fi] = fsum
+
+        for j in 0..n1 {
+            let fj: u64 = r1[j]
+            let ksum: f64 = ke_unc[fi * 12 + fj]
+            for k in 0..n2 {
+                ksum -= ke_unc[fi * 12 + r2[k]] * x_mat[k * n1 + j]
+            }
+            ke_out[fi * 12 + fj] = ksum
+        }
+    }
+    .Some((ke_out, fer_out))
+}
+
+// Compute K_global = T^T * k_local * T (12x12)
+pub fn mat12_tt_k_t(t_mat: [f64; 144], k_loc: [f64; 144]) -> [f64; 144] {
+    let kt: [f64; 144] = [0.0; 144]
+    for i in 0..12 {
+        for j in 0..12 {
+            let s: f64 = 0.0
+            for m in 0..12 {
+                s += k_loc[i * 12 + m] * t_mat[m * 12 + j]
+            }
+            kt[i * 12 + j] = s
+        }
+    }
+    let out: [f64; 144] = [0.0; 144]
+    for i in 0..12 {
+        for j in 0..12 {
+            let s: f64 = 0.0
+            for m in 0..12 {
+                s += t_mat[m * 12 + i] * kt[m * 12 + j]
+            }
+            out[i * 12 + j] = s
+        }
+    }
+    out
+}
+
+pub fn mat12_mul_vec(m: [f64; 144], v: [f64; 12]) -> [f64; 12] {
+    let out: [f64; 12] = [0.0; 12]
+    for i in 0..12 {
+        let s: f64 = 0.0
+        for j in 0..12 { s += m[i * 12 + j] * v[j] }
+        out[i] = s
+    }
+    out
+}
+
+pub fn mat12_t_mul_vec(m: [f64; 144], v: [f64; 12]) -> [f64; 12] {
+    let out: [f64; 12] = [0.0; 12]
+    for i in 0..12 {
+        let s: f64 = 0.0
+        for j in 0..12 { s += m[j * 12 + i] * v[j] }
+        out[i] = s
+    }
+    out
+}

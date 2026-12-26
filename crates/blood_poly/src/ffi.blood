@@ -1,0 +1,207 @@
+// Zero-import WASM32 FFI exports for blood_poly (`poly_*`).
+namespace blood_poly
+
+const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
+
+@export("poly_version")
+pub fn poly_version() -> u32 { 100u32 }
+
+@export("poly_earcut_f64")
+pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
+    let tris: Vec<u32> = earcut(coords, holes, dim)
+    let n: u64 = tris.len()
+    if n > out_tris.len() { return 0u32 }
+    for i in 0..n { out_tris[i] = tris[i] }
+    n.to_u32()
+}
+
+@export("poly_deviation_f64")
+pub fn poly_deviation_f64(coords: [f64], holes: [u32], dim: u32, tris: [u32]) -> f64 {
+    earcut_deviation(coords, holes, dim, tris)
+}
+
+priv fn write_cs(cs: CrossSection, mut out_xy: [f64], mut out_off: [u32], mut out_counts: [u32]) -> u32 {
+    let xlen: u64 = cs.xy.len()
+    let olen: u64 = cs.offsets.len()
+    if out_counts.len() >= 2 {
+        out_counts[0] = xlen.to_u32()
+        out_counts[1] = olen.to_u32()
+    }
+    if out_xy.len() < xlen || out_off.len() < olen { return 0u32 }
+    for i in 0..xlen { out_xy[i] = cs.xy[i] }
+    for i in 0..olen { out_off[i] = cs.offsets[i] }
+    1u32
+}
+
+@export("poly_offset_2d")
+pub fn poly_offset_2d(
+    rings_xy: [f64],
+    ring_off: [u32],
+    delta: f64,
+    join_type: u32,
+    miter_limit: f64,
+    arc_segs: u32,
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let cs: CrossSection = cs_offset(cs_from_flat(rings_xy, ring_off), delta, join_type, miter_limit, arc_segs)
+    write_cs(cs, mut out_xy, mut out_off, mut out_counts)
+}
+
+@export("poly_boolean_2d")
+pub fn poly_boolean_2d(
+    op: u32,
+    a_xy: [f64],
+    a_off: [u32],
+    b_xy: [f64],
+    b_off: [u32],
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let cs: CrossSection = cs_boolean(op, cs_from_flat(a_xy, a_off), cs_from_flat(b_xy, b_off))
+    write_cs(cs, mut out_xy, mut out_off, mut out_counts)
+}
+
+priv fn write_mesh(m: Mesh, mut out_verts: [f64], mut out_tris: [u32], mut out_counts: [u32]) -> u32 {
+    let vlen: u64 = m.verts.len()
+    let tlen: u64 = m.tris.len()
+    if out_counts.len() >= 2 {
+        out_counts[0] = vlen.to_u32()
+        out_counts[1] = tlen.to_u32()
+    }
+    if out_verts.len() < vlen || out_tris.len() < tlen { return 0u32 }
+    for i in 0..vlen { out_verts[i] = m.verts[i] }
+    for i in 0..tlen { out_tris[i] = m.tris[i] }
+    1u32
+}
+
+@export("poly_extrude")
+pub fn poly_extrude(
+    rings_xy: [f64],
+    ring_off: [u32],
+    height: f64,
+    divisions: u32,
+    twist_deg: f64,
+    sx: f64,
+    sy: f64,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = solid_extrude(cs_from_flat(rings_xy, ring_off), height, divisions, twist_deg, sx, sy)
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
+@export("poly_revolve")
+pub fn poly_revolve(
+    rings_xy: [f64],
+    ring_off: [u32],
+    segs: u32,
+    deg: f64,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = solid_revolve(cs_from_flat(rings_xy, ring_off), segs, deg)
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
+@export("poly_mitered_prism")
+pub fn poly_mitered_prism(
+    w: f64,
+    h: f64,
+    wall_t: f64,
+    length: f64,
+    start_deg: f64,
+    end_deg: f64,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = solid_mitered_prism(w, h, wall_t, length, start_deg, end_deg)
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
+@export("poly_validate_mesh")
+pub fn poly_validate_mesh(
+    verts: [f64],
+    tris: [u32],
+    mut out_stats: [f64],
+    mut out_flags: [u32],
+) -> u32 {
+    if out_stats.len() < 11 || out_flags.len() < 9 { return 0u32 }
+    let r: MeshReport = validate_mesh(verts, tris)
+    out_stats[0] = r.volume
+    out_stats[1] = r.surface_area
+    out_stats[2] = r.cx
+    out_stats[3] = r.cy
+    out_stats[4] = r.cz
+    out_stats[5] = r.min_x
+    out_stats[6] = r.min_y
+    out_stats[7] = r.min_z
+    out_stats[8] = r.max_x
+    out_stats[9] = r.max_y
+    out_stats[10] = r.max_z
+    out_flags[0] = r.vert_count
+    out_flags[1] = r.tri_count
+    out_flags[2] = r.edge_count
+    out_flags[3] = r.open_edges
+    out_flags[4] = r.non_manifold_edges
+    out_flags[5] = r.components
+    out_flags[6] = r.euler.to_u32()
+    out_flags[7] = r.genus.to_u32()
+    out_flags[8] = if r.is_manifold { 1u32 } else { 0u32 }
+    1u32
+}
+
+@export("poly_analyze_dfm")
+pub fn poly_analyze_dfm(
+    mode: u32,
+    verts: [f64],
+    tris: [u32],
+    p0: f64,
+    p1: f64,
+    p2: f64,
+    p3: f64,
+    mut out_risk: [f32],
+    mut out_summary: [f64],
+) -> u32 {
+    analyze_dfm(mode, verts, tris, p0, p1, p2, p3, mut out_risk, mut out_summary)
+}
+
+@export("poly_write_stl")
+pub fn poly_write_stl(verts: [f64], tris: [u32], mut out_bytes: [u8]) -> u32 {
+    write_binary_stl(verts, tris, mut out_bytes)
+}
+
+@export("poly_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == POLY_ROOT_MAGIC {
+        let coords: [f64; 8] = [0.0; 8]
+        let out_coords: [f64; 8] = [0.0; 8]
+        let holes: [u32; 1] = [0u32; 1]
+        let out_holes: [u32; 1] = [0u32; 1]
+        let tris: [u32; 12] = [0u32; 12]
+        let verts: [f64; 24] = [0.0; 24]
+        let counts: [u32; 2] = [0u32; 2]
+        let stats: [f64; 11] = [0.0; 11]
+        let flags: [u32; 9] = [0u32; 9]
+        let risk: [f32; 8] = [0.0; 8]
+        let sum: [f64; 4] = [0.0; 4]
+        let stl: [u8; 84] = [0u8; 84]
+        let _ = poly_version()
+        let _ = poly_earcut_f64(coords, holes, 2u32, mut tris)
+        let _ = poly_deviation_f64(coords, holes, 2u32, tris)
+        let _ = poly_offset_2d(coords, holes, 1.0, 0u32, 2.0, 4u32, mut out_coords, mut out_holes, mut counts)
+        let _ = poly_boolean_2d(0u32, coords, holes, coords, holes, mut out_coords, mut out_holes, mut counts)
+        let _ = poly_extrude(coords, holes, 1.0, 1u32, 0.0, 1.0, 1.0, mut verts, mut tris, mut counts)
+        let _ = poly_revolve(coords, holes, 8u32, 360.0, mut verts, mut tris, mut counts)
+        let _ = poly_mitered_prism(1.0, 1.0, 0.0, 1.0, 0.0, 0.0, mut verts, mut tris, mut counts)
+        let _ = poly_validate_mesh(verts, tris, mut stats, mut flags)
+        let _ = poly_analyze_dfm(0u32, verts, tris, 45.0, 0.5, 0.0, 0.0, mut risk, mut sum)
+        let _ = poly_write_stl(verts, tris, mut stl)
+    }
+    poly_version()
+}

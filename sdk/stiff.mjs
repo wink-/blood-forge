@@ -1,0 +1,342 @@
+// Codemode JS API wrapping the zero-import Blood `blood_stiff.wasm` 3D DSM FEA kernel
+// + engineering materials & sections catalog (mm / N / MPa / kg/mm^3 units).
+import { withArena } from './wasm_loader.mjs';
+
+const NODAL_DIR = { FX: 0, FY: 1, FZ: 2, MX: 3, MY: 4, MZ: 5 };
+const PT_DIR = { Fx: 0, Fy: 1, Fz: 2, Mx: 3, My: 4, Mz: 5, FX: 6, FY: 7, FZ: 8, MX: 9, MY: 10, MZ: 11 };
+const DIST_DIR = { Fx: 0, Fy: 1, Fz: 2, FX: 3, FY: 4, FZ: 5 };
+
+function rectTube(b, h, t) {
+  const hollow = t > 0 && 2 * t < b && 2 * t < h;
+  const bi = hollow ? b - 2 * t : 0;
+  const hi = hollow ? h - 2 * t : 0;
+  const a = b * h - bi * hi;
+  const iz = (b * h ** 3 - bi * hi ** 3) / 12;
+  const iy = (h * b ** 3 - hi * bi ** 3) / 12;
+  const sz = iz / (h * 0.5);
+  const sy = iy / (b * 0.5);
+  // Bredt-Batho closed thin-wall torsion constant J for hollow box, else Saint-Venant solid rect.
+  let j;
+  if (t > 0 && bi > 0 && hi > 0) {
+    const bm = b - t, hm = h - t;
+    const am = bm * hm;
+    j = (4 * am * am) / (2 * (bm + hm) / t);
+  } else {
+    const d1 = Math.max(b, h), d2 = Math.min(b, h);
+    j = d1 * d2 ** 3 * (1 / 3 - 0.21 * (d2 / d1) * (1 - (d2 ** 4) / (12 * d1 ** 4)));
+  }
+  return { name: t > 0 ? `RHS ${b}x${h}x${t}` : `Solid ${b}x${h}`, b, h, t, a, iy, iz, j, sy, sz, ct: Math.max(b, h) * 0.5 };
+}
+
+export const Catalog = {
+  materials: {
+    // Units: E (MPa = N/mm^2), G (MPa), rho (kg/mm^3), fy (MPa)
+    steel_a500b: { name: 'ASTM A500 Gr B Steel', e: 200000, g: 77200, rho: 7.85e-6, fy: 317, color: [0.36, 0.40, 0.46], metalness: 0.85, roughness: 0.34 },
+    steel_a36: { name: 'ASTM A36 Steel', e: 200000, g: 77200, rho: 7.85e-6, fy: 250, color: [0.40, 0.43, 0.48], metalness: 0.82, roughness: 0.38 },
+    al_6061_t6: { name: '6061-T6 Aluminum', e: 68900, g: 26000, rho: 2.70e-6, fy: 276, color: [0.76, 0.79, 0.82], metalness: 0.90, roughness: 0.25 },
+    cedar_western_red: { name: 'Western Red Cedar', e: 7700, g: 550, rho: 0.37e-6, fy: 20.0, color: [0.66, 0.40, 0.24], metalness: 0.0, roughness: 0.78 },
+    douglas_fir: { name: 'Douglas Fir (#2)', e: 11000, g: 700, rho: 0.53e-6, fy: 25.0, color: [0.76, 0.57, 0.35], metalness: 0.0, roughness: 0.72 },
+    baltic_birch_ply: { name: 'Baltic Birch Plywood', e: 9500, g: 650, rho: 0.68e-6, fy: 28.0, color: [0.85, 0.74, 0.55], metalness: 0.0, roughness: 0.60 },
+    pla: { name: 'PLA (3D Printed)', e: 3200, g: 1180, rho: 1.24e-6, fy: 45.0, color: [0.22, 0.60, 0.88], metalness: 0.0, roughness: 0.36 },
+    petg: { name: 'PETG (3D Printed)', e: 2100, g: 760, rho: 1.27e-6, fy: 38.0, color: [0.16, 0.72, 0.58], metalness: 0.0, roughness: 0.30 },
+    concrete_4000: { name: 'Cast Concrete (4000 psi)', e: 24800, g: 10300, rho: 2.35e-6, fy: 27.6, color: [0.69, 0.68, 0.64], metalness: 0.0, roughness: 0.88 },
+    silicone_mold: { name: 'Mold Shell (Fiberglass/Silicone)', e: 8000, g: 3000, rho: 1.50e-6, fy: 50.0, color: [0.92, 0.44, 0.20], metalness: 0.0, roughness: 0.48 },
+  },
+  sections: {
+    // Structural tubing (exact mm)
+    rhs_2x3x0120: rectTube(50.8, 76.2, 3.05),
+    shs_2x2x0120: rectTube(50.8, 50.8, 3.05),
+    rhs_2x4x0120: rectTube(50.8, 101.6, 3.05),
+    shs_1_5x1_5x0120: rectTube(38.1, 38.1, 3.05),
+    // Dimensional lumber (actual dressed mm)
+    lumber_1x4: rectTube(19.05, 88.9, 0),
+    lumber_1x6: rectTube(19.05, 139.7, 0),
+    lumber_2x4: rectTube(38.1, 88.9, 0),
+    lumber_2x6: rectTube(38.1, 139.7, 0),
+    lumber_4x4: rectTube(88.9, 88.9, 0),
+    customRect: rectTube,
+  },
+};
+
+export function createStiffApi(ex) {
+  class FrameModel {
+    constructor() {
+      this.nodes = [];
+      this.nodeMap = new Map();
+      this.materials = [];
+      this.matMap = new Map();
+      this.sections = [];
+      this.secMap = new Map();
+      this.members = [];
+      this.memberMap = new Map();
+      this.nodalLoads = [];
+      this.ptLoads = [];
+      this.distLoads = [];
+      this.cases = new Map([['Default', 0]]);
+    }
+    _caseId(name = 'Default') {
+      if (!this.cases.has(name)) this.cases.set(name, this.cases.size);
+      return this.cases.get(name);
+    }
+    addNode(name, x, y, z) {
+      const idx = this.nodes.length;
+      this.nodes.push({ name, x, y, z, sup: [0, 0, 0, 0, 0, 0] });
+      this.nodeMap.set(name, idx);
+      return this;
+    }
+    defSupport(name, dx, dy, dz, rx = false, ry = false, rz = false) {
+      const idx = this.nodeMap.get(name);
+      if (idx === undefined) throw new Error(`Unknown node "${name}"`);
+      this.nodes[idx].sup = [dx ? 1 : 0, dy ? 1 : 0, dz ? 1 : 0, rx ? 1 : 0, ry ? 1 : 0, rz ? 1 : 0];
+      return this;
+    }
+    addMaterial(name, props) {
+      const mat = typeof props === 'string' ? Catalog.materials[props] : props;
+      if (!mat) throw new Error(`Unknown material "${props}"`);
+      const idx = this.materials.length;
+      this.materials.push({ name, e: mat.e, g: mat.g, rho: mat.rho ?? 0, fy: mat.fy ?? 0 });
+      this.matMap.set(name, idx);
+      return this;
+    }
+    addSection(name, props) {
+      const sec = typeof props === 'string' ? Catalog.sections[props] : props;
+      if (!sec) throw new Error(`Unknown section "${props}"`);
+      const idx = this.sections.length;
+      this.sections.push({
+        name, a: sec.a, iy: sec.iy, iz: sec.iz, j: sec.j,
+        sy: sec.sy ?? 1, sz: sec.sz ?? 1, ct: sec.ct ?? 1,
+        b: sec.b ?? 0, h: sec.h ?? 0, t: sec.t ?? 0,
+      });
+      this.secMap.set(name, idx);
+      return this;
+    }
+    addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null) {
+      const ni = this.nodeMap.get(niName);
+      const nj = this.nodeMap.get(njName);
+      const mi = this.matMap.get(matName);
+      const si = this.secMap.get(secName);
+      if (ni === undefined || nj === undefined || mi === undefined || si === undefined) {
+        throw new Error(`Invalid member "${name}" refs (${niName}, ${njName}, ${matName}, ${secName})`);
+      }
+      const rel = releases ? releases.map((v) => (v ? 1 : 0)) : new Array(12).fill(0);
+      const idx = this.members.length;
+      this.members.push({ name, niName, njName, ni, nj, matIdx: mi, secIdx: si, rotationDeg, releases: rel });
+      this.memberMap.set(name, idx);
+      return this;
+    }
+    defReleases(name, r) {
+      const idx = this.memberMap.get(name);
+      if (idx === undefined) throw new Error(`Unknown member "${name}"`);
+      this.members[idx].releases = r.map((v) => (v ? 1 : 0));
+      return this;
+    }
+    addNodalLoad(nodeName, dir, mag, caseName = 'Default') {
+      const ni = this.nodeMap.get(nodeName);
+      const d = NODAL_DIR[dir];
+      if (ni === undefined || d === undefined) throw new Error(`Invalid nodal load (${nodeName}, ${dir})`);
+      this.nodalLoads.push({ ni, dir: d, mag, caseId: this._caseId(caseName) });
+      return this;
+    }
+    addMemberPtLoad(memName, dir, mag, x, caseName = 'Default') {
+      const mi = this.memberMap.get(memName);
+      const d = PT_DIR[dir];
+      if (mi === undefined || d === undefined) throw new Error(`Invalid pt load (${memName}, ${dir})`);
+      this.ptLoads.push({ mi, dir: d, mag, x, caseId: this._caseId(caseName) });
+      return this;
+    }
+    addMemberDistLoad(memName, dir, w1, w2, x1 = 0, x2 = null, caseName = 'Default') {
+      const mi = this.memberMap.get(memName);
+      const d = DIST_DIR[dir];
+      if (mi === undefined || d === undefined) throw new Error(`Invalid dist load (${memName}, ${dir})`);
+      const m = this.members[mi];
+      const ni = this.nodes[m.ni], nj = this.nodes[m.nj];
+      const L = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+      this.distLoads.push({ mi, dir: d, w1, w2, x1, x2: x2 === null ? L : x2, caseId: this._caseId(caseName) });
+      return this;
+    }
+    solve(comboFactors = { Default: 1.0 }, nStations = 11) {
+      const nn = this.nodes.length;
+      const nm = this.members.length;
+      const nodesArr = new Float64Array(nn * 9);
+      this.nodes.forEach((n, i) => {
+        nodesArr.set([n.x, n.y, n.z, ...n.sup], i * 9);
+      });
+      const matsArr = new Float64Array(this.materials.length * 4);
+      this.materials.forEach((m, i) => matsArr.set([m.e, m.g, m.rho, m.fy], i * 4));
+      const secsArr = new Float64Array(this.sections.length * 7);
+      this.sections.forEach((s, i) => secsArr.set([s.a, s.iy, s.iz, s.j, s.sy, s.sz, s.ct], i * 7));
+      const memsArr = new Float64Array(nm * 17);
+      this.members.forEach((m, i) => {
+        memsArr.set([m.ni, m.nj, m.matIdx, m.secIdx, m.rotationDeg, ...m.releases], i * 17);
+      });
+      const nlArr = new Float64Array(this.nodalLoads.length * 4);
+      this.nodalLoads.forEach((l, i) => nlArr.set([l.ni, l.dir, l.mag, l.caseId], i * 4));
+      const plArr = new Float64Array(this.ptLoads.length * 5);
+      this.ptLoads.forEach((l, i) => plArr.set([l.mi, l.dir, l.mag, l.x, l.caseId], i * 5));
+      const dlArr = new Float64Array(this.distLoads.length * 7);
+      this.distLoads.forEach((l, i) => dlArr.set([l.mi, l.dir, l.w1, l.w2, l.x1, l.x2, l.caseId], i * 7));
+      const facArr = new Float64Array(Math.max(1, this.cases.size));
+      for (const [cname, cid] of this.cases.entries()) {
+        facArr[cid] = comboFactors[cname] ?? 0;
+      }
+
+      return withArena(ex, (a) => {
+        const nIn = a.f64In(nodesArr);
+        const mIn = a.f64In(matsArr);
+        const sIn = a.f64In(secsArr);
+        const eIn = a.f64In(memsArr);
+        const nlIn = a.f64In(nlArr);
+        const plIn = a.f64In(plArr);
+        const dlIn = a.f64In(dlArr);
+        const fIn = a.f64In(facArr);
+        const outD = a.f64Out(nn * 6);
+        const outR = a.f64Out(nn * 6);
+        const outF = a.f64Out(nm * 12);
+        const outSt = a.f64Out(nm * nStations * 12);
+        const outSum = a.f64Out(4);
+        const status = ex.stiff_solve_frame(
+          nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
+          nlIn.ptr, nlIn.len, plIn.ptr, plIn.len, dlIn.ptr, dlIn.len, fIn.ptr, fIn.len,
+          nStations >>> 0,
+          outD.ptr, outD.len, outR.ptr, outR.len, outF.ptr, outF.len, outSt.ptr, outSt.len, outSum.ptr, outSum.len,
+        ) >>> 0;
+        if (status !== 0) {
+          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status };
+        }
+        const disp = outD.read();
+        const rxn = outR.read();
+        const endForces = outF.read();
+        const stRaw = outSt.read();
+        const sum = outSum.read();
+
+        const nodeResults = {};
+        this.nodes.forEach((n, i) => {
+          const b = i * 6;
+          nodeResults[n.name] = {
+            disp: { DX: disp[b], DY: disp[b + 1], DZ: disp[b + 2], RX: disp[b + 3], RY: disp[b + 4], RZ: disp[b + 5] },
+            rxn: { FX: rxn[b], FY: rxn[b + 1], FZ: rxn[b + 2], MX: rxn[b + 3], MY: rxn[b + 4], MZ: rxn[b + 5] },
+          };
+        });
+
+        const memberResults = this.members.map((m, mi) => {
+          const mat = this.materials[m.matIdx];
+          const sec = this.sections[m.secIdx];
+          const stations = [];
+          let peakVm = 0;
+          let peakDisp = 0;
+          for (let k = 0; k < nStations; k++) {
+            const ob = (mi * nStations + k) * 12;
+            const vm = stRaw[ob + 11];
+            const dmag = Math.hypot(stRaw[ob + 3], stRaw[ob + 4], stRaw[ob + 5]);
+            if (vm > peakVm) peakVm = vm;
+            if (dmag > peakDisp) peakDisp = dmag;
+            stations.push({
+              pos: [stRaw[ob], stRaw[ob + 1], stRaw[ob + 2]],
+              disp: [stRaw[ob + 3], stRaw[ob + 4], stRaw[ob + 5]],
+              axial: stRaw[ob + 6],
+              vy: stRaw[ob + 7],
+              vz: stRaw[ob + 8],
+              my: stRaw[ob + 9],
+              mz: stRaw[ob + 10],
+              vmStress: vm,
+              utilization: mat.fy > 0 ? vm / mat.fy : 0,
+            });
+          }
+          const fb = mi * 12;
+          return {
+            name: m.name,
+            ni: m.niName,
+            nj: m.njName,
+            section: sec.name,
+            material: mat.name,
+            fy: mat.fy,
+            sectionDims: [sec.b, sec.h, sec.t],
+            endForces: Array.from(endForces.slice(fb, fb + 12)),
+            peakVmStress: peakVm,
+            peakUtilization: mat.fy > 0 ? peakVm / mat.fy : 0,
+            peakDisp,
+            stations,
+          };
+        });
+
+        return {
+          ok: true,
+          status: 'OK',
+          statusCode: 0,
+          summary: {
+            maxDisp: sum[0],
+            maxVmStress: sum[1],
+            minSafetyFactor: sum[2],
+            totalMassKg: sum[3],
+          },
+          nodes: nodeResults,
+          members: memberResults,
+        };
+      });
+    }
+  }
+
+  const optimizeCutList = (items, stockLen, kerf = 3.2) => {
+    const lens = items.map((x) => (typeof x === 'number' ? x : x.length));
+    return withArena(ex, (a) => {
+      const cIn = a.f64In(lens);
+      const sticks = a.u32Out(lens.length);
+      const sum = a.f64Out(4);
+      const ok = ex.stiff_optimize_cutlist(cIn.ptr, cIn.len, stockLen, kerf, sticks.ptr, sticks.len, sum.ptr, sum.len) >>> 0;
+      if (!ok) throw new Error('optimizeCutList failed (check cut lengths <= stockLen)');
+      const sIdx = sticks.read();
+      const s = sum.read();
+      const numSticks = Math.round(s[0]);
+      const packed = Array.from({ length: numSticks }, (_, i) => ({ stick: i + 1, stockLen, cuts: [], used: 0, kerfLoss: 0, rem: stockLen }));
+      items.forEach((item, i) => {
+        const entry = typeof item === 'number' ? { label: `Part ${i + 1}`, length: item, miterStart: 0, miterEnd: 0 } : item;
+        const bin = packed[sIdx[i]];
+        const kCost = bin.cuts.length === 0 ? 0 : kerf;
+        bin.cuts.push(entry);
+        bin.used += entry.length;
+        bin.kerfLoss += kCost;
+        bin.rem = Math.max(0, stockLen - bin.used - bin.kerfLoss);
+      });
+      return {
+        stockLen,
+        kerf,
+        sticksUsed: numSticks,
+        totalStockLen: s[1],
+        totalUsedLen: s[2],
+        wastePct: s[3],
+        sticks: packed,
+      };
+    });
+  };
+
+  const analyzeTrailerBalance = (components, hitchX, axleX) => {
+    const masses = components.map((c) => c.massKg);
+    const xs = components.map((c) => c.x);
+    return withArena(ex, (a) => {
+      const mIn = a.f64In(masses);
+      const xIn = a.f64In(xs);
+      const sum = a.f64Out(6);
+      const ok = ex.stiff_trailer_balance(mIn.ptr, mIn.len, xIn.ptr, xIn.len, hitchX, axleX, sum.ptr, sum.len) >>> 0;
+      if (!ok) throw new Error('analyzeTrailerBalance failed');
+      const s = sum.read();
+      return {
+        totalMassKg: s[0],
+        cgX: s[1],
+        hitchLoadKg: s[2],
+        axleLoadKg: s[3],
+        tongueWeightPct: s[4],
+        inSafeBand: s[5] === 1,
+        hitchX,
+        axleX,
+      };
+    });
+  };
+
+  return {
+    version: ex.stiff_version() >>> 0,
+    Catalog,
+    FrameModel,
+    optimizeCutList,
+    analyzeTrailerBalance,
+  };
+}

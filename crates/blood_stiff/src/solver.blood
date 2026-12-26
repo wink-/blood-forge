@@ -1,0 +1,639 @@
+// Global 3D DSM assembly, solve, reactions, and BeamSegZ/BeamSegY/BeamSegX internal results.
+// Ported from JWock82/Pynite FEModel3D.py, Member3D.py, BeamSegZ.py, BeamSegY.py (MIT License).
+namespace blood_stiff
+
+priv fn seg_len(s: BeamSeg) -> f64 { s.x2 - s.x1 }
+
+// BeamSegZ equations (bending about local z, deflection in local y).
+pub fn seg_z_shear(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.v1 }
+    s.v1 + s.w1 * x + x * x * (-s.w1 + s.w2) / (2.0 * l)
+}
+
+pub fn seg_z_moment(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.m1 }
+    s.m1 - s.v1 * x - s.w1 * x * x * 0.5 - x * x * x * (-s.w1 + s.w2) / (6.0 * l)
+}
+
+pub fn seg_z_slope(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.theta1 }
+    s.theta1 - (-s.v1 * x * x * 0.5 - s.w1 * x * x * x / 6.0 + x * s.m1 + x * x * x * x * (s.w1 - s.w2) / (24.0 * l)) / s.ei
+}
+
+pub fn seg_z_deflection(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.delta1 }
+    s.delta1 + s.theta1 * x + s.v1 * x * x * x / (6.0 * s.ei)
+        + s.w1 * x * x * x * x / (24.0 * s.ei)
+        + x * x * (-s.m1) / (2.0 * s.ei)
+        + x * x * x * x * x * (-s.w1 + s.w2) / (120.0 * s.ei * l)
+}
+
+pub fn seg_axial(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.p_start }
+    s.p_start + (s.p2 - s.p1) / (2.0 * l) * x * x + s.p1 * x
+}
+
+pub fn seg_axial_deflection(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.delta_x1 }
+    s.delta_x1 - (s.p_start * x + s.p1 * x * x * 0.5 + (s.p2 - s.p1) * x * x * x / (6.0 * l)) / s.ea
+}
+
+// BeamSegY equations (bending about local y, deflection in local z).
+pub fn seg_y_moment(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return -s.m1 }
+    -s.m1 - s.v1 * x - s.w1 * x * x * 0.5 - x * x * x * (-s.w1 + s.w2) / (6.0 * l)
+}
+
+pub fn seg_y_slope(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.theta1 }
+    s.theta1 + (-s.v1 * x * x * 0.5 - s.w1 * x * x * x / 6.0 + x * (-s.m1) + x * x * x * x * (s.w1 - s.w2) / (24.0 * l)) / s.ei
+}
+
+pub fn seg_y_deflection(s: BeamSeg, x: f64) -> f64 {
+    let l: f64 = seg_len(s)
+    if l <= 1e-18 { return s.delta1 }
+    s.delta1 - s.theta1 * x + s.v1 * x * x * x / (6.0 * s.ei)
+        + s.w1 * x * x * x * x / (24.0 * s.ei)
+        - x * x * (-s.m1) / (2.0 * s.ei)
+        - x * x * x * x * x * (s.w1 - s.w2) / (120.0 * s.ei * l)
+}
+
+priv fn compute_member_fer_unc(
+    m_idx: u32,
+    len: f64,
+    t_mat: [f64; 144],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+) -> [f64; 12] {
+    let fer: [f64; 12] = [0.0; 12]
+    for i in 0..pt_loads.len() {
+        let pl: MemberPtLoad = pt_loads[i]
+        if pl.member != m_idx { continue }
+        let lc: u64 = pl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 { continue }
+        let p: f64 = fac * pl.mag
+        if pl.dir == 0u32 { fer_add(mut fer, fer_axial_pt_load(p, pl.x, len)) }
+        else if pl.dir == 1u32 { fer_add(mut fer, fer_pt_load(p, pl.x, len, false)) }
+        else if pl.dir == 2u32 { fer_add(mut fer, fer_pt_load(p, pl.x, len, true)) }
+        else if pl.dir == 3u32 { fer_add(mut fer, fer_torque(p, pl.x, len)) }
+        else if pl.dir == 4u32 { fer_add(mut fer, fer_moment(p, pl.x, len, true)) }
+        else if pl.dir == 5u32 { fer_add(mut fer, fer_moment(p, pl.x, len, false)) }
+        else if pl.dir >= 6u32 && pl.dir <= 8u32 {
+            let gx: f64 = if pl.dir == 6u32 { p } else { 0.0 }
+            let gy: f64 = if pl.dir == 7u32 { p } else { 0.0 }
+            let gz: f64 = if pl.dir == 8u32 { p } else { 0.0 }
+            let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+            fer_add(mut fer, fer_axial_pt_load(lv[0], pl.x, len))
+            fer_add(mut fer, fer_pt_load(lv[1], pl.x, len, false))
+            fer_add(mut fer, fer_pt_load(lv[2], pl.x, len, true))
+        } else if pl.dir >= 9u32 && pl.dir <= 11u32 {
+            let gx: f64 = if pl.dir == 9u32 { p } else { 0.0 }
+            let gy: f64 = if pl.dir == 10u32 { p } else { 0.0 }
+            let gz: f64 = if pl.dir == 11u32 { p } else { 0.0 }
+            let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+            fer_add(mut fer, fer_torque(lv[0], pl.x, len))
+            fer_add(mut fer, fer_moment(lv[1], pl.x, len, true))
+            fer_add(mut fer, fer_moment(lv[2], pl.x, len, false))
+        }
+    }
+    for i in 0..dist_loads.len() {
+        let dl: MemberDistLoad = dist_loads[i]
+        if dl.member != m_idx { continue }
+        let lc: u64 = dl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 { continue }
+        let w1: f64 = fac * dl.w1
+        let w2: f64 = fac * dl.w2
+        if dl.dir == 0u32 { fer_add(mut fer, fer_axial_lin_load(w1, w2, dl.x1, dl.x2, len)) }
+        else if dl.dir == 1u32 { fer_add(mut fer, fer_lin_load(w1, w2, dl.x1, dl.x2, len, false)) }
+        else if dl.dir == 2u32 { fer_add(mut fer, fer_lin_load(w1, w2, dl.x1, dl.x2, len, true)) }
+        else if dl.dir >= 3u32 && dl.dir <= 5u32 {
+            let g1x: f64 = if dl.dir == 3u32 { w1 } else { 0.0 }
+            let g1y: f64 = if dl.dir == 4u32 { w1 } else { 0.0 }
+            let g1z: f64 = if dl.dir == 5u32 { w1 } else { 0.0 }
+            let g2x: f64 = if dl.dir == 3u32 { w2 } else { 0.0 }
+            let g2y: f64 = if dl.dir == 4u32 { w2 } else { 0.0 }
+            let g2z: f64 = if dl.dir == 5u32 { w2 } else { 0.0 }
+            let lv1: [f64; 3] = t_rot_vec3(t_mat, g1x, g1y, g1z)
+            let lv2: [f64; 3] = t_rot_vec3(t_mat, g2x, g2y, g2z)
+            fer_add(mut fer, fer_axial_lin_load(lv1[0], lv2[0], dl.x1, dl.x2, len))
+            fer_add(mut fer, fer_lin_load(lv1[1], lv2[1], dl.x1, dl.x2, len, false))
+            fer_add(mut fer, fer_lin_load(lv1[2], lv2[2], dl.x1, dl.x2, len, true))
+        }
+    }
+    fer
+}
+
+priv fn make_empty_seg(x1: f64, x2: f64, ei: f64, ea: f64) -> BeamSeg {
+    BeamSeg {
+        x1: x1, x2: x2, w1: 0.0, w2: 0.0, p1: 0.0, p2: 0.0,
+        v1: 0.0, m1: 0.0, p_start: 0.0, t1: 0.0,
+        theta1: 0.0, delta1: 0.0, delta_x1: 0.0,
+        ei: ei, ea: ea,
+    }
+}
+
+priv fn segment_member(
+    m_idx: u32,
+    len: f64,
+    mat: Material,
+    sec: Section,
+    t_mat: [f64; 144],
+    f_loc: [f64; 12],
+    fer_unc: [f64; 12],
+    d_loc: [f64; 12],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+) -> (Vec<BeamSeg>, Vec<BeamSeg>, Vec<BeamSeg>) {
+    let raw_d: Vec<f64> = [0.0, len]
+    for i in 0..pt_loads.len() {
+        if pt_loads[i].member == m_idx {
+            let xp: f64 = std.f64.clamp(pt_loads[i].x, 0.0, len)
+            raw_d.push(xp)
+        }
+    }
+    for i in 0..dist_loads.len() {
+        if dist_loads[i].member == m_idx {
+            raw_d.push(std.f64.clamp(dist_loads[i].x1, 0.0, len))
+            raw_d.push(std.f64.clamp(dist_loads[i].x2, 0.0, len))
+        }
+    }
+    // Sort and dedup discontinuities.
+    for i in 1..raw_d.len() {
+        let key: f64 = raw_d[i]
+        let j: u64 = i
+        while j > 0 && raw_d[j - 1] > key {
+            raw_d[j] = raw_d[j - 1]
+            j -= 1
+        }
+        raw_d[j] = key
+    }
+    let disc: Vec<f64> = [raw_d[0]]
+    for i in 1..raw_d.len() {
+        if raw_d[i] - disc[disc.len() - 1] > 1e-10 {
+            disc.push(raw_d[i])
+        }
+    }
+    if disc.len() < 2 { disc.push(len) }
+
+    let segs_z: Vec<BeamSeg> = []
+    let segs_y: Vec<BeamSeg> = []
+    let segs_x: Vec<BeamSeg> = []
+    let ea: f64 = mat.e * sec.a
+    let eiz: f64 = mat.e * sec.iz
+    let eiy: f64 = mat.e * sec.iy
+    for i in 0..(disc.len() - 1) {
+        segs_z.push(make_empty_seg(disc[i], disc[i + 1], eiz, ea))
+        segs_y.push(make_empty_seg(disc[i], disc[i + 1], eiy, ea))
+        segs_x.push(make_empty_seg(disc[i], disc[i + 1], 1.0, ea))
+    }
+
+    // Slope-deflection starting slope handles end releases cleanly.
+    let m1z: f64 = f_loc[5]
+    let m2z: f64 = f_loc[11]
+    let m1y: f64 = -f_loc[4]
+    let m2y: f64 = -f_loc[10]
+    let fem1z: f64 = fer_unc[5]
+    let fem2z: f64 = fer_unc[11]
+    let fem1y: f64 = -fer_unc[4]
+    let fem2y: f64 = -fer_unc[10]
+    let d1y: f64 = d_loc[1]
+    let d2y: f64 = d_loc[7]
+    let d1z: f64 = d_loc[2]
+    let d2z: f64 = d_loc[8]
+
+    segs_z[0].delta1 = d1y
+    segs_y[0].delta1 = d1z
+    segs_z[0].theta1 = ((m1z - fem1z) * len / eiz - (m2z - fem2z) * len / (2.0 * eiz) + 3.0 * (d2y - d1y) / len) / 3.0
+    segs_y[0].theta1 = -((m1y - fem1y) * len / eiy - (m2y - fem2y) * len / (2.0 * eiy) + 3.0 * (d2z - d1z) / len) / 3.0
+    segs_z[0].delta_x1 = d_loc[0]
+    segs_y[0].delta_x1 = d_loc[0]
+    segs_x[0].delta_x1 = d_loc[0]
+
+    for i in 0..segs_z.len() {
+        let x: f64 = segs_z[i].x1
+        let x_next: f64 = segs_z[i].x2
+        if i > 0 {
+            let prev_l: f64 = seg_len(segs_z[i - 1])
+            segs_z[i].theta1 = seg_z_slope(segs_z[i - 1], prev_l)
+            segs_z[i].delta1 = seg_z_deflection(segs_z[i - 1], prev_l)
+            segs_z[i].delta_x1 = seg_axial_deflection(segs_z[i - 1], prev_l)
+            segs_y[i].theta1 = seg_y_slope(segs_y[i - 1], prev_l)
+            segs_y[i].delta1 = seg_y_deflection(segs_y[i - 1], prev_l)
+            segs_y[i].delta_x1 = seg_axial_deflection(segs_y[i - 1], prev_l)
+        }
+
+        segs_z[i].p_start = f_loc[0]
+        segs_z[i].v1 = f_loc[1]
+        segs_z[i].m1 = f_loc[5] - f_loc[1] * x
+        segs_y[i].p_start = f_loc[0]
+        segs_y[i].v1 = f_loc[2]
+        segs_y[i].m1 = f_loc[4] + f_loc[2] * x
+        segs_x[i].t1 = f_loc[3]
+
+        for pi in 0..pt_loads.len() {
+            let pl: MemberPtLoad = pt_loads[pi]
+            if pl.member != m_idx { continue }
+            let lc: u64 = pl.load_case.to_u64()
+            let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+            if fac == 0.0 { continue }
+            if pl.x > x + 1e-10 { continue }
+            let p: f64 = fac * pl.mag
+            let px_arm: f64 = x - pl.x
+            if pl.dir == 0u32 {
+                segs_z[i].p_start += p
+                segs_y[i].p_start += p
+            } else if pl.dir == 1u32 {
+                segs_z[i].v1 += p
+                segs_z[i].m1 -= p * px_arm
+            } else if pl.dir == 2u32 {
+                segs_y[i].v1 += p
+                segs_y[i].m1 += p * px_arm
+            } else if pl.dir == 3u32 {
+                segs_x[i].t1 += p
+            } else if pl.dir == 4u32 {
+                segs_y[i].m1 += p
+            } else if pl.dir == 5u32 {
+                segs_z[i].m1 += p
+            } else if pl.dir >= 6u32 && pl.dir <= 8u32 {
+                let gx: f64 = if pl.dir == 6u32 { p } else { 0.0 }
+                let gy: f64 = if pl.dir == 7u32 { p } else { 0.0 }
+                let gz: f64 = if pl.dir == 8u32 { p } else { 0.0 }
+                let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+                segs_z[i].p_start += lv[0]
+                segs_y[i].p_start += lv[0]
+                segs_z[i].v1 += lv[1]
+                segs_z[i].m1 -= lv[1] * px_arm
+                segs_y[i].v1 += lv[2]
+                segs_y[i].m1 += lv[2] * px_arm
+            } else if pl.dir >= 9u32 && pl.dir <= 11u32 {
+                let gx: f64 = if pl.dir == 9u32 { p } else { 0.0 }
+                let gy: f64 = if pl.dir == 10u32 { p } else { 0.0 }
+                let gz: f64 = if pl.dir == 11u32 { p } else { 0.0 }
+                let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+                segs_x[i].t1 += lv[0]
+                segs_y[i].m1 += lv[1]
+                segs_z[i].m1 += lv[2]
+            }
+        }
+
+        for di in 0..dist_loads.len() {
+            let dl: MemberDistLoad = dist_loads[di]
+            if dl.member != m_idx { continue }
+            let lc: u64 = dl.load_case.to_u64()
+            let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+            if fac == 0.0 { continue }
+            if dl.x1 > x + 1e-10 { continue }
+            let span_dl: f64 = dl.x2 - dl.x1
+            if span_dl <= 1e-12 { continue }
+            let w1: f64 = fac * dl.w1
+            let w2: f64 = fac * dl.w2
+            let x1: f64 = dl.x1
+            let x2: f64 = dl.x2
+
+            if dl.dir == 0u32 {
+                if x2 > x + 1e-10 {
+                    let pa: f64 = (w2 - w1) / span_dl * (x - x1) + w1
+                    let pb: f64 = (w2 - w1) / span_dl * (x_next - x1) + w1
+                    segs_z[i].p1 += pa
+                    segs_z[i].p2 += pb
+                    segs_y[i].p1 += pa
+                    segs_y[i].p2 += pb
+                    w2 = pa
+                    x2 = x
+                }
+                segs_z[i].p_start += (w1 + w2) * 0.5 * (x2 - x1)
+                segs_y[i].p_start += (w1 + w2) * 0.5 * (x2 - x1)
+            } else if dl.dir == 1u32 {
+                if x2 > x + 1e-10 {
+                    let wa: f64 = (w2 - w1) / span_dl * (x - x1) + w1
+                    let wb: f64 = (w2 - w1) / span_dl * (x_next - x1) + w1
+                    segs_z[i].w1 += wa
+                    segs_z[i].w2 += wb
+                    w2 = wa
+                    x2 = x
+                }
+                segs_z[i].v1 += (w1 + w2) * 0.5 * (x2 - x1)
+                segs_z[i].m1 -= (x1 - x2) * (2.0 * w1 * x1 - 3.0 * w1 * x + w1 * x2 + w2 * x1 - 3.0 * w2 * x + 2.0 * w2 * x2) / 6.0
+            } else if dl.dir == 2u32 {
+                if x2 > x + 1e-10 {
+                    let wa: f64 = (w2 - w1) / span_dl * (x - x1) + w1
+                    let wb: f64 = (w2 - w1) / span_dl * (x_next - x1) + w1
+                    segs_y[i].w1 += wa
+                    segs_y[i].w2 += wb
+                    w2 = wa
+                    x2 = x
+                }
+                segs_y[i].v1 += (w1 + w2) * 0.5 * (x2 - x1)
+                segs_y[i].m1 += (x1 - x2) * (2.0 * w1 * x1 - 3.0 * w1 * x + w1 * x2 + w2 * x1 - 3.0 * w2 * x + 2.0 * w2 * x2) / 6.0
+            } else if dl.dir >= 3u32 && dl.dir <= 5u32 {
+                let f1x: f64 = if dl.dir == 3u32 { w1 } else { 0.0 }
+                let f1y: f64 = if dl.dir == 4u32 { w1 } else { 0.0 }
+                let f1z: f64 = if dl.dir == 5u32 { w1 } else { 0.0 }
+                let f2x: f64 = if dl.dir == 3u32 { w2 } else { 0.0 }
+                let f2y: f64 = if dl.dir == 4u32 { w2 } else { 0.0 }
+                let f2z: f64 = if dl.dir == 5u32 { w2 } else { 0.0 }
+                let l1: [f64; 3] = t_rot_vec3(t_mat, f1x, f1y, f1z)
+                let l2: [f64; 3] = t_rot_vec3(t_mat, f2x, f2y, f2z)
+                if x2 > x + 1e-10 {
+                    let s0: f64 = (x - x1) / span_dl
+                    let s1: f64 = (x_next - x1) / span_dl
+                    segs_z[i].p1 += l1[0] + (l2[0] - l1[0]) * s0
+                    segs_z[i].p2 += l1[0] + (l2[0] - l1[0]) * s1
+                    segs_y[i].p1 += l1[0] + (l2[0] - l1[0]) * s0
+                    segs_y[i].p2 += l1[0] + (l2[0] - l1[0]) * s1
+                    segs_z[i].w1 += l1[1] + (l2[1] - l1[1]) * s0
+                    segs_z[i].w2 += l1[1] + (l2[1] - l1[1]) * s1
+                    segs_y[i].w1 += l1[2] + (l2[2] - l1[2]) * s0
+                    segs_y[i].w2 += l1[2] + (l2[2] - l1[2]) * s1
+                    l2 = [
+                        l1[0] + (l2[0] - l1[0]) * s0,
+                        l1[1] + (l2[1] - l1[1]) * s0,
+                        l1[2] + (l2[2] - l1[2]) * s0,
+                    ]
+                    x2 = x
+                }
+                segs_z[i].p_start += (l1[0] + l2[0]) * 0.5 * (x2 - x1)
+                segs_y[i].p_start += (l1[0] + l2[0]) * 0.5 * (x2 - x1)
+                segs_z[i].v1 += (l1[1] + l2[1]) * 0.5 * (x2 - x1)
+                segs_z[i].m1 -= (x1 - x2) * (2.0 * l1[1] * x1 - 3.0 * l1[1] * x + l1[1] * x2 + l2[1] * x1 - 3.0 * l2[1] * x + 2.0 * l2[1] * x2) / 6.0
+                segs_y[i].v1 += (l1[2] + l2[2]) * 0.5 * (x2 - x1)
+                segs_y[i].m1 += (x1 - x2) * (2.0 * l1[2] * x1 - 3.0 * l1[2] * x + l1[2] * x2 + l2[2] * x1 - 3.0 * l2[2] * x + 2.0 * l2[2] * x2) / 6.0
+            }
+        }
+    }
+    (segs_z, segs_y, segs_x)
+}
+
+priv fn find_seg(segs: [BeamSeg], x: f64) -> u64 {
+    let n: u64 = segs.len()
+    for i in 0..n {
+        if x <= segs[i].x2 + 1e-9 || i + 1 == n {
+            return i
+        }
+    }
+    n - 1
+}
+
+pub fn eval_member_station(mr: MemberResults, x_in: f64) -> (f64, f64, f64, f64, f64, f64, f64, f64, f64) {
+    let x: f64 = std.f64.clamp(x_in, 0.0, mr.length)
+    let iz: u64 = find_seg(mr.segs_z.view_of(), x)
+    let sz: BeamSeg = mr.segs_z[iz]
+    let sy: BeamSeg = mr.segs_y[iz]
+    let sx: BeamSeg = mr.segs_x[iz]
+    let lz: f64 = x - sz.x1
+    let axial: f64 = seg_axial(sz, lz)
+    let vy: f64 = seg_z_shear(sz, lz)
+    let vz: f64 = seg_z_shear(sy, lz)
+    let mz: f64 = seg_z_moment(sz, lz)
+    let my: f64 = seg_y_moment(sy, lz)
+    let torque: f64 = sx.t1
+    let dx: f64 = seg_axial_deflection(sz, lz)
+    let dy: f64 = seg_z_deflection(sz, lz)
+    let dz: f64 = seg_y_deflection(sy, lz)
+    (axial, vy, vz, my, mz, torque, dx, dy, dz)
+}
+
+pub fn solve_frame(
+    nodes: [Node3D],
+    materials: [Material],
+    sections: [Section],
+    members: [Member3D],
+    nodal_loads: [NodalLoad],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+) -> SolveOutput {
+    let nn: u64 = nodes.len()
+    let nm: u64 = members.len()
+    let ndof: u64 = nn * 6
+    if nn < 2 || nm == 0 {
+        return SolveOutput {
+            status: 2u32, d_global: [], reactions: [], members: [],
+            max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 999.0, total_mass: 0.0,
+        }
+    }
+
+    let k_glob: Vec<f64> = []
+    let p_glob: Vec<f64> = []
+    let fer_glob: Vec<f64> = []
+    for _i in 0..(ndof * ndof) { k_glob.push(0.0) }
+    for _i in 0..ndof {
+        p_glob.push(0.0)
+        fer_glob.push(0.0)
+    }
+
+    // Nodal loads
+    for i in 0..nodal_loads.len() {
+        let nl: NodalLoad = nodal_loads[i]
+        let lc: u64 = nl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 || nl.node.to_u64() >= nn || nl.dir >= 6u32 { continue }
+        p_glob[nl.node.to_u64() * 6 + nl.dir.to_u64()] += fac * nl.mag
+    }
+
+    // Support springs on diagonal
+    for i in 0..nn {
+        for d in 0..6 {
+            let sp: f64 = nodes[i].spring[d]
+            if sp != 0.0 {
+                k_glob[(i * 6 + d) * ndof + (i * 6 + d)] += sp
+            }
+        }
+    }
+
+    let m_len: Vec<f64> = []
+    let m_t: Vec<[f64; 144]> = []
+    let m_ke: Vec<[f64; 144]> = []
+    let m_fer_c: Vec<[f64; 12]> = []
+    let m_fer_u: Vec<[f64; 12]> = []
+    let total_mass: f64 = 0.0
+
+    for mi in 0..nm {
+        let mem: Member3D = members[mi]
+        let ni: Node3D = nodes[mem.ni.to_u64()]
+        let nj: Node3D = nodes[mem.nj.to_u64()]
+        let mat: Material = materials[mem.mat_idx.to_u64()]
+        let sec: Section = sections[mem.sec_idx.to_u64()]
+        let len: f64 = member_length(ni, nj)
+        if len <= 1e-12 {
+            return SolveOutput {
+                status: 2u32, d_global: [], reactions: [], members: [],
+                max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: 0.0,
+            }
+        }
+        total_mass += sec.a * len * mat.rho
+        let t_mat: [f64; 144] = member_t(ni, nj, mem.rotation_deg)
+        let ke_u: [f64; 144] = member_ke_unc(mat.e, mat.g, sec.a, sec.iy, sec.iz, sec.j, len)
+        let fer_u: [f64; 12] = compute_member_fer_unc(mi.to_u32(), len, t_mat, pt_loads, dist_loads, combo_factors)
+        let .Some((ke_c, fer_c)) = condense_member(ke_u, fer_u, mem.releases) else {
+            return SolveOutput {
+                status: 1u32, d_global: [], reactions: [], members: [],
+                max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: total_mass,
+            }
+        }
+        let ke_g: [f64; 144] = mat12_tt_k_t(t_mat, ke_c)
+        let fer_g: [f64; 12] = mat12_t_mul_vec(t_mat, fer_c)
+
+        let dofs: [u64; 12] = [
+            mem.ni.to_u64() * 6,     mem.ni.to_u64() * 6 + 1, mem.ni.to_u64() * 6 + 2,
+            mem.ni.to_u64() * 6 + 3, mem.ni.to_u64() * 6 + 4, mem.ni.to_u64() * 6 + 5,
+            mem.nj.to_u64() * 6,     mem.nj.to_u64() * 6 + 1, mem.nj.to_u64() * 6 + 2,
+            mem.nj.to_u64() * 6 + 3, mem.nj.to_u64() * 6 + 4, mem.nj.to_u64() * 6 + 5,
+        ]
+        for r in 0..12 {
+            fer_glob[dofs[r]] += fer_g[r]
+            for c in 0..12 {
+                k_glob[dofs[r] * ndof + dofs[c]] += ke_g[r * 12 + c]
+            }
+        }
+        m_len.push(len)
+        m_t.push(t_mat)
+        m_ke.push(ke_c)
+        m_fer_c.push(fer_c)
+        m_fer_u.push(fer_u)
+    }
+
+    // Partition free (d1) vs restrained (d2) DOFs.
+    let d1_idx: Vec<u64> = []
+    let d2_idx: Vec<u64> = []
+    for i in 0..nn {
+        for d in 0..6 {
+            let gid: u64 = i * 6 + d
+            if nodes[i].sup[d] { d2_idx.push(gid) } else { d1_idx.push(gid) }
+        }
+    }
+
+    let n1: u64 = d1_idx.len()
+    let n2: u64 = d2_idx.len()
+    let d_glob: Vec<f64> = []
+    let rxn_glob: Vec<f64> = []
+    for _i in 0..ndof {
+        d_glob.push(0.0)
+        rxn_glob.push(0.0)
+    }
+    for i in 0..n2 {
+        let gid: u64 = d2_idx[i]
+        d_glob[gid] = nodes[gid / 6].disp_set[gid % 6]
+    }
+
+    if n1 > 0 {
+        let k11: Vec<f64> = []
+        let rhs: Vec<f64> = []
+        for i in 0..n1 {
+            let ri: u64 = d1_idx[i]
+            let r_val: f64 = p_glob[ri] - fer_glob[ri]
+            for j in 0..n2 {
+                r_val -= k_glob[ri * ndof + d2_idx[j]] * d_glob[d2_idx[j]]
+            }
+            rhs.push(r_val)
+            for j in 0..n1 {
+                k11.push(k_glob[ri * ndof + d1_idx[j]])
+            }
+        }
+        let .Some(u1) = solve_linear(mut k11, mut rhs, n1) else {
+            return SolveOutput {
+                status: 1u32, d_global: d_glob, reactions: rxn_glob, members: [],
+                max_disp: 0.0, max_vm_stress: 0.0, min_safety_factor: 0.0, total_mass: total_mass,
+            }
+        }
+        for i in 0..n1 { d_glob[d1_idx[i]] = u1[i] }
+    }
+
+    // Reactions at restrained DOFs: R2 = K2*D + FER2 - P2
+    for i in 0..n2 {
+        let ri: u64 = d2_idx[i]
+        let sum: f64 = fer_glob[ri] - p_glob[ri]
+        for j in 0..ndof {
+            sum += k_glob[ri * ndof + j] * d_glob[j]
+        }
+        rxn_glob[ri] = sum
+    }
+
+    let max_disp: f64 = 0.0
+    for i in 0..nn {
+        let ux: f64 = d_glob[i * 6]
+        let uy: f64 = d_glob[i * 6 + 1]
+        let uz: f64 = d_glob[i * 6 + 2]
+        let mag: f64 = std.f64.sqrt(ux * ux + uy * uy + uz * uz)
+        if mag > max_disp { max_disp = mag }
+    }
+
+    let m_results: Vec<MemberResults> = []
+    let max_vm: f64 = 0.0
+    let min_sf: f64 = 999.0
+
+    for mi in 0..nm {
+        let mem: Member3D = members[mi]
+        let mat: Material = materials[mem.mat_idx.to_u64()]
+        let sec: Section = sections[mem.sec_idx.to_u64()]
+        let t_mat: [f64; 144] = m_t[mi]
+        let dg: [f64; 12] = [
+            d_glob[mem.ni.to_u64() * 6],     d_glob[mem.ni.to_u64() * 6 + 1], d_glob[mem.ni.to_u64() * 6 + 2],
+            d_glob[mem.ni.to_u64() * 6 + 3], d_glob[mem.ni.to_u64() * 6 + 4], d_glob[mem.ni.to_u64() * 6 + 5],
+            d_glob[mem.nj.to_u64() * 6],     d_glob[mem.nj.to_u64() * 6 + 1], d_glob[mem.nj.to_u64() * 6 + 2],
+            d_glob[mem.nj.to_u64() * 6 + 3], d_glob[mem.nj.to_u64() * 6 + 4], d_glob[mem.nj.to_u64() * 6 + 5],
+        ]
+        let d_loc: [f64; 12] = mat12_mul_vec(t_mat, dg)
+        let f_loc: [f64; 12] = mat12_mul_vec(m_ke[mi], d_loc)
+        fer_add(mut f_loc, m_fer_c[mi])
+
+        let (sz, sy, sx) = segment_member(
+            mi.to_u32(), m_len[mi], mat, sec, t_mat,
+            f_loc, m_fer_u[mi], d_loc,
+            pt_loads, dist_loads, combo_factors,
+        )
+        let mr: MemberResults = MemberResults {
+            f: f_loc, d: d_loc, segs_z: sz, segs_y: sy, segs_x: sx,
+            length: m_len[mi], t_mat: t_mat,
+        }
+        // Sample 11 stations to track peak deflection & von Mises stress across span.
+        for st in 0..=10 {
+            let x_st: f64 = m_len[mi] * st.to_f64() / 10.0
+            let (ax, vy, vz, my, mz, tq, dx, dy, dz) = eval_member_station(mr, x_st)
+            let dmag: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+            if dmag > max_disp { max_disp = dmag }
+            let vm: f64 = calc_vm_stress(sec, ax, vy, vz, my, mz, tq)
+            if vm > max_vm { max_vm = vm }
+            if mat.fy > 0.0 && vm > 1e-12 {
+                let sf: f64 = mat.fy / vm
+                if sf < min_sf { min_sf = sf }
+            }
+        }
+        m_results.push(mr)
+    }
+
+    SolveOutput {
+        status: 0u32,
+        d_global: d_glob,
+        reactions: rxn_glob,
+        members: m_results,
+        max_disp: max_disp,
+        max_vm_stress: max_vm,
+        min_safety_factor: min_sf,
+        total_mass: total_mass,
+    }
+}
+
+pub fn calc_vm_stress(sec: Section, axial: f64, vy: f64, vz: f64, my: f64, mz: f64, torque: f64) -> f64 {
+    let sx: f64 = std.f64.abs(axial) / sec.a
+    if sec.sz > 1e-12 { sx += std.f64.abs(mz) / sec.sz }
+    if sec.sy > 1e-12 { sx += std.f64.abs(my) / sec.sy }
+    let v_tot: f64 = std.f64.sqrt(vy * vy + vz * vz)
+    let tau: f64 = 1.5 * v_tot / sec.a
+    if sec.j > 1e-12 && sec.ct > 0.0 {
+        tau += std.f64.abs(torque) * sec.ct / sec.j
+    }
+    std.f64.sqrt(sx * sx + 3.0 * tau * tau)
+}
