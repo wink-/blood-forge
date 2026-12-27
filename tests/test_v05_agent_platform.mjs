@@ -192,7 +192,7 @@ const rpc = (method, params = {}) => new Promise((res, rej) => {
 
 try {
   const init = await rpc('initialize', { protocolVersion: '2024-11-05' });
-  assert.equal(init.serverInfo.version, '0.6.0');
+  assert.equal(init.serverInfo.version, '0.6.1');
   assert.ok(init.capabilities.prompts);
 
   const prList = await rpc('prompts/list');
@@ -351,7 +351,30 @@ try {
   execFileSync('node', [resolve(ROOT, 'bin/blood-forge.mjs'), 'design', '--spec', resolve(tmp, 'clean_enc.json'), '--json'], { cwd: cleanDir, encoding: 'utf8' });
   assert.deepEqual(readdirSync(cleanDir), [], 'CLI design --json without --out-dir must not write stray files to CWD');
 
-  console.log('  PASS  5. MCP v0.5 session, dogfood regressions, shop packet & CLI round-trip');
+  // v0.6.1 MCP inspect_build vision options (back, sectionPct, overhang, detail=fast, orbit+part)
+  const vBackCut = await rpc('tools/call', {
+    name: 'inspect_build',
+    arguments: { buildId: 'pi_v2', section: 'view', view: 'back', sectionPct: 55, colorBy: 'overhang', detail: 'fast' },
+  });
+  assertValidRgbPng(Buffer.from(vBackCut.content[0].data, 'base64'), 960, 640);
+  const vOrbitPart = await rpc('tools/call', {
+    name: 'inspect_build',
+    arguments: { buildId: 'pi_v2', section: 'view', yawDeg: -135, pitchDeg: 28, colorBy: 'part', edges: false },
+  });
+  assertValidRgbPng(Buffer.from(vOrbitPart.content[0].data, 'base64'), 1200, 800);
+
+  // v0.6.1 CLI render flags
+  const cliViewDir = resolve(tmp, 'cli_view');
+  execFileSync('node', [
+    resolve(ROOT, 'bin/blood-forge.mjs'), 'design',
+    '--spec', resolve(tmp, 'clean_enc.json'),
+    '--view', 'back', '--section-pct', '55', '--color-by', 'part', '--detail', 'fast', '--no-edges',
+    '--out-dir', cliViewDir, '--out-name', 'enc_v', '--png',
+  ], { encoding: 'utf8' });
+  const cliPng = readFileSync(resolve(cliViewDir, 'enc_v.blueprint.png'));
+  assertValidRgbPng(cliPng, 960, 640);
+
+  console.log('  PASS  5. MCP v0.6.1 session, vision options, dogfood regressions, shop packet & CLI round-trip');
 } finally {
   proc.stdin.end();
   await new Promise((res) => proc.once('exit', res));

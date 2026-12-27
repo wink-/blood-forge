@@ -1,13 +1,28 @@
-// JS API wrapping zero-import Blood `blood_render.wasm`:
-//   - RFC 1951 hash-chain LZ77 DEFLATE, RFC 1950 Zlib, IEEE CRC-32, Adler-32
-//   - Adaptive-filter PNG RGB encoder & DEFLATE-compressed PKZIP (.3MF) packer
-//   - 2x SSAA software Z-buffer with CAD crease & silhouette outlines
-//   - Bit-packed 5x7 bitmap text & HUD canvas command interpreter
+// JS API wrapping zero-import Blood `blood_render.wasm` (v0.6.1):
+//   - RFC 1951 hash-chain LZ77 DEFLATE (LUT), RFC 1950 Zlib, IEEE CRC-32, Adler-32
+//   - Fast 2-way Sub/Up PNG RGB encoder & DEFLATE-compressed PKZIP (.3MF) packer
+//   - Banded 2x SSAA Z-buffer with section cuts, Blood-native FEA/DFM colormaps & CAD outlines
+//   - Bit-packed 5x7 bitmap text & HUD canvas command interpreter (incl. FEA_BAR & RISK_BAR)
 //   - Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid buffer packer
-// All private helpers use the `_rn` prefix for pack_studio.mjs concatenation safety.
+// All private helpers use the `_rn`/`_RN_` prefix for pack_studio.mjs concatenation safety.
 import { withArena } from './wasm_loader.mjs';
 
 let _rnDefaultRender = null;
+
+const _RN_PART_PALETTE = [
+  [0.24, 0.64, 0.94],
+  [0.96, 0.56, 0.18],
+  [0.20, 0.80, 0.52],
+  [0.86, 0.36, 0.82],
+  [0.96, 0.80, 0.22],
+  [0.22, 0.82, 0.86],
+  [0.94, 0.34, 0.36],
+  [0.58, 0.48, 0.96],
+  [0.62, 0.84, 0.28],
+  [0.92, 0.46, 0.62],
+  [0.44, 0.74, 0.68],
+  [0.88, 0.68, 0.44],
+];
 
 export function setDefaultRenderApi(api) {
   _rnDefaultRender = api;
@@ -91,7 +106,7 @@ export function createRenderApi(ex) {
 
   const encodePngRgb = (rgb, width, height) => withArena(ex, (a) => {
     const src = _rnToU8(rgb);
-    const rawLen = width * (height * 3 + 1);
+    const rawLen = height * (width * 3 + 1);
     const maxOut = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
     const inBuf = a.u8In(src);
     const outBuf = a.u8Out(maxOut);
@@ -138,15 +153,24 @@ export function createRenderApi(ex) {
   });
 
   // Pack all parts once into flat typed arrays shared across all blueprint view panels.
-  const _rnPackRasterScene = (parts, feaByName, colorByFea) => {
+  const _rnPackRasterScene = (parts, opts = {}) => {
+    const feaByName = opts.feaByName || null;
+    const colorMode = opts.colorMode || 0;
+    const partColoring = Boolean(opts.partColoring);
+    const riskArrays = opts.riskArrays || null;
+    const needRisks = colorMode === 1 || colorMode === 2;
+
     let totalVF = 0;
     let totalTI = 0;
+    let totalVerts = 0;
     for (const s of parts) {
       totalVF += s.verts.length;
       totalTI += s.tris.length;
+      totalVerts += Math.floor(s.verts.length / 3);
     }
     const flatVerts = new Float64Array(totalVF);
     const flatTris = new Uint32Array(totalTI);
+    const flatRisks = new Float32Array(needRisks ? totalVerts : 0);
     const partMeta = new Float64Array(parts.length * 9);
     const partColors = [];
     let vBase = 0;
@@ -157,8 +181,14 @@ export function createRenderApi(ex) {
       flatTris.set(s.tris, tBase * 3);
       const vCnt = Math.floor(s.verts.length / 3);
       const tCnt = Math.floor(s.tris.length / 3);
-      const baseCol = s.color || [0.68, 0.74, 0.82];
-      const feaMem = colorByFea && feaByName ? feaByName.get(s.name) : null;
+      if (needRisks && riskArrays && riskArrays[i] && riskArrays[i].length > 0) {
+        const src = riskArrays[i];
+        flatRisks.set(src.length > vCnt ? src.subarray(0, vCnt) : src, vBase);
+      }
+      const baseCol = partColoring
+        ? _RN_PART_PALETTE[i % _RN_PART_PALETTE.length]
+        : (s.color || [0.68, 0.74, 0.82]);
+      const feaMem = feaByName ? feaByName.get(s.name) : null;
       partColors.push({ baseCol, feaMem });
       const mb = i * 9;
       partMeta[mb] = vBase;
@@ -173,82 +203,129 @@ export function createRenderApi(ex) {
       vBase += vCnt;
       tBase += tCnt;
     }
-    return { flatVerts, flatTris, partMeta, partColors };
+    return { flatVerts, flatTris, flatRisks, partMeta, partColors };
   };
 
-  const _rnStressRgb01 = (u) => {
-    const t = Math.max(0, Math.min(1, u));
-    const stops = [
-      [0.0, [31, 92, 235]],
-      [0.25, [20, 204, 219]],
-      [0.5, [56, 219, 92]],
-      [0.75, [250, 199, 31]],
-      [1.0, [240, 41, 46]],
-    ];
-    for (let i = 0; i < stops.length - 1; i++) {
-      const [t0, c0] = stops[i];
-      const [t1, c1] = stops[i + 1];
-      if (t <= t1) {
-        const k = (t - t0) / (t1 - t0);
-        return [(c0[0] + (c1[0] - c0[0]) * k) / 255, (c0[1] + (c1[1] - c0[1]) * k) / 255, (c0[2] + (c1[2] - c0[2]) * k) / 255];
-      }
-    }
-    return [240 / 255, 41 / 255, 46 / 255];
-  };
-
-  const _rnUpdateMetaForFea = (partMeta, partColors, useFea, hasFeaMap) => {
+  // Encode FEA utilization natively in part_meta[mb+7] = 1.0 + util (Blood calls stress_color_rgb).
+  const _rnUpdateMetaForPanel = (partMeta, partColors, useFea, hasFeaMap) => {
     for (let i = 0; i < partColors.length; i++) {
       const { baseCol, feaMem } = partColors[i];
-      const rgb = useFea && feaMem
-        ? _rnStressRgb01(feaMem.util)
-        : (useFea && hasFeaMap ? [0.22, 0.26, 0.33] : baseCol);
       const mb = i * 9;
-      partMeta[mb + 4] = rgb[0];
-      partMeta[mb + 5] = rgb[1];
-      partMeta[mb + 6] = rgb[2];
-      partMeta[mb + 7] = useFea && feaMem ? 1 : 0;
+      if (useFea && feaMem) {
+        const u = Math.max(0, Math.min(1, feaMem.util || 0));
+        partMeta[mb + 4] = baseCol[0];
+        partMeta[mb + 5] = baseCol[1];
+        partMeta[mb + 6] = baseCol[2];
+        partMeta[mb + 7] = 1.0 + u;
+      } else if (useFea && hasFeaMap) {
+        partMeta[mb + 4] = 0.22;
+        partMeta[mb + 5] = 0.26;
+        partMeta[mb + 6] = 0.33;
+        partMeta[mb + 7] = 0;
+      } else {
+        partMeta[mb + 4] = baseCol[0];
+        partMeta[mb + 5] = baseCol[1];
+        partMeta[mb + 6] = baseCol[2];
+        partMeta[mb + 7] = 0;
+      }
     }
   };
 
-  const rasterPanelPng = (parts, projCfg, feaByName, useFea, pad = 42, edges = true) => withArena(ex, (a) => {
-    const pw = Math.max(20, Math.round(projCfg.w - 2));
-    const ph = Math.max(20, Math.round(projCfg.h - 2));
-    const scene = _rnPackRasterScene(parts, feaByName, useFea);
-    _rnUpdateMetaForFea(scene.partMeta, scene.partColors, useFea, Boolean(feaByName));
-    const vIn = a.f64In(scene.flatVerts);
-    const tIn = a.u32In(scene.flatTris);
-    const mIn = a.f64In(scene.partMeta);
-    const cfg = new Float64Array(22);
-    cfg.set(projCfg.mat, 0);
-    cfg.set(projCfg.dir, 9);
-    cfg[12] = projCfg.x; cfg[13] = projCfg.y; cfg[14] = pw; cfg[15] = ph;
-    cfg[16] = 0; cfg[17] = 0; cfg[18] = pw;
+  const _rnBuildProjCfg = (box, pw, ph, dstX, dstY, dstStride, pad, edges, section, colorMode) => {
+    const cfg = new Float64Array(26);
+    cfg.set(box.mat, 0);
+    cfg.set(box.dir, 9);
+    cfg[12] = box.x; cfg[13] = box.y; cfg[14] = pw; cfg[15] = ph;
+    cfg[16] = dstX; cfg[17] = dstY; cfg[18] = dstStride;
     cfg[19] = pad;
     cfg[20] = edges ? 1.0 : 0.0;
     cfg[21] = (15 << 16) | (21 << 8) | 32;
-    const cIn = a.f64In(cfg);
-    const rgbOut = a.u8Out(pw * ph * 3);
-    const rectOut = a.f64Out(4);
-    const ok = ex.render_raster_panel(vIn.ptr, vIn.len, tIn.ptr, tIn.len, mIn.ptr, mIn.len, cIn.ptr, cIn.len, rgbOut.ptr, rgbOut.len, rectOut.ptr, rectOut.len) >>> 0;
-    if (!ok) throw new Error('render_raster_panel failed');
+    cfg[22] = section?.enabled ? 1.0 : 0.0;
+    cfg[23] = section?.enabled ? Number(section.y) : 0.0;
+    cfg[24] = section?.rimBand > 0 ? Number(section.rimBand) : 2.0;
+    cfg[25] = colorMode || 0;
+    return cfg;
+  };
 
-    const rawLen = pw * (ph * 3 + 1);
-    const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+  // Single-arena batch rasterizer + PNG encoder for multiple SVG view panels (zero 4x re-marshal).
+  const rasterPanelsPng = (parts, boxes, opts = {}) => withArena(ex, (a) => {
+    const feaByName = opts.feaByName || null;
+    const pad = opts.pad ?? 42;
+    const edges = opts.edges !== false;
+    const section = opts.section || null;
+    const colorMode = opts.colorMode || 0;
+    const partColoring = Boolean(opts.partColoring);
+    const riskArrays = opts.riskArrays || null;
+
+    const scene = _rnPackRasterScene(parts, { feaByName, colorMode, partColoring, riskArrays });
+    const vIn = a.f64In(scene.flatVerts);
+    const tIn = a.u32In(scene.flatTris);
+    const rIn = a.f32In(scene.flatRisks);
+    const rectOut = a.f64Out(4);
+
+    let maxPx = 400;
+    let maxRawLen = 400 * 3 + 1;
+    const dims = boxes.map((box) => {
+      const pw = Math.max(20, Math.round(box.w - 2));
+      const ph = Math.max(20, Math.round(box.h - 2));
+      maxPx = Math.max(maxPx, pw * ph);
+      maxRawLen = Math.max(maxRawLen, ph * (pw * 3 + 1));
+      return { pw, ph };
+    });
+
+    const rgbOut = a.u8Out(maxPx * 3);
+    const maxPng = maxRawLen + Math.ceil(maxRawLen / 65535 + 1) * 5 + 128;
     const pngOut = a.u8Out(maxPng);
-    const written = ex.render_encode_png_rgb(rgbOut.ptr, rgbOut.len, pw >>> 0, ph >>> 0, pngOut.ptr, pngOut.len) >>> 0;
-    if (!written) throw new Error('render_encode_png_rgb failed on panel');
-    const r = rectOut.read(4);
-    return {
-      png: pngOut.read(written),
-      pw,
-      ph,
-      rect: { x0: r[0], y0: r[1], x1: r[2], y1: r[3] },
-    };
+
+    const results = [];
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
+      const { pw, ph } = dims[i];
+      _rnUpdateMetaForPanel(scene.partMeta, scene.partColors, Boolean(box.fea) && colorMode === 0 && !partColoring, Boolean(feaByName));
+      const mIn = a.f64In(scene.partMeta);
+      const cfg = _rnBuildProjCfg(box, pw, ph, 0, 0, pw, pad, edges, section, colorMode);
+      const cIn = a.f64In(cfg);
+      const ok = ex.render_raster_panel(
+        vIn.ptr, vIn.len,
+        tIn.ptr, tIn.len,
+        rIn.ptr, rIn.len,
+        mIn.ptr, mIn.len,
+        cIn.ptr, cIn.len,
+        rgbOut.ptr, pw * ph * 3,
+        rectOut.ptr, rectOut.len,
+      ) >>> 0;
+      if (!ok) throw new Error(`render_raster_panel failed on ${box.key || i}`);
+
+      const written = ex.render_encode_png_rgb(rgbOut.ptr, pw * ph * 3, pw >>> 0, ph >>> 0, pngOut.ptr, pngOut.len) >>> 0;
+      if (!written) throw new Error('render_encode_png_rgb failed on panel');
+      const r = rectOut.read(4);
+      results.push({
+        png: pngOut.read(written),
+        pw,
+        ph,
+        rect: { x0: r[0], y0: r[1], x1: r[2], y1: r[3] },
+      });
+    }
+    return results;
   });
 
+  const rasterPanelPng = (parts, projCfg, feaByName, useFea, pad = 42, edges = true, extraOpts = {}) => {
+    return rasterPanelsPng(parts, [{ ...projCfg, fea: useFea }], {
+      feaByName,
+      pad,
+      edges,
+      ...extraOpts,
+    })[0];
+  };
+
   // Single-allocation WASM blueprint compositor: clears canvas, rasterizes all panels directly
-  // into the WASM canvas buffer, draws crisp bitmap HUD/dims/FEA bar, and PNG-encodes in-place.
-  const renderBlueprintCompositePng = (W, H, parts, layout, feaByName, buildHudOps, edges = true, pad = 42) => withArena(ex, (a) => {
+  // into the WASM canvas buffer, draws crisp bitmap HUD/dims/FEA/RISK bar, and PNG-encodes in-place.
+  const renderBlueprintCompositePng = (W, H, parts, layout, feaByName, buildHudOps, edges = true, pad = 42, extraOpts = {}) => withArena(ex, (a) => {
+    const section = extraOpts.section || null;
+    const colorMode = extraOpts.colorMode || 0;
+    const partColoring = Boolean(extraOpts.partColoring);
+    const riskArrays = extraOpts.riskArrays || null;
+
     const canvasOut = a.u8Out(W * H * 3);
     const enc = new TextEncoder();
 
@@ -264,38 +341,40 @@ export function createRenderApi(ex) {
     runOps([1, 11, 14, 20], '');
 
     // 2. Pack scene geometry ONCE inside WASM arena & rasterize every panel straight into canvasOut
-    const scene = _rnPackRasterScene(parts, feaByName, true);
+    const scene = _rnPackRasterScene(parts, { feaByName, colorMode, partColoring, riskArrays });
     const vIn = a.f64In(scene.flatVerts);
     const tIn = a.u32In(scene.flatTris);
+    const rIn = a.f32In(scene.flatRisks);
     const rectOut = a.f64Out(4);
     const panelRects = [];
 
     for (const box of layout) {
       const pw = Math.max(20, Math.round(box.w - 2));
       const ph = Math.max(20, Math.round(box.h - 2));
-      _rnUpdateMetaForFea(scene.partMeta, scene.partColors, Boolean(box.fea), Boolean(feaByName));
+      _rnUpdateMetaForPanel(scene.partMeta, scene.partColors, Boolean(box.fea) && colorMode === 0 && !partColoring, Boolean(feaByName));
       const mIn = a.f64In(scene.partMeta);
-      const cfg = new Float64Array(22);
-      cfg.set(box.mat, 0);
-      cfg.set(box.dir, 9);
-      cfg[12] = box.x; cfg[13] = box.y; cfg[14] = pw; cfg[15] = ph;
-      cfg[16] = box.x + 1; cfg[17] = box.y + 1; cfg[18] = W;
-      cfg[19] = pad;
-      cfg[20] = edges ? 1.0 : 0.0;
-      cfg[21] = (15 << 16) | (21 << 8) | 32;
+      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pad, edges, section, colorMode);
       const cIn = a.f64In(cfg);
-      const ok = ex.render_raster_panel(vIn.ptr, vIn.len, tIn.ptr, tIn.len, mIn.ptr, mIn.len, cIn.ptr, cIn.len, canvasOut.ptr, canvasOut.len, rectOut.ptr, rectOut.len) >>> 0;
+      const ok = ex.render_raster_panel(
+        vIn.ptr, vIn.len,
+        tIn.ptr, tIn.len,
+        rIn.ptr, rIn.len,
+        mIn.ptr, mIn.len,
+        cIn.ptr, cIn.len,
+        canvasOut.ptr, canvasOut.len,
+        rectOut.ptr, rectOut.len,
+      ) >>> 0;
       if (!ok) throw new Error(`render_raster_panel failed on ${box.key}`);
       const r = rectOut.read(4);
       panelRects.push({ x0: r[0], y0: r[1], x1: r[2], y1: r[3] });
     }
 
-    // 3. Draw header, borders, cyan dimensions, FEA legend bar, panel labels & footer stats
+    // 3. Draw header, borders, cyan dimensions, FEA/RISK legend bar, panel labels & footer stats
     const { ops, text } = buildHudOps(panelRects);
     runOps(ops, text);
 
     // 4. Encode PNG directly from WASM canvas buffer — only final compressed bytes cross back to JS
-    const rawLen = W * (H * 3 + 1);
+    const rawLen = H * (W * 3 + 1);
     const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
     const pngOut = a.u8Out(maxPng);
     const written = ex.render_encode_png_rgb(canvasOut.ptr, canvasOut.len, W >>> 0, H >>> 0, pngOut.ptr, pngOut.len) >>> 0;
@@ -304,8 +383,9 @@ export function createRenderApi(ex) {
   });
 
   // Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid packer.
-  // Returns Float32Array views directly into ex.memory.buffer (valid until next packStudioScene call).
-  const packStudioScene = (recipeRes, visualMode, feaExag = 12) => {
+  // Returns Float32Array views directly into ex.memory.buffer (valid until next packStudioScene call),
+  // unless opts.copy === true is passed, which returns independent copied TypedArrays.
+  const packStudioScene = (recipeRes, visualMode, feaExag = 12, opts = {}) => {
     const parts = recipeRes?.parts || [];
     const feaMode = visualMode === 'fea' && recipeRes?.fea && recipeRes.fea.ok;
     const useDraft = visualMode === 'mold_draft';
@@ -452,14 +532,15 @@ export function createRenderApi(ex) {
     });
 
     // Zero-copy typed-array views directly onto WASM linear memory (created AFTER any memory.grow).
-    const verts = new Float32Array(ex.memory.buffer, sPtr, solidVertCount * 13);
-    const lines = new Float32Array(ex.memory.buffer, lPtr, lineVertCount * 6);
+    const vertsView = new Float32Array(ex.memory.buffer, sPtr, solidVertCount * 13);
+    const linesView = new Float32Array(ex.memory.buffer, lPtr, lineVertCount * 6);
+    const doCopy = Boolean(opts && opts.copy);
     return {
-      verts,
+      verts: doCopy ? vertsView.slice() : vertsView,
       vertCount: solidVertCount,
-      lines,
+      lines: doCopy ? linesView.slice() : linesView,
       lineVertCount,
-      zeroCopy: true,
+      zeroCopy: !doCopy,
       bounds: {
         minX: boundsArr[0],
         maxX: boundsArr[1],
@@ -481,6 +562,7 @@ export function createRenderApi(ex) {
     zlibCompress,
     encodePngRgb,
     zipPack,
+    rasterPanelsPng,
     rasterPanelPng,
     renderBlueprintCompositePng,
     packStudioScene,

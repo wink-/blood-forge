@@ -1,6 +1,6 @@
-// Thin JS orchestration over zero-import Blood `blood_render.wasm` for 4-view dimensioned SVG & PNG blueprints.
-// All 2x SSAA Z-buffer rasterization, CAD crease/silhouette outlines, bitmap text, HUD drawing,
-// adaptive PNG filtering, CRC-32, Adler-32, and RFC 1951 DEFLATE run inside Blood WASM.
+// Thin JS orchestration over zero-import Blood `blood_render.wasm` (v0.6.1) for dimensioned SVG & PNG blueprints.
+// All banded 2x SSAA Z-buffer rasterization, section cuts, FEA/DFM colormaps, CAD crease/silhouette outlines,
+// bitmap text, HUD drawing, 2-way PNG filtering, CRC-32, Adler-32, and RFC 1951 DEFLATE run inside Blood WASM.
 // All private helpers use the `_BP_`/`_bp` prefix for pack_studio.mjs concatenation safety.
 import { getDefaultRenderApi } from './render.mjs';
 
@@ -22,10 +22,52 @@ function _bpFmt(n) {
   return Number.isFinite(n) ? n.toFixed(1) : '0.0';
 }
 
-function _bpExtractParts(input) {
+function _bpExtractPartEntries(input) {
   if (!input) return [];
   const raw = input.parts || input.exportParts || (Array.isArray(input) ? input : [input]);
-  return raw.map((p) => (p && p.solid ? p.solid : p)).filter((s) => s && s.verts && s.tris);
+  const out = [];
+  for (const p of raw) {
+    const solid = p && p.solid ? p.solid : p;
+    if (solid && solid.verts && solid.tris) {
+      out.push({
+        solid,
+        overhangRisk: p?.overhangRisk || null,
+        draftRisk: p?.draftRisk || null,
+      });
+    }
+  }
+  return out;
+}
+
+function _bpExtractParts(input) {
+  return _bpExtractPartEntries(input).map((e) => e.solid);
+}
+
+function _bpHasNonZero(arr) {
+  if (!arr || !arr.length) return false;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] > 1e-6) return true;
+  }
+  return false;
+}
+
+function _bpResolveRiskArrays(entries, colorBy, domain) {
+  if (colorBy !== 'overhang' && colorBy !== 'mold_draft') return null;
+  const isDraft = colorBy === 'mold_draft';
+  const expectedDomain = isDraft ? 'cast_cement' : '3d_print';
+  return entries.map((e) => {
+    const existing = isDraft ? e.draftRisk : e.overhangRisk;
+    if (existing && existing.length > 0 && (domain === expectedDomain || _bpHasNonZero(existing))) {
+      return existing;
+    }
+    const s = e.solid;
+    if (isDraft && typeof s.analyzeMoldDraft === 'function') {
+      try { return s.analyzeMoldDraft([0, 1, 0], 3.0).vertRisk; } catch { /* fallback below */ }
+    } else if (!isDraft && typeof s.analyzeOverhangs === 'function') {
+      try { return s.analyzeOverhangs(45, 0.5).vertRisk; } catch { /* fallback below */ }
+    }
+    return existing || new Float32Array(Math.floor(s.verts.length / 3));
+  });
 }
 
 function _bpComputeBounds(parts) {
@@ -54,21 +96,56 @@ function _bpComputeBounds(parts) {
   };
 }
 
-function _bpProjMatrices() {
-  const cy = Math.cos(0.68), sy = Math.sin(0.68);
-  const cp = Math.cos(0.46), sp = Math.sin(0.46);
+function _bpOrbitProj(yawRad, pitchRad) {
+  const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
+  const cp = Math.cos(pitchRad), sp = Math.sin(pitchRad);
+  return {
+    mat: [
+      cy, 0, -sy,
+      -sy * sp, cp, -cy * sp,
+      sy * cp, sp, cy * cp,
+    ],
+    dir: [sy * cp, sp, cy * cp],
+  };
+}
+
+function _bpProjMatrices(opts = {}) {
+  const hasOrbit = opts.yawDeg !== undefined || opts.pitchDeg !== undefined;
+  const yawRad = hasOrbit ? (Number(opts.yawDeg ?? 38.96) * Math.PI) / 180 : 0.68;
+  const pitchRad = hasOrbit ? (Math.max(-89, Math.min(89, Number(opts.pitchDeg ?? 26.36))) * Math.PI) / 180 : 0.46;
   return {
     top: { mat: [1, 0, 0, 0, 0, -1, 0, 1, 0], dir: [0, 1, 0] },
+    bottom: { mat: [1, 0, 0, 0, 0, 1, 0, -1, 0], dir: [0, -1, 0] },
     front: { mat: [1, 0, 0, 0, 1, 0, 0, 0, 1], dir: [0, 0, 1] },
+    back: { mat: [-1, 0, 0, 0, 1, 0, 0, 0, -1], dir: [0, 0, -1] },
     right: { mat: [0, 0, -1, 0, 1, 0, 1, 0, 0], dir: [1, 0, 0] },
-    iso: {
-      mat: [
-        cy, 0, -sy,
-        -sy * sp, cp, -cy * sp,
-        sy * cp, sp, cy * cp,
-      ],
-      dir: [sy * cp, sp, cy * cp],
-    },
+    left: { mat: [0, 0, 1, 0, 1, 0, -1, 0, 0], dir: [-1, 0, 0] },
+    iso: _bpOrbitProj(yawRad, pitchRad),
+    iso_back: _bpOrbitProj(0.68 + Math.PI, 0.46),
+  };
+}
+
+function _bpResolveSection(b, opts = {}) {
+  const span = Math.max(b.sx, b.sy, b.sz, 100);
+  const rimBand = Math.max(1.5, span * 0.008);
+  if (opts.sectionY !== undefined && Number.isFinite(Number(opts.sectionY))) {
+    return { enabled: true, y: Number(opts.sectionY), rimBand };
+  }
+  if (opts.sectionPct !== undefined && Number.isFinite(Number(opts.sectionPct))) {
+    const pct = Math.max(1, Math.min(99.9, Number(opts.sectionPct)));
+    const y = b.minY + (b.maxY - b.minY) * (pct / 100);
+    return { enabled: true, y, rimBand };
+  }
+  return null;
+}
+
+function _bpResolveDims(opts = {}) {
+  const isFast = opts.detail === 'fast';
+  const defW = isFast ? 960 : 1200;
+  const defH = isFast ? 640 : 800;
+  return {
+    W: Math.max(320, Math.round(opts.width || defW)),
+    H: Math.max(240, Math.round(opts.height || defH)),
   };
 }
 
@@ -91,6 +168,14 @@ function _bpBuildFeaMap(input, parts, opts) {
     ? matchedFeaCount > 0
     : (opts.colorBy === undefined && matchedFeaCount > 0);
   return { feaByName, colorByFea };
+}
+
+function _bpColorSuffix(colorBy, useFea) {
+  if (colorBy === 'overhang') return ' (OVERHANG DFM)';
+  if (colorBy === 'mold_draft') return ' (MOLD DRAFT)';
+  if (colorBy === 'part') return ' (PARTS)';
+  if (useFea) return ' (FEA)';
+  return '';
 }
 
 function _bpDimH(x0, x1, y, label) {
@@ -119,32 +204,43 @@ function _bpDimV(x, y0, y1, label) {
 
 export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const parts = _bpExtractParts(input);
+  const entries = _bpExtractPartEntries(input);
+  const parts = entries.map((e) => e.solid);
   const b = _bpComputeBounds(parts);
-  const W = opts.width || 1200;
-  const H = opts.height || 800;
+  const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'blood-forge Blueprint';
   const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
   const edges = opts.edges !== false;
+  const colorBy = opts.colorBy;
+  const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
+  const partColoring = colorBy === 'part';
+  const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
+  const section = _bpResolveSection(b, opts);
+  const cutTag = section ? ` · CUT Y=${Math.round(section.y)}` : '';
   const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
 
   const { feaByName, colorByFea } = _bpBuildFeaMap(input, parts, opts);
-  const projs = _bpProjMatrices();
+  const projs = _bpProjMatrices(opts);
 
   const headerH = 38;
   const footerH = 74;
   const gw = (W - 24) / 2;
   const gh = (H - headerH - footerH - 24) / 2;
   const boxes = [
-    { key: 'TOP', label: 'TOP VIEW (X × Z)', x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: false },
-    { key: 'ISO', label: colorByFea ? 'ISOMETRIC 3D (FEA UTILIZATION)' : 'ISOMETRIC 3D', x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea },
-    { key: 'FRONT', label: 'FRONT VIEW (X × Y)', x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: false },
-    { key: 'RIGHT', label: 'RIGHT VIEW (Z × Y)', x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: false },
+    { key: 'TOP', label: `TOP VIEW (X × Z)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: false },
+    { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
+    { key: 'FRONT', label: `FRONT VIEW (X × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: false },
+    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: false },
   ];
 
-  const panels = boxes.map((box) => {
-    const p = r.rasterPanelPng(parts, box, feaByName, box.fea, 42, edges);
+  // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
+  const panelRes = typeof r.rasterPanelsPng === 'function'
+    ? r.rasterPanelsPng(parts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays })
+    : boxes.map((box) => r.rasterPanelPng(parts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays }));
+
+  const panels = panelRes.map((p, idx) => {
+    const box = boxes[idx];
     const b64 = _bpBytesToBase64(p.png);
     return {
       svg: `<image x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${p.pw}" height="${p.ph}" href="data:image/png;base64,${b64}" />`,
@@ -264,40 +360,61 @@ function _bpStatPairs(input, parts, b, totalTris) {
 
 export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const parts = _bpExtractParts(input);
+  const entries = _bpExtractPartEntries(input);
+  const parts = entries.map((e) => e.solid);
   const b = _bpComputeBounds(parts);
-  const W = Math.max(320, Math.round(opts.width || 1200));
-  const H = Math.max(240, Math.round(opts.height || 800));
+  const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'BLOOD-FORGE BLUEPRINT';
   const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
   const edges = opts.edges !== false;
-  const viewMode = (opts.view || 'all').toLowerCase();
+  const colorBy = opts.colorBy;
+  const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
+  const partColoring = colorBy === 'part';
+  const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
+  const section = _bpResolveSection(b, opts);
+  const cutTag = section ? ` - CUT Y=${Math.round(section.y)}` : '';
+  const hasOrbit = opts.yawDeg !== undefined || opts.pitchDeg !== undefined;
+  const viewMode = (opts.view || (hasOrbit ? 'orbit' : 'all')).toLowerCase();
   const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
 
   const { feaByName, colorByFea } = _bpBuildFeaMap(input, parts, opts);
-  const projs = _bpProjMatrices();
+  const projs = _bpProjMatrices(opts);
+  const explicitFea = colorBy === 'fea' && colorByFea;
+  const riskSuffix = _bpColorSuffix(colorBy, false);
+  const feaSuffix = _bpColorSuffix(colorBy, colorByFea);
 
   const headerH = 38;
   const footerH = 74;
   const viewDefs = {
-    top: { key: 'TOP', label: 'TOP VIEW (XZ)', ...projs.top, fea: false, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
-    iso: { key: 'ISO', label: colorByFea ? 'ISOMETRIC 3D (FEA)' : 'ISOMETRIC 3D', ...projs.iso, fea: colorByFea, dims: null },
-    front: { key: 'FRONT', label: 'FRONT VIEW (XY)', ...projs.front, fea: false, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
-    right: { key: 'RIGHT', label: 'RIGHT VIEW (ZY)', ...projs.right, fea: false, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
+    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.top, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
+    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.bottom, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
+    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.front, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
+    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.back, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
+    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.right, fea: explicitFea, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
+    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.left, fea: explicitFea, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
+    iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    orbit: {
+      key: 'ORBIT',
+      label: `ORBIT YAW ${Math.round(Number(opts.yawDeg ?? 39))} PITCH ${Math.round(Number(opts.pitchDeg ?? 26))}${feaSuffix}${cutTag}`,
+      ...projs.iso,
+      fea: colorByFea && colorMode === 0 && !partColoring,
+      dims: null,
+    },
   };
 
   let layout;
   if (viewMode !== 'all' && viewDefs[viewMode]) {
-    layout = [{ ...viewDefs[viewMode], x: 8, y: headerH + 8, w: W - 16, h: H - headerH - footerH - 16 }];
+    layout = [{ ...viewDefs[viewMode], x: 8, y: headerH + 8, w: W - 16, h: H - headerH - footerH - 16, legend: true }];
   } else {
     const gw = Math.floor((W - 24) / 2);
     const gh = Math.floor((H - headerH - footerH - 24) / 2);
     layout = [
-      { ...viewDefs.top, x: 8, y: headerH + 8, w: gw, h: gh },
-      { ...viewDefs.iso, x: 16 + gw, y: headerH + 8, w: gw, h: gh },
-      { ...viewDefs.front, x: 8, y: headerH + 16 + gh, w: gw, h: gh },
-      { ...viewDefs.right, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh },
+      { ...viewDefs.top, fea: false, x: 8, y: headerH + 8, w: gw, h: gh, legend: false },
+      { ...viewDefs.iso, x: 16 + gw, y: headerH + 8, w: gw, h: gh, legend: true },
+      { ...viewDefs.front, fea: false, x: 8, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
+      { ...viewDefs.right, fea: false, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
     ];
   }
 
@@ -334,7 +451,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
         const [offV, lenV] = pushStr(box.dims[1]);
         ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
-      if (box.fea) {
+      if (box.legend && colorMode === 0 && box.fea) {
         const lx = box.x + box.w - 170;
         const ly = box.y + box.h - 22;
         fillRect(lx - 6, ly - 5, 166, 20, [11, 14, 20]);
@@ -342,6 +459,19 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
         drawText(lx, ly + 1, 'LOW', [148, 163, 184], 1, 0);
         ops.push(6, Math.round(lx + 24), Math.round(ly + 1), 90, 7);
         drawText(lx + 120, ly + 1, 'PEAK', [248, 113, 113], 1, 0);
+      } else if (box.legend && (colorMode === 1 || colorMode === 2)) {
+        const isDraft = colorMode === 2;
+        const leftLbl = isDraft ? 'DRAFT' : 'SAFE';
+        const rightLbl = isDraft ? 'UNDERCUT' : '>55DEG';
+        const boxW = isDraft ? 204 : 186;
+        const lx = box.x + box.w - boxW - 4;
+        const ly = box.y + box.h - 22;
+        fillRect(lx - 6, ly - 5, boxW, 20, [11, 14, 20]);
+        strokeRect(lx - 6, ly - 5, boxW, 20, borderCol);
+        drawText(lx, ly + 1, leftLbl, [74, 222, 128], 1, 0);
+        const barX = lx + _bpTextWidth(leftLbl, 1) + 6;
+        ops.push(9, Math.round(barX), Math.round(ly + 1), 90, 7, isDraft ? 1 : 0);
+        drawText(barX + 96, ly + 1, rightLbl, isDraft ? [224, 36, 199] : [248, 113, 113], 1, 0);
       }
       fillRect(box.x + 6, box.y + 5, _bpTextWidth(box.label, 1) + 8, 13, [11, 14, 20]);
       drawText(box.x + 10, box.y + 8, box.label, [148, 163, 184], 1, 0);
@@ -365,5 +495,10 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
     return { ops, text };
   };
 
-  return r.renderBlueprintCompositePng(W, H, parts, layout, feaByName, buildHudOps, edges, 42);
+  return r.renderBlueprintCompositePng(W, H, parts, layout, feaByName, buildHudOps, edges, 42, {
+    section,
+    colorMode,
+    partColoring,
+    riskArrays,
+  });
 }

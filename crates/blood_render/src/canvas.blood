@@ -93,6 +93,27 @@ pub fn stress_color_rgb(u: f64) -> (u8, u8, u8) {
     ((r + 0.5).to_u8(), (g + 0.5).to_u8(), (b + 0.5).to_u8())
 }
 
+pub fn risk_color_rgb(val: f64, is_draft: bool) -> (f64, f64, f64) {
+    let t: f64 = std.f64.clamp(val, 0.0, 1.0)
+    let sr: f64 = 0.10
+    let sg: f64 = 0.72
+    let sb: f64 = 0.45
+    let wr: f64 = 0.96
+    let wg: f64 = 0.66
+    let wb: f64 = 0.12
+    let br: f64 = if is_draft { 0.88 } else { 0.94 }
+    let bg: f64 = if is_draft { 0.14 } else { 0.18 }
+    let bb: f64 = if is_draft { 0.78 } else { 0.22 }
+    if t < 0.5 {
+        let k: f64 = t * 2.0
+        (sr + (wr - sr) * k, sg + (wg - sg) * k, sb + (wb - sb) * k)
+    } else {
+        let k: f64 = (t - 0.5) * 2.0
+        (wr + (br - wr) * k, wg + (bg - wg) * k, wb + (bb - wb) * k)
+    }
+}
+
+
 priv fn fill_rect(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8) {
     let x0: i32 = if x < 0i32 { 0i32 } else { x }
     let y0: i32 = if y < 0i32 { 0i32 } else { y }
@@ -230,6 +251,7 @@ priv fn draw_dim_v(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y0: i32, y1: i
 //   6: FEA_BAR(x, y, w, h)                                [5 i32s]
 //   7: DIM_H(x0, x1, y, cx, cy, cw, ch, toff, tlen)       [10 i32s]
 //   8: DIM_V(x, y0, y1, cx, cy, cw, ch, toff, tlen)       [10 i32s]
+//   9: RISK_BAR(x, y, w, h, is_draft)                     [6 i32s]
 pub fn canvas_draw(width: u32, height: u32, ops: [i32], text: [u8], mut canvas: [u8]) -> u32 {
     let w: i32 = width.to_i32()
     let h: i32 = height.to_i32()
@@ -272,6 +294,18 @@ pub fn canvas_draw(width: u32, height: u32, ops: [i32], text: [u8], mut canvas: 
         } else if op == 8i32 && i + 10 <= n {
             draw_dim_v(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5], ops[i + 6], ops[i + 7], text, ops[i + 8].to_u64(), ops[i + 9].to_u64())
             i += 10
+        } else if op == 9i32 && i + 6 <= n {
+            let bx: i32 = ops[i + 1]
+            let by: i32 = ops[i + 2]
+            let bw: i32 = if ops[i + 3] < 2i32 { 2i32 } else { ops[i + 3] }
+            let bh: i32 = if ops[i + 4] < 1i32 { 1i32 } else { ops[i + 4] }
+            let is_draft: bool = ops[i + 5] != 0i32
+            let denom: f64 = (bw - 1i32).to_f64()
+            for gx in 0..bw {
+                let (rr, rg, rb) = risk_color_rgb(gx.to_f64() / denom, is_draft)
+                fill_rect(mut canvas, w, h, bx + gx, by, 1i32, bh, (rr * 255.0 + 0.5).to_u8(), (rg * 255.0 + 0.5).to_u8(), (rb * 255.0 + 0.5).to_u8())
+            }
+            i += 6
         } else {
             return 0u32
         }

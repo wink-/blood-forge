@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.6.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.6.1.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.6.0' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.6.1' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +56,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, patching, optimizing, visually checking, and exporting a physical object with blood-forge v0.5.',
+    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), and exporting a physical object with blood-forge v0.6.1.',
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -95,7 +95,10 @@ const TOOLS = [
         spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
         buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
         includeBlueprintPng: { type: 'boolean', default: true },
-        colorBy: { type: 'string', enum: ['material', 'fea'] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        sectionPct: { type: 'number', description: 'Optional Y-axis section-cut height percentage (1..99.9).' },
       },
       required: ['spec'],
       additionalProperties: false,
@@ -123,7 +126,10 @@ const TOOLS = [
           additionalProperties: true,
         },
         includeBlueprintPng: { type: 'boolean', default: true },
-        colorBy: { type: 'string', enum: ['material', 'fea'] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        sectionPct: { type: 'number' },
       },
       required: ['patch'],
       additionalProperties: false,
@@ -146,14 +152,17 @@ const TOOLS = [
         search: { type: 'object', additionalProperties: true },
         maxEvaluations: { type: 'number', default: 80 },
         includeBlueprintPng: { type: 'boolean', default: true },
-        colorBy: { type: 'string', enum: ['material', 'fea'] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        sectionPct: { type: 'number' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'inspect_build',
-    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, or zoomed single-view PNG.',
+    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, or zoomed headless PNG (9 views, custom yaw/pitch orbit, Y-axis section cuts, overhang/mold_draft/part color modes).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,8 +173,16 @@ const TOOLS = [
           default: 'summary',
         },
         partName: { type: 'string' },
-        view: { type: 'string', enum: ['all', 'top', 'front', 'right', 'iso'], default: 'iso' },
-        colorBy: { type: 'string', enum: ['material', 'fea'] },
+        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        yawDeg: { type: 'number', description: 'Custom camera yaw in degrees.' },
+        pitchDeg: { type: 'number', description: 'Custom camera pitch in degrees (-89..89).' },
+        sectionPct: { type: 'number', description: 'Y-axis section-cut height percentage (1..99.9).' },
+        sectionY: { type: 'number', description: 'World Y-axis section-cut height in mm.' },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        width: { type: 'number' },
+        height: { type: 'number' },
       },
       additionalProperties: false,
     },
@@ -181,7 +198,10 @@ const TOOLS = [
         params: { type: 'object', additionalProperties: true },
         buildId: { type: 'string' },
         includeBlueprintPng: { type: 'boolean', default: true },
-        colorBy: { type: 'string', enum: ['material', 'fea'] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        sectionPct: { type: 'number' },
       },
       additionalProperties: false,
     },
@@ -240,6 +260,12 @@ const TOOLS = [
         packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+        edges: { type: 'boolean', default: true },
+        detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+        sectionPct: { type: 'number' },
+        sectionY: { type: 'number' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -412,6 +438,23 @@ function jsonResult(value) {
   return textResult(JSON.stringify(value, null, 2));
 }
 
+function buildPngOpts(args, defaultView = undefined) {
+  const opts = {};
+  const hasOrbit = args.yawDeg !== undefined || args.pitchDeg !== undefined;
+  if (args.view !== undefined) opts.view = args.view;
+  else if (defaultView !== undefined && !hasOrbit) opts.view = defaultView;
+  if (args.colorBy !== undefined) opts.colorBy = args.colorBy;
+  if (args.edges !== undefined) opts.edges = args.edges;
+  if (args.detail !== undefined) opts.detail = args.detail;
+  if (args.width !== undefined) opts.width = args.width;
+  if (args.height !== undefined) opts.height = args.height;
+  if (args.yawDeg !== undefined) opts.yawDeg = args.yawDeg;
+  if (args.pitchDeg !== undefined) opts.pitchDeg = args.pitchDeg;
+  if (args.sectionY !== undefined) opts.sectionY = args.sectionY;
+  if (args.sectionPct !== undefined) opts.sectionPct = args.sectionPct;
+  return opts;
+}
+
 function maybeAppendPng(content, forge, report, includePng, opts = {}) {
   if (includePng !== false) {
     const pngBytes = forge.renderBlueprintPNG(report, opts);
@@ -440,8 +483,7 @@ async function callTool(name, rawArgs) {
     const code = report.toCodemode();
     const buildId = cacheEntry({ report, json, code, spec: report.spec }, args.buildId);
     const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }, null, 2) }];
-    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
   if (name === 'patch_design') {
@@ -455,8 +497,7 @@ async function callTool(name, rawArgs) {
     const diff = diffReports(prev.json, json);
     const newBuildId = cacheEntry({ report, json, code, spec: report.spec }, args.newBuildId);
     const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }, null, 2) }];
-    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
   if (name === 'optimize_design') {
@@ -498,8 +539,7 @@ async function callTool(name, rawArgs) {
       report: json,
     };
     const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
-    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, pngOpts) };
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
   if (name === 'inspect_build') {
@@ -524,8 +564,7 @@ async function callTool(name, rawArgs) {
     }
     if (sec === 'view') {
       const forge = await getForge();
-      const pngOpts = { view: args.view || 'iso', ...(args.colorBy ? { colorBy: args.colorBy } : {}) };
-      const png = forge.renderBlueprintPNG(entry.report, pngOpts);
+      const png = forge.renderBlueprintPNG(entry.report, buildPngOpts(args, 'iso'));
       return { content: [{ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' }] };
     }
     throw new Error(`Unknown inspect_build section "${sec}".`);
@@ -536,8 +575,7 @@ async function callTool(name, rawArgs) {
     const entry = await executeBuild(forge, args);
     const buildId = cacheEntry(entry, args.buildId);
     const content = [{ type: 'text', text: JSON.stringify({ buildId, ...entry.json }, null, 2) }];
-    const pngOpts = args.colorBy ? { colorBy: args.colorBy } : {};
-    return { content: maybeAppendPng(content, forge, entry.report, args.includeBlueprintPng, pngOpts) };
+    return { content: maybeAppendPng(content, forge, entry.report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
   if (name === 'diff_builds') {
@@ -587,6 +625,9 @@ async function callTool(name, rawArgs) {
     const wantCodemode = wantPacket || Boolean(args.codemode);
     const wantShopMd = wantPacket || Boolean(args.shopMarkdown);
     let wantPrintBed = Boolean(args.printBed);
+    const expPngOpts = buildPngOpts(args);
+    const expSvgOpts = { ...expPngOpts };
+    delete expSvgOpts.view;
 
     if (wantStl) {
       const stl = typeof report.toSTL === 'function'
@@ -609,7 +650,7 @@ async function callTool(name, rawArgs) {
       }
     }
     if (wantSvg) {
-      const svg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG() : renderBlueprintSVG(report);
+      const svg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG(expSvgOpts) : renderBlueprintSVG(report, expSvgOpts);
       if (typeof svg === 'string' && svg.length > 0) {
         const p = resolve(absOutDir, `${slug}.blueprint.svg`);
         writeFileSync(p, svg, 'utf8');
@@ -617,7 +658,7 @@ async function callTool(name, rawArgs) {
       }
     }
     if (wantPng) {
-      const png = forge.renderBlueprintPNG(report);
+      const png = forge.renderBlueprintPNG(report, expPngOpts);
       if (png && png.byteLength > 0) {
         const p = resolve(absOutDir, `${slug}.blueprint.png`);
         writeFileSync(p, png);
@@ -755,7 +796,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.6.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "iso" }) or "codemode" if needed, then export_artifacts({ outDir, packet: true }).`,
+            text: `Use blood-forge v0.6.1 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }) or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
           },
         }],
       });

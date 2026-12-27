@@ -149,7 +149,8 @@ test "raster_panel renders cube with silhouette outlines and rect bounds" {
     let dst_len: u64 = 64 * 64 * 3
     for _ in 0..dst_len { dst.push(0u8) }
     let rect: [f64; 4] = [0.0; 4]
-    assert raster_panel(verts, tris, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    let no_risks: [f32; 0] = []
+    assert raster_panel(verts, tris, no_risks, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
     assert rect[2] > rect[0] + 10.0
     assert rect[3] > rect[1] + 10.0
     let non_bg: u32 = 0u32
@@ -162,23 +163,128 @@ test "raster_panel renders cube with silhouette outlines and rect bounds" {
     assert non_bg > 200u32
 }
 
-test "canvas_draw draws HUD, text, FEA bar, and cyan dimensions" {
+test "raster_panel multi-band 120x100 covers band boundary cleanly" {
+    let verts: [f64; 18] = [
+        0.0, 0.0, 10.0,  10.0, 0.0, 10.0,  10.0, 10.0, 10.0,  0.0, 10.0, 10.0,
+        10.0, 0.0, 0.0,  10.0, 10.0, 0.0,
+    ]
+    let tris: [u32; 12] = [
+        0u32, 1u32, 2u32,  0u32, 2u32, 3u32,
+        1u32, 4u32, 5u32,  1u32, 5u32, 2u32,
+    ]
+    let no_risks: [f32; 0] = []
+    let pmeta: [f64; 9] = [0.0, 6.0, 0.0, 4.0, 0.25, 0.65, 0.90, 0.0, 1.0]
+    let cfg: [f64; 22] = [
+        1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 120.0, 100.0,
+        0.0, 0.0, 120.0,
+        8.0, 1.0, (15u32 * 65536u32 + 21u32 * 256u32 + 32u32).to_f64(),
+    ]
+    let dst: Vec<u8> = Vec.with_capacity<u8>(120 * 100 * 3)
+    let dst_len: u64 = 120 * 100 * 3
+    for _ in 0..dst_len { dst.push(0u8) }
+    let rect: [f64; 4] = [0.0; 4]
+    assert raster_panel(verts, tris, no_risks, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    // Verify rows straddling band boundary (y=31 and y=32) both painted consistently
+    let r31: u64 = (31 * 120 + 60) * 3
+    let r32: u64 = (32 * 120 + 60) * 3
+    assert dst[r31] != 15u8 && dst[r32] != 15u8
+    let dr: i32 = dst[r31].to_i32() - dst[r32].to_i32()
+    assert dr > -20i32 && dr < 20i32
+}
+
+test "raster_panel section cut clips top and shades amber backface interior" {
+    // Back-facing quad spanning y=0..10 (facing -Z while viewer looks from +Z)
+    let verts: [f64; 12] = [
+        0.0, 0.0, 0.0,  0.0, 10.0, 0.0,  10.0, 10.0, 0.0,  10.0, 0.0, 0.0,
+    ]
+    let tris: [u32; 6] = [0u32, 1u32, 2u32,  0u32, 2u32, 3u32]
+    let no_risks: [f32; 0] = []
+    let pmeta: [f64; 9] = [0.0, 4.0, 0.0, 2.0, 0.2, 0.5, 0.9, 0.0, 1.0]
+    let bg: f64 = (15u32 * 65536u32 + 21u32 * 256u32 + 32u32).to_f64()
+    let cfg: [f64; 26] = [
+        1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 64.0, 64.0,
+        0.0, 0.0, 64.0,
+        8.0, 1.0, bg,
+        1.0, 5.0, 1.0, 0.0,
+    ]
+    let dst: Vec<u8> = Vec.with_capacity<u8>(64 * 64 * 3)
+    let dst_len: u64 = 64 * 64 * 3
+    for _ in 0..dst_len { dst.push(0u8) }
+    let rect: [f64; 4] = [0.0; 4]
+    assert raster_panel(verts, tris, no_risks, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    // Top half (y=16 in screen space => world y > 5) must stay background
+    let top_o: u64 = (16 * 64 + 32) * 3
+    assert dst[top_o] == 15u8 && dst[top_o + 1] == 21u8 && dst[top_o + 2] == 32u8
+    // Bottom half (y=46 in screen space => world y < 5) must be warm amber (R > G > B)
+    let bot_o: u64 = (46 * 64 + 32) * 3
+    assert dst[bot_o] > dst[bot_o + 1] && dst[bot_o + 1] > dst[bot_o + 2]
+}
+
+test "raster_panel supports DFM risk modes and Blood-native FEA colormap" {
+    let verts: [f64; 12] = [
+        0.0, 0.0, 0.0,  10.0, 0.0, 0.0,  10.0, 10.0, 0.0,  0.0, 10.0, 0.0,
+    ]
+    let tris: [u32; 6] = [0u32, 1u32, 2u32,  0u32, 2u32, 3u32]
+    let risks: [f32; 4] = [0.0f32, 1.0f32, 1.0f32, 0.0f32]
+    let pmeta: [f64; 9] = [0.0, 4.0, 0.0, 2.0, 0.5, 0.5, 0.5, 0.0, 1.0]
+    let bg: f64 = (15u32 * 65536u32 + 21u32 * 256u32 + 32u32).to_f64()
+    let cfg_ov: [f64; 26] = [
+        1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,  0.0, 0.0, 48.0, 48.0,  0.0, 0.0, 48.0,
+        6.0, 0.0, bg,   0.0, 0.0, 2.0, 1.0,
+    ]
+    let dst: Vec<u8> = Vec.with_capacity<u8>(48 * 48 * 3)
+    let dst_len: u64 = 48 * 48 * 3
+    for _ in 0..dst_len { dst.push(0u8) }
+    let rect: [f64; 4] = [0.0; 4]
+    assert raster_panel(verts, tris, risks, pmeta, cfg_ov, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    // Left side risk=0 (green: G > R), right side risk=1 (red: R > G)
+    let lo: u64 = (24 * 48 + 14) * 3
+    let ro: u64 = (24 * 48 + 34) * 3
+    assert dst[lo + 1] > dst[lo]
+    assert dst[ro] > dst[ro + 1]
+
+    // Mold draft mode (color_mode=2): right side risk=1 (magenta: R > G && B > G)
+    cfg_ov[25] = 2.0
+    assert raster_panel(verts, tris, risks, pmeta, cfg_ov, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    assert dst[ro] > dst[ro + 1] && dst[ro + 2] > dst[ro + 1]
+
+    // Blood-native FEA colormap via part_meta[7] = 1.0 + util (util=0.5 => green)
+    pmeta[7] = 1.5
+    cfg_ov[25] = 0.0
+    assert raster_panel(verts, tris, risks, pmeta, cfg_ov, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    let mid: u64 = (24 * 48 + 24) * 3
+    assert dst[mid + 1] > dst[mid] && dst[mid + 1] > dst[mid + 2]
+}
+
+test "canvas_draw draws HUD, text, FEA bar, RISK bar, and cyan dimensions" {
     let txt: [u8] = "HI 120 MM"
-    let ops: [i32; 45] = [
+    let ops: [i32; 51] = [
         1i32, 11i32, 14i32, 20i32,
         2i32, 4i32, 4i32, 40i32, 10i32, 25i32, 35i32, 50i32,
         3i32, 0i32, 0i32, 120i32, 80i32, 37i32, 49i32, 69i32,
         5i32, 6i32, 6i32, 1i32, 0i32, 240i32, 245i32, 250i32, 0i32, 2i32,
         6i32, 10i32, 60i32, 80i32, 6i32,
+        9i32, 10i32, 70i32, 80i32, 6i32, 1i32,
         7i32, 10i32, 100i32, 35i32, 0i32, 0i32, 120i32, 80i32, 3i32, 6i32,
     ]
     let canvas: Vec<u8> = Vec.with_capacity<u8>(120 * 80 * 3)
     let c_len: u64 = 120 * 80 * 3
     for _ in 0..c_len { canvas.push(0u8) }
     assert canvas_draw(120u32, 80u32, ops, txt, mut canvas.items.slice_mut(0, canvas.len())) == 1u32
-    // Verify text pixel area + FEA bar right end (peak red) painted
+    // Verify text pixel area + FEA bar right end (peak red) + draft RISK bar right end (magenta)
     let red_o: u64 = (60 * 120 + 89) * 3
     assert canvas[red_o] > 200u8 && canvas[red_o + 2] < 80u8
+    let mag_o: u64 = (70 * 120 + 89) * 3
+    assert canvas[mag_o] > 180u8 && canvas[mag_o + 2] > 150u8 && canvas[mag_o + 1] < 60u8
 }
 
 test "pack_scene_solids and pack_fea_and_grid produce exact WebGPU buffers" {

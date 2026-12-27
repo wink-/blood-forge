@@ -1,8 +1,8 @@
-# blood-forge v0.6.0 — Agent-Native Physical Engineering Reference
+# blood-forge v0.6.1 — Agent-Native Physical Engineering Reference
 
-Zero-dependency physical-world CAD + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + 2× SSAA Render/DEFLATE Engine powered by `75.6 KB` gzipped zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency physical-world CAD + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `78.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
 
-## Fast Path: Declarative Human-Unit Specs (v0.5)
+## Fast Path: Declarative Human-Unit Specs (v0.6.1)
 
 Prefer declarative JSON specs over hand-writing codemode scripts for standard builds — agents specify intent in natural units (`"5' 6\""`, `"60 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), iterate via `patchSpec` / `patch_design`, auto-solve constraints via `optimize` / `optimize_design`, and eject to runnable codemode JS anytime with `specToCodemode()` / `report.toCodemode()`.
 
@@ -46,32 +46,33 @@ const opt = await forge.optimize(
   { constraints: { minSafetyFactor: 2.5, tongueWeightRange: [11, 13] }, objective: 'mass', direction: 'min' },
 );
 
-// 4. Shop packet Markdown + labeled PNG + eject to codemode JS anytime
+// 4. Shop packet Markdown + Blood-rasterized PNG (9 views, section cut, DFM/part modes, fast 960x640)
 const shopMd = opt.bestReport.toShopMarkdown();
-const pngIso = forge.renderBlueprintPNG(opt.bestReport, { view: 'iso' }); // 'all' | 'top' | 'iso' | 'front' | 'right'
+const pngCut = forge.renderBlueprintPNG(v2, { view: 'iso', sectionPct: 55, colorBy: 'part', detail: 'fast' });
 const codemodeJs = opt.bestReport.toCodemode();
 ```
 
-## Zero-Dep Stdio MCP Server v0.5.0 (`bin/blood-forge-mcp.mjs`)
+## Zero-Dep Stdio MCP Server v0.6.1 (`bin/blood-forge-mcp.mjs`)
 Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newline-delimited JSON-RPC 2.0 on stdio (stdout pure JSON, logs/user `console.log` redirected to stderr):
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object` (guides agents through `design` → `patch_design` → `optimize_design` → `inspect_build` → `export_artifacts({ packet: true })`)
 - **Tools (10):**
   - `get_catalog` — materials, sections, and unit conventions
   - `get_docs` — `llms | skill | types | builders`
-  - `design` — build from declarative human-unit `spec` (caches `buildId`, returns JSON + labeled `1200×800` PNG)
+  - `design` — build from declarative human-unit `spec` (caches `buildId`, returns JSON + labeled blueprint PNG; supports `colorBy`, `edges`, `detail`, `sectionPct`)
   - `patch_design` — apply targeted patch (`addCutouts`, `removeCutoutIndex`, `addParts`, `removeParts`, `addMembers`, `addLoads`, or scalar fields) to cached `buildId`, returns report + `diff` + PNG
   - `optimize_design` — solve `goals` / `constraints` against spec, `code`, or cached `buildId` (returns `searchUsed`, `topCandidates`, `diffFromStart`, PNG)
-  - `inspect_build` — query cached build (`summary`, `part`, `fea`, `cutlist` incl. `bySection`, `sheetnest`, `bom`, `codemode`, `shopMarkdown`, or single-panel `view`: `top|iso|front|right|all`)
+  - `inspect_build` — query cached build (`summary`, `part`, `fea`, `cutlist` incl. `bySection`, `sheetnest`, `bom`, `codemode`, `shopMarkdown`, or headless `view`: `'all' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'iso' | 'iso_back'`, custom `yawDeg`/`pitchDeg`, `sectionPct`/`sectionY`, `colorBy: 'material' | 'fea' | 'overhang' | 'mold_draft' | 'part'`, `edges`, `detail: 'fast' | 'high'`)
   - `build_and_verify` — execute raw ESM codemode script (backwards-compatible power layer)
   - `diff_builds` — semantic diff across reports or cached IDs (incl. `sheetNestDelta` & `interferenceDelta`)
   - `check_interference` — standalone BVH + Möller 1997 3D collision check
-  - `export_artifacts` — write `.stl`, `.3mf`, `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, `.dxf`, `.report.json`, `.codemode.mjs`, `README_SHOP.md`, and `_bed.3mf`/`_bed.stl` (using merged `report.printParts` when present). Pass `{ packet: true }` to write the full shop-ready fabrication bundle in one call.
+  - `export_artifacts` — write `.stl`, DEFLATE `.3mf` (`7.9×` smaller), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, `.dxf`, `.report.json`, `.codemode.mjs`, `README_SHOP.md`, and `_bed.3mf`/`_bed.stl` (using merged `report.printParts` when present). Pass `{ packet: true }` to write the full shop-ready fabrication bundle in one call.
 
-## CLI v0.5.0 (`bin/blood-forge.mjs`)
+## CLI v0.6.1 (`bin/blood-forge.mjs`)
 ```bash
 node bin/blood-forge.mjs builders [kind]   # List all 7 declarative schemas or inspect 1 kind
 node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"maxSheets":1,"minSafetyFactor":2}}' --out-dir ./out --out-name bench --packet
+node bin/blood-forge.mjs design --spec enc.json --view back --section-pct 55 --color-by part --detail fast --out-dir ./out --out-name check --png
 node bin/blood-forge.mjs design --spec enc.json --json   # Pure stdout JSON (no stray report file without --out-dir)
 node bin/blood-forge.mjs catalog | docs | skill | types
 node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --dxf --print-bed --json
@@ -141,11 +142,12 @@ export async function build(forge, params = {}) {
 ```
 
 ## Outputs & Visual Self-Check (Zero Browser Needed)
-- `report.toBlueprintSVG()` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) `1200×800` SVG wrapping 2× SSAA Z-buffered inline PNG panels with vector dims.
-- `report.toBlueprintPNG({ view, colorBy })` — pure-JS `1200×800` RGB PNG with 5×7 bitmap-text headers, clean axis labels (`(XZ)`, `(XY)`, `(ZY)`), depth-attenuated shading, cyan dimensions, `LOW -> PEAK` FEA legend bar, and footer stats. Supports `view: 'all' | 'top' | 'iso' | 'front' | 'right'`.
+- `report.toBlueprintSVG(opts)` — 4-view (`TOP`, `FRONT`, `RIGHT`, `ISOMETRIC`) `1200×800` (or `960×640` with `detail: 'fast'`) SVG wrapping banded 2× SSAA Z-buffered inline PNG panels rendered in one WASM arena pass with vector dims.
+- `report.toBlueprintPNG({ view, colorBy, edges, detail, yawDeg, pitchDeg, sectionPct, sectionY })` — `blood_render.wasm` RGB PNG (`9.69 MB` peak WASM heap; `37.4 ms` fast `960×640`, `137.9 ms` `1200×800` 4-view) with 5×7 bitmap headers, `(XZ)`/`(XY)`/`(ZY)` labels, cyan dims, inline FEA/DFM legend bars, amber Y-axis section cuts, and footer stats. Supports `view: 'all' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'iso' | 'iso_back'`, `colorBy: 'material' | 'fea' | 'overhang' | 'mold_draft' | 'part'`, `edges`, and `detail: 'fast' | 'high'`.
 - `report.toShopMarkdown()` — ready-to-fabricate `README_SHOP.md` packet (envelope mm/in, engineering metrics, FEA hotspots, trailer balance, DFM, per-section 1D cut-list, 2D sheet nest, BOM, warnings/hints, normalized spec).
 - `report.toCodemode()` — ejectable parametric ESM script preserving exact decimal defaults.
-- `report.toSTL()`, `report.to3MF()`, `report.toDXF()`, `report.toSheetNestSVG()`, `report.toPrintBed()`.
+- `report.toSTL()`, `report.to3MF()` (DEFLATE-compressed inside `blood_render.wasm`, `7.9×` smaller), `report.toDXF()`, `report.toSheetNestSVG()`, `report.toPrintBed()`.
+- `forge.packStudioScene(report, visualMode, feaExag, { copy })` — zero-copy `Float32Array` WebGPU buffer packer (`{ copy: true }` returns independent TypedArrays).
 
-## WebGPU Studio v0.5 Agent RPC Bridge
-In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `exportDXF`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).
+## WebGPU Studio v0.6.1 Agent RPC Bridge
+In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `exportDXF`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).

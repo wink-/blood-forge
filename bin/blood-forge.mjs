@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Agent-friendly CLI for blood-forge v0.6.0.
+// Agent-friendly CLI for blood-forge v0.6.1.
 // Usage:
 //   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
-//   blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]
-//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
+//   blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]
+//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -77,8 +77,28 @@ function serializeReport(res) {
   };
 }
 
+function parseRenderOpts() {
+  const opts = {};
+  const colorBy = flagVal('--color-by');
+  if (colorBy && ['material', 'fea', 'overhang', 'mold_draft', 'part'].includes(colorBy)) opts.colorBy = colorBy;
+  const view = flagVal('--view');
+  if (view) opts.view = view;
+  const yaw = flagVal('--yaw');
+  if (yaw !== null && Number.isFinite(Number(yaw))) opts.yawDeg = Number(yaw);
+  const pitch = flagVal('--pitch');
+  if (pitch !== null && Number.isFinite(Number(pitch))) opts.pitchDeg = Number(pitch);
+  const secPct = flagVal('--section-pct');
+  if (secPct !== null && Number.isFinite(Number(secPct))) opts.sectionPct = Number(secPct);
+  const secY = flagVal('--section-y');
+  if (secY !== null && Number.isFinite(Number(secY))) opts.sectionY = Number(secY);
+  if (args.includes('--no-edges')) opts.edges = false;
+  const detail = flagVal('--detail');
+  if (detail === 'fast' || detail === 'high') opts.detail = detail;
+  return opts;
+}
+
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, colorBy, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantCodemode, wantJson } = opts;
+  const { outDir, slug, renderOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantCodemode, wantJson } = opts;
   const filesWritten = [];
   const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantDxf || wantPrintBed || wantCodemode || wantJson;
   if (!needDir) return filesWritten;
@@ -113,15 +133,15 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
   }
   if (doSvg) {
-    const svgOpts = (colorBy === 'material' || colorBy === 'fea') ? { colorBy } : {};
+    const svgOpts = { ...renderOpts };
+    delete svgOpts.view;
     const svg = typeof res.toBlueprintSVG === 'function' ? res.toBlueprintSVG(svgOpts) : renderBlueprintSVG(res, svgOpts);
     const p = resolve(outDir, `${slug}.blueprint.svg`);
     writeFileSync(p, svg, 'utf8');
     filesWritten.push(p);
   }
   if (doPng) {
-    const pngOpts = (colorBy === 'material' || colorBy === 'fea') ? { colorBy } : {};
-    const png = forge.renderBlueprintPNG(res, pngOpts);
+    const png = forge.renderBlueprintPNG(res, renderOpts);
     const p = resolve(outDir, `${slug}.blueprint.png`);
     writeFileSync(p, png);
     filesWritten.push(p);
@@ -264,7 +284,7 @@ if (cmd === 'design') {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
-      colorBy: flagVal('--color-by'),
+      renderOpts: parseRenderOpts(),
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
@@ -292,7 +312,7 @@ if (cmd === 'run') {
     const evalCode = flagVal('--eval');
     const scriptPath = evalCode ? null : args[1];
     if (!evalCode && (!scriptPath || scriptPath.startsWith('--'))) {
-      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]' } }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]' } }, null, 2));
       process.exit(2);
     }
     const paramsRaw = flagVal('--params');
@@ -315,7 +335,7 @@ if (cmd === 'run') {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
-      colorBy: flagVal('--color-by'),
+      renderOpts: parseRenderOpts(),
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
@@ -337,10 +357,10 @@ if (cmd === 'run') {
   }
 }
 
-console.log(`blood-forge CLI v0.6.0 (zero-import Blood WASM CAD + 3D FEA + Render/DEFLATE + Constraint Optimizer)
+console.log(`blood-forge CLI v0.6.1 (zero-import Blood WASM CAD + 3D FEA + Banded Render/DEFLATE + Constraint Optimizer)
 Commands:
   blood-forge catalog | builders | types | docs | skill
   blood-forge diff <before.json> <after.json>
-  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]
-  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea]
+  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]
+  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]
 `);

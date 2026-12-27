@@ -514,7 +514,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.6</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.6.1</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
@@ -669,8 +669,14 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
 
   function rebuildMesh() {
     if (!state.res) return;
-    state.meshData = forge.packStudioScene(state.res, state.activeMode, state.feaExag);
-    renderer.upload(state.meshData);
+    const packed = forge.packStudioScene(state.res, state.activeMode, state.feaExag);
+    renderer.upload(packed);
+    state.meshData = {
+      vertCount: packed.vertCount,
+      lineVertCount: packed.lineVertCount,
+      bounds: packed.bounds,
+      zeroCopy: packed.zeroCopy,
+    };
     updateHudControls();
     renderFrame();
   }

@@ -4,7 +4,7 @@
 
 Live Studio: **https://wink-.github.io/blood-forge/**
 
-`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`75.6 KB`** gzip-9 **combined**, `0` imports, `40` exports), paired with a zero-dependency TypeScript/ESM SDK, declarative human-unit builders, a WASM constraint auto-solver, crease-outlined blueprint PNGs, DEFLATE-compressed `.3MF` exports, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.6 server, and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
+`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`78.6 KB`** gzip-9 **combined**, `0` imports, `40` exports), paired with a zero-dependency TypeScript/ESM SDK, declarative human-unit builders, a WASM constraint auto-solver, crease-outlined blueprint PNGs (9 views, custom orbit, Y-axis section cuts, overhang/mold-draft/part heatmaps), DEFLATE-compressed `.3MF` exports, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.6.1 server, and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
 
 ---
 
@@ -22,9 +22,9 @@ Live Studio: **https://wink-.github.io/blood-forge/**
 
 ### Blood-Native Crease-Outlined Blueprints & 2D Sheet-Nest Maps (Zero Browser Needed)
 
-Rendered 100% inside `blood_render.wasm` (`148 ms` for `1200×800` 4-view RGB PNG): **2× SSAA software Z-buffer**, dihedral hard-crease & silhouette CAD ink outlines, depth-attenuated shading, bit-packed 5×7 bitmap labels, clean `(XZ)`/`(XY)`/`(ZY)` panel titles, cyan dimensions, inline `LOW → PEAK` FEA legend bar, adaptive PNG filtering (`None`/`Sub`/`Up`/`Paeth`), and hash-chain LZ77 DEFLATE compression. Even **with** added CAD ink outlines, the adaptive Blood PNG encoder *shrank* the trailer blueprint SVG from `87.6 KB` to **`70.1 KB`**.
+Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.2×` lower** than v0.6.0's `40.3 MB`; `37.4 ms` for `detail: 'fast'` `960×640`, `137.9 ms` for `1200×800` 4-view RGB PNG): **banded 2× SSAA software Z-buffer** with vertex pre-projection & incremental edge stepping, Y-axis amber section-cut clipping (`sectionPct`/`sectionY`), per-vertex overhang/mold-draft & part-ID heatmaps, dihedral hard-crease & silhouette CAD ink outlines, bit-packed 5×7 bitmap labels, clean `(XZ)`/`(XY)`/`(ZY)` panel titles, cyan dimensions, inline `LOW → PEAK` FEA / `SAFE → >55DEG` / `DRAFT → UNDERCUT` legend bars, fast 2-way `Sub`/`Up` PNG filtering, and precomputed fixed-Huffman hash-chain LZ77 DEFLATE compression.
 
-| Welded Trailer Frame (FEA Blueprint, `70.1 KB`) | Plastic Enclosure (Orthographic + Iso Blueprint, `79.9 KB`) |
+| Welded Trailer Frame (FEA Blueprint, `70.7 KB`) | Plastic Enclosure (Orthographic + Iso Blueprint, `80.4 KB`) |
 | :---: | :---: |
 | ![Welded Trailer Blueprint](docs/assets/blueprint-trailer.svg) | ![Plastic Enclosure Blueprint](docs/assets/blueprint-enclosure.svg) |
 
@@ -36,28 +36,28 @@ Rendered 100% inside `blood_render.wasm` (`148 ms` for `1200×800` 4-view RGB PN
 
 ---
 
-## Blood-Forward Kernel Stack (v0.6.0 — Zero Imports)
+## Blood-Forward Kernel Stack (v0.6.1 — Zero Imports)
 
 | Kernel | What Runs in Blood `wasm32` | Raw `.wasm` | Shaken `.wasm` | `gzip -9` | Imports | Exports |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `blood_poly.wasm` | `mapbox/earcut` (ISC) + `elalish/manifold`-style 2D `CrossSection`, collapse-safe offsets, watertight 3D `Extrude`/`Revolve`/`MiteredPrism`, NaN/winding-safe halfedge validator, **BVH + strict-interior Möller 1997 3D interference & containment**, overhang & mold-draft DFM, binary `.STL` | `97,411 B` | **`88,358 B`** | **`36.7 KB`** | **`0`** | `16` |
-| `blood_stiff.wasm` | `JWock82/Pynite` (MIT) 3D 12-DOF Direct Stiffness Method FEA, static condensation end releases, all 6 `FixedEndReactions`, `BeamSegZ`/`Y`/`X` internal diagrams, von Mises stress, pinpoint instability diagnostics, 1D FFD cut-list, **2D MaxRects BSSF sheet nesting**, trailer balance | `51,680 B` | **`46,847 B`** | **`20.0 KB`** | **`0`** | `9` |
-| `blood_render.wasm` | **New in v0.6:** 2× SSAA Z-buffer + CAD silhouette/dihedral hard-crease outlines (`edges: true`), bit-packed 5×7 bitmap font & command-buffer HUD renderer, IEEE 802.3 CRC-32, Adler-32, **RFC 1951 hash-chain LZ77 DEFLATE** (with stored-block fallback), Zlib, **adaptive-filter PNG RGB**, **DEFLATE-compressed PKZIP `.3MF`** (`8.2×` smaller!), and **zero-copy Blood → WebGPU** vertex/normal/FEA-beam/grid packer | `51,582 B` | **`46,289 B`** | **`19.0 KB`** | **`0`** | `15` |
-| **Combined** | Full CAD + 3D FEA + DFM + 1D/2D Nesting + Interference + 2× SSAA Render + DEFLATE/PNG/3MF + GPU Packer | `200,673 B` | **`181,494 B`** | **`75.6 KB`** | **`0`** | `40` |
+| `blood_poly.wasm` | `mapbox/earcut` (ISC) + `elalish/manifold`-style 2D `CrossSection`, collapse-safe offsets, watertight 3D `Extrude`/`Revolve`/`MiteredPrism`, NaN/winding-safe halfedge validator, **BVH + strict-interior Möller 1997 3D interference & containment**, overhang & mold-draft DFM, binary `.STL` | `97,411 B` | **`88,358 B`** | **`36.8 KB`** | **`0`** | `16` |
+| `blood_stiff.wasm` | `JWock82/Pynite` (MIT) 3D 12-DOF Direct Stiffness Method FEA, static condensation end releases, all 6 `FixedEndReactions`, `BeamSegZ`/`Y`/`X` internal diagrams, von Mises stress, pinpoint instability diagnostics, 1D FFD cut-list, **2D MaxRects BSSF sheet nesting**, trailer balance | `51,680 B` | **`46,847 B`** | **`20.2 KB`** | **`0`** | `9` |
+| `blood_render.wasm` | **Upgraded in v0.6.1:** banded 2× SSAA Z-buffer (`9.69 MB` peak RAM) + vertex pre-projection + incremental edge stepping + **Y-axis section cuts** (amber interior + gold rim) + **Blood-native FEA/DFM risk colormaps** + CAD silhouette/crease outlines (`edges`), bit-packed 5×7 font & HUD interpreter (`FEA_BAR` + `RISK_BAR`), CRC-32, Adler-32, **LUT-accelerated RFC 1951 hash-chain LZ77 DEFLATE**, Zlib, **fast 2-way Sub/Up PNG RGB**, **DEFLATE `.3MF`** (`7.9×` smaller!), and **zero-copy/`copy:true` WebGPU** packer | `57,072 B` | **`51,403 B`** | **`21.6 KB`** | **`0`** | `15` |
+| **Combined** | Full CAD + 3D FEA + DFM + 1D/2D Nesting + Interference + Banded 2× SSAA Render + DEFLATE/PNG/3MF + GPU Packer | `206,163 B` | **`186,608 B`** | **`78.6 KB`** | **`0`** | `40` |
 
-Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`633.1 KB`** total, zero external network dependencies.
+Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`649.7 KB`** total, zero external network dependencies.
 
 ---
 
-## Agent-Native Platform (v0.6.0)
+## Agent-Native Platform (v0.6.1)
 
 Designed so AI agents prefer calling `blood-forge` directly over writing raw geometry code — with instant codemode ejection whenever custom logic is needed:
 
 - **7 Declarative Human-Unit Builders (`sdk/builders.mjs`, `sdk/units.mjs`)** — `enclosure`, `workbench`, `trailer`, `planter`, `fountain`, `frame`, and `assembly` accept natural metric/imperial inputs (`"5' 6\""`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), patch cleanly with `patchSpec()` (`addCutouts`, `removeCutoutIndex`, `addParts`, `removeParts`, `addMembers`, `addLoads`), and eject to exact-precision runnable ESM scripts via `specToCodemode()` / `report.toCodemode()`.
 - **Goal-Driven WASM Constraint Auto-Solver (`sdk/optimize.mjs`)** — `forge.optimize()` searches declarative specs, codemode strings, or async builder functions directly in Blood WASM against `constraints` (or `goals`): `minSafetyFactor`, `maxDeflectionMm`, `tongueWeightRange`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, and `fitsSinglePrintPlate` (up to `600` evals, even stride-sampling for oversized grids, returning `searchUsed`, `topCandidates`, `diffFromStart`, and `explanation`).
-- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — `report.toShopMarkdown()` and MCP `export_artifacts({ packet: true })` emit a complete fabrication packet: `README_SHOP.md`, `.stl`, DEFLATE-compressed `.3mf` (`8.2×` smaller), crease-outlined `.blueprint.svg` & `.blueprint.png`, `.report.json`, `.codemode.mjs`, plus `.dxf`/`.sheet-nest.svg` and merged `_bed.3mf`/`_bed.stl` where applicable.
-- **Stateful Zero-Dep Stdio MCP v0.6 Server (`bin/blood-forge-mcp.mjs`)** — exposes **4 resources** (`llms.txt`, `SKILL.md`, `types.d.ts`, `builders.json`), **1 prompt** (`design-physical-object`), and **10 tools**: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build` (`summary | part | fea | cutlist [bySection] | sheetnest | bom | codemode | shopMarkdown | view`), `build_and_verify`, `diff_builds`, `check_interference`, and `export_artifacts` (`packet: true`).
-- **WebGPU Studio v0.6 (`web/webgpu_studio.js`)** — streams **zero-copy** `Float32Array` vertex/normal/FEA-beam/ground-grid views directly from `blood_render.wasm` linear memory into `device.queue.writeBuffer(...)`, removing the JS `buildSolidVertices` pipeline. Exposes `getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF` on `window.__BLOOD_FORGE_API__` & `postMessage`.
+- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — `report.toShopMarkdown()` and MCP `export_artifacts({ packet: true })` emit a complete fabrication packet: `README_SHOP.md`, `.stl`, DEFLATE-compressed `.3mf` (`7.9×` smaller), crease-outlined `.blueprint.svg` & `.blueprint.png`, `.report.json`, `.codemode.mjs`, plus `.dxf`/`.sheet-nest.svg` and merged `_bed.3mf`/`_bed.stl` where applicable.
+- **Stateful Zero-Dep Stdio MCP v0.6.1 Server (`bin/blood-forge-mcp.mjs`)** — exposes **4 resources** (`llms.txt`, `SKILL.md`, `types.d.ts`, `builders.json`), **1 prompt** (`design-physical-object`), and **10 tools**: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build` (`summary | part | fea | cutlist [bySection] | sheetnest | bom | codemode | shopMarkdown | view` with 9 views, `yawDeg`/`pitchDeg`, `sectionPct`/`sectionY`, `colorBy: material|fea|overhang|mold_draft|part`, `edges`, and `detail: fast|high`), `build_and_verify`, `diff_builds`, `check_interference`, and `export_artifacts` (`packet: true`).
+- **WebGPU Studio v0.6.1 (`web/webgpu_studio.js`)** — streams **zero-copy** `Float32Array` vertex/normal/FEA-beam/ground-grid views directly from `blood_render.wasm` linear memory into `device.queue.writeBuffer(...)` and drops raw views after upload (with `{ copy: true }` available on `packStudioScene`). Exposes `getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF` on `window.__BLOOD_FORGE_API__` & `postMessage`.
 
 ### MCP Client Configuration
 
@@ -72,7 +72,7 @@ Designed so AI agents prefer calling `blood-forge` directly over writing raw geo
 }
 ```
 
-### CLI Quick Commands (v0.6.0)
+### CLI Quick Commands (v0.6.1)
 
 ```bash
 # Discover schemas, catalog, docs, skill, and TypeScript definitions
@@ -84,6 +84,10 @@ node bin/blood-forge.mjs catalog | docs | skill | types
 node bin/blood-forge.mjs design --spec bench.json \
   --optimize '{"goals":{"maxSheets":1,"minSafetyFactor":2.0},"objective":"waste"}' \
   --out-dir ./out --out-name bench --packet
+
+# Fast headless back/section-cut/part-ID PNG inspection without launching a browser
+node bin/blood-forge.mjs design --spec enclosure.json \
+  --view back --section-pct 55 --color-by part --detail fast --out-dir ./out --out-name check --png
 
 # Pure stdout JSON (writes no stray files when --out-dir is omitted)
 node bin/blood-forge.mjs design --spec enclosure.json --json
@@ -99,18 +103,18 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 
 | Suite | Target | Result |
 | --- | --- | --- |
-| `blood test` (native Blood workspace) | `blood_poly` + `blood_stiff` + `blood_render` (`0` lint findings on `blood_render`) | **28/28 passed** |
+| `blood test` (native Blood workspace) | `blood_poly` + `blood_stiff` + `blood_render` (multi-band, section cuts, DFM risk, `RISK_BAR`, Blood-native FEA colormap) | **31/31 passed** |
 | `tests/test_earcut_upstream.mjs` | All **61** official `mapbox/earcut` JSON fixtures (`expected.json`) on `dist/blood_poly.wasm` | **61/61 passed** |
 | `tests/test_pynite_upstream.mjs` | **10** real `JWock82/Pynite` textbook tests on `dist/blood_stiff.wasm` | **10/10 passed** |
-| `tests/test_blood_render.mjs` | RFC CRC-32 (`0xCBF43926`) & Adler-32 (`0x11E60398`), DEFLATE/Zlib vs Node `zlib` (`69.6×` XML ratio + `100 KB` multi-block stored fallback), adaptive PNG RGB (filters `[1, 4]` + chunk CRCs), DEFLATE `.3MF` (`135,282 B → 16,476 B`, **`8.2×` smaller**), 2× SSAA crease-outlined blueprint PNG (`148.0 ms`, `58.9 KB`, crease diff `40,221 B`), zero-copy WebGPU views (`verts.buffer === memory.buffer`, `5,256` PBR / `5,988` FEA verts, `444` line verts) | **6/6 passed** |
+| `tests/test_blood_render.mjs` | RFC CRC-32 (`0xCBF43926`) & Adler-32 (`0x11E60398`), DEFLATE/Zlib vs Node `zlib` (`61.0×` XML + `100 KB` multi-block stored fallback), fast 2-way Sub/Up PNG RGB (filters `[1, 2]`, exact pixel round-trip), DEFLATE `.3MF` (`135,282 B → 17,067 B`, **`7.9×` smaller**), banded 2× SSAA (`all=137.9 ms`, `iso=112.1 ms`, `fast=37.4 ms`, **`heap=9.69 MB`**, crease diff `44,796 B`), 9 views + custom orbit + `sectionPct=50` (`15,635` amber px) + `overhang`/`mold_draft`/`part` + single-arena SVG, zero-copy & `copy:true` WebGPU packer | **7/7 passed** |
 | `tests/test_recipes.mjs` | All **5** flagship domains: watertightness, binary `.STL`, compressed `.3MF`, FEA safety factors, trailer tongue weight (`12.1%`), 1D cut-lists, 2-sheet 4×8 nesting on Workshop Bench | **5/5 passed** |
 | `tests/test_agent_dx.mjs` | Placement helpers, `Solid.wallWithCutouts()` (`genus=4`), pinpoint FEA diagnostics, `forge.assembly().verify()`, SVG blueprint XML, CLI | **5/5 passed** |
 | `tests/test_dogfood_agent_loops.mjs` | Multi-turn change requests, `diffReports`, `SINGULAR_DOF`, balance sweep, hotspot upsizing, fountain draft repair, floating-shelf detection, CLI guards | **5/5 passed** |
 | `tests/test_v04_features.mjs` | MaxRects 2D nesting, BVH + Möller 1997 interference, 1:1 `.DXF`/`.SVG`, `packForPrintBed`, `1200×800` PNG, CLI `--dxf`/`--print-bed` | **7/7 passed** |
-| `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.6.0`, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts`) | **All passed** |
-| `tests/test_v05_agent_platform.mjs` | Unit parser, 7 declarative builders, 4 optimizer scenarios, labeled PNG (`all`/`iso`), MCP v0.6 session (`prompts`, `builders.json`, `design`, `patch_design`, `optimize_design`, `inspect_build`, `packet: true`), dogfood regressions, CLI `builders enclosure` & clean CWD `--json` | **All passed** |
+| `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.6.1`, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts`) | **All passed** |
+| `tests/test_v05_agent_platform.mjs` | Unit parser, 7 declarative builders, 4 optimizer scenarios, labeled PNG (`all`/`iso`), MCP v0.6.1 session (`prompts`, `builders.json`, `design`, `patch_design`, `optimize_design`, `inspect_build` vision flags, `packet: true`), dogfood regressions, CLI `builders enclosure`, render flags & clean CWD `--json` | **All passed** |
 | `tests/test_wgsl_lint.mjs` | Static W3C WGSL §15.2 reserved-keyword check | **2/2 shaders passed** |
-| `tests/verify_webgpu.py` | Real Dawn WebGPU (Playwright Chromium + SwiftShader Vulkan): all 15 recipe×mode sweeps, codemode re-solve, RPC, v0.4/v0.5 features, and **v0.6** (`versions.render === 100`, `zeroCopy === true`, `3MF DEFLATE 135275B → 16469B`) on both `docs/index.html` and standalone artifact | **0 console / page / GPU errors** |
+| `tests/verify_webgpu.py` | Real Dawn WebGPU (Playwright Chromium + SwiftShader Vulkan): all 15 recipe×mode sweeps, codemode re-solve, RPC, v0.4/v0.5 features, and **v0.6.1** (`versions.render === 101`, `zeroCopy === true`, dropped WASM views, fast `960×640` cut/part PNG, `3MF DEFLATE`) on both `docs/index.html` and standalone artifact | **0 console / page / GPU errors** |
 
 ---
 
@@ -137,7 +141,7 @@ const opt = await forge.optimize(v1.spec, {
 });
 
 const shopMd = opt.bestReport.toShopMarkdown();
-const pngBytes = opt.bestReport.toBlueprintPNG({ view: 'iso', edges: true });
+const pngFast = opt.bestReport.toBlueprintPNG({ view: 'back', sectionPct: 55, colorBy: 'part', detail: 'fast' });
 const mfBytes = opt.bestReport.to3MF(); // DEFLATE-compressed inside blood_render.wasm
 const codemodeScript = opt.bestReport.toCodemode();
 ```

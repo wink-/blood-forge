@@ -4,7 +4,7 @@ namespace blood_render
 const RENDER_ROOT_MAGIC: u32 = 0x5245_4E44u32
 
 @export("render_version")
-pub fn render_version() -> u32 { 100u32 }
+pub fn render_version() -> u32 { 101u32 }
 
 @export("render_crc32")
 pub fn render_crc32(data: [u8]) -> u32 {
@@ -47,12 +47,13 @@ pub fn render_zip_pack(entry_meta: [u32], names: [u8], data: [u8], mut out_zip: 
 pub fn render_raster_panel(
     verts: [f64],
     tris: [u32],
+    vert_risks: [f32],
     part_meta: [f64],
     proj_cfg: [f64],
     mut dst_rgb: [u8],
     mut out_rect: [f64],
 ) -> u32 {
-    raster_panel(verts, tris, part_meta, proj_cfg, mut dst_rgb, mut out_rect)
+    raster_panel(verts, tris, vert_risks, part_meta, proj_cfg, mut dst_rgb, mut out_rect)
 }
 
 @export("render_canvas_draw")
@@ -96,7 +97,7 @@ pub fn root(flag: u32) -> u32 {
         let verts: [f64; 9] = [0.0; 9]
         let tris: [u32; 3] = [0u32, 1u32, 2u32]
         let pmeta: [f64; 9] = [0.0; 9]
-        let cfg: [f64; 22] = [0.0; 22]
+        let cfg: [f64; 26] = [0.0; 26]
         let rect: [f64; 4] = [0.0; 4]
         let ops: [i32; 4] = [1i32, 0i32, 0i32, 0i32]
         let risks: [f32; 3] = [0.0; 3]
@@ -114,7 +115,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = render_zlib_compress(bytes, mut out_b)
         let _ = render_encode_png_rgb(bytes, 1u32, 1u32, mut out_b)
         let _ = render_zip_pack(em, bytes, bytes, mut out_b)
-        let _ = render_raster_panel(verts, tris, pmeta, cfg, mut out_b, mut rect)
+        let _ = render_raster_panel(verts, tris, risks, pmeta, cfg, mut out_b, mut rect)
         let _ = render_canvas_draw(1u32, 1u32, ops, bytes, mut out_b)
         let _ = render_pack_scene_solids(verts, tris, risks, spmeta, mut vbuf, mut bounds)
         let _ = render_pack_fea_and_grid(sts, mmeta, 1.0, 1.0, 0u32, mut vbuf, mut lbuf, mut bounds, mut counts)

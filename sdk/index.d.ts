@@ -494,10 +494,10 @@ export interface AssemblyReport {
   toJSON(): Record<string, unknown>;
   toSTL(): Uint8Array;
   to3MF(): Uint8Array;
-  /** Pure-JS 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
-  toBlueprintSVG(opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
-  /** Pure-JS 4-view composite PNG blueprint (zero-dep RGB PNG bytes). */
-  toBlueprintPNG(opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' }): Uint8Array;
+  /** Blood-rasterized 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
+  toBlueprintSVG(opts?: BlueprintSvgOptions): string;
+  /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
+  toBlueprintPNG(opts?: BlueprintPngOptions): Uint8Array;
   /** Dimensioned dark-theme SVG cutting map for sheetNest (empty string if none). */
   toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
@@ -583,6 +583,26 @@ export interface AssemblyBuilder {
   verify(domain?: DomainKind, thresholds?: AssemblyThresholds): AssemblyReport;
 }
 
+export type BlueprintView = 'all' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'iso' | 'iso_back';
+export type BlueprintColorBy = 'material' | 'fea' | 'overhang' | 'mold_draft' | 'part';
+
+export interface BlueprintSvgOptions {
+  width?: number;
+  height?: number;
+  title?: string;
+  colorBy?: BlueprintColorBy;
+  edges?: boolean;
+  detail?: 'fast' | 'high';
+  yawDeg?: number;
+  pitchDeg?: number;
+  sectionY?: number;
+  sectionPct?: number;
+}
+
+export interface BlueprintPngOptions extends BlueprintSvgOptions {
+  view?: BlueprintView;
+}
+
 export interface RenderApi {
   version: number;
   readonly memory: WebAssembly.Memory;
@@ -592,7 +612,7 @@ export interface RenderApi {
   zlibCompress(data: Uint8Array | string): Uint8Array;
   encodePngRgb(rgb: Uint8Array, width: number, height: number): Uint8Array;
   zipPack(entries: Array<{ name: string; data: Uint8Array | string }>): Uint8Array;
-  packStudioScene(recipeRes: AssemblyReport, visualMode: string, feaExag?: number): {
+  packStudioScene(recipeRes: AssemblyReport, visualMode: string, feaExag?: number, opts?: { copy?: boolean }): {
     verts: Float32Array;
     vertCount: number;
     lines: Float32Array;
@@ -649,8 +669,8 @@ export interface Forge {
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
-  renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea'; edges?: boolean }): string;
-  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right'; edges?: boolean }): Uint8Array;
+  renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
+  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintPngOptions): Uint8Array;
   renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
   packForPrintBed(parts: Solid | Array<Solid | { solid: Solid; name?: string }>, opts?: PrintBedOptions): PrintBedResult;
   /** Declarative human-unit builder (enclosure | workbench | trailer | planter | fountain | frame | assembly). */
@@ -697,12 +717,12 @@ export function renderSheetNestSVG(
 
 export function renderBlueprintSVG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
-  opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea'; edges?: boolean },
+  opts?: BlueprintSvgOptions,
 ): string;
 
 export function renderBlueprintPNG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
-  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right'; edges?: boolean },
+  opts?: BlueprintPngOptions,
 ): Uint8Array;
 
 export function packForPrintBed(

@@ -4,7 +4,7 @@ import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg } from './units.
 import { renderShopMarkdown } from './packet.mjs';
 
 export const BUILDER_SCHEMAS = {
-  version: '0.6.0',
+  version: '0.6.1',
   unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
   builders: {
     enclosure: {

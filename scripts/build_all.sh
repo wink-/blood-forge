@@ -44,7 +44,7 @@ for pair in "blood_poly:${POLY_EXPORTS}" "blood_stiff:${STIFF_EXPORTS}" "blood_r
 
   RAW_B=$(wc -c < "$RAW")
   OUT_B=$(wc -c < "$OUT")
-  GZ_B=$(gzip -9c "$OUT" | wc -c)
+  GZ_B=$(node -e "const fs=require('fs'),z=require('zlib');console.log(z.gzipSync(fs.readFileSync(process.argv[1]),{level:9}).length)" "$OUT")
   printf "  %-14s raw=%7d B  shaken=%7d B  gzip9=%6d B\n" "$NAME" "$RAW_B" "$OUT_B" "$GZ_B"
 done
 
