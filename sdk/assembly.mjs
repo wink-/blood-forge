@@ -174,11 +174,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const floorOnOwnPlate = hasMultiPlate && plateI !== undefined && plateI !== null && Math.abs(bi.min[1]) <= 0.5;
           let minGap = Infinity;
           let nearestPart = '';
-          let samePlatePeers = 0;
+          let checkedPeers = 0;
           for (let j = 0; j < entries.length; j++) {
             if (i === j) continue;
+            // Non-exportable visual/load proxies (e.g. wet_soil_bed, water_surface) must not hold up real structural parts.
+            if (entries[i].exportable && !entries[j].exportable) continue;
             if (floorOnOwnPlate && entries[j].solid.slicerMeta?.plate !== plateI) continue;
-            if (floorOnOwnPlate) samePlatePeers++;
+            checkedPeers++;
             const bj = partReports[j].bbox;
             const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
             const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
@@ -189,7 +191,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               nearestPart = partReports[j].name;
             }
           }
-          if (floorOnOwnPlate && samePlatePeers === 0) continue;
+          if (checkedPeers === 0) continue;
           if (minGap > floatingTolMm) {
             const gRounded = r1(minGap);
             detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });

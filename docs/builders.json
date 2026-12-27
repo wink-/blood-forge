@@ -357,7 +357,7 @@
       }
     },
     "planter": {
-      "description": "Raised lumber planter box with non-overlapping slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, and per-section 1D stock cut-lists.",
+      "description": "Raised lumber planter box with non-overlapping slats, floor ledger cleats, actual 1×4 drainage slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, default #10 SS screw joint checks, and per-section 1D stock cut-lists.",
       "params": {
         "title": {
           "type": "string",
@@ -375,7 +375,23 @@
         },
         "height": {
           "type": "length",
-          "default": 480
+          "default": 480,
+          "note": "Overall height (top of cap). Omit when using interiorDepth to auto-size height = floorTopY + interiorDepth."
+        },
+        "interiorDepth": {
+          "type": "length",
+          "default": null,
+          "note": "Optional planting cavity depth above drainage floor to top rim; when set without height, auto-sizes overall height = floorTopY + interiorDepth."
+        },
+        "soilDepth": {
+          "type": "length",
+          "default": null,
+          "note": "Optional wet soil depth for gravity + K0 lateral pressure FEA (defaults to cavity minus ~29 mm below cap). Fails ok=false if exceeding planting cavity."
+        },
+        "legClearance": {
+          "type": "length",
+          "default": 40,
+          "note": "Ground clearance below bottom wall slat and floor ledger cleats (set 0 for low-profile ground-contact box)."
         },
         "material": {
           "type": "MaterialId",
@@ -403,9 +419,21 @@
           "type": "length",
           "default": 3.2
         },
+        "joints": {
+          "type": "Array<JointSpec>",
+          "default": "2 bottom-rail post fastener checks (#10 SS deck screws)"
+        },
         "minSafetyFactor": {
           "type": "number",
           "default": 1.5
+        },
+        "minBucklingSF": {
+          "type": "number",
+          "default": "minSafetyFactor"
+        },
+        "minJointSF": {
+          "type": "number",
+          "default": 1
         }
       },
       "example": {

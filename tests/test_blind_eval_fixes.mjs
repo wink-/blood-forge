@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { BUILDER_SCHEMAS, VERSION, createForge } from '../sdk/index.mjs';
+import { BUILDER_SCHEMAS, VERSION, createForge, specToCodemode } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = resolve(ROOT, 'bin/blood-forge.mjs');
@@ -989,4 +989,143 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  13. Dogfood 3-build fixes (tie-break=${gantry.fea.hotspots[0].name}, weld clean, fnt ±X mold, wb catalog IDs, DXF dogbone header, feature-drop warn)`);
 }
 
-console.log('\nALL 13 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 14. Planter depth/cleat/screw-joint gaps + non-masking connectivity + 7-builder invariant sweep
+{
+  // 14a. Planter interiorDepth, soilDepth, legClearance, floor cleats, 88.9 mm drain slats, catalog aliases, screw joints
+  const pl = forge.design({
+    kind: 'planter',
+    title: 'Planter 36x18x16 Deep',
+    length: '36 in',
+    width: '18 in',
+    interiorDepth: '16 in',
+    soilDepth: '14 in',
+    capSection: 'lumber_1x4',
+  });
+  assert.equal(pl.ok, true, `Planter interiorDepth spec failed: ${pl.warnings.join('; ')}`);
+  assert.equal(pl.metrics.interiorDepthMm, 406.4);
+  assert.equal(pl.metrics.soilDepthMm, 355.6);
+  assert.equal(pl.detachedParts.length, 0, `Planter detached parts: ${JSON.stringify(pl.detachedParts)}`);
+  assert.equal(pl.interferences.length, 0, `Planter interferences: ${JSON.stringify(pl.interferences)}`);
+
+  const cleatL = pl.parts.find((p) => p.solid.name === 'floor_cleat_l')?.solid;
+  const cleatR = pl.parts.find((p) => p.solid.name === 'floor_cleat_r')?.solid;
+  assert.ok(cleatL && cleatR, 'Planter must model floor_cleat_l and floor_cleat_r');
+  const cleatTopY = cleatL.bbox().max[1];
+  const drainSlats = pl.parts.filter((p) => p.solid.name.startsWith('drain_slat_')).map((p) => p.solid);
+  assert.ok(drainSlats.length >= 2, 'Expected drainage slats');
+  for (const ds of drainSlats) {
+    const bb = ds.bbox();
+    const zW = bb.max[2] - bb.min[2];
+    assert.ok(Math.abs(zW - 88.9) <= 0.1, `Expected actual 1x4 drain slat width 88.9 mm, got ${zW}`);
+    assert.ok(Math.abs(bb.min[1] - cleatTopY) <= 0.1, `Expected drain slat seated on cleat top (${cleatTopY}), got ${bb.min[1]}`);
+  }
+  assert.ok(pl.feaHotspots.length > 0);
+  for (const h of pl.feaHotspots) {
+    assert.equal(h.material, 'cedar_western_red', `Expected cedar_western_red, got ${h.material}`);
+    assert.ok(Boolean(forge.Catalog.sections[h.section]), `Expected catalog section ID, got ${h.section}`);
+  }
+  assert.equal(pl.feaJoints?.joints?.length, 2, 'Planter must run 2 default screw joint checks');
+  assert.ok(pl.feaJoints.summary.minJointSF >= 1.5, `Expected planter minJointSF >= 1.5, got ${pl.feaJoints.summary.minJointSF}`);
+  const plRt = forge.design(pl.spec);
+  assert.equal(plRt.ok, true);
+  assert.equal(plRt.warnings.length, 0, `Planter round-trip warnings: ${plRt.warnings.join('; ')}`);
+  assert.equal(plRt.metrics.dimensionsMm, pl.metrics.dimensionsMm);
+  assert.ok(pl.spec.interiorDepth !== undefined && pl.spec.height === undefined, 'normSpec must preserve interiorDepth without height');
+
+  // Verify Studio codemode slider uses interiorDepth + soilDepth when height omitted
+  const plCode = specToCodemode(pl.spec);
+  assert.ok(plCode.includes('"interiorDepth"') && plCode.includes('"soilDepth"'), 'planter codemode must expose interiorDepth & soilDepth');
+  assert.ok(!plCode.includes('"label": "Height (mm)"'), 'planter codemode must not overwrite interiorDepth with default Height slider');
+
+  // Low-profile ground-contact planter (legClearance: 0) fits 14 in soil inside 16 in overall height
+  const plLow = forge.design({
+    kind: 'planter',
+    length: '36 in',
+    width: '18 in',
+    height: '16 in',
+    legClearance: 0,
+    soilDepth: '14 in',
+  });
+  assert.equal(plLow.ok, true, `Low-profile planter failed: ${plLow.warnings.join('; ')}`);
+  assert.equal(plLow.metrics.floorTopYMm, 38.1);
+  assert.equal(plLow.metrics.soilDepthMm, 355.6);
+  assert.equal(plLow.interferences.length, 0);
+  assert.equal(plLow.detachedParts.length, 0);
+  const plLowMaxY = Math.max(...plLow.exportParts.map((s) => s.bbox().max[1]));
+  assert.ok(Math.abs(plLowMaxY - 406.4) <= 0.1, `Expected 406.4 mm overall height, got ${plLowMaxY}`);
+
+  // Overflow check: default legClearance=40 leaves <14 in cavity inside 16 in overall height
+  const plOver = forge.design({ kind: 'planter', length: '36 in', width: '18 in', height: '16 in', soilDepth: '14 in' });
+  assert.equal(plOver.ok, false, 'Expected soilDepth overflow to fail ok');
+  assert.ok(plOver.warnings.some((w) => w.includes('soilDepth') && w.includes('exceeds planting cavity')), `Expected overflow warning, got: ${JSON.stringify(plOver.warnings)}`);
+
+  // Non-exportable visual proxy must NOT mask floating exportable parts
+  const synth = forge.assembly('ProxyMaskCheck');
+  synth.add(forge.Solid.box(20, 20, 20, true, { name: 'real_left' }).translate(-60, 10, 0));
+  synth.add(forge.Solid.box(20, 20, 20, true, { name: 'real_right' }).translate(60, 10, 0));
+  synth.add(forge.Solid.box(160, 10, 10, true, { name: 'proxy_bridge' }).translate(0, 10, 0), { exportable: false, allowOverlap: true });
+  const synthRep = synth.verify('wood');
+  assert.equal(synthRep.detachedParts.length, 2, `Expected proxy_bridge not to mask floating parts, got: ${JSON.stringify(synthRep.detachedParts)}`);
+
+  // Single-part fountain with non-exportable water_surface must NOT falsely trigger detachedParts
+  const fntSolo = forge.design({ kind: 'fountain', basinRadius: '8 in', basinHeight: '7 in', draftDeg: 6, includePedestal: false, includeMold: false });
+  assert.equal(fntSolo.detachedParts.length, 0, `Single-part fountain falsely detached: ${JSON.stringify(fntSolo.detachedParts)}`);
+
+  // 14b. Cross-builder structural invariant sweep across all 7 builders
+  const allSpecs = [
+    { kind: 'enclosure', length: 100, width: 70, height: 32, wall: 2.6, edgeChamfer: 1.0 },
+    { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in', load: '400 lbf', racking: '100 lbf' },
+    { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2000 lb', axleOffsetPct: 63 },
+    { kind: 'planter', length: '4 ft', width: '20 in', interiorDepth: '16 in', soilDepth: '14 in' },
+    { kind: 'fountain', basinRadius: '8 in', basinHeight: '7 in', draftDeg: 6, moldMode: 'boolean' },
+    {
+      kind: 'frame',
+      nodes: { A: [0, 0, 0], B: [0, 1500, 0], C: [2000, 1500, 0], D: [2000, 0, 0] },
+      supports: { A: 'fixed', D: 'fixed' },
+      members: [
+        { name: 'col_L', ni: 'A', nj: 'B', section: 'rhs_2x3x0120' },
+        { name: 'beam', ni: 'B', nj: 'C', section: 'rhs_2x4x0120' },
+        { name: 'col_R', ni: 'C', nj: 'D', section: 'rhs_2x3x0120' },
+      ],
+      loads: [{ kind: 'nodal', target: 'B', dir: 'FY', mag: -2000 }],
+      joints: [
+        { label: 'knee_L', type: 'weld', member: 'beam', end: 'i', legMm: 4.8, weldGrade: 'er70s6' },
+      ],
+    },
+    {
+      kind: 'assembly',
+      parts: [
+        { name: 'base', shape: 'box', sx: 80, sy: 10, sz: 60, restOnFloor: true },
+        { name: 'boss', shape: 'cylinder', r: 10, h: 20, placeOnTopOf: 'base' },
+      ],
+    },
+  ];
+  const structuralJointBuilders = new Set(['workbench', 'trailer', 'planter']);
+  for (const sp of allSpecs) {
+    const rep = forge.design(sp);
+    assert.equal(rep.ok, true, `${sp.kind} failed ok: ${rep.warnings.join('; ')}`);
+    assert.equal(rep.metrics.watertight, true, `${sp.kind} not watertight`);
+    assert.equal(rep.interferences.length, 0, `${sp.kind} interferences: ${JSON.stringify(rep.interferences)}`);
+    assert.equal(rep.detachedParts.length, 0, `${sp.kind} detachedParts: ${JSON.stringify(rep.detachedParts)}`);
+    for (const h of (rep.feaHotspots || [])) {
+      assert.ok(Boolean(forge.Catalog.materials[h.material]), `${sp.kind} hotspot uses non-catalog material "${h.material}"`);
+      assert.ok(Boolean(forge.Catalog.sections[h.section]), `${sp.kind} hotspot uses non-catalog section "${h.section}"`);
+    }
+    if (structuralJointBuilders.has(sp.kind)) {
+      assert.ok((rep.feaJoints?.joints?.length ?? 0) >= 2, `${sp.kind} must emit >= 2 default joint checks`);
+      for (const j of rep.feaJoints.joints) {
+        assert.ok(Number.isFinite(j.safetyFactor) && j.safetyFactor > 0, `${sp.kind} joint ${j.label} invalid SF=${j.safetyFactor}`);
+      }
+    }
+    const rt = forge.design(rep.spec);
+    assert.equal(rt.ok, true, `${sp.kind} spec round-trip failed: ${rt.warnings.join('; ')}`);
+    assert.equal(rt.warnings.filter((w) => w.includes('Unknown "')).length, 0, `${sp.kind} round-trip unknown param`);
+    assert.equal(rt.metrics.dimensionsMm, rep.metrics.dimensionsMm, `${sp.kind} round-trip dimensions mismatch`);
+    const cm = specToCodemode(rep.spec);
+    assert.ok(typeof cm === 'string' && cm.length > 80, `${sp.kind} specToCodemode returned invalid code`);
+  }
+
+  console.log(`  PASS  14. Planter depth/cleat/screw-joint fixes, non-masking connectivity, and 7-builder invariant sweep`);
+}
+
+console.log('\nALL 14 BLIND-EVAL REGRESSION TESTS PASSED!');
