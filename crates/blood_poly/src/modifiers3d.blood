@@ -1294,6 +1294,66 @@ priv fn m3d_chamfer_attempt(
     for _ in 0..(nhe * np) { he_prof.push(M3D_NIL) }
     let n_f64: f64 = segs.to_f64()
 
+    // Pre-compute shared miter bevel profiles for Case 2 vertices (m == 2 adjacent selected edges)
+    // so both edge strips share identical arc vertices along the corner seam for segments >= 2.
+    for v in 0..nv {
+        if v_kind[v] != 2u8 { continue }
+        let rs: u64 = ring_start[v]
+        let re: u64 = ring_end[v]
+        let h_a: u64 = 0
+        let h_b: u64 = 0
+        let ue_a: u64 = 0
+        let ue_b: u64 = 0
+        let found: u64 = 0
+        for i in rs..re {
+            let hi: u64 = ring_hes[i].to_u64()
+            let ue: u32 = bg.he_ue[hi]
+            if ue != M3D_NIL && bg.ue_sel[ue.to_u64()] {
+                if found == 0 {
+                    h_a = hi
+                    ue_a = ue.to_u64()
+                } else if found == 1 {
+                    h_b = hi
+                    ue_b = ue.to_u64()
+                }
+                found += 1
+            }
+        }
+        if found != 2 { continue }
+        let au: u32 = he_vid[h_a]
+        let bu: u32 = he_vid[bg.he_next[bg.he_twin[h_a].to_u64()].to_u64()]
+        let b_f0: u32 = he_vid[h_b]
+        let b_f1: u32 = he_vid[bg.he_next[bg.he_twin[h_b].to_u64()].to_u64()]
+        if !(b_f0 == bu && b_f1 == au) { continue }
+        he_prof[h_a * np] = au
+        he_prof[h_a * np + segs.to_u64()] = bu
+        he_prof[h_b * np] = bu
+        he_prof[h_b * np + segs.to_u64()] = au
+        let w_avg: f64 = 0.5 * (bg.ue_w[ue_a] + bg.ue_w[ue_b])
+        let aux: f64 = ovx[au.to_u64()]
+        let auy: f64 = ovy[au.to_u64()]
+        let auz: f64 = ovz[au.to_u64()]
+        let bux: f64 = ovx[bu.to_u64()]
+        let buy: f64 = ovy[bu.to_u64()]
+        let buz: f64 = ovz[bu.to_u64()]
+        for j in 1u32..segs {
+            let ji: u64 = j.to_u64()
+            let j_rev: u64 = segs.to_u64() - ji
+            if au == bu {
+                he_prof[h_a * np + ji] = au
+                he_prof[h_b * np + j_rev] = au
+            } else {
+                let (qx, qy, qz) = m3d_eval_bevel_point(aux, auy, auz, bux, buy, buz, c.vx[v], c.vy[v], c.vz[v], w_avg, ji.to_f64() / n_f64)
+                let qid: u32 = ovx.len().to_u32()
+                ovx.push(qx)
+                ovy.push(qy)
+                ovz.push(qz)
+                he_prof[h_a * np + ji] = qid
+                he_prof[h_b * np + j_rev] = qid
+            }
+        }
+    }
+
     for e in 0..nue {
         if !bg.ue_sel[e] { continue }
         let h0: u64 = bg.ue_he0[e].to_u64()
@@ -1309,65 +1369,69 @@ priv fn m3d_chamfer_attempt(
         let p0z: f64 = c.vz[ui]
 
         // Start endpoint (u): A = he_vid[h0] (on F0), B = he_vid[he_next[h1]] (on F1).
-        let hn1: u64 = bg.he_next[h1].to_u64()
-        let au: u32 = he_vid[h0]
-        let bu: u32 = he_vid[hn1]
-        let aux: f64 = ovx[au.to_u64()]
-        let auy: f64 = ovy[au.to_u64()]
-        let auz: f64 = ovz[au.to_u64()]
-        let bux: f64 = ovx[bu.to_u64()]
-        let buy: f64 = ovy[bu.to_u64()]
-        let buz: f64 = ovz[bu.to_u64()]
-        let tu: f64 = 0.5 * (((aux - p0x) * dx + (auy - p0y) * dy + (auz - p0z) * dz) + ((bux - p0x) * dx + (buy - p0y) * dy + (buz - p0z) * dz))
-        let cux: f64 = p0x + tu * dx
-        let cuy: f64 = p0y + tu * dy
-        let cuz: f64 = p0z + tu * dz
-        he_prof[h0 * np] = au
-        he_prof[h0 * np + segs.to_u64()] = bu
-        for j in 1u32..segs {
-            let ji: u64 = j.to_u64()
-            if au == bu {
-                he_prof[h0 * np + ji] = au
-            } else {
-                let (qx, qy, qz) = m3d_eval_bevel_point(aux, auy, auz, bux, buy, buz, cux, cuy, cuz, w, ji.to_f64() / n_f64)
-                let qid: u32 = ovx.len().to_u32()
-                ovx.push(qx)
-                ovy.push(qy)
-                ovz.push(qz)
-                he_prof[h0 * np + ji] = qid
+        if he_prof[h0 * np] == M3D_NIL {
+            let hn1: u64 = bg.he_next[h1].to_u64()
+            let au: u32 = he_vid[h0]
+            let bu: u32 = he_vid[hn1]
+            let aux: f64 = ovx[au.to_u64()]
+            let auy: f64 = ovy[au.to_u64()]
+            let auz: f64 = ovz[au.to_u64()]
+            let bux: f64 = ovx[bu.to_u64()]
+            let buy: f64 = ovy[bu.to_u64()]
+            let buz: f64 = ovz[bu.to_u64()]
+            let tu: f64 = 0.5 * (((aux - p0x) * dx + (auy - p0y) * dy + (auz - p0z) * dz) + ((bux - p0x) * dx + (buy - p0y) * dy + (buz - p0z) * dz))
+            let cux: f64 = p0x + tu * dx
+            let cuy: f64 = p0y + tu * dy
+            let cuz: f64 = p0z + tu * dz
+            he_prof[h0 * np] = au
+            he_prof[h0 * np + segs.to_u64()] = bu
+            for j in 1u32..segs {
+                let ji: u64 = j.to_u64()
+                if au == bu {
+                    he_prof[h0 * np + ji] = au
+                } else {
+                    let (qx, qy, qz) = m3d_eval_bevel_point(aux, auy, auz, bux, buy, buz, cux, cuy, cuz, w, ji.to_f64() / n_f64)
+                    let qid: u32 = ovx.len().to_u32()
+                    ovx.push(qx)
+                    ovy.push(qy)
+                    ovz.push(qz)
+                    he_prof[h0 * np + ji] = qid
+                }
             }
         }
 
         // End endpoint (v): A = he_vid[h1] (on F1), B = he_vid[he_next[h0]] (on F0).
-        let hn0: u64 = bg.he_next[h0].to_u64()
-        let av: u32 = he_vid[h1]
-        let bv: u32 = he_vid[hn0]
-        let avx: f64 = ovx[av.to_u64()]
-        let avy: f64 = ovy[av.to_u64()]
-        let avz: f64 = ovz[av.to_u64()]
-        let bvx: f64 = ovx[bv.to_u64()]
-        let bvy: f64 = ovy[bv.to_u64()]
-        let bvz: f64 = ovz[bv.to_u64()]
-        let p1x: f64 = c.vx[vi]
-        let p1y: f64 = c.vy[vi]
-        let p1z: f64 = c.vz[vi]
-        let tv: f64 = 0.5 * (((avx - p1x) * dx + (avy - p1y) * dy + (avz - p1z) * dz) + ((bvx - p1x) * dx + (bvy - p1y) * dy + (bvz - p1z) * dz))
-        let cvx: f64 = p1x + tv * dx
-        let cvy: f64 = p1y + tv * dy
-        let cvz: f64 = p1z + tv * dz
-        he_prof[h1 * np] = av
-        he_prof[h1 * np + segs.to_u64()] = bv
-        for j in 1u32..segs {
-            let ji: u64 = j.to_u64()
-            if av == bv {
-                he_prof[h1 * np + ji] = av
-            } else {
-                let (qx, qy, qz) = m3d_eval_bevel_point(avx, avy, avz, bvx, bvy, bvz, cvx, cvy, cvz, w, ji.to_f64() / n_f64)
-                let qid: u32 = ovx.len().to_u32()
-                ovx.push(qx)
-                ovy.push(qy)
-                ovz.push(qz)
-                he_prof[h1 * np + ji] = qid
+        if he_prof[h1 * np] == M3D_NIL {
+            let hn0: u64 = bg.he_next[h0].to_u64()
+            let av: u32 = he_vid[h1]
+            let bv: u32 = he_vid[hn0]
+            let avx: f64 = ovx[av.to_u64()]
+            let avy: f64 = ovy[av.to_u64()]
+            let avz: f64 = ovz[av.to_u64()]
+            let bvx: f64 = ovx[bv.to_u64()]
+            let bvy: f64 = ovy[bv.to_u64()]
+            let bvz: f64 = ovz[bv.to_u64()]
+            let p1x: f64 = c.vx[vi]
+            let p1y: f64 = c.vy[vi]
+            let p1z: f64 = c.vz[vi]
+            let tv: f64 = 0.5 * (((avx - p1x) * dx + (avy - p1y) * dy + (avz - p1z) * dz) + ((bvx - p1x) * dx + (bvy - p1y) * dy + (bvz - p1z) * dz))
+            let cvx: f64 = p1x + tv * dx
+            let cvy: f64 = p1y + tv * dy
+            let cvz: f64 = p1z + tv * dz
+            he_prof[h1 * np] = av
+            he_prof[h1 * np + segs.to_u64()] = bv
+            for j in 1u32..segs {
+                let ji: u64 = j.to_u64()
+                if av == bv {
+                    he_prof[h1 * np + ji] = av
+                } else {
+                    let (qx, qy, qz) = m3d_eval_bevel_point(avx, avy, avz, bvx, bvy, bvz, cvx, cvy, cvz, w, ji.to_f64() / n_f64)
+                    let qid: u32 = ovx.len().to_u32()
+                    ovx.push(qx)
+                    ovy.push(qy)
+                    ovz.push(qz)
+                    he_prof[h1 * np + ji] = qid
+                }
             }
         }
 

@@ -291,11 +291,13 @@ export function createPolyApi(ex) {
       this.metalness = meta.metalness ?? 0.05;
       this.material = meta.material || 'generic';
       if (meta.slicerMeta) this.slicerMeta = { ...meta.slicerMeta };
+      if (meta.modifierInfo) this.modifierInfo = { ...meta.modifierInfo };
     }
     withMeta(meta) {
       const mergedSlicer = meta.slicerMeta !== undefined
         ? (meta.slicerMeta ? { ...(this.slicerMeta || {}), ...meta.slicerMeta } : undefined)
         : this.slicerMeta;
+      const mergedModifier = meta.modifierInfo !== undefined ? meta.modifierInfo : this.modifierInfo;
       return new Solid(this.verts, this.tris, {
         name: meta.name ?? this.name,
         color: meta.color ?? this.color,
@@ -303,6 +305,7 @@ export function createPolyApi(ex) {
         metalness: meta.metalness ?? this.metalness,
         material: meta.material ?? this.material,
         ...(mergedSlicer ? { slicerMeta: mergedSlicer } : {}),
+        ...(mergedModifier ? { modifierInfo: mergedModifier } : {}),
       });
     }
     withSlicerMeta(slicerMeta) {

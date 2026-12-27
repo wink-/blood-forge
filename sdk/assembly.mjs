@@ -204,19 +204,32 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       );
       let fea = null;
       let feaEnvelopes = null;
+      let feaComboList = null;
       if (frameModel) {
         if (isMultiCombo && typeof frameModel.solveEnvelopes === 'function') {
-          const comboList = Array.isArray(frameCombo)
+          feaComboList = Array.isArray(frameCombo)
             ? frameCombo
             : Object.entries(frameCombo).map(([name, factors]) => ({ name, factors }));
-          feaEnvelopes = frameModel.solveEnvelopes(comboList, frameStations);
+          feaEnvelopes = frameModel.solveEnvelopes(feaComboList, frameStations);
           if (feaEnvelopes.ok) {
-            const govEntry = comboList.find((c) => c.name === feaEnvelopes.governingStressCombo) || comboList[0];
+            const govEntry = feaComboList.find((c) => c.name === feaEnvelopes.governingStressCombo) || feaComboList[0];
             fea = frameModel.solve(govEntry.factors || govEntry, frameStations);
             if (fea?.ok) {
               fea.envelopes = feaEnvelopes;
+              fea.summary.maxDisp = Math.max(fea.summary.maxDisp, feaEnvelopes.summary.maxDisp ?? 0);
               fea.summary.governingStressCombo = feaEnvelopes.governingStressCombo;
-              fea.summary.minBucklingSF = Math.min(fea.summary.minBucklingSF ?? 999, feaEnvelopes.summary.minBucklingSF ?? 999);
+              fea.summary.governingDispCombo = feaEnvelopes.governingDispCombo;
+              fea.summary.governingBucklingCombo = feaEnvelopes.governingBucklingCombo;
+              if ((feaEnvelopes.summary.minBucklingSF ?? 999) < (fea.summary.minBucklingSF ?? 999)) {
+                fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
+                const govBCombo = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
+                const govBMem = govBCombo?.governingBucklingMember ?? null;
+                fea.summary.governingBucklingMember = govBMem;
+                if (fea.buckling?.summary) {
+                  fea.buckling.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
+                  fea.buckling.summary.governingMember = govBMem;
+                }
+              }
             }
           } else {
             fea = feaEnvelopes;
@@ -226,9 +239,72 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
       const feaBuckling = fea?.ok ? (fea.buckling || null) : null;
-      const feaJoints = (fea?.ok && jointSpec && typeof frameModel?.checkJoints === 'function')
-        ? frameModel.checkJoints(fea, jointSpec)
-        : null;
+      let feaJoints = null;
+      if (fea?.ok && jointSpec && typeof frameModel?.checkJoints === 'function') {
+        if (feaComboList && feaComboList.length > 0) {
+          const govName = feaEnvelopes?.governingStressCombo;
+          let worstJoints = null;
+          let govJointCombo = govName || feaComboList[0].name || 'Combo_1';
+          let worstMinSF = Infinity;
+          for (let ci = 0; ci < feaComboList.length; ci++) {
+            const cl = feaComboList[ci];
+            const cName = cl.name || `Combo_${ci + 1}`;
+            const cSolve = (cName === govName) ? fea : frameModel.solve(cl.factors || cl, 2);
+            if (!cSolve?.ok) continue;
+            const cj = frameModel.checkJoints(cSolve, jointSpec);
+            if (!worstJoints) {
+              worstJoints = {
+                ok: true,
+                summary: { ...cj.summary, governingJointCombo: cName },
+                joints: cj.joints.map((j) => ({ ...j, governingCombo: cName })),
+              };
+              worstMinSF = cj.summary.minJointSF;
+              govJointCombo = cName;
+            } else {
+              for (let ji = 0; ji < cj.joints.length; ji++) {
+                const cand = cj.joints[ji];
+                const cur = worstJoints.joints[ji];
+                if (!cur || cand.safetyFactor < cur.safetyFactor || (cand.safetyFactor === cur.safetyFactor && cand.utilization > cur.utilization)) {
+                  worstJoints.joints[ji] = { ...cand, governingCombo: cName };
+                }
+              }
+              if (cj.summary.minJointSF < worstMinSF) {
+                worstMinSF = cj.summary.minJointSF;
+                govJointCombo = cName;
+              }
+            }
+          }
+          if (worstJoints) {
+            let minSFJ = Infinity;
+            let maxUtilJ = -Infinity;
+            let govLabelJ = null;
+            let govComboJ = govJointCombo;
+            for (const j of worstJoints.joints) {
+              if (j.safetyFactor < minSFJ) {
+                minSFJ = j.safetyFactor;
+                govLabelJ = j.label;
+                govComboJ = j.governingCombo;
+              }
+              if (j.utilization > maxUtilJ) maxUtilJ = j.utilization;
+            }
+            worstJoints.summary = {
+              minJointSF: Number.isFinite(minSFJ) ? minSFJ : 999,
+              maxUtilization: Number.isFinite(maxUtilJ) ? maxUtilJ : 0,
+              governingJoint: govLabelJ,
+              governingJointCombo: govComboJ,
+            };
+            feaJoints = worstJoints;
+          }
+        } else {
+          feaJoints = frameModel.checkJoints(fea, jointSpec);
+        }
+        if (feaJoints) {
+          const jointsPass = feaJoints.summary.minJointSF >= minJointSF;
+          feaJoints.passedTarget = jointsPass;
+          feaJoints.minJointSFTarget = minJointSF;
+          feaJoints.ok = jointsPass;
+        }
+      }
       if (fea?.ok && feaJoints) fea.joints = feaJoints;
 
       const feaWarnings = fea?.warnings || [];
@@ -260,13 +336,17 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           warnings.push(`Euler buckling SF ${fea.summary.minBucklingSF.toFixed(2)} below target ${minBucklingSF} (member: "${govB}").`);
           hints.push(`Reduce unbraced length, add lateral bracing, or upsize weak-axis stiffness (Iy/Iz) on "${govB}".`);
         }
-        if (feaJoints?.ok && feaJoints.summary.minJointSF < minJointSF) {
-          const gj = feaJoints.summary.governingJoint || 'joint';
-          const jRec = feaJoints.joints.find((j) => j.label === gj);
-          warnings.push(`Joint "${gj}" (${jRec?.mode || 'check'}) safety factor ${feaJoints.summary.minJointSF.toFixed(2)} below target ${minJointSF}.`);
-          hints.push(jRec?.type === 'weld'
-            ? `Increase fillet weld legMm or weldGrade strength on joint "${gj}".`
-            : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
+        if (feaJoints && feaJoints.summary.minJointSF < minJointSF) {
+          const failingJoints = feaJoints.joints.filter((j) => j.safetyFactor < minJointSF);
+          const toWarn = failingJoints.length > 0 ? failingJoints : [{ label: feaJoints.summary.governingJoint || 'joint', safetyFactor: feaJoints.summary.minJointSF, mode: 'check' }];
+          for (const jRec of toWarn) {
+            const gj = jRec.label || 'joint';
+            const gcNote = jRec.governingCombo ? `, combo "${jRec.governingCombo}"` : '';
+            warnings.push(`Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`);
+            hints.push(jRec.type === 'weld'
+              ? `Increase fillet weld legMm or weldGrade strength on joint "${gj}".`
+              : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
+          }
         }
       }
 
@@ -350,7 +430,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           metrics.minBucklingSF = Number(fea.summary.minBucklingSF.toFixed(2));
         }
       }
-      if (feaJoints?.ok) {
+      if (feaJoints && Number.isFinite(feaJoints.summary.minJointSF)) {
         metrics.minJointSF = Number(feaJoints.summary.minJointSF.toFixed(2));
       }
       if (balance) {
@@ -431,7 +511,19 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   cuts: st.cuts.map((c) => ({ label: c.label, length: c.length, miterStart: c.miterStart || 0, miterEnd: c.miterEnd || 0 })),
                 }))
               : null,
-            ...(report.cutListsBySection ? { cutListsBySection: report.cutListsBySection } : {}),
+            ...(report.cutListsBySection ? {
+              cutListsBySection: Object.fromEntries(
+                Object.entries(report.cutListsBySection).map(([sec, cl]) => [
+                  sec,
+                  {
+                    sticksUsed: cl.sticksUsed,
+                    wastePct: Number(cl.wastePct.toFixed(2)),
+                    stockLen: cl.stockLen,
+                    kerf: cl.kerf,
+                  },
+                ]),
+              ),
+            } : {}),
             sheetNestSummary: report.sheetNest
               ? { sheetW: report.sheetNest.sheetW, sheetH: report.sheetNest.sheetH, kerf: report.sheetNest.kerf, margin: report.sheetNest.margin, sheetsUsed: report.sheetNest.sheetsUsed, wastePct: Number(report.sheetNest.wastePct.toFixed(2)), ...(report.sheetNest.packingMode ? { packingMode: report.sheetNest.packingMode } : {}) }
               : null,

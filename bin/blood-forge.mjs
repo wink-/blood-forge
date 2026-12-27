@@ -106,6 +106,8 @@ function parseSliceOpts() {
   if (lh !== null && Number.isFinite(Number(lh))) opts.layerHeightMm = Number(lh);
   const nz = flagVal('--nozzle');
   if (nz !== null && Number.isFinite(Number(nz))) opts.nozzleWidthMm = Number(nz);
+  const wl = flagVal('--wall-loops');
+  if (wl !== null && Number.isFinite(Number(wl))) opts.wallLoops = Math.max(0, Math.round(Number(wl)));
   const inf = flagVal('--infill');
   if (inf !== null && Number.isFinite(Number(inf))) opts.infillPct = Number(inf);
   const lp = flagVal('--layer-pct');
@@ -141,10 +143,11 @@ function parseMfOpts() {
 }
 
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
+  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
   const filesWritten = [];
+  const artifactNotes = [];
   const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
-  if (!needDir) return filesWritten;
+  if (!needDir) return { filesWritten, artifactNotes };
   mkdirSync(resolve(outDir), { recursive: true });
 
   const doStl = wantPacket || wantStl;
@@ -205,6 +208,8 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       const p = resolve(outDir, `${slug}.dxf`);
       writeFileSync(p, dxf, 'utf8');
       filesWritten.push(p);
+    } else if (wantDxf) {
+      artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
     }
   }
   if (wantSlice || wantLayerSvg || wantLayerPng) {
@@ -237,13 +242,17 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
   }
   if (doCodemode && typeof res.toCodemode === 'function') {
-    const p = resolve(outDir, `${slug}.codemode.mjs`);
+    let p = resolve(outDir, `${slug}.codemode.mjs`);
+    if (sourceScriptPath && p === resolve(sourceScriptPath)) {
+      p = resolve(outDir, `${slug}.generated.codemode.mjs`);
+      artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}"; wrote generated codemode to "${p}".`);
+    }
     writeFileSync(p, res.toCodemode(), 'utf8');
     filesWritten.push(p);
   }
   if (wantPacket) {
     if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
-      res.slice({ autoOrient: true });
+      res.slice({ autoOrient: true, ...sliceOpts });
     }
     const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
     const p = resolve(outDir, 'README_SHOP.md');
@@ -284,7 +293,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
     filesWritten.push(p);
   }
-  return filesWritten;
+  return { filesWritten, artifactNotes };
 }
 
 if (cmd === 'catalog') {
@@ -359,7 +368,7 @@ if (cmd === 'design') {
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || spec.kind || 'design').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
-    const filesWritten = writeRequestedArtifacts(forge, res, summary, {
+    const { filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
@@ -384,6 +393,7 @@ if (cmd === 'design') {
     if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     if (optMeta) summary.optimization = optMeta;
     if (filesWritten.length) summary.filesWritten = filesWritten;
+    if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
     process.exit(res.ok && (!optMeta || optMeta.metAllConstraints) ? 0 : 1);
   } catch (err) {
@@ -416,10 +426,11 @@ if (cmd === 'run') {
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
-    const filesWritten = writeRequestedArtifacts(forge, res, summary, {
+    const { filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
+      sourceScriptPath: scriptPath ? resolve(scriptPath) : null,
       renderOpts: parseRenderOpts(),
       sliceOpts: parseSliceOpts(),
       dxfOpts: parseDxfOpts(),
@@ -440,6 +451,7 @@ if (cmd === 'run') {
     const diffPath = flagVal('--diff');
     if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     if (filesWritten.length) summary.filesWritten = filesWritten;
+    if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
     process.exit(res.ok ? 0 : 1);
   } catch (err) {

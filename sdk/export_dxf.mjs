@@ -213,7 +213,16 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
         const pw = Number(p.width ?? p.w ?? 0);
         const ph = Number(p.height ?? p.h ?? 0);
         if (pw > 0 && ph > 0) {
-          polylines.push({ layer: 'CUT', pts: _dxfRectPts(px, py, pw, ph) });
+          if ((kerf !== 0 || (dogbone && dogbone !== 'none' && toolRadius > 1e-6)) && api?.CrossSection) {
+            const rectCs = api.CrossSection.rect(pw, ph, false).translate(px, py);
+            pushCrossSection(rectCs, 0, 0, p.layer || 'CUT', label);
+            continue;
+          }
+          const kHalf = kerf !== 0 ? kerf * 0.5 : 0;
+          polylines.push({
+            layer: p.layer ? _dxfSanitizeLayer(p.layer) : 'CUT',
+            pts: _dxfRectPts(px - kHalf, py - kHalf, pw + kerf, ph + kerf),
+          });
         }
         if (label) {
           texts.push({

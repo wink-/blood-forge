@@ -20,7 +20,9 @@ export const BUILDER_SCHEMAS = {
         edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to boolean-unioned printParts.' },
         edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to boolean-unioned printParts.' },
         material: { type: 'MaterialId', default: 'pla' },
+        bodyColor: { type: '[r,g,b] | "#rrggbb"', default: 'material.color', note: 'Optional body color override (0-1 or 0-255 RGB array, or hex string).' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
+        lidColor: { type: '[r,g,b] | "#rrggbb"', default: 'lidMaterial.color', note: 'Optional lid color override (0-1 or 0-255 RGB array, or hex string).' },
         lidType: { type: "'recessed' | 'flat' | 'none'", default: 'recessed' },
         lidThickness: { type: 'length', default: 3.0 },
         lidClearance: { type: 'length', default: 0.35 },
@@ -51,7 +53,7 @@ export const BUILDER_SCHEMAS = {
       },
     },
     workbench: {
-      description: 'Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & shelf, 3D FEA (L/360 deflection + racking), 1D lumber cut-list, and real 2D sheet-goods nesting.',
+      description: 'Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & shelf, 3D FEA (L/360 deflection + racking), per-section 1D lumber cut-lists, and real 2D sheet-goods nesting.',
       params: {
         title: { type: 'string', default: 'Workshop Bench' },
         length: { type: 'length', default: 1524 },
@@ -70,14 +72,18 @@ export const BUILDER_SCHEMAS = {
         sheetH: { type: 'length', default: 1220 },
         kerf: { type: 'length', default: 3.2 },
         sheetMargin: { type: 'length', default: 6 },
+        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Live: 1.0, Rack: 1.0 }' },
+        joints: { type: 'Array<JointSpec>', default: '2 leg-apron carriage bolt checks' },
         minSafetyFactor: { type: 'number', default: 2.0 },
+        minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
+        minJointSF: { type: 'number', default: 1.0 },
         enforceL360: { type: 'boolean', default: true },
         strictInterference: { type: 'boolean', default: true },
       },
       example: { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in', load: '400 lbf', racking: '100 lbf' },
     },
     trailer: {
-      description: 'Welded HSS steel utility trailer frame with mitered A-frame tongue, 3D FEA under dynamic road factor, real CG & tongue-weight % solver, and 20 ft tube cut-list.',
+      description: 'Welded HSS steel utility trailer frame with mitered A-frame tongue, 3D FEA under dynamic road factor, real CG & tongue-weight % solver, and per-section 20 ft tube cut-lists.',
       params: {
         title: { type: 'string', default: 'Welded Trailer FEA' },
         deckLength: { type: 'length', default: 2438 },
@@ -91,14 +97,18 @@ export const BUILDER_SCHEMAS = {
         material: { type: 'MaterialId', default: 'steel_a500b' },
         steelStockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
+        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Dead: 1.0, Payload: dynFactor }' },
+        joints: { type: 'Array<JointSpec>', default: '3 fillet weld checks (tongue_L, tongue_R, cross_0)' },
         minSafetyFactor: { type: 'number', default: 1.5 },
+        minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
+        minJointSF: { type: 'number', default: 1.0 },
         targetTongueMinPct: { type: 'number', default: 10 },
         targetTongueMaxPct: { type: 'number', default: 15 },
       },
       example: { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '3000 lb', axleOffsetPct: 63 },
     },
     planter: {
-      description: 'Raised lumber planter box with mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, and 1D stock cut-list.',
+      description: 'Raised lumber planter box with non-overlapping slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, and per-section 1D stock cut-lists.',
       params: {
         title: { type: 'string', default: 'Cedar Planter Box' },
         length: { type: 'length', default: 1200 },
@@ -130,7 +140,7 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'fountain', basinRadius: '8.5 in', basinHeight: '7 in', draftDeg: 6 },
     },
     frame: {
-      description: 'General declarative 3D structural frame with auto-generated watertight beam solids, FEA solver, and 1D stock cut-list.',
+      description: 'General declarative 3D structural frame with auto-generated watertight beam solids, FEA solver, and per-section 1D stock cut-lists.',
       params: {
         title: { type: 'string', default: 'Structural Frame' },
         nodes: { type: 'Record<string, [x, y, z]>', default: {} },
@@ -142,7 +152,7 @@ export const BUILDER_SCHEMAS = {
         addSelfWeight: { type: 'boolean', default: false },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", ...}>', default: null },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'Multi-combo frames check every joint across all load combinations and report per-joint governingCombo plus feaJoints.summary.governingJointCombo.' },
         stockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
         minSafetyFactor: { type: 'number', default: 1.5 },
@@ -163,11 +173,15 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (extruder/plate/wallLoops/infillPct/support), placement helpers, optional frame/cutList/sheetNest/polyNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
-        parts: { type: 'Array<{name, shape, ...dims, toolOnly?, op?, base?, tools?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
+        parts: {
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
+          default: [],
+          note: 'Pipeline order per part: primitive -> rotate/restOnFloor/placeOnTopOf/align/translate -> modifiers (chamfer -> fillet -> shell, shell accepts {thickness, openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"]}) -> inline booleans (subtract -> unionWith -> intersectWith) -> slicerMeta (extruder/plate are 1-based).',
+        },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
         polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
@@ -198,6 +212,126 @@ function _bdNumLen(v, def) {
 
 function _bdRound(n, dp = 2) {
   return Number.isFinite(n) ? Number(n.toFixed(dp)) : n;
+}
+
+function _bdParseColor(col, fallback) {
+  if (typeof col === 'string') {
+    const hex = col.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+      return [
+        parseInt(hex.slice(0, 2), 16) / 255,
+        parseInt(hex.slice(2, 4), 16) / 255,
+        parseInt(hex.slice(4, 6), 16) / 255,
+      ];
+    }
+    return fallback;
+  }
+  if (Array.isArray(col) && col.length >= 3) {
+    const r = Number(col[0]);
+    const g = Number(col[1]);
+    const b = Number(col[2]);
+    if ([r, g, b].every(Number.isFinite)) {
+      const scale = (r > 1 || g > 1 || b > 1) ? 1 / 255 : 1;
+      return [
+        Math.max(0, Math.min(1, r * scale)),
+        Math.max(0, Math.min(1, g * scale)),
+        Math.max(0, Math.min(1, b * scale)),
+      ];
+    }
+  }
+  return fallback;
+}
+
+function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf) {
+  const bySec = new Map();
+  for (const c of cuts) {
+    const secId = c.section || 'default';
+    if (!bySec.has(secId)) bySec.set(secId, []);
+    bySec.get(secId).push(c);
+  }
+  const cutListsBySection = {};
+  const combinedSticks = [];
+  let totalSticks = 0;
+  let totalStockLen = 0;
+  let totalUsedLen = 0;
+  for (const [secId, items] of bySec.entries()) {
+    const cl = forge.optimizeCutList(items, stockLen, kerf);
+    cutListsBySection[secId] = cl;
+    totalSticks += cl.sticksUsed;
+    totalStockLen += cl.totalStockLen;
+    totalUsedLen += cl.totalUsedLen;
+    for (const st of cl.sticks) {
+      combinedSticks.push({
+        ...st,
+        stick: combinedSticks.length + 1,
+        section: secId,
+      });
+    }
+  }
+  const wastePct = totalStockLen > 0 ? ((totalStockLen - totalUsedLen) / totalStockLen) * 100 : 0;
+  return {
+    cutListsBySection,
+    cutList: {
+      stockLen,
+      kerf,
+      sticksUsed: totalSticks,
+      totalStockLen,
+      totalUsedLen,
+      wastePct,
+      sticks: combinedSticks,
+    },
+  };
+}
+
+function _bdLevenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const dp = new Array(n + 1);
+  for (let j = 0; j <= n; j++) dp[j] = j;
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function _bdWarnUnknownKeys(kind, rawSpec, report) {
+  const schema = BUILDER_SCHEMAS.builders[kind];
+  if (!schema || !report || !rawSpec || typeof rawSpec !== 'object') return;
+  const validKeys = Object.keys(schema.params || {});
+  const allowed = new Set([
+    ...validKeys,
+    'kind', 'id', 'loadN', 'rackingN', 'payloadKg',
+    'addCutouts', 'removeCutoutIndex', 'addParts', 'removeParts', 'addMembers', 'addLoads',
+  ]);
+  for (const key of Object.keys(rawSpec)) {
+    if (allowed.has(key)) continue;
+    const lk = key.toLowerCase();
+    let bestKey = null;
+    let bestDist = Infinity;
+    for (const vk of validKeys) {
+      const lvk = vk.toLowerCase();
+      if (lvk.includes(lk) || lk.includes(lvk)) {
+        const d = Math.abs(lvk.length - lk.length) * 0.5;
+        if (d < bestDist) { bestDist = d; bestKey = vk; }
+      } else {
+        const d = _bdLevenshtein(lk, lvk);
+        if (d <= 4 && d < bestDist) { bestDist = d; bestKey = vk; }
+      }
+    }
+    if (bestKey) {
+      report.warnings.push(`Unknown "${kind}" parameter "${key}" was ignored (did you mean "${bestKey}"?).`);
+      report.hints.push(`Replace unknown parameter "${key}" with "${bestKey}", or inspect BUILDER_SCHEMAS.builders.${kind}.params.`);
+    } else {
+      report.warnings.push(`Unknown "${kind}" parameter "${key}" was ignored.`);
+      report.hints.push(`Check valid parameters for "${kind}" via BUILDER_SCHEMAS.builders.${kind}.params (blood-forge builders ${kind}).`);
+    }
+  }
 }
 
 function _bdAttachHelpers(report, normSpec) {
@@ -339,7 +473,7 @@ export function specToCodemode(spec) {
   };
   const expKw = 'exp' + 'ort';
   return [
-    '// Generated by blood-forge v0.5 specToCodemode()',
+    '// Generated by blood-forge v0.10.0 specToCodemode()',
     '// Edit parameters via sliders or directly customize the declarative spec below.',
     `${expKw} const meta = ${JSON.stringify(metaObj, null, 2)};`,
     '',
@@ -388,6 +522,8 @@ function _bdBuildEnclosure(forge, raw) {
   const lidMatId = raw.lidMaterial || 'petg';
   const mat = Catalog.materials[matId] || Catalog.materials.pla;
   const lidMat = Catalog.materials[lidMatId] || Catalog.materials.petg;
+  const bodyCol = _bdParseColor(raw.bodyColor, mat.color);
+  const lidCol = _bdParseColor(raw.lidColor, lidMat.color);
   const lidType = raw.lidType || 'recessed';
   const lidThick = Math.max(1.2, _bdNumLen(raw.lidThickness, 3.0));
   const lidClear = Math.max(0.1, _bdNumLen(raw.lidClearance, 0.35));
@@ -423,7 +559,7 @@ function _bdBuildEnclosure(forge, raw) {
   const bodySolids = [];
   const lidSolids = [];
   const floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
-    name: 'enclosure_floor', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+    name: 'enclosure_floor', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
   });
   asm.add(floor);
   bodySolids.push(floor);
@@ -431,23 +567,23 @@ function _bdBuildEnclosure(forge, raw) {
   if (useFourWalls) {
     // Explicit square-corner fast path: flush 4-wall construction supporting cutouts on any vertical face.
     const frontWall = Solid.wallWithCutouts(L, wallH, t, frontCuts, {
-      name: 'front_wall', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      name: 'front_wall', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     }).placeOnTopOf(floor).align({ maxZ: W * 0.5, centerX: 0 });
     const backWall = Solid.wallWithCutouts(L, wallH, t, backCuts, {
-      name: 'back_wall', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      name: 'back_wall', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     }).placeOnTopOf(floor).align({ minZ: -W * 0.5, centerX: 0 });
     const sideSpan = Math.max(4, W - 2 * t);
     const leftWall = Solid.wallWithCutouts(sideSpan, wallH, t, leftCuts, {
-      name: 'left_wall', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      name: 'left_wall', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     }).rotateY(90).placeOnTopOf(floor).align({ minX: -L * 0.5, centerZ: 0 });
     const rightWall = Solid.wallWithCutouts(sideSpan, wallH, t, rightCuts, {
-      name: 'right_wall', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      name: 'right_wall', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     }).rotateY(90).placeOnTopOf(floor).align({ maxX: L * 0.5, centerZ: 0 });
     asm.addMany([frontWall, backWall, leftWall, rightWall]);
     bodySolids.push(frontWall, backWall, leftWall, rightWall);
   } else {
     let walls = outerCS.subtract(innerCS).extrude(wallH).placeOnTopOf(floor).withMeta({
-      name: 'enclosure_walls', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      name: 'enclosure_walls', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     });
     if (hasSideCutouts) {
       const padOut = 2.0;
@@ -467,7 +603,7 @@ function _bdBuildEnclosure(forge, raw) {
         punches.push(_bdCutoutCrossSection(CrossSection, c).extrude(punchDepth).rotateX(90).rotateY(90).translate(L * 0.5 - t - padIn, floorT, 0));
       }
       walls = Solid.subtractAll(walls, punches, {
-        name: 'enclosure_walls', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+        name: 'enclosure_walls', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
       });
     }
     asm.add(walls);
@@ -509,8 +645,8 @@ function _bdBuildEnclosure(forge, raw) {
     const earShape = CrossSection.roundedRect(earW, earD, Math.min(4, earD * 0.25), 4, true)
       .subtract(CrossSection.circle(earHoleDia * 0.5, 16));
     const earThick = Math.max(2.6, Math.min(4.0, floorT));
-    const earColor = Array.isArray(mat.color)
-      ? mat.color.map((c) => Math.max(0.05, _bdRound(c * 0.85, 3)))
+    const earColor = Array.isArray(bodyCol)
+      ? bodyCol.map((c) => Math.max(0.05, _bdRound(c * 0.85, 3)))
       : [0.20, 0.50, 0.74];
     const earL = earShape.extrude(earThick).restOnFloor(0).align({ maxX: -L * 0.5, centerZ: 0 }).withMeta({
       name: 'mount_ear_l', color: earColor, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
@@ -531,7 +667,7 @@ function _bdBuildEnclosure(forge, raw) {
   }
   if (lidType !== 'none' && !lidProfile.isEmpty()) {
     const lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
-      name: 'enclosure_lid', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name,
+      name: 'enclosure_lid', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name,
     });
     asm.add(lidTop, { allowFloating: lidGap > 0 });
     lidSolids.push(lidTop);
@@ -602,20 +738,50 @@ function _bdBuildEnclosure(forge, raw) {
     report.bom[1].qty = `${lidMassG.toFixed(0)} g (${lidFilM.toFixed(1)} m)`;
   }
 
-  // Boolean-union logical printable sub-assemblies into true single-manifold shells with zero internal seam walls.
+  // Apply 3D chamfer/fillet on clean prism floor/lidTop BEFORE boolean union so edges are never clamped to 0.
   const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
   const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
-  let bodyPrint = Solid.unionAll(bodySolids, { name: 'enclosure_body', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
-  if (edgeFillet > 1e-6 && typeof bodyPrint.fillet === 'function') bodyPrint = bodyPrint.fillet(edgeFillet, { segments: 3, edgeFilter: 'bottom' });
-  else if (edgeChamfer > 1e-6 && typeof bodyPrint.chamfer === 'function') bodyPrint = bodyPrint.chamfer(edgeChamfer, { edgeFilter: 'bottom' });
+  const applyEncEdgeMod = (solid, edgeFilter) => {
+    if (edgeFillet > 1e-6 && typeof solid.fillet === 'function') {
+      let mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter });
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0) {
+        mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter, minAngleDeg: 5 });
+      }
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0 && typeof solid.chamfer === 'function') {
+        mod = solid.chamfer(edgeFillet, { edgeFilter });
+      }
+      return mod;
+    }
+    if (edgeChamfer > 1e-6 && typeof solid.chamfer === 'function') {
+      return solid.chamfer(edgeChamfer, { edgeFilter });
+    }
+    return solid;
+  };
+
+  let bodyModInfo = null;
+  let bodyUnionInputs = bodySolids;
+  if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+    const modFloor = applyEncEdgeMod(bodySolids[0], 'bottom');
+    bodyModInfo = modFloor.modifierInfo || null;
+    bodyUnionInputs = [modFloor, ...bodySolids.slice(1)];
+  }
+  let bodyPrint = Solid.unionAll(bodyUnionInputs, { name: 'enclosure_body', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
+  if (bodyModInfo) bodyPrint = bodyPrint.withMeta({ modifierInfo: bodyModInfo });
   if (typeof bodyPrint.withSlicerMeta === 'function') {
     bodyPrint = bodyPrint.withSlicerMeta({ extruder: 1 });
   }
   report.printParts = [bodyPrint];
+
+  let lidModInfo = null;
   if (lidSolids.length > 0) {
-    let lidPrint = Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
-    if (edgeFillet > 1e-6 && typeof lidPrint.fillet === 'function') lidPrint = lidPrint.fillet(edgeFillet, { segments: 3, edgeFilter: 'top' });
-    else if (edgeChamfer > 1e-6 && typeof lidPrint.chamfer === 'function') lidPrint = lidPrint.chamfer(edgeChamfer, { edgeFilter: 'top' });
+    let lidUnionInputs = lidSolids;
+    if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+      const modLidTop = applyEncEdgeMod(lidSolids[0], 'top');
+      lidModInfo = modLidTop.modifierInfo || null;
+      lidUnionInputs = [modLidTop, ...lidSolids.slice(1)];
+    }
+    let lidPrint = Solid.unionAll(lidUnionInputs, { name: 'enclosure_lid_assembly', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
+    if (lidModInfo) lidPrint = lidPrint.withMeta({ modifierInfo: lidModInfo });
     if (typeof lidPrint.withSlicerMeta === 'function') {
       lidPrint = lidPrint.withSlicerMeta({ extruder: matId === lidMatId ? 1 : 2 });
     }
@@ -633,6 +799,8 @@ function _bdBuildEnclosure(forge, raw) {
   report.metrics.printPartsWatertight = allPrintOk;
   if (edgeChamfer > 0) report.metrics.edgeChamferMm = _bdRound(edgeChamfer, 2);
   if (edgeFillet > 0) report.metrics.edgeFilletMm = _bdRound(edgeFillet, 2);
+  if (bodyModInfo) report.metrics.bodyEdgesModified = bodyModInfo.edgesModified;
+  if (lidModInfo) report.metrics.lidEdgesModified = lidModInfo.edgesModified;
 
   const normSpec = {
     kind: 'enclosure',
@@ -646,7 +814,9 @@ function _bdBuildEnclosure(forge, raw) {
     ...(edgeChamfer > 0 ? { edgeChamfer: _bdRound(edgeChamfer, 2) } : {}),
     ...(edgeFillet > 0 ? { edgeFillet: _bdRound(edgeFillet, 2) } : {}),
     material: matId,
+    ...(raw.bodyColor !== undefined ? { bodyColor: raw.bodyColor } : {}),
     lidMaterial: lidMatId,
+    ...(raw.lidColor !== undefined ? { lidColor: raw.lidColor } : {}),
     lidType,
     lidThickness: _bdRound(lidThick, 2),
     lidClearance: _bdRound(lidClear, 2),
@@ -793,7 +963,6 @@ function _bdBuildWorkbench(forge, raw) {
     { label: 'leg_apron_BL', type: 'bolt', member: 'AB1', end: 'i', diaMm: 9.525, count: 2, shearPlanes: 1, grade: 'a307', plateThickMm: 38.1, plateFu: 35, spacingMm: 50 },
   ];
   asm.withJoints(wbJoints);
-  asm.withCutList(cuts, lumberStockLen, kerf);
   asm.withSheetNest(sheetItems, sheetW, sheetH, { kerf, margin: sheetMargin });
 
   const report = asm.verify('wood', {
@@ -803,19 +972,30 @@ function _bdBuildWorkbench(forge, raw) {
     checkInterference: true,
     strictInterference,
   });
+  const wbCuts = _bdOptimizeCutListsBySection(forge, cuts, lumberStockLen, kerf);
+  report.cutListsBySection = wbCuts.cutListsBySection;
+  report.cutList = wbCuts.cutList;
+  report.metrics.sticksNeeded = wbCuts.cutList.sticksUsed;
+  report.metrics.cutWastePct = _bdRound(wbCuts.cutList.wastePct, 2);
+
   const limitDefl = (fx * 2) / 360;
   report.metrics.loadN = _bdRound(loadN, 0);
   report.metrics.rackingN = _bdRound(rackN, 0);
   report.metrics.l360LimitMm = _bdRound(limitDefl, 2);
-  report.metrics.boards8ftNeeded = report.cutList ? report.cutList.sticksUsed : 0;
+  report.metrics.boards8ftNeeded = wbCuts.cutList.sticksUsed;
   report.metrics.sheets4x8Needed = report.sheetNest ? report.sheetNest.sheetsUsed : 0;
   if (report.fea?.ok && report.fea.summary.maxDisp > limitDefl) {
     report.warnings.push(`Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apronSection to lumber_2x6.`);
     report.hints.push('Set apronSection: "lumber_2x6" or reduce length.');
     if (enforceL360) report.ok = false;
   }
+  const wbLumberBom = Object.entries(wbCuts.cutListsBySection).map(([secId, cl]) => ({
+    item: `Douglas Fir — ${secId} (${Math.round(lumberStockLen)} mm stock)`,
+    qty: `${cl.sticksUsed} stick(s)`,
+    note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
+  }));
   report.bom = [
-    { item: `Douglas Fir (${legSecId} & ${apronSecId})`, qty: `${report.cutList.sticksUsed} sticks`, note: `${report.cutList.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf` },
+    ...wbLumberBom,
     { item: `Baltic Birch Plywood (${plyT.toFixed(0)} mm ${Math.round(sheetW)}×${Math.round(sheetH)})`, qty: `${report.sheetNest.sheetsUsed} sheet(s)`, note: `${topPlies}-ply top${lowerShelf ? ' + shelf' : ''} (${report.sheetNest.wastePct.toFixed(1)}% waste)` },
     { item: '3/8" × 5" Carriage Bolts + Washers', qty: '16', note: 'Leg-to-apron racking joints' },
     { item: 'Wood Glue (Titebond III)', qty: '16 oz', note: 'Top lamination + joinery' },
@@ -840,7 +1020,11 @@ function _bdBuildWorkbench(forge, raw) {
     sheetH: _bdRound(sheetH, 1),
     kerf: _bdRound(kerf, 2),
     sheetMargin: _bdRound(sheetMargin, 1),
+    ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
+    ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
+    ...(raw.minBucklingSF !== undefined ? { minBucklingSF: raw.minBucklingSF } : {}),
+    ...(raw.minJointSF !== undefined ? { minJointSF: raw.minJointSF } : {}),
     enforceL360,
     strictInterference,
   };
@@ -1049,7 +1233,11 @@ function _bdBuildTrailer(forge, raw) {
     material: matId,
     steelStockLen: _bdRound(steelStockLen, 1),
     kerf: _bdRound(kerf, 2),
+    ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
+    ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
+    ...(raw.minBucklingSF !== undefined ? { minBucklingSF: raw.minBucklingSF } : {}),
+    ...(raw.minJointSF !== undefined ? { minJointSF: raw.minJointSF } : {}),
     targetTongueMinPct: tMin,
     targetTongueMaxPct: tMax,
   };
@@ -1080,8 +1268,11 @@ function _bdBuildPlanter(forge, raw) {
   const capW = Math.max(capSec.b, capSec.h);
   const capT = Math.min(capSec.b, capSec.h);
 
-  const slatRows = Math.max(2, Math.round((H - capT - 40) / (slatH + 4)));
-  const pitch = (H - capT - 40) / slatRows;
+  const availH = Math.max(40, H - capT - 40);
+  const reveal = 3;
+  const slatRows = Math.max(2, Math.ceil(availH / (slatH + 4)));
+  const sh = Math.max(10, Math.min(slatH, (availH - reveal * (slatRows - 1)) / slatRows));
+  const pitch = slatRows > 1 ? (availH - sh) / (slatRows - 1) : availH;
   const hx = L * 0.5 - postW * 0.5;
   const hz = W * 0.5 - postW * 0.5;
 
@@ -1089,26 +1280,25 @@ function _bdBuildPlanter(forge, raw) {
   const cuts = [];
   const ph = H - capT;
   [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].forEach(([x, z], idx) => {
-    asm.add(Solid.box(postW, ph, postW, true, { name: `post_${idx + 1}`, color: [0.58, 0.34, 0.19], roughness: 0.8, metalness: 0.0, material: cedar.name }).translate(x, ph * 0.5, z), { allowOverlap: true });
+    asm.add(Solid.box(postW, ph, postW, true, { name: `post_${idx + 1}`, color: [0.58, 0.34, 0.19], roughness: 0.8, metalness: 0.0, material: cedar.name }).translate(x, ph * 0.5, z));
     cuts.push({ label: `Post #${idx + 1}`, length: Math.round(ph), section: postSecId });
   });
   const longSlatLen = Math.max(50, L - 2 * postW);
   const shortSlatLen = Math.max(50, W - 2 * postW);
   for (let r = 0; r < slatRows; r++) {
-    const y = 40 + r * pitch;
-    const sh = slatH - 2;
+    const yc = 40 + r * pitch + sh * 0.5;
     for (const side of [-1, 1]) {
-      asm.add(Solid.box(longSlatLen, sh, slatT, true, { name: `slat_long_r${r + 1}_${side > 0 ? 'f' : 'b'}`, color: cedar.color, roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(0, y + sh * 0.5, side * (W * 0.5 - slatT * 0.5)), { allowOverlap: true });
+      asm.add(Solid.box(longSlatLen, sh, slatT, true, { name: `slat_long_r${r + 1}_${side > 0 ? 'f' : 'b'}`, color: cedar.color, roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(0, yc, side * (W * 0.5 - slatT * 0.5)));
       cuts.push({ label: `Long Slat R${r + 1}`, length: Math.round(longSlatLen), section: slatSecId });
-      asm.add(Solid.box(slatT, sh, shortSlatLen, true, { name: `slat_end_r${r + 1}_${side > 0 ? 'r' : 'l'}`, color: [0.62, 0.37, 0.22], roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(side * (L * 0.5 - slatT * 0.5), y + sh * 0.5, 0), { allowOverlap: true });
+      asm.add(Solid.box(slatT, sh, shortSlatLen, true, { name: `slat_end_r${r + 1}_${side > 0 ? 'r' : 'l'}`, color: [0.62, 0.37, 0.22], roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(side * (L * 0.5 - slatT * 0.5), yc, 0));
       cuts.push({ label: `End Slat R${r + 1}`, length: Math.round(shortSlatLen), section: slatSecId });
     }
   }
-  const nDeck = Math.max(3, Math.floor((W - 2 * slatT) / 96));
-  const deckZSpan = Math.max(40, W - 2 * slatT - 20);
+  const nDeck = Math.max(2, Math.floor((W - 2 * slatT - 8) / 96));
+  const deckZSpan = Math.max(20, W - 2 * slatT - 82 - 8);
   for (let i = 0; i < nDeck; i++) {
     const z = -deckZSpan * 0.5 + (nDeck === 1 ? 0 : (deckZSpan * i) / (nDeck - 1));
-    asm.add(Solid.box(longSlatLen, 19.05, 82, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, 62 + 9.525, z), { allowOverlap: true });
+    asm.add(Solid.box(longSlatLen, 19.05, 82, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, 62 + 9.525, z));
     cuts.push({ label: `Drainage Slat ${i + 1}`, length: Math.round(longSlatLen), section: 'lumber_1x4' });
   }
   const capLong = L + 28 - capW;
@@ -1117,8 +1307,8 @@ function _bdBuildPlanter(forge, raw) {
   const xCapOff = L * 0.5 + 14 - capW * 0.5;
   asm.add(Solid.miteredPrism(capW, capT, 0, capLong, -45, 45, { name: 'cap_long_f', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, zCapOff), { allowOverlap: true });
   asm.add(Solid.miteredPrism(capW, capT, 0, capLong, 45, -45, { name: 'cap_long_b', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, -zCapOff), { allowOverlap: true });
-  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, 45, -45, { name: 'cap_short_r', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
-  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, -45, 45, { name: 'cap_short_l', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(-xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
+  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, -45, 45, { name: 'cap_short_r', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
+  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, 45, -45, { name: 'cap_short_l', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(-xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
   for (let i = 0; i < 2; i++) {
     cuts.push({ label: 'Top Rail (Long)', length: Math.round(L + 28), miterStart: 45, miterEnd: 45, section: capSecId });
     cuts.push({ label: 'Top Rail (End)', length: Math.round(W + 28), miterStart: 45, miterEnd: 45, section: capSecId });
@@ -1158,14 +1348,24 @@ function _bdBuildPlanter(forge, raw) {
   fm.addMemberDistLoad('DF', 'FZ', wLat, wLat, 0, null, 'Soil');
 
   asm.withFrame(fm, { Soil: 1.4 }, 9);
-  asm.withCutList(cuts, stockLen, kerf);
-  const report = asm.verify('wood', { minSafetyFactor: minSF });
+  const report = asm.verify('wood', { minSafetyFactor: minSF, checkInterference: true });
+  const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
+  report.cutListsBySection = plCuts.cutListsBySection;
+  report.cutList = plCuts.cutList;
+  report.metrics.sticksNeeded = plCuts.cutList.sticksUsed;
+  report.metrics.cutWastePct = _bdRound(plCuts.cutList.wastePct, 2);
   report.metrics.soilVolumeLiters = _bdRound(soilVolLiters, 1);
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
-  report.metrics.boards8ftNeeded = report.cutList.sticksUsed;
+  report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
+  const screwLenIn = slatT >= 30 ? '3"' : '2.5"';
+  const plLumberBom = Object.entries(plCuts.cutListsBySection).map(([secId, cl]) => ({
+    item: `${cedar.name} — ${secId} (${Math.round(stockLen)} mm stock)`,
+    qty: `${cl.sticksUsed} board(s)`,
+    note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
+  }));
   report.bom = [
-    { item: `${cedar.name} (${Math.round(stockLen)} mm stock)`, qty: `${report.cutList.sticksUsed} boards`, note: `${report.cutList.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf` },
-    { item: '#10 × 2.5" Stainless Deck Screws', qty: `${slatRows * 16 + nDeck * 4}`, note: 'Cedar-safe 304/316 SS' },
+    ...plLumberBom,
+    { item: `#10 × ${screwLenIn} Stainless Deck Screws`, qty: `${slatRows * 16 + nDeck * 4}`, note: 'Cedar-safe 304/316 SS' },
     { item: 'Landscape Fabric Liner', qty: `${(((L * W) + 2 * (L + W) * soilH) / 1e6).toFixed(2)} m²`, note: 'Breathable soil liner' },
     { item: 'Potting Soil Mix', qty: `${soilVolLiters.toFixed(0)} L`, note: `~${soilMassKg.toFixed(0)} kg wet` },
   ];
@@ -1202,12 +1402,15 @@ function _bdBuildFountain(forge, raw) {
 
   const concrete = Catalog.materials.concrete_4000;
   const moldMat = Catalog.materials.silicone_mold;
-  const flare = Math.tan(Math.max(0, draftRad)) * H;
-  const rFoot = Math.max(50, R - flare - 26);
+  const effDraftRad = draftRad > 0 ? Math.atan(Math.tan(draftRad) / Math.cos(Math.PI / 40)) + 1e-4 : 0;
+  const flare = Math.tan(effDraftRad) * H;
+  const rBase = R;
+  const rTop = Math.max(tw + 28, R - flare);
+  const inH = Math.max(10, H - (tw + 12));
+  const rInBot = Math.max(24, rTop - tw - Math.tan(effDraftRad) * inH);
 
   const basinProfile = [
-    [0, 0], [rFoot, 0], [rFoot + 10, 18], [R - 10, H - 24], [R, H - 10],
-    [R, H], [R - tw, H], [R - tw - 6, H - 12], [rFoot - tw * 0.4, tw + 18], [0, tw + 12],
+    [0, 0], [rBase, 0], [rTop, H], [rTop - tw, H], [rInBot, tw + 12], [0, tw + 12],
   ];
   const basin = CrossSection.from(basinProfile).revolve(48, 360).withMeta({
     name: 'cast_concrete_basin', color: concrete.color, roughness: 0.9, metalness: 0.0, material: concrete.name,
@@ -1218,9 +1421,16 @@ function _bdBuildFountain(forge, raw) {
   let concreteLiters = basin.validate().volumeLiters;
 
   if (includePedestal) {
+    const pedTopY = H * 1.46;
+    const pedBotY = tw + 10;
+    const pedH = Math.max(20, pedTopY - pedBotY);
+    const rPedBase = Math.max(36, Math.min(rInBot - 10, R * 0.38));
+    const rPedTop = Math.max(22, rPedBase - Math.tan(effDraftRad) * pedH);
+    const cupBotY = H * 1.24;
+    const cupH = Math.max(8, pedTopY - cupBotY);
+    const rCupBot = Math.max(8, (rPedTop - 10) - Math.tan(effDraftRad) * cupH);
     const pedProfile = [
-      [0, tw + 10], [46, tw + 10], [34, H * 0.82], [28, H * 1.16], [R * 0.48, H * 1.32],
-      [R * 0.5, H * 1.46], [R * 0.5 - 16, H * 1.46], [R * 0.36, H * 1.3], [12, H * 1.24], [12, tw + 10],
+      [0, pedBotY], [rPedBase, pedBotY], [rPedTop, pedTopY], [rPedTop - 10, pedTopY], [rCupBot, cupBotY], [0, cupBotY],
     ];
     const ped = CrossSection.from(pedProfile).revolve(40, 360).withMeta({
       name: 'fountain_pedestal_tier', color: [0.64, 0.63, 0.59], roughness: 0.86, metalness: 0.0, material: concrete.name,
@@ -1229,7 +1439,8 @@ function _bdBuildFountain(forge, raw) {
     concreteLiters += ped.validate().volumeLiters;
   }
 
-  asm.add(Solid.cylinder(4, Math.max(20, R - tw - 14), Math.max(20, R - tw - 14), 40, false, {
+  const waterR = Math.max(20, rTop - tw - 14);
+  asm.add(Solid.cylinder(4, waterR, waterR, 40, false, {
     name: 'water_surface', color: [0.16, 0.58, 0.72], roughness: 0.08, metalness: 0.15, material: 'Water',
   }).translate(0, H - 22, 0), { exportable: false, dfm: false });
 
@@ -1238,11 +1449,11 @@ function _bdBuildFountain(forge, raw) {
     let moldLeft;
     let moldRight;
     if (moldMode === 'boolean') {
-      const flaskR = R + 24;
+      const flaskR = rBase + 24;
       const flask = Solid.cylinder(H, flaskR, flaskR, 48, false);
       // Subtract the filled exterior basin contour to form a pure 2-part outer pour mold (no inner core).
       const outerHull = CrossSection.from([
-        [0, 0], [rFoot, 0], [rFoot + 10, 18], [R - 10, H - 24], [R, H - 10], [R, H], [0, H],
+        [0, 0], [rBase, 0], [rTop, H], [0, H],
       ]).revolve(48, 360);
       const cavityShell = flask.subtract(outerHull);
       const halfSpan = flaskR * 2.6;
@@ -1258,8 +1469,7 @@ function _bdBuildFountain(forge, raw) {
     } else {
       const moldWall = 18;
       const moldProf = [
-        [rFoot, 0], [rFoot + moldWall + 22, 0], [R + moldWall + 24, H],
-        [R, H], [R, H - 10], [R - 10, H - 24], [rFoot + 10, 18],
+        [rBase, 0], [rBase + moldWall + 22, 0], [rTop + moldWall + 24, H], [rTop, H],
       ];
       moldLeft = CrossSection.from(moldProf).revolve(28, 174).rotateY(3).translate(0, 0, -moldGap).withMeta({
         name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
@@ -1269,8 +1479,9 @@ function _bdBuildFountain(forge, raw) {
       });
     }
     moldHalfLiters = moldLeft.validate().volumeLiters;
-    asm.add(moldLeft, { allowFloating: moldGap > 0 });
-    asm.add(moldRight, { allowFloating: moldGap > 0 });
+    // Lateral split-mold halves release along +-Z rather than vertical +Y pull axis.
+    asm.add(moldLeft, { allowFloating: moldGap > 0, dfm: false });
+    asm.add(moldRight, { allowFloating: moldGap > 0, dfm: false });
   }
 
   const curedKg = concreteLiters * 2.35;
@@ -1394,15 +1605,24 @@ function _bdBuildFrame(forge, raw) {
 
   asm.withFrame(fm, raw.combos || combo, 11);
   if (Array.isArray(raw.joints) && raw.joints.length > 0) asm.withJoints(raw.joints);
-  if (cuts.length > 0) asm.withCutList(cuts, stockLen, kerf);
   const report = asm.verify('steel_frame', {
     minSafetyFactor: minSF,
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
   });
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
-  if (report.cutList) {
-    report.bom = [{ item: `${defMatId} Structural Members`, qty: `${report.cutList.sticksUsed} sticks`, note: `${frameMassKg.toFixed(1)} kg, ${report.cutList.wastePct.toFixed(1)}% waste` }];
+  if (cuts.length > 0) {
+    const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
+    report.cutListsBySection = frCuts.cutListsBySection;
+    report.cutList = frCuts.cutList;
+    report.metrics.sticksNeeded = frCuts.cutList.sticksUsed;
+    report.metrics.cutWastePct = _bdRound(frCuts.cutList.wastePct, 2);
+    const secEntries = Object.entries(frCuts.cutListsBySection);
+    report.bom = secEntries.map(([secId, cl]) => ({
+      item: `${defMatId} — ${secId} (${Math.round(stockLen)} mm stock)`,
+      qty: `${cl.sticksUsed} stick(s)`,
+      note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf${secEntries.length === 1 ? `, ${frameMassKg.toFixed(1)} kg` : ''}`,
+    }));
   }
   return _bdAttachHelpers(report, { ...raw, kind: 'frame', title, material: defMatId, section: defSecId });
 }
@@ -1413,6 +1633,7 @@ function _bdBuildAssembly(forge, raw) {
   const domain = raw.domain || 'generic';
   const asm = forge.assembly(title, { bom: Array.isArray(raw.bom) ? raw.bom : [] });
   const solidMap = new Map();
+  const modWarnings = [];
 
   for (let i = 0; i < (raw.parts || []).length; i++) {
     const p = raw.parts[i];
@@ -1500,13 +1721,44 @@ function _bdBuildAssembly(forge, raw) {
     if (Array.isArray(p.translate)) {
       s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
     }
+    if (p.chamfer !== undefined && p.chamfer !== false && p.chamfer !== null && typeof s.chamfer === 'function') {
+      const chCfg = typeof p.chamfer === 'object' ? p.chamfer : { distance: p.chamfer };
+      const chDist = _bdNumLen(chCfg.distance ?? chCfg.d, 0);
+      if (chDist > 1e-6) {
+        s = s.chamfer(chDist, chCfg);
+        if ((s.modifierInfo?.edgesModified ?? 0) === 0) {
+          modWarnings.push(`Part "${name}" chamfer(${chDist}) modified 0 edges${s.modifierInfo?.clamped ? ' (clamped)' : ''}.`);
+        }
+      }
+    }
+    if (p.fillet !== undefined && p.fillet !== false && p.fillet !== null && typeof s.fillet === 'function') {
+      const fCfg = typeof p.fillet === 'object' ? p.fillet : { radius: p.fillet };
+      const fRad = _bdNumLen(fCfg.radius ?? fCfg.distance ?? fCfg.r, 0);
+      if (fRad > 1e-6) {
+        s = s.fillet(fRad, fCfg);
+        if ((s.modifierInfo?.edgesModified ?? 0) === 0) {
+          modWarnings.push(`Part "${name}" fillet(${fRad}) modified 0 edges${s.modifierInfo?.clamped ? ' (clamped)' : ''}.`);
+        }
+      }
+    }
+    if (p.shell !== undefined && p.shell !== false && p.shell !== null && typeof s.shell === 'function') {
+      const shCfg = typeof p.shell === 'object' ? p.shell : { thickness: p.shell };
+      const shT = _bdNumLen(shCfg.thickness ?? shCfg.t, 0);
+      if (Math.abs(shT) > 1e-6) {
+        s = s.shell(shT, shCfg);
+        if (Math.abs(s.modifierInfo?.appliedThickness ?? 0) <= 1e-9) {
+          modWarnings.push(`Part "${name}" shell(${shT}) applied 0 thickness${s.modifierInfo?.clamped ? ' (clamped)' : ''}.`);
+        }
+      }
+    }
     if (p.subtract !== undefined) {
       const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
       const tools = list.map((tn) => {
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
-      s = Solid.subtractAll(s, tools, meta);
+      const prevMod = s.modifierInfo;
+      s = Solid.subtractAll(s, tools, { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
     }
     if (p.unionWith !== undefined) {
       const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
@@ -1514,29 +1766,16 @@ function _bdBuildAssembly(forge, raw) {
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
-      s = Solid.unionAll([s, ...others], meta);
+      const prevMod = s.modifierInfo;
+      s = Solid.unionAll([s, ...others], { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
     }
     if (p.intersectWith !== undefined) {
       const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
+      const prevMod = s.modifierInfo;
       for (const tn of list) {
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
-        s = s.intersect(solidMap.get(tn), meta);
+        s = s.intersect(solidMap.get(tn), { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
       }
-    }
-    if (p.chamfer !== undefined && p.chamfer !== false && p.chamfer !== null && typeof s.chamfer === 'function') {
-      const chCfg = typeof p.chamfer === 'object' ? p.chamfer : { distance: p.chamfer };
-      const chDist = _bdNumLen(chCfg.distance ?? chCfg.d, 0);
-      if (chDist > 1e-6) s = s.chamfer(chDist, chCfg);
-    }
-    if (p.fillet !== undefined && p.fillet !== false && p.fillet !== null && typeof s.fillet === 'function') {
-      const fCfg = typeof p.fillet === 'object' ? p.fillet : { radius: p.fillet };
-      const fRad = _bdNumLen(fCfg.radius ?? fCfg.distance ?? fCfg.r, 0);
-      if (fRad > 1e-6) s = s.fillet(fRad, fCfg);
-    }
-    if (p.shell !== undefined && p.shell !== false && p.shell !== null && typeof s.shell === 'function') {
-      const shCfg = typeof p.shell === 'object' ? p.shell : { thickness: p.shell };
-      const shT = _bdNumLen(shCfg.thickness ?? shCfg.t, 0);
-      if (Math.abs(shT) > 1e-6) s = s.shell(shT, shCfg);
     }
     const smObj = { ...(p.slicerMeta && typeof p.slicerMeta === 'object' ? p.slicerMeta : {}) };
     if (p.extruder !== undefined) smObj.extruder = p.extruder;
@@ -1573,6 +1812,10 @@ function _bdBuildAssembly(forge, raw) {
     checkInterference: raw.checkInterference !== false,
     strictInterference: Boolean(raw.strictInterference),
   });
+  for (const mw of modWarnings) {
+    report.warnings.push(mw);
+    report.hints.push('Reduce chamfer/fillet/shell size, adjust edgeFilter/minAngleDeg, or apply the modifier to a simpler primitive.');
+  }
   if (raw.polyNest?.items && typeof forge.nestPolygons === 'function') {
     const pn = forge.nestPolygons(
       raw.polyNest.items,
@@ -1599,12 +1842,15 @@ export function buildDesign(forge, rawSpec) {
     throw new Error('forge.design(spec) requires a spec object with a "kind" field (enclosure | workbench | trailer | planter | fountain | frame | assembly).');
   }
   const kind = String(rawSpec.kind || '').toLowerCase();
-  if (kind === 'enclosure') return _bdBuildEnclosure(forge, rawSpec);
-  if (kind === 'workbench') return _bdBuildWorkbench(forge, rawSpec);
-  if (kind === 'trailer') return _bdBuildTrailer(forge, rawSpec);
-  if (kind === 'planter') return _bdBuildPlanter(forge, rawSpec);
-  if (kind === 'fountain') return _bdBuildFountain(forge, rawSpec);
-  if (kind === 'frame') return _bdBuildFrame(forge, rawSpec);
-  if (kind === 'assembly') return _bdBuildAssembly(forge, rawSpec);
-  throw new Error(`Unknown builder kind "${rawSpec.kind}". Valid kinds: ${Object.keys(BUILDER_SCHEMAS.builders).join(', ')}`);
+  let report;
+  if (kind === 'enclosure') report = _bdBuildEnclosure(forge, rawSpec);
+  else if (kind === 'workbench') report = _bdBuildWorkbench(forge, rawSpec);
+  else if (kind === 'trailer') report = _bdBuildTrailer(forge, rawSpec);
+  else if (kind === 'planter') report = _bdBuildPlanter(forge, rawSpec);
+  else if (kind === 'fountain') report = _bdBuildFountain(forge, rawSpec);
+  else if (kind === 'frame') report = _bdBuildFrame(forge, rawSpec);
+  else if (kind === 'assembly') report = _bdBuildAssembly(forge, rawSpec);
+  else throw new Error(`Unknown builder kind "${rawSpec.kind}". Valid kinds: ${Object.keys(BUILDER_SCHEMAS.builders).join(', ')}`);
+  _bdWarnUnknownKeys(kind, rawSpec, report);
+  return report;
 }

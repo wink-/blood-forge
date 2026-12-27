@@ -102,13 +102,22 @@ export function renderShopMarkdown(report, spec = null) {
       }
       const joints = r.feaJoints || r.fea.joints;
       if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
+        const hasComboCol = joints.joints.some((jt) => Boolean(jt.governingCombo));
         lines.push('');
         lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
         lines.push('');
-        lines.push('| Joint | Type | Mode | Demand (MPa) | Capacity (MPa) | Util | SF |');
-        lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
-        for (const jt of joints.joints) {
-          lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
+        if (hasComboCol) {
+          lines.push('| Joint | Type | Mode | Combo | Demand (MPa) | Capacity (MPa) | Util | SF |');
+          lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: |');
+          for (const jt of joints.joints) {
+            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | \`${_pkEsc(jt.governingCombo || '—')}\` | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
+          }
+        } else {
+          lines.push('| Joint | Type | Mode | Demand (MPa) | Capacity (MPa) | Util | SF |');
+          lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
+          for (const jt of joints.joints) {
+            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
+          }
         }
       }
     } else {

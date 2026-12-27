@@ -86,86 +86,147 @@ export function packForPrintBed(forge, parts, opts = {}) {
     ? 'rect'
     : (typeof forge.nestPolygons === 'function' && typeof oriented[0].solid.footprint2D === 'function' ? 'polygon' : 'rect');
 
-  let nest;
-  let rawPlacements;
-  if (packingMode === 'polygon') {
-    const gridRes = opts.gridRes ?? 64;
-    const rotSteps = allowRotate ? (opts.rotationSteps ?? 4) : 1;
-    const allowHoles = opts.allowHoles ?? true;
-    const polyItems = oriented.map(({ solid }, idx) => {
-      const fp = solid.footprint2D(gridRes);
-      return {
-        label: solid.name || `part_${idx + 1}`,
-        crossSection: fp,
+  const _pbNestGroup = (group) => {
+    if (packingMode === 'polygon') {
+      const gridRes = opts.gridRes ?? 64;
+      const rotSteps = allowRotate ? (opts.rotationSteps ?? 4) : 1;
+      const allowHoles = opts.allowHoles ?? true;
+      const polyItems = group.map(({ solid, origIdx }) => {
+        const fp = solid.footprint2D(gridRes);
+        return {
+          label: solid.name || `part_${origIdx + 1}`,
+          crossSection: fp,
+          rotationSteps: rotSteps,
+        };
+      });
+      return forge.nestPolygons(polyItems, bedW, bedD, {
+        kerf: spacing,
+        margin,
         rotationSteps: rotSteps,
-      };
-    });
-    nest = forge.nestPolygons(polyItems, bedW, bedD, {
-      kerf: spacing,
-      margin,
-      rotationSteps: rotSteps,
-      allowHoles,
-      title,
-    });
-    rawPlacements = Array.isArray(nest.placements) ? nest.placements : [];
-  } else {
-    const items = oriented.map(({ solid }, idx) => {
+        allowHoles,
+        title,
+      });
+    }
+    const items = group.map(({ solid, origIdx }) => {
       const bb = solid.bbox();
       return {
-        label: solid.name || `part_${idx + 1}`,
+        label: solid.name || `part_${origIdx + 1}`,
         width: bb.size[0],
         height: bb.size[2],
         allowRotate,
       };
     });
-    nest = forge.nestSheets(items, bedW, bedD, { kerf: spacing, margin, allowRotate });
-    rawPlacements = Array.isArray(nest.placements) ? nest.placements : [];
-  }
+    return forge.nestSheets(items, bedW, bedD, { kerf: spacing, margin, allowRotate });
+  };
 
+  const explicitPlateIds = new Set();
+  for (let i = 0; i < oriented.length; i++) {
+    const pid = Math.round(Number(oriented[i].solid?.slicerMeta?.plate));
+    if (Number.isFinite(pid) && pid >= 1) explicitPlateIds.add(pid);
+  }
+  const respectPlates = opts.respectPlates !== false && explicitPlateIds.size > 1;
+
+  let nest;
+  let platesUsed = 0;
   const placedSolids = new Array(oriented.length);
   const placements = new Array(oriented.length);
 
-  for (let i = 0; i < rawPlacements.length; i++) {
-    const p = rawPlacements[i];
-    const idx = Number.isInteger(p.index) ? p.index : i;
-    const entry = oriented[idx];
-    let solid = entry.solid;
-    const rotDeg = packingMode === 'polygon' ? (p.rotDeg ?? 0) : (p.rotated ? 90 : 0);
-    if (packingMode === 'polygon') {
-      // 2D XZ rotation (x', z') = (x cos a - z sin a, x sin a + z cos a) matches rotateY(-a).
-      if (Math.abs(rotDeg % 360) > 1e-4) solid = solid.rotateY(-rotDeg);
-      const minX = p.sheet * (bedW + _pbPlateGapMm) + p.tx;
-      const minZ = p.ty;
-      solid = solid.translate(minX, 0, minZ).restOnFloor(0);
-    } else {
-      if (p.rotated) solid = solid.rotateY(90);
-      solid = solid.restOnFloor(0);
-      // Per plate occupies X in [0, bedW], Z in [0, bedD], shifted along +X for multi-plate viewing.
-      const minX = p.sheet * (bedW + _pbPlateGapMm) + p.x;
-      const minZ = p.y;
-      solid = solid.align({ minX, minY: 0, minZ });
+  const applyGroupNest = (group, groupNest, plateOffset) => {
+    const rawPlacements = Array.isArray(groupNest.placements) ? groupNest.placements : [];
+    for (let i = 0; i < rawPlacements.length; i++) {
+      const p = rawPlacements[i];
+      const localIdx = Number.isInteger(p.index) ? p.index : i;
+      const gItem = group[localIdx];
+      const idx = gItem.origIdx;
+      let solid = gItem.solid;
+      const targetPlate = plateOffset + p.sheet;
+      const rotDeg = packingMode === 'polygon' ? (p.rotDeg ?? 0) : (p.rotated ? 90 : 0);
+      if (packingMode === 'polygon') {
+        // 2D XZ rotation (x', z') = (x cos a - z sin a, x sin a + z cos a) matches rotateY(-a).
+        if (Math.abs(rotDeg % 360) > 1e-4) solid = solid.rotateY(-rotDeg);
+        const minX = targetPlate * (bedW + _pbPlateGapMm) + p.tx;
+        const minZ = p.ty;
+        solid = solid.translate(minX, 0, minZ).restOnFloor(0);
+      } else {
+        if (p.rotated) solid = solid.rotateY(90);
+        solid = solid.restOnFloor(0);
+        // Per plate occupies X in [0, bedW], Z in [0, bedD], shifted along +X for multi-plate viewing.
+        const minX = targetPlate * (bedW + _pbPlateGapMm) + p.x;
+        const minZ = p.y;
+        solid = solid.align({ minX, minY: 0, minZ });
+      }
+      const bb = solid.bbox();
+
+      const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+      placedSolids[idx] = solid;
+      placements[idx] = {
+        plate: targetPlate,
+        // x, z are plate-local bed coordinates inside [0, bedW] x [0, bedD].
+        x: r2(p.x),
+        z: r2(p.y),
+        width: r2(bb.size[0]),
+        depth: r2(bb.size[2]),
+        height: r2(bb.size[1]),
+        rotated: Boolean(p.rotated),
+        rotDeg: r2(rotDeg),
+        flipped: gItem.flipped,
+        ...(gItem.orientation ? { orientation: gItem.orientation } : {}),
+        name: solid.name,
+      };
     }
-    const bb = solid.bbox();
+  };
 
-    const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
-    placedSolids[idx] = solid;
-    placements[idx] = {
-      plate: p.sheet,
-      // x, z are plate-local bed coordinates inside [0, bedW] x [0, bedD].
-      x: r2(p.x),
-      z: r2(p.y),
-      width: r2(bb.size[0]),
-      depth: r2(bb.size[2]),
-      height: r2(bb.size[1]),
-      rotated: Boolean(p.rotated),
-      rotDeg: r2(rotDeg),
-      flipped: entry.flipped,
-      ...(entry.orientation ? { orientation: entry.orientation } : {}),
-      name: solid.name,
+  if (respectPlates) {
+    const groupsMap = new Map();
+    for (let i = 0; i < oriented.length; i++) {
+      const rawPid = Math.round(Number(oriented[i].solid?.slicerMeta?.plate));
+      const pid = Number.isFinite(rawPid) && rawPid >= 1 ? rawPid : 1;
+      if (!groupsMap.has(pid)) groupsMap.set(pid, []);
+      groupsMap.get(pid).push({ ...oriented[i], origIdx: i });
+    }
+    const sortedPids = [...groupsMap.keys()].sort((a, b) => a - b);
+    const mergedSheets = [];
+    const mergedPlacements = [];
+    let totalUsedArea = 0;
+    let totalSheetArea = 0;
+    let firstNest = null;
+    for (const pid of sortedPids) {
+      const group = groupsMap.get(pid);
+      const gn = _pbNestGroup(group);
+      if (!firstNest) firstNest = gn;
+      const gUsed = gn.sheetsUsed ?? (Array.isArray(gn.sheets) ? gn.sheets.length : 0);
+      applyGroupNest(group, gn, platesUsed);
+      const gSheets = Array.isArray(gn.sheets) ? gn.sheets : [];
+      for (let si = 0; si < gSheets.length; si++) {
+        mergedSheets.push({ ...gSheets[si], sheet: platesUsed + si + 1 });
+        totalSheetArea += bedW * bedD;
+      }
+      const gPls = Array.isArray(gn.placements) ? gn.placements : [];
+      for (let pi = 0; pi < gPls.length; pi++) {
+        const gp = gPls[pi];
+        mergedPlacements.push({ ...gp, sheet: platesUsed + gp.sheet, index: group[Number.isInteger(gp.index) ? gp.index : pi].origIdx });
+        totalUsedArea += Number(gp.area ?? (gp.width ?? 0) * (gp.height ?? 0));
+      }
+      platesUsed += gUsed;
+    }
+    const wastePct = totalSheetArea > 0 ? Math.max(0, Math.min(100, ((totalSheetArea - totalUsedArea) / totalSheetArea) * 100)) : 0;
+    nest = {
+      ...(firstNest || {}),
+      sheetW: bedW,
+      sheetH: bedD,
+      kerf: spacing,
+      margin,
+      sheetsUsed: platesUsed,
+      sheets: mergedSheets,
+      placements: mergedPlacements,
+      wastePct,
     };
+  } else {
+    const group = oriented.map((item, origIdx) => ({ ...item, origIdx }));
+    nest = _pbNestGroup(group);
+    applyGroupNest(group, nest, 0);
+    platesUsed = nest.sheetsUsed ?? (Array.isArray(nest.sheets) ? nest.sheets.length : 0);
   }
-
-  const platesUsed = nest.sheetsUsed ?? (Array.isArray(nest.sheets) ? nest.sheets.length : 0);
 
   return {
     bedW,

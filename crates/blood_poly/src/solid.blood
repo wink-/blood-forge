@@ -681,6 +681,14 @@ pub fn analyze_dfm(
     let py: f64 = if plen > 1e-12 { p1 / plen } else { 1.0 }
     let pz: f64 = if plen > 1e-12 { p2 / plen } else { 0.0 }
 
+    let min_proj: f64 = verts[0] * px + verts[1] * py + verts[2] * pz
+    if mode != 0u32 {
+        for i in 1..nv {
+            let vp: f64 = verts[i * 3] * px + verts[i * 3 + 1] * py + verts[i * 3 + 2] * pz
+            if vp < min_proj { min_proj = vp }
+        }
+    }
+
     let flagged_tris: u32 = 0u32
     let severe_tris: u32 = 0u32
     let flagged_area: f64 = 0.0
@@ -733,19 +741,27 @@ pub fn analyze_dfm(
         } else {
             // Mold pull-axis draft/undercut check; skip bottom face sitting flat on parting plane.
             let d: f64 = nx * px + ny * py + nz * pz
-            let draft_deg: f64 = std.f64.asin(std.f64.clamp(d, -1.0, 1.0)) * rad_to_deg
-            if draft_deg < worst_deg { worst_deg = draft_deg }
-            if d < -1e-4 {
-                risk = 1.0
-                flagged_tris += 1u32
-                severe_tris += 1u32
-                flagged_area += area
-            } else if draft_deg < p3 {
-                risk = 0.55
-                flagged_tris += 1u32
-                flagged_area += area
-            } else {
+            let pa: f64 = ax * px + ay * py + az * pz
+            let pb: f64 = verts[b * 3] * px + verts[b * 3 + 1] * py + verts[b * 3 + 2] * pz
+            let pc: f64 = verts[c * 3] * px + verts[c * 3 + 1] * py + verts[c * 3 + 2] * pz
+            let max_tri_proj: f64 = std.f64.max(pa, std.f64.max(pb, pc))
+            if d < -0.99 && max_tri_proj <= min_proj + 0.5 {
                 risk = 0.0
+            } else {
+                let draft_deg: f64 = std.f64.asin(std.f64.clamp(d, -1.0, 1.0)) * rad_to_deg
+                if draft_deg < worst_deg { worst_deg = draft_deg }
+                if d < -1e-4 {
+                    risk = 1.0
+                    flagged_tris += 1u32
+                    severe_tris += 1u32
+                    flagged_area += area
+                } else if draft_deg + 1e-4 < p3 {
+                    risk = 0.55
+                    flagged_tris += 1u32
+                    flagged_area += area
+                } else {
+                    risk = 0.0
+                }
             }
         }
 

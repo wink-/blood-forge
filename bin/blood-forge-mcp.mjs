@@ -686,6 +686,7 @@ async function callTool(name, rawArgs) {
     mkdirSync(absOutDir, { recursive: true });
     const slug = String(args.name || report.domain || 'model').replace(/[^a-z0-9_-]/gi, '_') || 'model';
     const filesWritten = [];
+    const artifactNotes = [];
 
     const wantPacket = Boolean(args.packet);
     const wantStl = wantPacket || Boolean(args.stl);
@@ -766,6 +767,8 @@ async function callTool(name, rawArgs) {
         const p = resolve(absOutDir, `${slug}.dxf`);
         writeFileSync(p, dxfStr, 'utf8');
         filesWritten.push(p);
+      } else if (args.dxf) {
+        artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
       }
     }
     if (wantJson) {
@@ -781,11 +784,11 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
+    const sOpts = {};
+    for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
+      if (args[k] !== undefined) sOpts[k] = args[k];
+    }
     if (args.sliceJson || args.layerSvg || args.layerPng) {
-      const sOpts = {};
-      for (const k of ['layerHeightMm', 'nozzleWidthMm', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
-        if (args[k] !== undefined) sOpts[k] = args[k];
-      }
       const sliceRes = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
       report.sliceSummary = sliceRes;
       if (args.sliceJson) {
@@ -813,7 +816,7 @@ async function callTool(name, rawArgs) {
     }
     if (wantShopMd) {
       if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
-        report.slice({ autoOrient: true });
+        report.slice({ autoOrient: true, ...sOpts });
       }
       const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
       const p = resolve(absOutDir, 'README_SHOP.md');
@@ -855,6 +858,7 @@ async function callTool(name, rawArgs) {
     }
 
     const out = { ok: true, filesWritten };
+    if (artifactNotes.length > 0) out.artifactNotes = artifactNotes;
     if (printBedSummary !== undefined) out.printBedSummary = printBedSummary;
     return jsonResult(out);
   }

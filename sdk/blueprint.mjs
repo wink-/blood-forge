@@ -418,10 +418,10 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
     const gw = Math.floor((W - 24) / 2);
     const gh = Math.floor((H - headerH - footerH - 24) / 2);
     layout = [
-      { ...viewDefs.top, fea: false, x: 8, y: headerH + 8, w: gw, h: gh, legend: false },
+      { ...viewDefs.top, x: 8, y: headerH + 8, w: gw, h: gh, legend: false },
       { ...viewDefs.iso, x: 16 + gw, y: headerH + 8, w: gw, h: gh, legend: true },
-      { ...viewDefs.front, fea: false, x: 8, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
-      { ...viewDefs.right, fea: false, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
+      { ...viewDefs.front, x: 8, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
+      { ...viewDefs.right, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, legend: false },
     ];
   }
 

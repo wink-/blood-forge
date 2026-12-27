@@ -134,18 +134,18 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
     return cands;
   }
   if (kind === 'workbench') {
-    const curL = Number(baseSpec.length ?? 1524);
-    const curD = Number(baseSpec.depth ?? 610);
+    const curL = parseLengthMm(baseSpec.length, 1524);
+    const curD = parseLengthMm(baseSpec.depth, 610);
     const aprons = ['lumber_2x4', 'lumber_2x6'];
     const legs = ['lumber_4x4', 'lumber_2x4'];
-    if (constraints.maxSheets !== undefined && constraints.maxSheets <= 1) {
-      const sheetW = Number(baseSpec.sheetW ?? 2440);
-      const sheetH = Number(baseSpec.sheetH ?? 1220);
+    if ((constraints.maxSheets !== undefined && constraints.maxSheets <= 1) || objective === 'sheets') {
+      const sheetW = parseLengthMm(baseSpec.sheetW, 2440);
+      const sheetH = parseLengthMm(baseSpec.sheetH, 1220);
       const depths = [];
       // Generate depths descending from current down toward half-sheet width minus kerf/margin
       for (let d = curD; d >= Math.max(480, curD - 60); d -= 5) depths.push(Math.round(d));
       // Ensure exact single-sheet rip candidates around (sheetH - 2*margin - kerf) / 2 are included
-      const maxRip = Math.floor((sheetH - 2 * Number(baseSpec.sheetMargin ?? 6) - Number(baseSpec.kerf ?? 3.2)) / 2);
+      const maxRip = Math.floor((sheetH - 2 * parseLengthMm(baseSpec.sheetMargin, 6) - parseLengthMm(baseSpec.kerf, 3.2)) / 2);
       if (maxRip >= 480 && !depths.includes(maxRip)) depths.push(maxRip);
       if (maxRip - 4 >= 480 && !depths.includes(maxRip - 4)) depths.push(maxRip - 4);
       const lengths = [];
@@ -169,9 +169,13 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
     return cands;
   }
   if (kind === 'fountain') {
-    const drafts = [3, 4, 5, 6, 8, 10];
-    const radii = constraints.maxWeightKg !== undefined ? [210, 190, 175, 160, 145] : [Number(baseSpec.basinRadius ?? 210)];
-    const walls = constraints.maxWeightKg !== undefined ? [28, 24, 20] : [Number(baseSpec.wallThick ?? 28)];
+    const drafts = [3, 5, 6, 8, 10];
+    const curR = parseLengthMm(baseSpec.basinRadius, 210);
+    const curW = parseLengthMm(baseSpec.wallThick, 28);
+    const radii = constraints.maxWeightKg !== undefined
+      ? [...new Set([curR, 190, 170, 150, 130].map((v) => Math.round(v * 10) / 10))]
+      : [curR];
+    const walls = constraints.maxWeightKg !== undefined ? [28, 24, 20] : [curW];
     for (const d of drafts) {
       for (const r of radii) {
         for (const w of walls) {
@@ -184,7 +188,7 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
   if (kind === 'planter') {
     const slats = ['lumber_1x4', 'lumber_1x6'];
     const caps = ['lumber_2x4', 'lumber_2x6'];
-    const curL = Number(baseSpec.length ?? 1200);
+    const curL = parseLengthMm(baseSpec.length, 1200);
     const lengths = constraints.maxSticks !== undefined ? [curL, curL - 80, curL - 160, curL - 240].filter((x) => x >= 700) : [curL];
     for (const l of lengths) {
       for (const sl of slats) {
@@ -634,11 +638,29 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     ? _opCartesian(goalSpec.search)
     : (mode === 'spec' ? _opDefaultCandidatesForSpec(baseSpec, constraints, objective) : [{}]);
 
+  const specKind = mode === 'spec' ? String(baseSpec.kind || '').toLowerCase() : '';
+  const canUseSweep = (
+    goalSpec.useWasmSweep !== false &&
+    mode === 'spec' &&
+    typeof forge.FrameModel?.prototype?.sweep === 'function' &&
+    (specKind === 'trailer' || specKind === 'workbench' || specKind === 'frame') &&
+    !baseSpec.combos &&
+    !baseSpec.joints &&
+    constraints.zeroUndercuts === undefined &&
+    constraints.fitsSinglePrintPlate === undefined &&
+    (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
+    (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
+    (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && rawCandidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor'))))
+  );
+
   // If candidate grid exceeds budget, stride-sample evenly instead of blind prefix truncation.
   // Reserve 1 evaluation slot for the already-run baseline (iterations starts at 1).
+  const sweepMaxEval = canUseSweep && goalSpec.maxEvaluations === undefined
+    ? Math.min(256, Math.max(120, rawCandidates.length + 1))
+    : maxEval;
   let candidates = rawCandidates;
   let truncatedFrom = null;
-  const sampleCount = Math.max(1, maxEval - 1);
+  const sampleCount = Math.max(1, sweepMaxEval - 1);
   if (rawCandidates.length > sampleCount) {
     truncatedFrom = rawCandidates.length;
     candidates = [];
@@ -672,22 +694,6 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   let sweepEvaluated = 0;
   let sweepMs = 0;
 
-  const specKind = mode === 'spec' ? String(baseSpec.kind || '').toLowerCase() : '';
-  const canUseSweep = (
-    goalSpec.useWasmSweep !== false &&
-    mode === 'spec' &&
-    typeof forge.FrameModel?.prototype?.sweep === 'function' &&
-    (specKind === 'trailer' || specKind === 'workbench' || specKind === 'frame') &&
-    !baseSpec.combos &&
-    !baseSpec.joints &&
-    constraints.minJointSF === undefined &&
-    constraints.zeroUndercuts === undefined &&
-    constraints.fitsSinglePrintPlate === undefined &&
-    (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
-    (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
-    (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && candidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor'))))
-  );
-
   if (canUseSweep && candidates.length > 0) {
     const validCands = candidates.filter((p) => Object.keys(p).length > 0);
     // Avoid workbench sweep mismatch if load is varied in search (since MF2 point load depends on loadN).
@@ -703,8 +709,10 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
         usedWasmSweep = true;
         sweepEvaluated = ranked.length;
         iterations += ranked.length;
-        // Build full 3D solids for the top-ranked swept finalist; only try #2/#3 if a JS-side check fails.
-        const finalists = ranked.slice(0, Math.min(3, ranked.length));
+        // Build full 3D solids for top-ranked swept finalists (more if verifying joint SF post-sweep).
+        const finalistCap = constraints.minJointSF !== undefined ? 8 : 3;
+        const finalists = ranked.slice(0, Math.min(finalistCap, ranked.length));
+        let foundFeasible = false;
         for (const fin of finalists) {
           try {
             const ev = await evalFn(fin.patch);
@@ -713,14 +721,18 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
             const score = _opExtractMetric(ev.report, objective);
             scored.push({ patch: fin.patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
             fullBuilds++;
-            if (metAll) break;
+            if (metAll) { foundFeasible = true; break; }
           } catch {
             // Skip failing finalist
           }
         }
+        // If joint SF constraint rejected all top swept finalists, fall back to JS sweep.
+        if (constraints.minJointSF !== undefined && !foundFeasible && !scored[0].metAll) {
+          usedWasmSweep = false;
+        }
         scored.sort(cmp);
         // Fine trailer axle refinement inside WASM sweep!
-        if (specKind === 'trailer' && scored.length > 0 && !goalSpec.search?.axleOffsetPct && iterations < maxEval) {
+        if (usedWasmSweep && specKind === 'trailer' && scored.length > 0 && !goalSpec.search?.axleOffsetPct && iterations < sweepMaxEval) {
           const win = scored[0];
           const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
           const finePatches = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1]

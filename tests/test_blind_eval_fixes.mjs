@@ -1,0 +1,514 @@
+// Regression tests covering all bugs, silent drops, schema gaps, and visual defects
+// uncovered by the v0.11.0 7-case blind cold-start subagent evaluation panel.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { createForge } from '../sdk/index.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = resolve(ROOT, 'bin/blood-forge.mjs');
+
+function decodePngRgb(png) {
+  const buf = Buffer.from(png);
+  assert.equal(buf[0], 0x89);
+  assert.equal(buf[1], 0x50);
+  const w = buf.readUInt32BE(16);
+  const h = buf.readUInt32BE(20);
+  const idat = [];
+  let off = 8;
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString('ascii');
+    if (type === 'IDAT') idat.push(buf.subarray(off + 8, off + 8 + len));
+    if (type === 'IEND') break;
+    off += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = 1 + w * 3;
+  const rgb = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * stride];
+    const rowIn = y * stride + 1;
+    const rowOut = y * w * 3;
+    for (let x = 0; x < w * 3; x++) {
+      const a = x >= 3 ? rgb[rowOut + x - 3] : 0;
+      const b = y > 0 ? rgb[rowOut - w * 3 + x] : 0;
+      const c = (x >= 3 && y > 0) ? rgb[rowOut - w * 3 + x - 3] : 0;
+      let v = raw[rowIn + x];
+      if (filter === 1) v = (v + a) & 255;
+      else if (filter === 2) v = (v + b) & 255;
+      else if (filter === 3) v = (v + ((a + b) >> 1)) & 255;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        const pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+        v = (v + pr) & 255;
+      }
+      rgb[rowOut + x] = v;
+    }
+  }
+  return { w, h, rgb };
+}
+
+function parseDxfCutBboxes(dxf) {
+  const lines = dxf.split(/\r?\n/);
+  const boxes = [];
+  let inPoly = false;
+  let inVertex = false;
+  let layer = '';
+  let xs = [], ys = [];
+  for (let i = 0; i < lines.length - 1; i += 2) {
+    const code = lines[i].trim();
+    const val = lines[i + 1].trim();
+    if (code === '0' && val === 'POLYLINE') {
+      inPoly = true; inVertex = false; layer = ''; xs = []; ys = [];
+    } else if (inPoly && code === '8' && !layer) {
+      layer = val;
+    } else if (inPoly && code === '0' && val === 'VERTEX') {
+      inVertex = true;
+    } else if (inPoly && inVertex && code === '10') {
+      xs.push(Number(val));
+    } else if (inPoly && inVertex && code === '20') {
+      ys.push(Number(val));
+    } else if (inPoly && code === '0' && val === 'SEQEND') {
+      if (layer === 'CUT' && xs.length >= 3) {
+        const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const minY = Math.min(...ys), maxY = Math.max(...ys);
+        boxes.push({ minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY });
+      }
+      inPoly = false;
+      inVertex = false;
+    }
+  }
+  return boxes;
+}
+
+console.log('Testing v0.11.0 blind-eval fixes...');
+const forge = await createForge();
+
+// 1. Multi-combo FEA envelope & joint consistency + zero-compression buckling member null
+{
+  const gantry = forge.design({
+    kind: 'frame',
+    title: 'Multi-Combo Gantry',
+    nodes: { BL: [0, 0, 0], BR: [2400, 0, 0], TL: [0, 2000, 0], TR: [2400, 2000, 0] },
+    supports: { BL: 'fixed', BR: 'fixed' },
+    section: 'rhs_2x3x0120',
+    members: [
+      { name: 'col_L', ni: 'BL', nj: 'TL' },
+      { name: 'col_R', ni: 'BR', nj: 'TR' },
+      { name: 'beam', ni: 'TL', nj: 'TR' },
+    ],
+    loads: [
+      { kind: 'memberPoint', target: 'beam', dir: 'FY', mag: -12000, x: 1200, caseName: 'Lift' },
+      { kind: 'nodal', target: 'TL', dir: 'FX', mag: 3500, caseName: 'Sway' },
+    ],
+    combos: [
+      { name: 'LC1_Lift', factors: { Lift: 1.0, Sway: 0.0 } },
+      { name: 'LC2_Lift_Plus_Sway', factors: { Lift: 0.85, Sway: 1.0 } },
+    ],
+    joints: [
+      { label: 'weld_col_L_knee', type: 'weld', member: 'col_L', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+      { label: 'weld_col_R_knee', type: 'weld', member: 'col_R', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+    ],
+    minSafetyFactor: 1.5,
+    minJointSF: 20.0, // deliberately force joint failure to verify feaJoints.ok + metrics.minJointSF
+  });
+  assert.ok(gantry.fea?.ok, 'gantry FEA should solve');
+  assert.ok(gantry.feaEnvelopes?.ok, 'gantry envelopes should solve');
+  assert.ok(
+    Math.abs(gantry.fea.summary.maxDisp - gantry.feaEnvelopes.summary.maxDisp) < 1e-6,
+    `fea.summary.maxDisp (${gantry.fea.summary.maxDisp}) must match envelope (${gantry.feaEnvelopes.summary.maxDisp})`,
+  );
+  const envGovBCombo = gantry.feaEnvelopes.combos.find((c) => c.name === gantry.feaEnvelopes.governingBucklingCombo);
+  assert.equal(gantry.fea.summary.minBucklingSF, gantry.feaEnvelopes.summary.minBucklingSF);
+  assert.equal(gantry.fea.summary.governingBucklingMember, envGovBCombo?.governingBucklingMember);
+  assert.equal(gantry.feaBuckling.summary.minBucklingSF, gantry.feaEnvelopes.summary.minBucklingSF);
+  assert.equal(gantry.feaBuckling.summary.governingMember, envGovBCombo?.governingBucklingMember);
+
+  // Joints must evaluate all combos and catch LC2_Lift_Plus_Sway if worse than LC1_Lift.
+  const fm2 = new forge.FrameModel();
+  fm2.addNode('BL', 0, 0, 0).addNode('BR', 2400, 0, 0).addNode('TL', 0, 2000, 0).addNode('TR', 2400, 2000, 0);
+  fm2.defSupport('BL', true, true, true, true, true, true).defSupport('BR', true, true, true, true, true, true);
+  fm2.addMaterial('S', 'steel_a500b').addSection('SEC', 'rhs_2x3x0120');
+  fm2.addMember('col_L', 'BL', 'TL', 'S', 'SEC').addMember('col_R', 'BR', 'TR', 'S', 'SEC').addMember('beam', 'TL', 'TR', 'S', 'SEC');
+  fm2.addMemberPtLoad('beam', 'FY', -12000, 1200, 'Lift').addNodalLoad('TL', 'FX', 3500, 'Sway');
+  const s1 = fm2.solve({ Lift: 1.0, Sway: 0.0 }, 2);
+  const s2 = fm2.solve({ Lift: 0.85, Sway: 1.0 }, 2);
+  const jSpec = [
+    { label: 'weld_col_L_knee', type: 'weld', member: 'col_L', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+    { label: 'weld_col_R_knee', type: 'weld', member: 'col_R', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+  ];
+  const j1 = fm2.checkJoints(s1, jSpec);
+  const j2 = fm2.checkJoints(s2, jSpec);
+  const expectedWorst = Math.min(j1.summary.minJointSF, j2.summary.minJointSF);
+  assert.ok(Math.abs(gantry.feaJoints.summary.minJointSF - expectedWorst) < 1e-6, `Expected multi-combo worst joint SF ${expectedWorst}, got ${gantry.feaJoints.summary.minJointSF}`);
+  assert.equal(gantry.feaJoints.summary.governingJointCombo, j2.summary.minJointSF < j1.summary.minJointSF ? 'LC2_Lift_Plus_Sway' : 'LC1_Lift');
+  assert.equal(gantry.feaJoints.ok, false, 'feaJoints.ok must be false when minJointSF target fails');
+  assert.equal(gantry.feaJoints.passedTarget, false);
+  assert.ok(Number.isFinite(gantry.metrics.minJointSF), 'metrics.minJointSF must still be populated on failure');
+  assert.equal(gantry.ok, false);
+  assert.ok(gantry.warnings.some((w) => w.includes('Joint ') && w.includes('combo ')));
+
+  // Zero-compression combo must return governingBucklingMember === null.
+  const fmT = new forge.FrameModel();
+  fmT.addNode('A', 0, 0, 0).addNode('B', 1000, 0, 0).defSupport('A', true, true, true, true, true, true);
+  fmT.addMaterial('S', 'steel_a500b').addSection('SEC', 'shs_2x2x0120').addMember('bar', 'A', 'B', 'S', 'SEC');
+  fmT.addNodalLoad('B', 'FX', 5000, 'Pull');
+  const envT = fmT.solveEnvelopes([{ name: 'Tension', factors: { Pull: 1 } }], 3);
+  assert.equal(envT.combos[0].governingBucklingMember, null, 'Pure tension combo must have null governingBucklingMember');
+  console.log(`  PASS  1. Multi-combo envelope & joint checks (combo=${gantry.feaJoints.summary.governingJointCombo}, SF=${gantry.feaJoints.summary.minJointSF.toFixed(2)}, disp=${gantry.fea.summary.maxDisp.toFixed(2)} mm)`);
+}
+
+// 2. exportDXF kerf/dogbone compensation on rectangular SheetNestResult
+{
+  const wb = forge.design({ kind: 'workbench' });
+  const dxf0 = wb.toDXF({ kerf: 0 });
+  const dxfK = wb.toDXF({ kerf: 3.2 });
+  const b0 = parseDxfCutBboxes(dxf0);
+  const bK = parseDxfCutBboxes(dxfK);
+  assert.ok(b0.length >= 2 && b0.length === bK.length, `Expected matching CUT rects, got ${b0.length} vs ${bK.length}`);
+  for (let i = 0; i < b0.length; i++) {
+    assert.ok(Math.abs((bK[i].w - b0[i].w) - 3.2) < 1e-2, `Rect ${i} width kerf delta: ${bK[i].w - b0[i].w}`);
+    assert.ok(Math.abs((bK[i].h - b0[i].h) - 3.2) < 1e-2, `Rect ${i} height kerf delta: ${bK[i].h - b0[i].h}`);
+  }
+  console.log(`  PASS  2. exportDXF rectangular SheetNest kerf (+3.2 mm verified on ${b0.length} panels)`);
+}
+
+// 3. Per-section 1D lumber cut-lists on workbench/planter/frame + planter non-overlap & screw BOM
+{
+  const wb = forge.design({ kind: 'workbench' });
+  assert.ok(wb.cutListsBySection?.lumber_4x4 && wb.cutListsBySection?.lumber_2x4, 'workbench must emit cutListsBySection');
+  for (const st of wb.cutList.sticks) {
+    assert.ok(st.section, 'workbench stick must tag section');
+  }
+  const wbJson = wb.toJSON();
+  assert.ok(wbJson.cutListsBySection?.lumber_4x4?.sticksUsed >= 1, 'workbench JSON must carry compact cutListsBySection');
+  assert.equal(wbJson.cutListsBySection.lumber_4x4.sticks, undefined, 'toJSON cutListsBySection must be compact summary');
+
+  for (const hIn of ['18 in', '19 in', '22 in']) {
+    const pl = forge.design({ kind: 'planter', length: '4 ft', width: '20 in', height: hIn, slatSection: 'lumber_2x6' });
+    assert.equal(pl.interferences.length, 0, `Planter height=${hIn} has interferences: ${JSON.stringify(pl.interferences)}`);
+    assert.ok(pl.cutListsBySection?.lumber_4x4 && pl.cutListsBySection?.lumber_2x6 && pl.cutListsBySection?.lumber_1x4 && pl.cutListsBySection?.lumber_2x4);
+    assert.ok(pl.bom.some((b) => b.item.includes('3" Stainless Deck Screws')), `Expected 3" screw BOM for lumber_2x6 at ${hIn}`);
+    // Verify no slat overlaps another slat or top cap in Y.
+    const capBottom = Math.min(...pl.parts.filter((p) => p.solid.name.startsWith('cap_')).map((p) => p.solid.bbox().min[1]));
+    const longSlats = pl.parts.filter((p) => p.solid.name.startsWith('slat_long_') && p.solid.name.endsWith('_f'))
+      .map((p) => p.solid.bbox())
+      .sort((a, b) => a.min[1] - b.min[1]);
+    for (let i = 0; i < longSlats.length; i++) {
+      assert.ok(longSlats[i].max[1] <= capBottom + 1e-4, `Planter ${hIn} slat ${i} overlaps cap`);
+      if (i > 0) assert.ok(longSlats[i].min[1] >= longSlats[i - 1].max[1] - 1e-4, `Planter ${hIn} slats ${i - 1}/${i} overlap`);
+    }
+  }
+  const fr = forge.design({
+    kind: 'frame',
+    nodes: { A: [0, 0, 0], B: [0, 1500, 0], C: [2000, 1500, 0] },
+    supports: { A: 'fixed', C: 'pinned' },
+    members: [
+      { name: 'col', ni: 'A', nj: 'B', section: 'rhs_2x3x0120' },
+      { name: 'beam', ni: 'B', nj: 'C', section: 'rhs_2x4x0120' },
+    ],
+    loads: [{ kind: 'nodal', target: 'B', dir: 'FY', mag: -1000 }],
+  });
+  assert.ok(fr.cutListsBySection?.rhs_2x3x0120 && fr.cutListsBySection?.rhs_2x4x0120, 'frame must split cutListsBySection');
+  console.log('  PASS  3. Per-section 1D cut-lists (workbench/planter/frame) + planter non-overlap (18/19/22 in) + 3" screws');
+}
+
+// 4. Fountain single-pull positive-draft DFM + optimizer string-unit parsing + zeroUndercuts
+{
+  const fBad = forge.design({ kind: 'fountain', basinRadius: '8 in', wallThick: '1 in', draftDeg: 1 });
+  assert.equal(fBad.ok, false, 'draftDeg=1 fountain must fail ok');
+  assert.ok(fBad.dfm.shallowDraftTris > 0, `Expected shallowDraftTris > 0 at draftDeg=1, got ${JSON.stringify(fBad.dfm)}`);
+
+  const fGood = forge.design({ kind: 'fountain', basinRadius: '8 in', wallThick: '1 in', draftDeg: 6 });
+  assert.equal(fGood.ok, true, `draftDeg=6 fountain failed: ${fGood.warnings.join('; ')}`);
+  assert.equal(fGood.dfm.undercutTris, 0, `Expected 0 undercutTris, got ${fGood.dfm.undercutTris}`);
+  assert.equal(fGood.dfm.shallowDraftTris, 0, `Expected 0 shallowDraftTris, got ${fGood.dfm.shallowDraftTris}`);
+  assert.ok(fGood.dfm.minFoundDeg >= 3, `Expected minFoundDeg >= 3, got ${fGood.dfm.minFoundDeg}`);
+
+  const fBool = forge.design({ kind: 'fountain', basinRadius: 190, moldMode: 'boolean', draftDeg: 6 });
+  assert.equal(fBool.ok, true, `boolean fountain failed: ${fBool.warnings.join('; ')}`);
+  assert.equal(fBool.dfm.undercutTris, 0);
+
+  const optFnt = await forge.optimize(
+    { kind: 'fountain', basinRadius: '8 in', wallThick: '1 in', draftDeg: 2 },
+    { constraints: { maxWeightKg: 15, zeroUndercuts: true }, objective: 'mass', direction: 'min' },
+  );
+  assert.equal(optFnt.metAllConstraints, true, `fountain optimize failed: ${optFnt.explanation}`);
+  assert.equal(optFnt.bestReport.dfm.undercutTris, 0);
+  assert.ok(Number.isFinite(optFnt.bestSpec.basinRadius) && Number.isFinite(optFnt.bestSpec.wallThick));
+  console.log(`  PASS  4. Fountain positive-draft DFM (1° shallow=${fBad.dfm.shallowDraftTris}, 6° uc=0) + string-unit optimize (${optFnt.bestSpec.draftDeg}°, ${optFnt.bestReport.metrics.curedWeightKg} kg)`);
+}
+
+// 5. Assembly modifier-before-boolean + enclosure chamfer/fillet/colors + modifierInfo persistence
+{
+  const bracket = forge.design({
+    kind: 'assembly',
+    title: 'Dual Bracket',
+    domain: '3d_print',
+    parts: [
+      { name: 'hole', shape: 'cylinder', h: 30, rBot: 4, rTop: 4, centered: true, toolOnly: true, translate: [0, 0, 0] },
+      {
+        name: 'cup',
+        shape: 'box',
+        sx: 40, sy: 18, sz: 30,
+        chamfer: 1.5,
+        shell: { thickness: 2, openFaces: ['top'] },
+        subtract: 'hole',
+        restOnFloor: true,
+        extruder: 1,
+        plate: 1,
+      },
+    ],
+  });
+  assert.equal(bracket.ok, true, `bracket failed: ${bracket.warnings.join('; ')}`);
+  const cup = bracket.parts[0].solid;
+  assert.equal(cup.validate().isManifold, true);
+  assert.equal(cup.validate().openEdges, 0);
+  assert.equal(cup.modifierInfo?.kind, 'shell', 'modifierInfo must survive subtract + withSlicerMeta');
+  assert.ok(cup.modifierInfo?.openFacesRemoved >= 1, 'shell must have removed open top face');
+  // Through-hole volume must be less than solid un-holed shell by ~pi*4^2*2mm = ~100.5 mm3.
+  const cupNoHole = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'cup', shape: 'box', sx: 40, sy: 18, sz: 30, chamfer: 1.5, shell: { thickness: 2, openFaces: ['top'] }, restOnFloor: true }],
+  }).parts[0].solid;
+  const volDiff = cupNoHole.validate().volumeMm3 - cup.validate().volumeMm3;
+  assert.ok(volDiff > 80 && volDiff < 130, `Expected clean through-hole floor cutout (~100 mm3), got diff=${volDiff.toFixed(1)} mm3`);
+
+  const enc = forge.design({
+    kind: 'enclosure',
+    length: 98, width: 68, height: 34, cornerR: 6,
+    edgeChamfer: 1.5,
+    bodyColor: '#1e293b',
+    lidColor: [255, 128, 0],
+    lidType: 'recessed',
+    cutouts: [{ face: 'top', type: 'circle', x: 0, y: 0, r: 12 }],
+  });
+  assert.equal(enc.ok, true, `enclosure failed: ${enc.warnings.join('; ')}`);
+  assert.ok(enc.metrics.bodyEdgesModified > 0, `Expected bodyEdgesModified > 0, got ${enc.metrics.bodyEdgesModified}`);
+  assert.ok(enc.metrics.lidEdgesModified > 0, `Expected lidEdgesModified > 0, got ${enc.metrics.lidEdgesModified}`);
+  assert.ok(enc.printParts[0].modifierInfo?.edgesModified > 0, 'bodyPrint.modifierInfo must survive withSlicerMeta');
+  assert.ok(enc.printParts[1].modifierInfo?.edgesModified > 0, 'lidPrint.modifierInfo must survive withSlicerMeta');
+  assert.ok(Math.abs(enc.printParts[1].color[0] - 1.0) < 0.01 && Math.abs(enc.printParts[1].color[1] - 128 / 255) < 0.01);
+  console.log(`  PASS  5. Assembly modifier->boolean order (hole diff=${volDiff.toFixed(1)} mm3, 0 openEdges) + enclosure chamfer (body=${enc.metrics.bodyEdgesModified}, lid=${enc.metrics.lidEdgesModified}) + custom colors`);
+}
+
+// 6. Unknown-key warnings & suggestions
+{
+  const trWarn = forge.design({ kind: 'trailer', axleOffset: 65, fooCompletelyBogus: 123 });
+  assert.ok(trWarn.warnings.some((w) => w.includes('axleOffset') && w.includes('axleOffsetPct')), `Expected suggestion for axleOffset: ${JSON.stringify(trWarn.warnings)}`);
+  assert.ok(trWarn.warnings.some((w) => w.includes('fooCompletelyBogus')), 'Expected warning for bogus key');
+  console.log('  PASS  6. Unknown-key validator warns + suggests closest documented param');
+}
+
+// 7. Optimizer fixes (workbench objective='sheets' + trailer WASM sweep with minJointSF)
+{
+  const optWb = await forge.optimize(
+    { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' },
+    { objective: 'sheets', direction: 'min' },
+  );
+  assert.equal(optWb.bestReport.sheetNest.sheetsUsed, 1, `Expected 1 sheet for objective='sheets', got ${optWb.bestReport.sheetNest.sheetsUsed}`);
+
+  const optTr = await forge.optimize(
+    { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2500 lb' },
+    { constraints: { minSafetyFactor: 2.0, minJointSF: 2.0, tongueWeightRange: [10, 15] }, objective: 'mass', direction: 'min' },
+  );
+  assert.equal(optTr.metAllConstraints, true, `Trailer optimize with minJointSF failed: ${optTr.explanation}`);
+  assert.equal(optTr.sweepStats.usedWasmSweep, true, 'Trailer with minJointSF should still use WASM sweep');
+  assert.ok(optTr.sweepStats.sweepEvaluated >= 80, `Expected full grid without truncation (>=80), got ${optTr.sweepStats.sweepEvaluated}`);
+  console.log(`  PASS  7. Optimizer workbench sheets=${optWb.bestReport.sheetNest.sheetsUsed} + trailer WASM sweep w/ minJointSF (evals=${optTr.sweepStats.sweepEvaluated})`);
+}
+
+// 8. Blueprint FEA orthos, slice PNG header fit, multi-part slice height, print-bed respectPlates, CLI checks
+{
+  const gantry = forge.design({
+    kind: 'frame',
+    nodes: { BL: [0, 0, 0], BR: [2000, 0, 0], TL: [0, 1500, 0], TR: [2000, 1500, 0] },
+    supports: { BL: 'fixed', BR: 'fixed' },
+    members: [
+      { name: 'col_L', ni: 'BL', nj: 'TL' },
+      { name: 'col_R', ni: 'BR', nj: 'TR' },
+      { name: 'beam', ni: 'TL', nj: 'TR' },
+    ],
+    loads: [{ kind: 'memberPoint', target: 'beam', dir: 'FY', mag: -5000, x: 1000 }],
+  });
+  const feaPng = decodePngRgb(forge.renderBlueprintPNG(gantry, { view: 'all', colorBy: 'fea' }));
+  const matPng = decodePngRgb(forge.renderBlueprintPNG(gantry, { view: 'all', colorBy: 'material' }));
+  // Check top-left orthographic panel (TOP VIEW) differs between colorBy='fea' and colorBy='material'.
+  let topLeftDiff = 0;
+  for (let y = 55; y < 380; y++) {
+    for (let x = 20; x < 580; x++) {
+      const i = (y * feaPng.w + x) * 3;
+      if (Math.abs(feaPng.rgb[i] - matPng.rgb[i]) + Math.abs(feaPng.rgb[i + 1] - matPng.rgb[i + 1]) + Math.abs(feaPng.rgb[i + 2] - matPng.rgb[i + 2]) > 24) {
+        topLeftDiff++;
+      }
+    }
+  }
+  assert.ok(topLeftDiff > 200, `Expected TOP VIEW panel to reflect colorBy='fea' (>200 diff px), got ${topLeftDiff}`);
+
+  // Long title in renderSliceLayerPNG must leave blank gap before right subtitle.
+  const box = forge.Solid.box(40, 20, 40, true).restOnFloor(0);
+  const sl = forge.slice([box], { wallLoops: 4, infillPct: 25 });
+  const lp = decodePngRgb(sl.toLayerPNG({ title: 'SUPER LONG RASPBERRY PI 5 ENCLOSURE WITH FAN VENT AND MOUNTING EARS - 2.5D LAYER', layerPct: 50, width: 800, height: 600 }));
+  // Verify the gap between fitted left title (ends <=492) and right subtitle (starts ~571) is clean background.
+  let brightCols = 0;
+  const maxRightW = 240;
+  for (let x = 500; x < lp.w - maxRightW; x++) {
+    let anyText = false;
+    for (let y = 12; y <= 28; y++) {
+      const i = (y * lp.w + x) * 3;
+      if (lp.rgb[i] > 40 || lp.rgb[i + 1] > 40 || lp.rgb[i + 2] > 40) anyText = true;
+    }
+    if (anyText) brightCols++;
+  }
+  assert.equal(brightCols, 0, `Expected clean gap before right header text, found ${brightCols} lit columns`);
+
+  // Multi-part unoriented slice height spans full stack [minY, maxY].
+  const bLow = forge.Solid.box(20, 10, 20, false).translate(0, 0, 0);
+  const bHigh = forge.Solid.box(20, 10, 20, false).translate(0, 30, 0);
+  const multiSl = forge.slice([bLow, bHigh], { autoOrient: false, layerHeightMm: 0.2 });
+  assert.ok(Math.abs(multiSl.heightMm - 40) < 0.1, `Expected stacked heightMm=40, got ${multiSl.heightMm}`);
+  assert.ok(multiSl.layerCount >= 200, `Expected layerCount>=200, got ${multiSl.layerCount}`);
+
+  // packForPrintBed respects explicit distinct slicerMeta.plate values.
+  const p1 = forge.Solid.box(30, 10, 30, false).withSlicerMeta({ plate: 1 });
+  const p2 = forge.Solid.box(30, 10, 30, false).withSlicerMeta({ plate: 2 });
+  const bed = forge.packForPrintBed([p1, p2], { bedW: 250, bedD: 210 });
+  assert.equal(bed.platesUsed, 2, `Expected explicit 2 plates preserved, got ${bed.platesUsed}`);
+  assert.equal(bed.fitsSinglePlate, false);
+  assert.equal(bed.placements[0].plate, 0);
+  assert.equal(bed.placements[1].plate, 1);
+
+  // CLI: --wall-loops propagates to slice.json & README_SHOP.md, --dxf emits artifactNotes on enclosure,
+  // and `run <script> --packet` refuses to overwrite its own script file.
+  const tmp = mkdtempSync(join(tmpdir(), 'bf-blind-fixes-'));
+  try {
+    const outEnc = join(tmp, 'enc');
+    const cliOut = JSON.parse(execFileSync(process.execPath, [
+      CLI, 'design',
+      '--spec', JSON.stringify({ kind: 'enclosure', length: 80, width: 60, height: 28 }),
+      '--out-dir', outEnc, '--out-name', 'enc',
+      '--packet', '--slice', '--wall-loops', '5', '--infill', '35', '--dxf',
+    ], { encoding: 'utf8' }));
+    const sliceJson = JSON.parse(readFileSync(join(outEnc, 'enc.slice.json'), 'utf8'));
+    const shopMd = readFileSync(join(outEnc, 'README_SHOP.md'), 'utf8');
+    assert.equal(sliceJson.wallLoops, 5, 'CLI --wall-loops must propagate to slice.json');
+    assert.equal(sliceJson.infillPct, 35);
+    assert.ok(shopMd.includes('5 wall loops'), 'README_SHOP.md must reflect 5 wall loops');
+    assert.ok(cliOut.artifactNotes?.some((n) => n.toLowerCase().includes('dxf skipped')), `Expected DXF skipped note: ${JSON.stringify(cliOut.artifactNotes)}`);
+
+    const selfScriptDir = join(tmp, 'self');
+    const scriptPath = join(selfScriptDir, 'model.codemode.mjs');
+    const origCode = `export async function build(f) { return f.design({ kind: 'enclosure', length: 70, width: 50, height: 24 }); }\n`;
+    execFileSync('mkdir', ['-p', selfScriptDir]);
+    writeFileSync(scriptPath, origCode, 'utf8');
+    const runOut = JSON.parse(execFileSync(process.execPath, [
+      CLI, 'run', scriptPath, '--out-dir', selfScriptDir, '--out-name', 'model', '--packet',
+    ], { encoding: 'utf8' }));
+    assert.equal(readFileSync(scriptPath, 'utf8'), origCode, 'run --packet must NOT overwrite input script');
+    assert.ok(existsSync(join(selfScriptDir, 'model.generated.codemode.mjs')), 'Expected generated fallback codemode file');
+    assert.ok(runOut.artifactNotes?.some((n) => n.includes('Avoided overwriting')));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('  PASS  8. Blueprint FEA orthos, slice PNG header fit, stack height, respectPlates, and CLI guards');
+}
+
+// 9. Polish pass: Case 2 multi-segment fillet, fountain 3° draft tolerance, planter cap miters,
+//    multi-joint warning coverage + Combo column, and assembly 0-edge modifier warning.
+{
+  // Case 2 shared-profile multi-segment fillet on box top edges and cylinder rims.
+  const boxFil = forge.Solid.box(40, 6, 30, true).fillet(1.2, { segments: 3, edgeFilter: 'top' });
+  const boxVal = boxFil.validate();
+  assert.equal(boxFil.modifierInfo?.edgesModified, 4, `Expected 4 top edges filleted, got ${JSON.stringify(boxFil.modifierInfo)}`);
+  assert.equal(boxFil.modifierInfo?.appliedDistance, 1.2);
+  assert.equal(boxFil.modifierInfo?.clamped, false);
+  assert.equal(boxVal.isManifold, true);
+  assert.ok(boxVal.volumeMm3 < 7200, `Expected filleted box volume < 7200 mm3, got ${boxVal.volumeMm3}`);
+
+  const cylFil = forge.Solid.cylinder(20, 15, 15, 32, true).fillet(1.2, { segments: 3 });
+  const cylVal = cylFil.validate();
+  assert.equal(cylFil.modifierInfo?.edgesModified, 64, `Expected 64 rim edges filleted, got ${JSON.stringify(cylFil.modifierInfo)}`);
+  assert.equal(cylFil.modifierInfo?.appliedDistance, 1.2);
+  assert.equal(cylFil.modifierInfo?.clamped, false);
+  assert.equal(cylVal.isManifold, true);
+
+  // Fountain 3° draft chord factor & float tolerance: 3° is completely green, 2° flags shallow draft.
+  const f3 = forge.design({ kind: 'fountain', basinRadius: 130, wallThick: 20, draftDeg: 3 });
+  assert.equal(f3.dfm.undercutTris, 0, `Expected 0 undercutTris at draftDeg=3, got ${f3.dfm.undercutTris}`);
+  assert.equal(f3.dfm.shallowDraftTris, 0, `Expected 0 shallowDraftTris at draftDeg=3, got ${f3.dfm.shallowDraftTris}`);
+  const f2 = forge.design({ kind: 'fountain', basinRadius: 130, wallThick: 20, draftDeg: 2 });
+  assert.ok(f2.dfm.shallowDraftTris > 0, `Expected shallowDraftTris > 0 at draftDeg=2, got ${f2.dfm.shallowDraftTris}`);
+
+  // Planter 45° miter corners on top cap frame match across all 4 corners to < 0.2 mm.
+  const pl = forge.design({ kind: 'planter', length: '4 ft', width: '20 in', height: '22 in', slatSection: 'lumber_2x6' });
+  const topVerts = (name, xPred, zPred) => {
+    const s = pl.parts.find((p) => p.solid.name === name).solid;
+    const out = [];
+    for (let i = 0; i < s.verts.length; i += 3) {
+      const v = [s.verts[i], s.verts[i + 1], s.verts[i + 2]];
+      if (v[1] > 550 && xPred(v[0]) && zPred(v[2])) out.push(v);
+    }
+    return out;
+  };
+  const matchCorner = (a, b, label) => {
+    assert.equal(a.length, 2, `${label}: expected 2 vertices on side A, got ${a.length}`);
+    assert.equal(b.length, 2, `${label}: expected 2 vertices on side B, got ${b.length}`);
+    for (const va of a) {
+      const minD = Math.min(...b.map((vb) => Math.hypot(va[0] - vb[0], va[1] - vb[1], va[2] - vb[2])));
+      assert.ok(minD < 0.2, `${label}: miter corner mismatch ${minD.toFixed(3)} mm (${JSON.stringify(va)} vs ${JSON.stringify(b)})`);
+    }
+  };
+  matchCorner(topVerts('cap_short_r', () => true, (z) => z > 100), topVerts('cap_long_f', (x) => x > 400, () => true), 'FR');
+  matchCorner(topVerts('cap_short_r', () => true, (z) => z < -100), topVerts('cap_long_b', (x) => x > 400, () => true), 'BR');
+  matchCorner(topVerts('cap_short_l', () => true, (z) => z > 100), topVerts('cap_long_f', (x) => x < -400, () => true), 'FL');
+  matchCorner(topVerts('cap_short_l', () => true, (z) => z < -100), topVerts('cap_long_b', (x) => x < -400, () => true), 'BL');
+
+  // Multi-joint failure warns on EVERY failing joint & README_SHOP.md includes Combo column.
+  const gantry = forge.design({
+    kind: 'frame',
+    title: 'Multi-Joint Warn Test',
+    nodes: { BL: [0, 0, 0], BR: [2400, 0, 0], TL: [0, 2000, 0], TR: [2400, 2000, 0] },
+    supports: { BL: 'fixed', BR: 'fixed' },
+    section: 'rhs_2x3x0120',
+    members: [
+      { name: 'col_L', ni: 'BL', nj: 'TL' },
+      { name: 'col_R', ni: 'BR', nj: 'TR' },
+      { name: 'beam', ni: 'TL', nj: 'TR' },
+    ],
+    loads: [
+      { kind: 'memberPoint', target: 'beam', dir: 'FY', mag: -12000, x: 1200, caseName: 'Lift' },
+      { kind: 'nodal', target: 'TL', dir: 'FX', mag: 3500, caseName: 'Sway' },
+    ],
+    combos: [
+      { name: 'LC1_Lift', factors: { Lift: 1.0, Sway: 0.0 } },
+      { name: 'LC2_Lift_Plus_Sway', factors: { Lift: 0.85, Sway: 1.0 } },
+    ],
+    joints: [
+      { label: 'weld_col_L_knee', type: 'weld', member: 'col_L', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+      { label: 'weld_col_R_knee', type: 'weld', member: 'col_R', end: 'j', legMm: 3.0, weldGrade: 'er70s6', pattern: 'all_around' },
+    ],
+    minJointSF: 20.0,
+  });
+  assert.ok(gantry.warnings.some((w) => w.includes('weld_col_L_knee')), `Expected warning for weld_col_L_knee: ${JSON.stringify(gantry.warnings)}`);
+  assert.ok(gantry.warnings.some((w) => w.includes('weld_col_R_knee')), `Expected warning for weld_col_R_knee: ${JSON.stringify(gantry.warnings)}`);
+  const md = gantry.toShopMarkdown();
+  assert.ok(md.includes('| Combo |'), 'Expected | Combo | column in shop markdown Joint Checks table');
+
+  // Assembly emits a non-fatal warning when a modifier modifies 0 edges.
+  const zeroMod = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'b', shape: 'box', sx: 10, sy: 10, sz: 10, chamfer: { distance: 1, edgeFilter: 'concave' } }],
+  });
+  assert.ok(zeroMod.warnings.some((w) => w.includes('chamfer(1)') && w.includes('0 edges')), `Expected 0-edge chamfer warning: ${JSON.stringify(zeroMod.warnings)}`);
+  console.log('  PASS  9. Case 2 multi-seg fillet, fountain 3° chord tolerance, planter 45° miters, all-joint warnings + Combo col, 0-edge mod warning');
+}
+
+console.log('\nALL 9 BLIND-EVAL REGRESSION TESTS PASSED!');

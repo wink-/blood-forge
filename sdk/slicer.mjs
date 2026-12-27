@@ -177,6 +177,11 @@ export function sliceSolid(forge, target, rawOpts = {}) {
   thinWallLayers.sort((a, b) => a.minWallMm - b.minWallMm);
   if (thinWallLayers.length > 64) thinWallLayers.length = 64;
 
+  if (!opts.autoOrient && orientedSolids.length > 1 && Number.isFinite(minY) && Number.isFinite(maxY)) {
+    heightMm = Math.max(heightMm, maxY - minY);
+    layerCount = Math.max(layerCount, Math.max(1, Math.ceil(heightMm / opts.layerHeightMm)));
+  }
+
   const minWallThicknessMm = Number.isFinite(minWall) ? _slRound(minWall, 3) : null;
   if (thinLayerCount > 0) {
     warnings.push(
@@ -490,10 +495,18 @@ export function renderSliceLayerPNG(layerData, opts = {}, renderApi = null) {
   strokeRect(vx, vy, vw, vh, [37, 49, 69]);
 
   // Header HUD.
-  const title = opts.title || ld.title || `${ld.partName || 'SLICE'} - 2.5D LAYER`;
-  drawText(14, 14, title, [241, 245, 249], 2, 0);
+  const rawTitle = opts.title || ld.title || `${ld.partName || 'SLICE'} - 2.5D LAYER`;
   const modeTag = ld.isSolidSkin ? 'SOLID SKIN' : `${ld.infillPct ?? 15}% ${(ld.infillPattern || 'RECT').toUpperCase()}`;
-  drawText(W - 14, 17, `Y=${Number(ld.yMm ?? 0).toFixed(2)}MM - ${modeTag} - NZ ${ld.nozzleWidthMm ?? 0.4}`, okRgb, 1, 2);
+  const rightHdr = `Y=${Number(ld.yMm ?? 0).toFixed(2)}MM - ${modeTag} - NZ ${ld.nozzleWidthMm ?? 0.4}`;
+  const rightHdrW = _slNormText(rightHdr).length * 6;
+  const maxTitlePx = Math.max(48, W - 28 - rightHdrW - 16);
+  const normTitle = _slNormText(rawTitle);
+  let titleScale = normTitle.length * 12 <= maxTitlePx ? 2 : 1;
+  const titleCharW = 6 * titleScale;
+  const maxTitleChars = Math.max(4, Math.floor(maxTitlePx / titleCharW));
+  const fitTitle = normTitle.length > maxTitleChars ? `${normTitle.slice(0, Math.max(2, maxTitleChars - 2))}..` : normTitle;
+  drawText(14, titleScale === 2 ? 14 : 17, fitTitle, [241, 245, 249], titleScale, 0);
+  drawText(W - 14, 17, rightHdr, okRgb, 1, 2);
 
   // Faint world-mm grid.
   const step = _slNiceGridStep(Math.max(b.sx, b.sz));

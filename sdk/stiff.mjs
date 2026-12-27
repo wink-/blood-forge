@@ -712,7 +712,7 @@ export function createStiffApi(ex) {
             minSafetyFactor: rcs[b + 2],
             minBucklingSF: rcs[b + 3],
             governingStressMember: this.members[Math.round(rcs[b + 4])]?.name ?? null,
-            governingBucklingMember: this.members[Math.round(rcs[b + 5])]?.name ?? null,
+            governingBucklingMember: rcs[b + 3] < 998.5 ? (this.members[Math.round(rcs[b + 5])]?.name ?? null) : null,
           };
         });
         const envMembers = this.members.map((m, mi) => {

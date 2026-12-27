@@ -7,7 +7,7 @@
  * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
  * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
  * - Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` booleans (`union`/`subtract`/`intersect`) run in zero-import `blood_poly.wasm`.
- * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), and R12 DXF emission (`writeDXF2D`) also run in `blood_poly.wasm` v103.
+ * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), and R12 DXF emission (`writeDXF2D`) also run in `blood_poly.wasm` v104.
  * - Euler buckling (`checkBuckling`), weld throat & bolt shear/tension/bearing checks (`checkJoints`), multi-combo LU load envelopes (`solveEnvelopes`), and batch parametric sweep (`sweep`) run in `blood_stiff.wasm` v101.
  * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
  */
@@ -408,6 +408,7 @@ export interface PrintBedOptions {
   allowHoles?: boolean;
   maxOverhangDeg?: number;
   bedYTol?: number;
+  respectPlates?: boolean;
   title?: string;
 }
 
@@ -1221,6 +1222,7 @@ export interface Forge {
     deviation: Forge['deviation'];
     CrossSection: Forge['CrossSection'];
     Solid: Forge['Solid'];
+    /** Emits AutoCAD R12 DXF. Each sheetRect tuple is `[x, y, width, height]` in mm. */
     writeDXF2D(polylines: Array<{ layer?: string; pts: Array<[number, number]> }>, sheetRects?: Array<[number, number, number, number]>): string;
     nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
   };
