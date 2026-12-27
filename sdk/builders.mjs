@@ -604,6 +604,16 @@ function _bdBuildEnclosure(forge, raw) {
       Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name }),
     );
   }
+  let allPrintOk = true;
+  for (const pp of report.printParts) {
+    const pv = pp.validate();
+    if (!pv.isManifold) {
+      allPrintOk = false;
+      report.warnings.push(`Print shell "${pp.name}" is not watertight (openEdges=${pv.openEdges}, nonManifold=${pv.nonManifoldEdges}).`);
+      report.ok = false;
+    }
+  }
+  report.metrics.printPartsWatertight = allPrintOk;
 
   const normSpec = {
     kind: 'enclosure',

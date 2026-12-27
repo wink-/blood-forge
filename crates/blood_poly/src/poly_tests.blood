@@ -464,4 +464,41 @@ test "solid_boolean_3d nested containment and disjoint" {
     assert std.f64.abs(rds.volume - 8000.0) < 0.1
 }
 
+test "solid_boolean_3d rounded enclosure floor-wall and lid-lip coplanar union" {
+    // Repro A: 90x60 R=8 floor union walls (coplanar Y=2.6)
+    let outer_a: CrossSection = cs_rounded_rect(90.0, 60.0, 8.0, 6u32, true)
+    let inner_a: CrossSection = cs_offset(outer_a, -2.6, 0u32, 2.5, 6u32)
+    let wall_cs_a: CrossSection = cs_boolean(1u32, outer_a, inner_a)
+    let floor_a: Mesh = solid_extrude(outer_a, 2.6, 1u32, 0.0, 1.0, 1.0)
+    let walls_raw: Mesh = solid_extrude(wall_cs_a, 25.4, 1u32, 0.0, 1.0, 1.0)
+    let walls_v: Vec<f64> = test_translate_verts(walls_raw.verts.view_of(), 0.0, 2.6, 0.0)
+    let rf_a: MeshReport = validate_mesh(floor_a.verts.view_of(), floor_a.tris.view_of())
+    let rw_a: MeshReport = validate_mesh(walls_v.view_of(), walls_raw.tris.view_of())
+    let mu_a: Mesh = solid_boolean_3d(0u32, floor_a.verts.view_of(), floor_a.tris.view_of(), walls_v.view_of(), walls_raw.tris.view_of())
+    let ru_a: MeshReport = validate_mesh(mu_a.verts.view_of(), mu_a.tris.view_of())
+    assert ru_a.is_manifold
+    assert ru_a.open_edges == 0u32
+    assert ru_a.non_manifold_edges == 0u32
+    assert ru_a.components == 1u32
+    assert std.f64.abs(ru_a.volume - (rf_a.volume + rw_a.volume)) < 1.0
 
+    // Repro B: 80x60 R=16.8 lid union seal lip (coplanar Y=30.0)
+    let outer_b: CrossSection = cs_rounded_rect(80.0, 60.0, 16.8, 6u32, true)
+    let inner_b: CrossSection = cs_offset(outer_b, -2.6, 0u32, 2.5, 6u32)
+    let lip_out: CrossSection = cs_offset(inner_b, -0.35, 0u32, 2.0, 4u32)
+    let lip_in: CrossSection = cs_offset(lip_out, -1.8, 0u32, 2.0, 4u32)
+    let lip_cs: CrossSection = cs_boolean(1u32, lip_out, lip_in)
+    let lid_raw: Mesh = solid_extrude(outer_b, 3.0, 1u32, 0.0, 1.0, 1.0)
+    let lid_v: Vec<f64> = test_translate_verts(lid_raw.verts.view_of(), 0.0, 30.0, 0.0)
+    let lip_raw: Mesh = solid_extrude(lip_cs, 2.4, 1u32, 0.0, 1.0, 1.0)
+    let lip_v: Vec<f64> = test_translate_verts(lip_raw.verts.view_of(), 0.0, 27.6, 0.0)
+    let rlid: MeshReport = validate_mesh(lid_v.view_of(), lid_raw.tris.view_of())
+    let rlip: MeshReport = validate_mesh(lip_v.view_of(), lip_raw.tris.view_of())
+    let mu_b: Mesh = solid_boolean_3d(0u32, lid_v.view_of(), lid_raw.tris.view_of(), lip_v.view_of(), lip_raw.tris.view_of())
+    let ru_b: MeshReport = validate_mesh(mu_b.verts.view_of(), mu_b.tris.view_of())
+    assert ru_b.is_manifold
+    assert ru_b.open_edges == 0u32
+    assert ru_b.non_manifold_edges == 0u32
+    assert ru_b.components == 1u32
+    assert std.f64.abs(ru_b.volume - (rlid.volume + rlip.volume)) < 1.0
+}

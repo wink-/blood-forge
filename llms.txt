@@ -1,6 +1,6 @@
 # blood-forge v0.7.0 — Agent-Native Physical Engineering Reference
 
-Zero-dependency physical-world CAD + 3D Solid Boolean CSG + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `98.1 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.poly === 101`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency physical-world CAD + 3D Solid Boolean CSG + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `98.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.poly === 101`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
 
 ## Fast Path: Declarative Human-Unit Specs (v0.7.0)
 
@@ -149,5 +149,5 @@ export async function build(forge, params = {}) {
 - `report.toSTL()`, `report.to3MF()` (DEFLATE-compressed inside `blood_render.wasm`, `7.9×` smaller), `report.toDXF()`, `report.toSheetNestSVG()`, `report.toPrintBed()`.
 - `forge.packStudioScene(report, visualMode, feaExag, { copy })` — zero-copy `Float32Array` WebGPU buffer packer (`{ copy: true }` returns independent TypedArrays).
 
-## WebGPU Studio v0.6.1 Agent RPC Bridge
+## WebGPU Studio v0.7.0 Agent RPC Bridge
 In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `exportDXF`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` (reply: `{ source: 'blood-forge-studio', id, ok, data, error }`).

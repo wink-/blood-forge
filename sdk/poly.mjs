@@ -648,6 +648,7 @@ export function createPolyApi(ex) {
 
   return {
     version: ex.poly_version() >>> 0,
+    memory: ex.memory,
     earcut,
     deviation,
     CrossSection,

@@ -37,6 +37,7 @@ export async function createForge(opts = {}) {
     Solid: poly.Solid,
     FrameModel: stiff.FrameModel,
     Catalog,
+    poly,
     render,
     packStudioScene: render.packStudioScene,
     optimizeCutList: stiff.optimizeCutList,

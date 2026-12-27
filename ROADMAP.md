@@ -22,15 +22,16 @@ Tracks the evolution of `blood-forge` into a fully **Blood-forward**, zero-impor
 ---
 
 ## Item #2 — 3D Solid Boolean CSG in `blood_poly.wasm` (`Solid.union / subtract / intersect`)
-- [x] **Shipped in v0.7.0 (`blood_poly.wasm` v101: `137,538 B` shaken / `56.3 KB` gz, `0` imports, `17` exports)**
-  - [x] Watertight, coplanar-safe 3D Solid Boolean CSG in `crates/blood_poly/src/boolean3d.blood`, reusing flat BVH + Möller-Trumbore ray parity (`collide.blood`), spatial-hash vertex welding, two-pass conformal edge-split propagation (0 T-junctions), **Sloan 1993 Constrained Edge-Flip** triangulation, and BVH coplanar + 5-ray parity classification.
-  - [x] Exposed `poly_boolean_3d` (`0` WASM imports, `poly_version = 101`) and wired `Solid.isEmpty()`, `boolean()`, `union()`, `subtract()`, `intersect()`, `Solid.unionAll()`, and `Solid.subtractAll()` in `sdk/poly.mjs` + `sdk/index.d.ts`.
-  - [x] Upgraded `sdk/builders.mjs`:
+- [x] **Shipped in v0.7.0 & dogfood-hardened (`blood_poly.wasm` v101: `138,871 B` shaken / `56.8 KB` gz, `0` imports, `17` exports)**
+  - [x] Watertight, coplanar-safe 3D Solid Boolean CSG in `crates/blood_poly/src/boolean3d.blood`, reusing flat BVH + Möller-Trumbore ray parity (`collide.blood`), spatial-hash vertex welding, two-pass conformal edge-split propagation (0 T-junctions), **Sloan 1993 Constrained Edge-Flip** triangulation (with boundary-edge mask `bmask` + `> o_eps` convexity guard preventing boundary-chord slivers), exact parent triangle unit-normal classification, and BVH coplanar + 5-ray parity voting.
+  - [x] Exposed `poly_boolean_3d` (`0` WASM imports, `poly_version = 101`) + `forge.poly.memory` observability, and wired `Solid.isEmpty()`, `boolean()`, `union()`, `subtract()`, `intersect()`, `Solid.unionAll()`, and `Solid.subtractAll()` in `sdk/poly.mjs` + `sdk/index.d.ts`.
+  - [x] Upgraded `sdk/builders.mjs` & `sdk/assembly.mjs`:
     - Rounded enclosures (`cornerR > 0`) **with** side cutouts via 3D boolean subtraction (`cornerRApplied = R`; `cornerR: 0` keeps fast 4-wall path).
-    - True single-manifold boolean-unioned `report.printParts` (`enclosure_body`, `enclosure_lid_assembly` — `components === 1`, `openEdges === 0`, zero internal seam walls under bosses/ears/walls).
+    - True single-manifold boolean-unioned `report.printParts` (`enclosure_body`, `enclosure_lid_assembly` — `components === 1`, `openEdges === 0`, zero internal seam walls under bosses/ears/walls) with explicit `printPartsWatertight` validation gate failing `report.ok` if any shell is non-manifold.
+    - Actionable empty-boolean warning + alignment/overlap hint when a boolean part yields 0 triangles.
     - Declarative `assembly` boolean CSG (`shape: 'boolean'`, `toolOnly`, `subtract`, `unionWith`, `intersectWith`).
     - Optional 2-part boolean casting mold cavity subtraction for `fountain` (`moldMode: 'boolean'`).
-  - [x] **Verification:** `37/37` native Blood tests (incl. 5 boss-on-floor positions at `volErr = 0`), `tests/test_boolean_3d.mjs` (`5/5` passed — rounded 4-face enclosure `genus=6` in `125.8 ms`, boolean fountain `4.22 L` halves), visual PNG sign-off (`enc_all`, `enc_iso_back`, `enc_body_cut`, `fountain_bool_all`, `bracket_all`), `0` WASM imports.
+  - [x] **Verification:** `38/38` native Blood tests (incl. rounded enclosure floor∪wall & lid∪lip regression), `tests/test_boolean_3d.mjs` (`5/5` passed), **5-test Item #2 dogfood suite (`tests/test_dogfood_item2_boolean3d.mjs`, `5/5` passed)** covering `15/15` rounded enclosure sizes (up from `2/15` pre-fix) + extreme cutouts + MCP packet (`bed.3mf` `2` meshes), 12-op NEMA-17 manifold (`genus=7`, `82,929` amber cut px) + 90°/45° hollow steel saddle copes, empty-boolean recovery + codemode round-trip, `fountain` `moldMode: 'boolean'` optimization + CLI `--packet`, and 40-op endurance (`poly` heap `2.44 MB < 16 MB`, bit-exact determinism, `0` imports) + visual PNG sign-off (`df2_1`–`df2_4`).
 
 ---
 

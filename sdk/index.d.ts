@@ -712,6 +712,14 @@ export interface Forge {
     materials: Record<MaterialId, MaterialProps>;
     sections: Record<SectionId, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
   };
+  poly: {
+    version: number;
+    readonly memory: WebAssembly.Memory;
+    earcut: Forge['earcut'];
+    deviation: Forge['deviation'];
+    CrossSection: Forge['CrossSection'];
+    Solid: Forge['Solid'];
+  };
   render: RenderApi;
   packStudioScene: RenderApi['packStudioScene'];
   assembly(title?: string, opts?: { bom?: BomItem[] }): AssemblyBuilder;

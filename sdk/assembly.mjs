@@ -111,7 +111,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         });
         if (!rep.isManifold) {
           allManifold = false;
-          warnings.push(`Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}, vol=${rep.volumeCm3.toFixed(2)} cm3).`);
+          if (rep.triCount === 0) {
+            warnings.push(`Part "${s.name}" is empty (0 triangles) — boolean subtract/intersect or profile offset produced no geometry.`);
+            hints.push(`Check operand alignment/overlap for "${s.name}" (ensure subtract cutter does not engulf base, and intersect operands overlap).`);
+          } else {
+            warnings.push(`Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}, vol=${rep.volumeCm3.toFixed(2)} cm3).`);
+          }
         }
         openEdges += rep.openEdges;
         nonManifoldEdges += rep.nonManifoldEdges;
