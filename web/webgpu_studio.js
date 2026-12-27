@@ -222,138 +222,7 @@ function mat4Mul(a, b) {
   return out;
 }
 
-// Expand indexed Solid triangles into flat non-indexed vertex buffer (13 floats/vert: pos3, nrm3, col3, rough, metal, risk, util)
-function buildSolidVertices(recipeRes, visualMode, feaExag) {
-  const parts = recipeRes.parts || [];
-  const data = [];
-  let minY = Infinity, maxY = -Infinity;
-  let minX = Infinity, maxX = -Infinity;
-  let minZ = Infinity, maxZ = -Infinity;
-  const updateBounds = (x, y, z) => {
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  };
-
-  const pushTriVert = (x, y, z, nx, ny, nz, cr, cg, cb, rough, metal, risk, util) => {
-    updateBounds(x, y, z);
-    data.push(x, y, z, nx, ny, nz, cr, cg, cb, rough, metal, risk, util);
-  };
-
-  const feaMode = visualMode === 'fea' && recipeRes.fea && recipeRes.fea.ok;
-  const useDraft = visualMode === 'mold_draft';
-  const useOverhang = visualMode === 'overhang';
-
-  // In FEA mode, show non-frame solids subdued AND add deformed 3D beam prisms driven by blood-stiff stations!
-  for (const p of parts) {
-    const s = p.solid;
-    const v = s.verts;
-    const t = s.tris;
-    const col = s.color;
-    const rough = s.roughness;
-    const metal = s.metalness;
-    const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
-
-    // If FEA mode is active and we have a member matching this solid, skip undeformed member solid (we draw deformed tube + ghost wireframe!)
-    if (feaMode && recipeRes.fea.members.some((m) => m.name === s.name)) {
-      continue;
-    }
-
-    for (let i = 0; i < t.length; i += 3) {
-      const a = t[i], b = t[i + 1], c = t[i + 2];
-      const ax = v[a * 3], ay = v[a * 3 + 1], az = v[a * 3 + 2];
-      const bx = v[b * 3], by = v[b * 3 + 1], bz = v[b * 3 + 2];
-      const cx = v[c * 3], cy = v[c * 3 + 1], cz = v[c * 3 + 2];
-      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-      let nx = e1y * e2z - e1z * e2y;
-      let ny = e1z * e2x - e1x * e2z;
-      let nz = e1x * e2y - e1y * e2x;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      nx /= nl; ny /= nl; nz /= nl;
-      const ra = riskArr ? riskArr[a] : 0;
-      const rb = riskArr ? riskArr[b] : 0;
-      const rc = riskArr ? riskArr[c] : 0;
-      const uFlag = feaMode ? -1.0 : 0.0;
-      pushTriVert(ax, ay, az, nx, ny, nz, col[0], col[1], col[2], rough, metal, ra, uFlag);
-      pushTriVert(bx, by, bz, nx, ny, nz, col[0], col[1], col[2], rough, metal, rb, uFlag);
-      pushTriVert(cx, cy, cz, nx, ny, nz, col[0], col[1], col[2], rough, metal, rc, uFlag);
-    }
-  }
-
-  const lines = [];
-  if (feaMode) {
-    // Normalize stress utilization relative to yield (capped at 1.0, amplified slightly if very low so gradients pop cleanly!)
-    const maxUtilRaw = Math.max(0.01, ...recipeRes.fea.members.map((m) => m.peakUtilization));
-    const utilScale = maxUtilRaw < 0.25 ? (0.85 / maxUtilRaw) : 1.0;
-
-    for (const mem of recipeRes.fea.members) {
-      const sts = mem.stations;
-      const bw = Math.max(18, (mem.sectionDims?.[0] || 50) * 0.55);
-      const bh = Math.max(18, (mem.sectionDims?.[1] || 50) * 0.55);
-      // Ghost undeformed centerline
-      for (let k = 0; k < sts.length - 1; k++) {
-        const p0 = sts[k].pos, p1 = sts[k + 1].pos;
-        lines.push(p0[0], p0[1], p0[2], 0.45, 0.55, 0.72, p1[0], p1[1], p1[2], 0.45, 0.55, 0.72);
-      }
-      // Deformed extruded rectangular beam segments colored by von Mises utilization!
-      for (let k = 0; k < sts.length - 1; k++) {
-        const s0 = sts[k], s1 = sts[k + 1];
-        const q0 = [s0.pos[0] + s0.disp[0] * feaExag, s0.pos[1] + s0.disp[1] * feaExag, s0.pos[2] + s0.disp[2] * feaExag];
-        const q1 = [s1.pos[0] + s1.disp[0] * feaExag, s1.pos[1] + s1.disp[1] * feaExag, s1.pos[2] + s1.disp[2] * feaExag];
-        const dx = q1[0] - q0[0], dy = q1[1] - q0[1], dz = q1[2] - q0[2];
-        const dl = Math.hypot(dx, dy, dz) || 1;
-        const ux = dx / dl, uy = dy / dl, uz = dz / dl;
-        let vx, vy, vz;
-        if (Math.abs(ux) < 1e-4 && Math.abs(uz) < 1e-4) { vx = 1; vy = 0; vz = 0; }
-        else { vx = -uy * ux; vy = 1 - uy * uy; vz = -uy * uz; const m = Math.hypot(vx, vy, vz) || 1; vx /= m; vy /= m; vz /= m; }
-        const wx = uy * vz - uz * vy, wy = uz * vx - ux * vz, wz = ux * vy - uy * vx;
-        const off = [[-bw, -bh], [bw, -bh], [bw, bh], [-bw, bh]];
-        const ring0 = off.map(([a, b]) => [q0[0] + vx * a + wx * b, q0[1] + vy * a + wy * b, q0[2] + vz * a + wz * b]);
-        const ring1 = off.map(([a, b]) => [q1[0] + vx * a + wx * b, q1[1] + vy * a + wy * b, q1[2] + vz * a + wz * b]);
-        const u0 = Math.min(1.0, s0.utilization * utilScale);
-        const u1 = Math.min(1.0, s1.utilization * utilScale);
-        for (let f = 0; f < 4; f++) {
-          const fn = (f + 1) % 4;
-          const a = ring0[f], b = ring0[fn], c = ring1[fn], d = ring1[f];
-          const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
-          const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
-          let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          nx /= nl; ny /= nl; nz /= nl;
-          pushTriVert(a[0], a[1], a[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
-          pushTriVert(b[0], b[1], b[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
-          pushTriVert(c[0], c[1], c[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
-          pushTriVert(a[0], a[1], a[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u0);
-          pushTriVert(c[0], c[1], c[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
-          pushTriVert(d[0], d[1], d[2], nx, ny, nz, 1, 1, 1, 0.3, 0.1, 0, u1);
-        }
-      }
-    }
-  }
-
-  if (!Number.isFinite(minY)) { minX = -50; maxX = 50; minY = 0; maxY = 50; minZ = -50; maxZ = 50; }
-  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 100);
-  const gridY = minY - 0.5;
-  const gHalf = Math.ceil(span * 0.9 / 50) * 50;
-  const gStep = Math.max(20, Math.round(gHalf / 10));
-  const cx = Math.round((minX + maxX) * 0.5 / gStep) * gStep;
-  const cz = Math.round((minZ + maxZ) * 0.5 / gStep) * gStep;
-  for (let i = -gHalf; i <= gHalf; i += gStep) {
-    const major = i === 0;
-    const c = major ? [0.22, 0.45, 0.68] : [0.16, 0.21, 0.29];
-    lines.push(cx + i, gridY, cz - gHalf, ...c, cx + i, gridY, cz + gHalf, ...c);
-    lines.push(cx - gHalf, gridY, cz + i, ...c, cx + gHalf, gridY, cz + i, ...c);
-  }
-
-  return {
-    verts: new Float32Array(data),
-    vertCount: data.length / 13,
-    lines: new Float32Array(lines),
-    lineVertCount: lines.length / 6,
-    bounds: { minX, maxX, minY, maxY, minZ, maxZ, span },
-  };
-}
+// Geometry/normal/FEA-beam/ground-grid packing now runs zero-copy inside blood_render.wasm (forge.packStudioScene).
 
 async function createRenderer(canvas, onGpuError) {
   if (typeof navigator !== 'undefined' && navigator.gpu) {
@@ -645,7 +514,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.5</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.6</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
@@ -800,7 +669,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
 
   function rebuildMesh() {
     if (!state.res) return;
-    state.meshData = buildSolidVertices(state.res, state.activeMode, state.feaExag);
+    state.meshData = forge.packStudioScene(state.res, state.activeMode, state.feaExag);
     renderer.upload(state.meshData);
     updateHudControls();
     renderFrame();
@@ -1236,6 +1105,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     getShopMarkdown() {
       return state.res?.toShopMarkdown ? state.res.toShopMarkdown() : (state.res ? forge.renderShopMarkdown(state.res, state.res.spec || null) : '');
     },
+    getVersions: () => forge.versions,
     getCatalog() {
       const sections = {};
       for (const [k, v] of Object.entries(forge.Catalog.sections)) {
@@ -1287,6 +1157,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'exportDXF') data = api.exportDXF(payload || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());
       else if (action === 'export3MF') data = Array.from(api.export3MF());
+      else if (action === 'getVersions') data = api.getVersions();
       else if (action === 'getCatalog') data = api.getCatalog();
       else if (action === 'listRecipes') data = api.listRecipes();
       else if (action === 'setMode') { api.setMode(payload?.mode); data = { mode: state.activeMode }; }

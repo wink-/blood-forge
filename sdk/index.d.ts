@@ -583,8 +583,27 @@ export interface AssemblyBuilder {
   verify(domain?: DomainKind, thresholds?: AssemblyThresholds): AssemblyReport;
 }
 
+export interface RenderApi {
+  version: number;
+  readonly memory: WebAssembly.Memory;
+  crc32(data: Uint8Array | string): number;
+  adler32(data: Uint8Array | string): number;
+  deflateRaw(data: Uint8Array | string): Uint8Array;
+  zlibCompress(data: Uint8Array | string): Uint8Array;
+  encodePngRgb(rgb: Uint8Array, width: number, height: number): Uint8Array;
+  zipPack(entries: Array<{ name: string; data: Uint8Array | string }>): Uint8Array;
+  packStudioScene(recipeRes: AssemblyReport, visualMode: string, feaExag?: number): {
+    verts: Float32Array;
+    vertCount: number;
+    lines: Float32Array;
+    lineVertCount: number;
+    zeroCopy: boolean;
+    bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; span: number };
+  };
+}
+
 export interface Forge {
-  versions: { poly: number; stiff: number };
+  versions: { poly: number; stiff: number; render: number };
   units: {
     parseLengthMm(val: LengthInput, fallback?: number): number;
     parseMassKg(val: MassInput, fallback?: number): number;
@@ -619,6 +638,8 @@ export interface Forge {
     materials: Record<MaterialId, MaterialProps>;
     sections: Record<SectionId, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
   };
+  render: RenderApi;
+  packStudioScene: RenderApi['packStudioScene'];
   assembly(title?: string, opts?: { bom?: BomItem[] }): AssemblyBuilder;
   optimizeCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): CutListResult;
   /** 2D MaxRects BSSF sheet-goods nesting with kerf, edge margins, and grain-lock rotation flags. */
@@ -628,8 +649,8 @@ export interface Forge {
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
-  renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' }): string;
-  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' }): Uint8Array;
+  renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea'; edges?: boolean }): string;
+  renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right'; edges?: boolean }): Uint8Array;
   renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
   packForPrintBed(parts: Solid | Array<Solid | { solid: Solid; name?: string }>, opts?: PrintBedOptions): PrintBedResult;
   /** Declarative human-unit builder (enclosure | workbench | trailer | planter | fountain | frame | assembly). */
@@ -646,7 +667,10 @@ export interface Forge {
 export function createForge(opts?: {
   polyWasm?: BufferSource | WebAssembly.Module | string;
   stiffWasm?: BufferSource | WebAssembly.Module | string;
+  renderWasm?: BufferSource | WebAssembly.Module | string;
 }): Promise<Forge>;
+
+export function createRenderApi(exports: WebAssembly.Exports): RenderApi;
 
 export const units: Forge['units'];
 export const BUILDER_SCHEMAS: Forge['BUILDER_SCHEMAS'];
@@ -673,12 +697,12 @@ export function renderSheetNestSVG(
 
 export function renderBlueprintSVG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
-  opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea' },
+  opts?: { width?: number; height?: number; title?: string; colorBy?: 'material' | 'fea'; edges?: boolean },
 ): string;
 
 export function renderBlueprintPNG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
-  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right' },
+  opts?: { width?: number; height?: number; colorBy?: 'material' | 'fea'; view?: 'all' | 'top' | 'iso' | 'front' | 'right'; edges?: boolean },
 ): Uint8Array;
 
 export function packForPrintBed(

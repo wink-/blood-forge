@@ -39,11 +39,13 @@ function stripModule(src, isRecipe = false) {
 
 const polyWasm = loadWasmB64('dist/blood_poly.wasm');
 const stiffWasm = loadWasmB64('dist/blood_stiff.wasm');
-const totalGzKb = ((polyWasm.gz + stiffWasm.gz) / 1024).toFixed(1);
+const renderWasm = loadWasmB64('dist/blood_render.wasm');
+const totalGzKb = ((polyWasm.gz + stiffWasm.gz + renderWasm.gz) / 1024).toFixed(1);
 const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
 
 const sdkCode = [
   stripModule(read('sdk/wasm_loader.mjs')),
+  stripModule(read('sdk/render.mjs')),
   stripModule(read('sdk/units.mjs')),
   stripModule(read('sdk/export_3mf.mjs')),
   stripModule(read('sdk/export_dxf.mjs')),
@@ -89,6 +91,7 @@ const html = `<!doctype html>
   <script type="module">
 const __BF_POLY_B64__ = ${JSON.stringify(polyWasm.b64)};
 const __BF_STIFF_B64__ = ${JSON.stringify(stiffWasm.b64)};
+const __BF_RENDER_B64__ = ${JSON.stringify(renderWasm.b64)};
 const __BF_WASM_INFO__ = ${JSON.stringify(wasmInfo)};
 
 ${sdkCode}
@@ -104,6 +107,7 @@ ${recipeBundles.join(',\n')}
     const forge = await createForge({
       polyWasm: __BF_POLY_B64__,
       stiffWasm: __BF_STIFF_B64__,
+      renderWasm: __BF_RENDER_B64__,
     });
     await mountStudio({ forge, recipes: __BF_RECIPES__, wasmInfo: __BF_WASM_INFO__ });
   } catch (e) {
@@ -125,4 +129,4 @@ writeFileSync(resolve(ROOT, 'docs/index.html'), html, 'utf8');
 if (ARTIFACT_OUT && existsSync(dirname(ARTIFACT_OUT))) {
   writeFileSync(ARTIFACT_OUT, html, 'utf8');
 }
-console.log(`Packed Blood Forge Studio: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${polyWasm.raw}+${stiffWasm.raw} B raw, ${totalGzKb} KB gzip9, 0 imports)`);
+console.log(`Packed Blood Forge Studio: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${polyWasm.raw}+${stiffWasm.raw}+${renderWasm.raw} B raw, ${totalGzKb} KB gzip9, 0 imports)`);

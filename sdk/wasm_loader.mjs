@@ -66,6 +66,14 @@ export function createArena(ex) {
         read: (n = len) => new Float64Array(ex.memory.buffer, ptr, n).slice(),
       };
     },
+    f32In(arr) {
+      const src = arr instanceof Float32Array ? arr : Float32Array.from(arr);
+      const len = src.length;
+      if (len === 0) return { ptr: 0, len: 0 };
+      const ptr = alloc(len * 4, 8);
+      new Float32Array(ex.memory.buffer, ptr, len).set(src);
+      return { ptr, len };
+    },
     f32Out(len) {
       if (len <= 0) return { ptr: 0, len: 0, read: () => new Float32Array(0) };
       const ptr = alloc(len * 4, 8);
@@ -74,6 +82,14 @@ export function createArena(ex) {
         len,
         read: (n = len) => new Float32Array(ex.memory.buffer, ptr, n).slice(),
       };
+    },
+    i32In(arr) {
+      const src = arr instanceof Int32Array ? arr : Int32Array.from(arr);
+      const len = src.length;
+      if (len === 0) return { ptr: 0, len: 0 };
+      const ptr = alloc(len * 4, 8);
+      new Int32Array(ex.memory.buffer, ptr, len).set(src);
+      return { ptr, len };
     },
     u32In(arr) {
       const src = arr instanceof Uint32Array ? arr : Uint32Array.from(arr);
@@ -91,6 +107,14 @@ export function createArena(ex) {
         len,
         read: (n = len) => new Uint32Array(ex.memory.buffer, ptr, n).slice(),
       };
+    },
+    u8In(arr) {
+      const src = arr instanceof Uint8Array ? arr : Uint8Array.from(arr);
+      const len = src.length;
+      if (len === 0) return { ptr: 0, len: 0 };
+      const ptr = alloc(len, 8);
+      new Uint8Array(ex.memory.buffer, ptr, len).set(src);
+      return { ptr, len };
     },
     u8Out(len) {
       if (len <= 0) return { ptr: 0, len: 0, read: () => new Uint8Array(0) };

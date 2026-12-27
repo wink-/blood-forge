@@ -1,0 +1,530 @@
+// Zero-dependency RFC 1951 DEFLATE (hash-chain LZ77 + fixed Huffman + stored fallback),
+// RFC 1950 Zlib, IEEE 802.3 CRC-32, Adler-32, adaptive-filter PNG RGB encoder,
+// and DEFLATE-compressed PKZIP (.3MF) archive packer.
+namespace blood_render
+
+priv struct BitWriter {
+    out: Vec<u8>,
+    buf: u32,
+    bits: u32,
+}
+
+priv fn bw_new(cap: u64) -> BitWriter {
+    BitWriter { out: Vec.with_capacity<u8>(cap), buf: 0u32, bits: 0u32 }
+}
+
+priv fn bw_write_bits(mut bw: BitWriter, val: u32, n: u32) {
+    bw.buf = bw.buf | (val << bw.bits)
+    bw.bits += n
+    while bw.bits >= 8u32 {
+        bw.out.push((bw.buf & 0xFFu32).to_u8())
+        bw.buf = bw.buf >> 8u32
+        bw.bits -= 8u32
+    }
+}
+
+priv fn bw_write_msb(mut bw: BitWriter, code: u32, n: u32) {
+    let rev: u32 = 0u32
+    for i in 0..n {
+        rev = (rev << 1u32) | ((code >> i) & 1u32)
+    }
+    bw_write_bits(mut bw, rev, n)
+}
+
+priv fn bw_write_lit(mut bw: BitWriter, sym: u32) {
+    if sym <= 143u32 {
+        bw_write_msb(mut bw, 48u32 + sym, 8u32)
+    } else if sym <= 255u32 {
+        bw_write_msb(mut bw, 400u32 + (sym - 144u32), 9u32)
+    } else if sym <= 279u32 {
+        bw_write_msb(mut bw, sym - 256u32, 7u32)
+    } else {
+        bw_write_msb(mut bw, 192u32 + (sym - 280u32), 8u32)
+    }
+}
+
+priv fn bw_flush(mut bw: BitWriter) {
+    if bw.bits > 0u32 {
+        bw.out.push((bw.buf & 0xFFu32).to_u8())
+        bw.buf = 0u32
+        bw.bits = 0u32
+    }
+}
+
+priv fn make_crc_table() -> [u32; 256] {
+    let tbl: [u32; 256] = [0u32; 256]
+    for i in 0..256 {
+        let c: u32 = i.to_u32()
+        for _ in 0..8 {
+            if (c & 1u32) != 0u32 {
+                c = 0xEDB8_8320u32 ^ (c >> 1u32)
+            } else {
+                c = c >> 1u32
+            }
+        }
+        tbl[i] = c
+    }
+    tbl
+}
+
+priv fn crc32_range_tbl(tbl: [u32; 256], data: [u8], start: u64, end: u64) -> u32 {
+    let c: u32 = 0xFFFF_FFFFu32
+    let e: u64 = if end > data.len() { data.len() } else { end }
+    for i in start..e {
+        let idx: u64 = ((c ^ data[i].to_u32()) & 0xFFu32).to_u64()
+        c = tbl[idx] ^ (c >> 8u32)
+    }
+    c ^ 0xFFFF_FFFFu32
+}
+
+pub fn crc32_range(data: [u8], start: u64, end: u64) -> u32 {
+    let tbl: [u32; 256] = make_crc_table()
+    crc32_range_tbl(tbl, data, start, end)
+}
+
+pub fn crc32(data: [u8]) -> u32 {
+    crc32_range(data, 0, data.len())
+}
+
+pub fn adler32(data: [u8]) -> u32 {
+    let s1: u32 = 1u32
+    let s2: u32 = 0u32
+    let n: u64 = data.len()
+    let i: u64 = 0
+    while i < n {
+        let end: u64 = i + 5552
+        if end > n { end = n }
+        while i < end {
+            s1 += data[i].to_u32()
+            s2 += s1
+            i += 1
+        }
+        s1 = s1 % 65521u32
+        s2 = s2 % 65521u32
+    }
+    (s2 << 16u32) | s1
+}
+
+@overflow(wrap)
+priv fn hash3(input: [u8], pos: u64) -> u64 {
+    let v: u32 = (input[pos].to_u32() << 10u32) ^ (input[pos + 1].to_u32() << 5u32) ^ input[pos + 2].to_u32()
+    ((v * 2654435761u32) >> 20u32).to_u64() & 4095
+}
+
+priv fn deflate_stored_vec(input: [u8]) -> Vec<u8> {
+    let n: u64 = input.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n + (n / 65535 + 1) * 5 + 8)
+    let pos: u64 = 0
+    let done: bool = false
+    while !done {
+        let rem: u64 = n - pos
+        let blk: u64 = if rem > 65535 { 65535 } else { rem }
+        let is_final: bool = (pos + blk) >= n
+        out.push(if is_final { 1u8 } else { 0u8 })
+        let len16: u32 = blk.to_u32()
+        let nlen16: u32 = len16 ^ 0xFFFFu32
+        out.push((len16 & 0xFFu32).to_u8())
+        out.push(((len16 >> 8u32) & 0xFFu32).to_u8())
+        out.push((nlen16 & 0xFFu32).to_u8())
+        out.push(((nlen16 >> 8u32) & 0xFFu32).to_u8())
+        for j in 0..blk {
+            out.push(input[pos + j])
+        }
+        pos += blk
+        if is_final { done = true }
+    }
+    out
+}
+
+pub fn deflate_raw_vec(input: [u8]) -> Vec<u8> {
+    let n: u64 = input.len()
+    if n == 0 {
+        let empty: Vec<u8> = Vec.with_capacity<u8>(2)
+        empty.push(0x03u8)
+        empty.push(0x00u8)
+        return empty
+    }
+
+    let len_base: [u32; 29] = [
+        3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32,
+        11u32, 13u32, 15u32, 17u32, 19u32, 23u32, 27u32, 31u32,
+        35u32, 43u32, 51u32, 59u32, 67u32, 83u32, 99u32, 115u32,
+        131u32, 163u32, 195u32, 227u32, 258u32,
+    ]
+    let len_extra: [u32; 29] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        1u32, 1u32, 1u32, 1u32, 2u32, 2u32, 2u32, 2u32,
+        3u32, 3u32, 3u32, 3u32, 4u32, 4u32, 4u32, 4u32,
+        5u32, 5u32, 5u32, 5u32, 0u32,
+    ]
+    let dist_base: [u32; 30] = [
+        1u32, 2u32, 3u32, 4u32, 5u32, 7u32, 9u32, 13u32,
+        17u32, 25u32, 33u32, 49u32, 65u32, 97u32, 129u32, 193u32,
+        257u32, 385u32, 513u32, 769u32, 1025u32, 1537u32, 2049u32, 3073u32,
+        4097u32, 6145u32, 8193u32, 12289u32, 16385u32, 24577u32,
+    ]
+    let dist_extra: [u32; 30] = [
+        0u32, 0u32, 0u32, 0u32, 1u32, 1u32, 2u32, 2u32,
+        3u32, 3u32, 4u32, 4u32, 5u32, 5u32, 6u32, 6u32,
+        7u32, 7u32, 8u32, 8u32, 9u32, 9u32, 10u32, 10u32,
+        11u32, 11u32, 12u32, 12u32, 13u32, 13u32,
+    ]
+
+    let bw: BitWriter = bw_new(n / 2 + 16)
+    // BFINAL=1, BTYPE=01 (fixed Huffman)
+    bw_write_bits(mut bw, 1u32, 1u32)
+    bw_write_bits(mut bw, 1u32, 2u32)
+
+    let head: Vec<u32> = Vec.with_capacity<u32>(4096)
+    for _ in 0..4096 { head.push(0xFFFF_FFFFu32) }
+    let prev: Vec<u32> = Vec.with_capacity<u32>(32768)
+    for _ in 0..32768 { prev.push(0xFFFF_FFFFu32) }
+
+    let i: u64 = 0
+    while i < n {
+        let best_len: u64 = 0
+        let best_dist: u64 = 0
+        let max_len: u64 = n - i
+        if max_len > 258 { max_len = 258 }
+
+        if max_len >= 3 {
+            let h: u64 = hash3(input, i)
+            let cand: u32 = head[h]
+            let wslot: u64 = i & 32767
+            prev[wslot] = cand
+            head[h] = i.to_u32()
+
+            let probes: u32 = 0u32
+            let cur: u32 = cand
+            let b0: u8 = input[i]
+            let b1: u8 = input[i + 1]
+            let b2: u8 = input[i + 2]
+            while cur != 0xFFFF_FFFFu32 && probes < 16u32 {
+                let cpos: u64 = cur.to_u64()
+                if cpos >= i { break }
+                let dist: u64 = i - cpos
+                if dist > 32768 || dist == 0 { break }
+                if input[cpos] == b0 && input[cpos + 1] == b1 && input[cpos + 2] == b2 {
+                    let l: u64 = 3
+                    while l < max_len && input[cpos + l] == input[i + l] {
+                        l += 1
+                    }
+                    if l > best_len {
+                        best_len = l
+                        best_dist = dist
+                        if l == max_len { break }
+                    }
+                }
+                cur = prev[cpos & 32767]
+                probes += 1u32
+            }
+        }
+
+        if best_len >= 3 {
+            let len_u32: u32 = best_len.to_u32()
+            let li: u64 = 28
+            for k in 0..28 {
+                if len_u32 < len_base[k + 1] {
+                    li = k
+                    break
+                }
+            }
+            bw_write_lit(mut bw, 257u32 + li.to_u32())
+            if len_extra[li] > 0u32 {
+                bw_write_bits(mut bw, len_u32 - len_base[li], len_extra[li])
+            }
+
+            let dist_u32: u32 = best_dist.to_u32()
+            let di: u64 = 29
+            for k in 0..29 {
+                if dist_u32 < dist_base[k + 1] {
+                    di = k
+                    break
+                }
+            }
+            bw_write_msb(mut bw, di.to_u32(), 5u32)
+            if dist_extra[di] > 0u32 {
+                bw_write_bits(mut bw, dist_u32 - dist_base[di], dist_extra[di])
+            }
+
+            // Keep hash chains warm across short/medium matches.
+            let ins_lim: u64 = if best_len > 32 { 32 } else { best_len }
+            for s in 1..ins_lim {
+                let sp: u64 = i + s
+                if sp + 2 < n {
+                    let sh: u64 = hash3(input, sp)
+                    prev[sp & 32767] = head[sh]
+                    head[sh] = sp.to_u32()
+                }
+            }
+            i += best_len
+        } else {
+            bw_write_lit(mut bw, input[i].to_u32())
+            i += 1
+        }
+    }
+
+    bw_write_lit(mut bw, 256u32)
+    bw_flush(mut bw)
+
+    if bw.out.len() >= n + 5 {
+        return deflate_stored_vec(input)
+    }
+    bw.out
+}
+
+pub fn zlib_compress_vec(input: [u8]) -> Vec<u8> {
+    let raw: Vec<u8> = deflate_raw_vec(input)
+    let out: Vec<u8> = Vec.with_capacity<u8>(raw.len() + 6)
+    // Zlib header: CM=8, CINFO=7 => 0x78; FLG=0x01 satisfies ((0x78 << 8) | 0x01) % 31 == 0.
+    out.push(0x78u8)
+    out.push(0x01u8)
+    for i in 0..raw.len() {
+        out.push(raw[i])
+    }
+    let adler: u32 = adler32(input)
+    out.push(((adler >> 24u32) & 0xFFu32).to_u8())
+    out.push(((adler >> 16u32) & 0xFFu32).to_u8())
+    out.push(((adler >> 8u32) & 0xFFu32).to_u8())
+    out.push((adler & 0xFFu32).to_u8())
+    out
+}
+
+priv fn paeth_predictor(a: i32, b: i32, c: i32) -> i32 {
+    let p: i32 = a + b - c
+    let pa: i32 = if p >= a { p - a } else { a - p }
+    let pb: i32 = if p >= b { p - b } else { b - p }
+    let pc: i32 = if p >= c { p - c } else { c - p }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+priv fn byte_abs_score(diff_u8: i32) -> i32 {
+    if diff_u8 > 128i32 { 256i32 - diff_u8 } else { diff_u8 }
+}
+
+priv fn push_u32_be(mut out: Vec<u8>, val: u32) {
+    out.push(((val >> 24u32) & 0xFFu32).to_u8())
+    out.push(((val >> 16u32) & 0xFFu32).to_u8())
+    out.push(((val >> 8u32) & 0xFFu32).to_u8())
+    out.push((val & 0xFFu32).to_u8())
+}
+
+priv fn push_u16_le(mut out: Vec<u8>, val: u32) {
+    out.push((val & 0xFFu32).to_u8())
+    out.push(((val >> 8u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, val: u32) {
+    out.push((val & 0xFFu32).to_u8())
+    out.push(((val >> 8u32) & 0xFFu32).to_u8())
+    out.push(((val >> 16u32) & 0xFFu32).to_u8())
+    out.push(((val >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_png_chunk(mut out: Vec<u8>, tbl: [u32; 256], t0: u8, t1: u8, t2: u8, t3: u8, data: [u8]) {
+    let dlen: u64 = data.len()
+    push_u32_be(mut out, dlen.to_u32())
+    let crc_start: u64 = out.len()
+    out.push(t0)
+    out.push(t1)
+    out.push(t2)
+    out.push(t3)
+    for i in 0..dlen { out.push(data[i]) }
+    let crc: u32 = crc32_range_tbl(tbl, out.view_of(), crc_start, out.len())
+    push_u32_be(mut out, crc)
+}
+
+pub fn encode_png_rgb_vec(rgb: [u8], width: u32, height: u32) -> Vec<u8> {
+    let w: u64 = width.to_u64()
+    let h: u64 = height.to_u64()
+    let row_bytes: u64 = w * 3
+    if w == 0 || h == 0 || rgb.len() < row_bytes * h {
+        return []
+    }
+
+    // Adaptive per-scanline filtering: pick best of None (0), Sub (1), Up (2), Paeth (4).
+    let filtered: Vec<u8> = Vec.with_capacity<u8>(h * (row_bytes + 1))
+    let r_none: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    let r_sub: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    let r_up: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    let r_paeth: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    for _ in 0..row_bytes {
+        r_none.push(0u8)
+        r_sub.push(0u8)
+        r_up.push(0u8)
+        r_paeth.push(0u8)
+    }
+
+    for y in 0..h {
+        let src: u64 = y * row_bytes
+        let prev_src: u64 = if y > 0 { (y - 1) * row_bytes } else { 0 }
+        let s_none: i32 = 0i32
+        let s_sub: i32 = 0i32
+        let s_up: i32 = 0i32
+        let s_paeth: i32 = 0i32
+        for x in 0..row_bytes {
+            let cur: i32 = rgb[src + x].to_i32()
+            let a: i32 = if x >= 3 { rgb[src + x - 3].to_i32() } else { 0i32 }
+            let b: i32 = if y > 0 { rgb[prev_src + x].to_i32() } else { 0i32 }
+            let c: i32 = if y > 0 && x >= 3 { rgb[prev_src + x - 3].to_i32() } else { 0i32 }
+
+            let d0: i32 = cur & 0xFFi32
+            let d1: i32 = (cur - a) & 0xFFi32
+            let d2: i32 = (cur - b) & 0xFFi32
+            let d4: i32 = (cur - paeth_predictor(a, b, c)) & 0xFFi32
+
+            r_none[x] = d0.to_u8()
+            r_sub[x] = d1.to_u8()
+            r_up[x] = d2.to_u8()
+            r_paeth[x] = d4.to_u8()
+
+            s_none += byte_abs_score(d0)
+            s_sub += byte_abs_score(d1)
+            s_up += byte_abs_score(d2)
+            s_paeth += byte_abs_score(d4)
+        }
+
+        let best_f: u8 = 0u8
+        let best_s: i32 = s_none
+        if s_sub < best_s {
+            best_s = s_sub
+            best_f = 1u8
+        }
+        if s_up < best_s {
+            best_s = s_up
+            best_f = 2u8
+        }
+        if s_paeth < best_s { best_f = 4u8 }
+
+        filtered.push(best_f)
+        if best_f == 0u8 {
+            for x in 0..row_bytes { filtered.push(r_none[x]) }
+        } else if best_f == 1u8 {
+            for x in 0..row_bytes { filtered.push(r_sub[x]) }
+        } else if best_f == 2u8 {
+            for x in 0..row_bytes { filtered.push(r_up[x]) }
+        } else {
+            for x in 0..row_bytes { filtered.push(r_paeth[x]) }
+        }
+    }
+
+    let idat: Vec<u8> = zlib_compress_vec(filtered.view_of())
+    let tbl: [u32; 256] = make_crc_table()
+    let png: Vec<u8> = Vec.with_capacity<u8>(idat.len() + 64)
+    png.push(137u8)
+    png.push(80u8)
+    png.push(78u8)
+    png.push(71u8)
+    png.push(13u8)
+    png.push(10u8)
+    png.push(26u8)
+    png.push(10u8)
+
+    let ihdr: Vec<u8> = Vec.with_capacity<u8>(13)
+    push_u32_be(mut ihdr, width)
+    push_u32_be(mut ihdr, height)
+    ihdr.push(8u8)
+    ihdr.push(2u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+
+    // IHDR = 73,72,68,82; IDAT = 73,68,65,84; IEND = 73,69,78,68
+    push_png_chunk(mut png, tbl, 73u8, 72u8, 68u8, 82u8, ihdr.view_of())
+    push_png_chunk(mut png, tbl, 73u8, 68u8, 65u8, 84u8, idat.view_of())
+    let empty: [u8; 0] = []
+    push_png_chunk(mut png, tbl, 73u8, 69u8, 78u8, 68u8, empty)
+    png
+}
+
+// entry_meta: 4 u32s per entry: [name_off, name_len, data_off, data_len]
+// Automatically selects DEFLATE (method 8) when smaller than raw, else STORE (method 0).
+pub fn zip_pack_vec(entry_meta: [u32], names: [u8], data: [u8]) -> Vec<u8> {
+    let n_entries: u64 = entry_meta.len() / 4
+    let tbl: [u32; 256] = make_crc_table()
+    let out: Vec<u8> = Vec.with_capacity<u8>(data.len() / 2 + names.len() * 2 + n_entries * 96 + 32)
+    let cd: Vec<u8> = Vec.with_capacity<u8>(names.len() + n_entries * 48)
+
+    for i in 0..n_entries {
+        let b: u64 = i * 4
+        let noff: u64 = entry_meta[b].to_u64()
+        let nlen: u64 = entry_meta[b + 1].to_u64()
+        let doff: u64 = entry_meta[b + 2].to_u64()
+        let dlen: u64 = entry_meta[b + 3].to_u64()
+        if noff + nlen > names.len() || doff + dlen > data.len() {
+            return []
+        }
+
+        let local_off: u32 = out.len().to_u32()
+        let crc: u32 = crc32_range_tbl(tbl, data, doff, doff + dlen)
+        let entry_bytes: Vec<u8> = Vec.with_capacity<u8>(dlen)
+        for j in 0..dlen { entry_bytes.push(data[doff + j]) }
+
+        let use_deflate: bool = false
+        let deflated: Vec<u8> = []
+        if dlen >= 32 {
+            deflated = deflate_raw_vec(entry_bytes.view_of())
+            if deflated.len() < dlen {
+                use_deflate = true
+            }
+        }
+
+        let method: u32 = if use_deflate { 8u32 } else { 0u32 }
+        let comp_len: u32 = if use_deflate { deflated.len().to_u32() } else { dlen.to_u32() }
+        let uncomp_len: u32 = dlen.to_u32()
+
+        // Local file header (30B)
+        push_u32_le(mut out, 0x0403_4B50u32)
+        push_u16_le(mut out, 20u32)
+        push_u16_le(mut out, 0u32)
+        push_u16_le(mut out, method)
+        push_u16_le(mut out, 0u32)
+        push_u16_le(mut out, 0x21u32)
+        push_u32_le(mut out, crc)
+        push_u32_le(mut out, comp_len)
+        push_u32_le(mut out, uncomp_len)
+        push_u16_le(mut out, nlen.to_u32())
+        push_u16_le(mut out, 0u32)
+        for j in 0..nlen { out.push(names[noff + j]) }
+        if use_deflate {
+            for j in 0..deflated.len() { out.push(deflated[j]) }
+        } else {
+            for j in 0..dlen { out.push(data[doff + j]) }
+        }
+
+        // Central directory header (46B)
+        push_u32_le(mut cd, 0x0201_4B50u32)
+        push_u16_le(mut cd, 20u32)
+        push_u16_le(mut cd, 20u32)
+        push_u16_le(mut cd, 0u32)
+        push_u16_le(mut cd, method)
+        push_u16_le(mut cd, 0u32)
+        push_u16_le(mut cd, 0x21u32)
+        push_u32_le(mut cd, crc)
+        push_u32_le(mut cd, comp_len)
+        push_u32_le(mut cd, uncomp_len)
+        push_u16_le(mut cd, nlen.to_u32())
+        push_u16_le(mut cd, 0u32)
+        push_u16_le(mut cd, 0u32)
+        push_u16_le(mut cd, 0u32)
+        push_u16_le(mut cd, 0u32)
+        push_u32_le(mut cd, 0u32)
+        push_u32_le(mut cd, local_off)
+        for j in 0..nlen { cd.push(names[noff + j]) }
+    }
+
+    let cd_off: u32 = out.len().to_u32()
+    let cd_size: u32 = cd.len().to_u32()
+    for j in 0..cd.len() { out.push(cd[j]) }
+
+    // End of Central Directory (22B)
+    push_u32_le(mut out, 0x0605_4B50u32)
+    push_u16_le(mut out, 0u32)
+    push_u16_le(mut out, 0u32)
+    push_u16_le(mut out, n_entries.to_u32())
+    push_u16_le(mut out, n_entries.to_u32())
+    push_u32_le(mut out, cd_size)
+    push_u32_le(mut out, cd_off)
+    push_u16_le(mut out, 0u32)
+    out
+}

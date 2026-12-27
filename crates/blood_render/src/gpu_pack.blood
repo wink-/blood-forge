@@ -1,0 +1,323 @@
+// Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid buffer packer.
+// Solid vertex stride: 13 f32s [pos3, nrm3, col3, rough, metal, risk, util]
+// Line vertex stride:   6 f32s [pos3, col3]
+namespace blood_render
+
+priv fn write_v13(
+    mut out_vbuf: [f32],
+    vert_idx: u64,
+    x: f64, y: f64, z: f64,
+    nx: f64, ny: f64, nz: f64,
+    cr: f64, cg: f64, cb: f64,
+    rough: f64, metal: f64, risk: f32, util: f64,
+    mut bounds: [f64],
+) {
+    let o: u64 = vert_idx * 13
+    out_vbuf[o] = x.to_f32()
+    out_vbuf[o + 1] = y.to_f32()
+    out_vbuf[o + 2] = z.to_f32()
+    out_vbuf[o + 3] = nx.to_f32()
+    out_vbuf[o + 4] = ny.to_f32()
+    out_vbuf[o + 5] = nz.to_f32()
+    out_vbuf[o + 6] = cr.to_f32()
+    out_vbuf[o + 7] = cg.to_f32()
+    out_vbuf[o + 8] = cb.to_f32()
+    out_vbuf[o + 9] = rough.to_f32()
+    out_vbuf[o + 10] = metal.to_f32()
+    out_vbuf[o + 11] = risk
+    out_vbuf[o + 12] = util.to_f32()
+    if x < bounds[0] { bounds[0] = x }
+    if x > bounds[1] { bounds[1] = x }
+    if y < bounds[2] { bounds[2] = y }
+    if y > bounds[3] { bounds[3] = y }
+    if z < bounds[4] { bounds[4] = z }
+    if z > bounds[5] { bounds[5] = z }
+}
+
+priv fn write_l6(mut out_lines: [f32], vert_idx: u64, x: f64, y: f64, z: f64, r: f64, g: f64, b: f64) {
+    let o: u64 = vert_idx * 6
+    out_lines[o] = x.to_f32()
+    out_lines[o + 1] = y.to_f32()
+    out_lines[o + 2] = z.to_f32()
+    out_lines[o + 3] = r.to_f32()
+    out_lines[o + 4] = g.to_f32()
+    out_lines[o + 5] = b.to_f32()
+}
+
+// part_meta: 11 f64s per part:
+//   [vert_off, tri_off, tri_count, cr, cg, cb, rough, metal, risk_off, has_risk, u_flag]
+// out_bounds: 7 f64s [minX, maxX, minY, maxY, minZ, maxZ, span]
+pub fn pack_scene_solids(
+    verts: [f64],
+    tris: [u32],
+    risks: [f32],
+    part_meta: [f64],
+    mut out_vbuf: [f32],
+    mut out_bounds: [f64],
+) -> u32 {
+    if out_bounds.len() < 6 { return 0u32 }
+    out_bounds[0] = 1e30
+    out_bounds[1] = -1e30
+    out_bounds[2] = 1e30
+    out_bounds[3] = -1e30
+    out_bounds[4] = 1e30
+    out_bounds[5] = -1e30
+
+    let np: u64 = part_meta.len() / 11
+    let vc: u64 = 0
+    for pi in 0..np {
+        let mb: u64 = pi * 11
+        let voff: u64 = part_meta[mb].to_u64()
+        let toff: u64 = part_meta[mb + 1].to_u64()
+        let tcnt: u64 = part_meta[mb + 2].to_u64()
+        let cr: f64 = part_meta[mb + 3]
+        let cg: f64 = part_meta[mb + 4]
+        let cb: f64 = part_meta[mb + 5]
+        let rough: f64 = part_meta[mb + 6]
+        let metal: f64 = part_meta[mb + 7]
+        let roff: u64 = part_meta[mb + 8].to_u64()
+        let has_risk: bool = part_meta[mb + 9] > 0.5
+        let u_flag: f64 = part_meta[mb + 10]
+
+        for ti in 0..tcnt {
+            let to: u64 = (toff + ti) * 3
+            if to + 2 >= tris.len() || (vc + 3) * 13 > out_vbuf.len() { break }
+            let ta: u64 = tris[to].to_u64()
+            let tb: u64 = tris[to + 1].to_u64()
+            let tc: u64 = tris[to + 2].to_u64()
+            let a: u64 = (voff + ta) * 3
+            let b: u64 = (voff + tb) * 3
+            let c: u64 = (voff + tc) * 3
+            if c + 2 >= verts.len() || b + 2 >= verts.len() || a + 2 >= verts.len() { continue }
+
+            let ax: f64 = verts[a]
+            let ay: f64 = verts[a + 1]
+            let az: f64 = verts[a + 2]
+            let bx: f64 = verts[b]
+            let by: f64 = verts[b + 1]
+            let bz: f64 = verts[b + 2]
+            let cx: f64 = verts[c]
+            let cy: f64 = verts[c + 1]
+            let cz: f64 = verts[c + 2]
+            let e1x: f64 = bx - ax
+            let e1y: f64 = by - ay
+            let e1z: f64 = bz - az
+            let e2x: f64 = cx - ax
+            let e2y: f64 = cy - ay
+            let e2z: f64 = cz - az
+            let nx: f64 = e1y * e2z - e1z * e2y
+            let ny: f64 = e1z * e2x - e1x * e2z
+            let nz: f64 = e1x * e2y - e1y * e2x
+            let nl: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+            if nl > 1e-15 { nx /= nl
+            ny /= nl
+            nz /= nl } else { nx = 0.0
+            ny = 1.0
+            nz = 0.0 }
+
+            let ra: f32 = if has_risk && roff + ta < risks.len() { risks[roff + ta] } else { 0.0f32 }
+            let rb: f32 = if has_risk && roff + tb < risks.len() { risks[roff + tb] } else { 0.0f32 }
+            let rc: f32 = if has_risk && roff + tc < risks.len() { risks[roff + tc] } else { 0.0f32 }
+
+            write_v13(mut out_vbuf, vc, ax, ay, az, nx, ny, nz, cr, cg, cb, rough, metal, ra, u_flag, mut out_bounds)
+            write_v13(mut out_vbuf, vc + 1, bx, by, bz, nx, ny, nz, cr, cg, cb, rough, metal, rb, u_flag, mut out_bounds)
+            write_v13(mut out_vbuf, vc + 2, cx, cy, cz, nx, ny, nz, cr, cg, cb, rough, metal, rc, u_flag, mut out_bounds)
+            vc += 3
+        }
+    }
+    vc.to_u32()
+}
+
+priv fn round_step_f64(val: f64, step: f64) -> f64 {
+    let q: f64 = val / step
+    let qi: i64 = if q >= 0.0 { (q + 0.5).to_i64() } else { (q - 0.5).to_i64() }
+    qi.to_f64() * step
+}
+
+// stations: 7 f64s per station [x, y, z, dx, dy, dz, util]
+// member_meta: 4 f64s per member [st_off, st_count, bw, bh]
+// out_bounds: 7 f64s [minX, maxX, minY, maxY, minZ, maxZ, span]
+// out_counts: 2 u32s [total_solid_verts, total_line_verts]
+pub fn pack_fea_and_grid(
+    stations: [f64],
+    member_meta: [f64],
+    fea_exag: f64,
+    util_scale: f64,
+    vbuf_vert_off: u32,
+    mut out_vbuf: [f32],
+    mut out_lines: [f32],
+    mut out_bounds: [f64],
+    mut out_counts: [u32],
+) -> u32 {
+    if out_bounds.len() < 7 || out_counts.len() < 2 { return 0u32 }
+    let vc: u64 = vbuf_vert_off.to_u64()
+    let lc: u64 = 0
+    let nm: u64 = member_meta.len() / 4
+    let zero_r: f32 = 0.0f32
+
+    let ox_arr: [f64; 4] = [-1.0, 1.0, 1.0, -1.0]
+    let oy_arr: [f64; 4] = [-1.0, -1.0, 1.0, 1.0]
+
+    for mi in 0..nm {
+        let mb: u64 = mi * 4
+        let st_off: u64 = member_meta[mb].to_u64()
+        let st_cnt: u64 = member_meta[mb + 1].to_u64()
+        let bw: f64 = member_meta[mb + 2]
+        let bh: f64 = member_meta[mb + 3]
+        if st_cnt < 2 { continue }
+
+        // Ghost undeformed centerline
+        for k in 0..(st_cnt - 1) {
+            let s0: u64 = (st_off + k) * 7
+            let s1: u64 = (st_off + k + 1) * 7
+            if s1 + 6 >= stations.len() || (lc + 2) * 6 > out_lines.len() { break }
+            write_l6(mut out_lines, lc, stations[s0], stations[s0 + 1], stations[s0 + 2], 0.45, 0.55, 0.72)
+            write_l6(mut out_lines, lc + 1, stations[s1], stations[s1 + 1], stations[s1 + 2], 0.45, 0.55, 0.72)
+            lc += 2
+        }
+
+        // Deformed extruded rectangular beam segments colored by von Mises utilization
+        for k in 0..(st_cnt - 1) {
+            let s0: u64 = (st_off + k) * 7
+            let s1: u64 = (st_off + k + 1) * 7
+            if s1 + 6 >= stations.len() || (vc + 24) * 13 > out_vbuf.len() { break }
+
+            let q0x: f64 = stations[s0] + stations[s0 + 3] * fea_exag
+            let q0y: f64 = stations[s0 + 1] + stations[s0 + 4] * fea_exag
+            let q0z: f64 = stations[s0 + 2] + stations[s0 + 5] * fea_exag
+            let q1x: f64 = stations[s1] + stations[s1 + 3] * fea_exag
+            let q1y: f64 = stations[s1 + 1] + stations[s1 + 4] * fea_exag
+            let q1z: f64 = stations[s1 + 2] + stations[s1 + 5] * fea_exag
+
+            let dx: f64 = q1x - q0x
+            let dy: f64 = q1y - q0y
+            let dz: f64 = q1z - q0z
+            let dl: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+            if dl <= 1e-12 { dl = 1.0 }
+            let ux: f64 = dx / dl
+            let uy: f64 = dy / dl
+            let uz: f64 = dz / dl
+
+            let vx: f64 = 1.0
+            let vy: f64 = 0.0
+            let vz: f64 = 0.0
+            if std.f64.abs(ux) >= 1e-4 || std.f64.abs(uz) >= 1e-4 {
+                vx = -uy * ux
+                vy = 1.0 - uy * uy
+                vz = -uy * uz
+                let vm: f64 = std.f64.sqrt(vx * vx + vy * vy + vz * vz)
+                if vm <= 1e-12 { vm = 1.0 }
+                vx /= vm
+                vy /= vm
+                vz /= vm
+            }
+            let wx: f64 = uy * vz - uz * vy
+            let wy: f64 = uz * vx - ux * vz
+            let wz: f64 = ux * vy - uy * vx
+
+            let r0x: [f64; 4] = [0.0; 4]; let r0y: [f64; 4] = [0.0; 4]; let r0z: [f64; 4] = [0.0; 4]
+            let r1x: [f64; 4] = [0.0; 4]; let r1y: [f64; 4] = [0.0; 4]; let r1z: [f64; 4] = [0.0; 4]
+            for c in 0..4 {
+                let oa: f64 = ox_arr[c] * bw
+                let ob: f64 = oy_arr[c] * bh
+                r0x[c] = q0x + vx * oa + wx * ob
+                r0y[c] = q0y + vy * oa + wy * ob
+                r0z[c] = q0z + vz * oa + wz * ob
+                r1x[c] = q1x + vx * oa + wx * ob
+                r1y[c] = q1y + vy * oa + wy * ob
+                r1z[c] = q1z + vz * oa + wz * ob
+            }
+
+            let u0: f64 = std.f64.min(1.0, stations[s0 + 6] * util_scale)
+            let u1: f64 = std.f64.min(1.0, stations[s1 + 6] * util_scale)
+
+            for f in 0..4 {
+                let fn_i: u64 = (f + 1) & 3
+                let ax: f64 = r0x[f]
+                let ay: f64 = r0y[f]
+                let az: f64 = r0z[f]
+                let bx: f64 = r0x[fn_i]
+                let by: f64 = r0y[fn_i]
+                let bz: f64 = r0z[fn_i]
+                let cx: f64 = r1x[fn_i]
+                let cy: f64 = r1y[fn_i]
+                let cz: f64 = r1z[fn_i]
+                let dxp: f64 = r1x[f]
+                let dyp: f64 = r1y[f]
+                let dzp: f64 = r1z[f]
+
+                let e1x: f64 = bx - ax
+                let e1y: f64 = by - ay
+                let e1z: f64 = bz - az
+                let e2x: f64 = cx - ax
+                let e2y: f64 = cy - ay
+                let e2z: f64 = cz - az
+                let nx: f64 = e1y * e2z - e1z * e2y
+                let ny: f64 = e1z * e2x - e1x * e2z
+                let nz: f64 = e1x * e2y - e1y * e2x
+                let nl: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+                if nl > 1e-15 { nx /= nl
+                ny /= nl
+                nz /= nl } else { nx = 0.0
+                ny = 1.0
+                nz = 0.0 }
+
+                write_v13(mut out_vbuf, vc, ax, ay, az, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u0, mut out_bounds)
+                write_v13(mut out_vbuf, vc + 1, bx, by, bz, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u0, mut out_bounds)
+                write_v13(mut out_vbuf, vc + 2, cx, cy, cz, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u1, mut out_bounds)
+                write_v13(mut out_vbuf, vc + 3, ax, ay, az, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u0, mut out_bounds)
+                write_v13(mut out_vbuf, vc + 4, cx, cy, cz, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u1, mut out_bounds)
+                write_v13(mut out_vbuf, vc + 5, dxp, dyp, dzp, nx, ny, nz, 1.0, 1.0, 1.0, 0.3, 0.1, zero_r, u1, mut out_bounds)
+                vc += 6
+            }
+        }
+    }
+
+    if out_bounds[2] > out_bounds[3] {
+        out_bounds[0] = -50.0
+        out_bounds[1] = 50.0
+        out_bounds[2] = 0.0
+        out_bounds[3] = 50.0
+        out_bounds[4] = -50.0
+        out_bounds[5] = 50.0
+    }
+
+    let min_x: f64 = out_bounds[0]
+    let max_x: f64 = out_bounds[1]
+    let min_y: f64 = out_bounds[2]
+    let max_y: f64 = out_bounds[3]
+    let min_z: f64 = out_bounds[4]
+    let max_z: f64 = out_bounds[5]
+    let span: f64 = std.f64.max(std.f64.max(max_x - min_x, max_y - min_y), std.f64.max(max_z - min_z, 100.0))
+    out_bounds[6] = span
+
+    let grid_y: f64 = min_y - 0.5
+    let g_half_raw: f64 = (span * 0.9) / 50.0
+    let g_half_i: i64 = g_half_raw.to_i64()
+    if g_half_i.to_f64() < g_half_raw { g_half_i += 1i64 }
+    let g_half: f64 = (g_half_i * 50i64).to_f64()
+    let g_step_f: f64 = g_half / 10.0
+    let g_step_i: i64 = if g_step_f < 20.0 { 20i64 } else { (g_step_f + 0.5).to_i64() }
+    let g_step: f64 = g_step_i.to_f64()
+    let cx: f64 = round_step_f64((min_x + max_x) * 0.5, g_step)
+    let cz: f64 = round_step_f64((min_z + max_z) * 0.5, g_step)
+
+    let gi: f64 = -g_half
+    while gi <= g_half + 1e-6 {
+        if (lc + 4) * 6 > out_lines.len() { break }
+        let major: bool = std.f64.abs(gi) < 1e-6
+        let r: f64 = if major { 0.22 } else { 0.16 }
+        let g: f64 = if major { 0.45 } else { 0.21 }
+        let b: f64 = if major { 0.68 } else { 0.29 }
+        write_l6(mut out_lines, lc, cx + gi, grid_y, cz - g_half, r, g, b)
+        write_l6(mut out_lines, lc + 1, cx + gi, grid_y, cz + g_half, r, g, b)
+        write_l6(mut out_lines, lc + 2, cx - g_half, grid_y, cz + gi, r, g, b)
+        write_l6(mut out_lines, lc + 3, cx + g_half, grid_y, cz + gi, r, g, b)
+        lc += 4
+        gi += g_step
+    }
+
+    out_counts[0] = vc.to_u32()
+    out_counts[1] = lc.to_u32()
+    1u32
+}

@@ -1,0 +1,394 @@
+// 2x SSAA software Z-buffer rasterizer with depth attenuation and CAD crease/silhouette outlines.
+namespace blood_render
+
+priv fn clamp_u8(v: f64) -> u8 {
+    let iv: i32 = (v + 0.5).to_i32()
+    if iv < 0i32 { 0u8 } else if iv > 255i32 { 255u8 } else { iv.to_u8() }
+}
+
+priv fn clamp_i8(v: f64) -> i8 {
+    let iv: i32 = if v >= 0.0 { (v + 0.5).to_i32() } else { (v - 0.5).to_i32() }
+    if iv < -127i32 { (-127i32).to_i8() } else if iv > 127i32 { 127i32.to_i8() } else { iv.to_i8() }
+}
+
+priv fn floor_i64(x: f64) -> i64 {
+    let i: i64 = x.to_i64()
+    if i.to_f64() > x { i - 1i64 } else { i }
+}
+
+priv fn ceil_i64(x: f64) -> i64 {
+    let i: i64 = x.to_i64()
+    if i.to_f64() < x { i + 1i64 } else { i }
+}
+
+// part_meta: 9 f64s per part:
+//   [vert_off, vert_count, tri_off, tri_count, r, g, b, is_fea, part_id]
+//   (vert_off/vert_count are vertex indices; tri_off/tri_count are triangle indices)
+// proj_cfg: 22 f64s:
+//   [0..8]   3x3 projection rows (m00..m22): [px, py, pz] = M * [x, y, z] (+pz toward viewer)
+//   [9..11]  view_dir (vx, vy, vz)
+//   [12..15] panel box (box_x, box_y, pw, ph)
+//   [16..18] dst blit (dst_x, dst_y, dst_stride_w)
+//   [19]     pad (e.g. 42.0)
+//   [20]     edge_strength (1.0 = crease+silhouette outlines, 0.0 = off)
+//   [21]     bg_packed ((r << 16) | (g << 8) | b)
+pub fn raster_panel(
+    verts: [f64],
+    tris: [u32],
+    part_meta: [f64],
+    proj_cfg: [f64],
+    mut dst_rgb: [u8],
+    mut out_rect: [f64],
+) -> u32 {
+    if proj_cfg.len() < 22 || out_rect.len() < 4 { return 0u32 }
+    let m00: f64 = proj_cfg[0]
+    let m01: f64 = proj_cfg[1]
+    let m02: f64 = proj_cfg[2]
+    let m10: f64 = proj_cfg[3]
+    let m11: f64 = proj_cfg[4]
+    let m12: f64 = proj_cfg[5]
+    let m20: f64 = proj_cfg[6]
+    let m21: f64 = proj_cfg[7]
+    let m22: f64 = proj_cfg[8]
+    let vx: f64 = proj_cfg[9]
+    let vy: f64 = proj_cfg[10]
+    let vz: f64 = proj_cfg[11]
+    let box_x: f64 = proj_cfg[12]
+    let box_y: f64 = proj_cfg[13]
+    let pw_f: f64 = std.f64.max(20.0, proj_cfg[14])
+    let ph_f: f64 = std.f64.max(20.0, proj_cfg[15])
+    let pw: u64 = pw_f.to_u64()
+    let ph: u64 = ph_f.to_u64()
+    let dst_x: u64 = std.f64.max(0.0, proj_cfg[16]).to_u64()
+    let dst_y: u64 = std.f64.max(0.0, proj_cfg[17]).to_u64()
+    let dst_stride: u64 = std.f64.max(pw_f, proj_cfg[18]).to_u64()
+    let pad: f64 = proj_cfg[19]
+    let edge_strength: f64 = proj_cfg[20]
+    let bg_p: u32 = proj_cfg[21].to_u32()
+    let bg_r: u8 = ((bg_p >> 16u32) & 0xFFu32).to_u8()
+    let bg_g: u8 = ((bg_p >> 8u32) & 0xFFu32).to_u8()
+    let bg_b: u8 = (bg_p & 0xFFu32).to_u8()
+
+    if dst_rgb.len() < (dst_y + ph) * dst_stride * 3 {
+        return 0u32
+    }
+
+    let np: u64 = part_meta.len() / 9
+    let p_min_x: f64 = 1e30
+    let p_max_x: f64 = -1e30
+    let p_min_y: f64 = 1e30
+    let p_max_y: f64 = -1e30
+    let p_min_z: f64 = 1e30
+    let p_max_z: f64 = -1e30
+    let any_v: bool = false
+
+    for pi in 0..np {
+        let mb: u64 = pi * 9
+        let voff: u64 = part_meta[mb].to_u64()
+        let vcnt: u64 = part_meta[mb + 1].to_u64()
+        for vi in 0..vcnt {
+            let vo: u64 = (voff + vi) * 3
+            if vo + 2 >= verts.len() { break }
+            let x: f64 = verts[vo]
+            let y: f64 = verts[vo + 1]
+            let z: f64 = verts[vo + 2]
+            let px: f64 = m00 * x + m01 * y + m02 * z
+            let py: f64 = m10 * x + m11 * y + m12 * z
+            let pz: f64 = m20 * x + m21 * y + m22 * z
+            if px < p_min_x { p_min_x = px }
+            if px > p_max_x { p_max_x = px }
+            if py < p_min_y { p_min_y = py }
+            if py > p_max_y { p_max_y = py }
+            if pz < p_min_z { p_min_z = pz }
+            if pz > p_max_z { p_max_z = pz }
+            any_v = true
+        }
+    }
+    if !any_v {
+        p_min_x = -50.0
+        p_max_x = 50.0
+        p_min_y = -50.0
+        p_max_y = 50.0
+        p_min_z = -50.0
+        p_max_z = 50.0
+    }
+
+    let box_w: f64 = pw_f + 2.0
+    let box_h: f64 = ph_f + 2.0
+    let iw: f64 = std.f64.max(20.0, box_w - pad * 2.0)
+    let ih: f64 = std.f64.max(20.0, box_h - pad * 2.0)
+    let span_x: f64 = std.f64.max(1e-3, p_max_x - p_min_x)
+    let span_y: f64 = std.f64.max(1e-3, p_max_y - p_min_y)
+    let span_z: f64 = std.f64.max(1e-3, p_max_z - p_min_z)
+    let scale: f64 = std.f64.min(iw / span_x, ih / span_y)
+    let lx: f64 = box_w * 0.5 - ((p_min_x + p_max_x) * 0.5) * scale
+    let ly: f64 = box_h * 0.5 + ((p_min_y + p_max_y) * 0.5) * scale
+    let scale2: f64 = scale * 2.0
+    let ox2: f64 = (lx - 1.0) * 2.0
+    let oy2: f64 = (ly - 1.0) * 2.0
+
+    out_rect[0] = box_x + lx + p_min_x * scale
+    out_rect[1] = box_y + ly - p_max_y * scale
+    out_rect[2] = box_x + lx + p_max_x * scale
+    out_rect[3] = box_y + ly - p_min_y * scale
+
+    let rw: u64 = pw * 2
+    let rh: u64 = ph * 2
+    let total_px: u64 = rw * rh
+    let rgb2: Vec<u8> = Vec.with_capacity<u8>(total_px * 3)
+    let zbuf: Vec<f32> = Vec.with_capacity<f32>(total_px)
+    let nbuf: Vec<i8> = Vec.with_capacity<i8>(total_px * 3)
+    let idbuf: Vec<u16> = Vec.with_capacity<u16>(total_px)
+    for _ in 0..total_px {
+        rgb2.push(bg_r)
+        rgb2.push(bg_g)
+        rgb2.push(bg_b)
+        zbuf.push(-1e30f32)
+        nbuf.push(0i32.to_i8())
+        nbuf.push(0i32.to_i8())
+        nbuf.push(0i32.to_i8())
+        idbuf.push(0u32.to_u16())
+    }
+
+    let kl: f64 = std.f64.sqrt(0.45 * 0.45 + 0.80 * 0.80 + 0.55 * 0.55)
+    let fl: f64 = std.f64.sqrt(0.55 * 0.55 + 0.25 * 0.25 + 0.45 * 0.45)
+
+    for pi in 0..np {
+        let mb: u64 = pi * 9
+        let voff: u64 = part_meta[mb].to_u64()
+        let toff: u64 = part_meta[mb + 2].to_u64()
+        let tcnt: u64 = part_meta[mb + 3].to_u64()
+        let br: f64 = part_meta[mb + 4]
+        let bgc: f64 = part_meta[mb + 5]
+        let bb: f64 = part_meta[mb + 6]
+        let is_fea: bool = part_meta[mb + 7] > 0.5
+        let pid_u16: u16 = (part_meta[mb + 8].to_u32() & 0xFFFFu32).to_u16()
+
+        for ti in 0..tcnt {
+            let to: u64 = (toff + ti) * 3
+            if to + 2 >= tris.len() { break }
+            let ia: u64 = (voff + tris[to].to_u64()) * 3
+            let ib: u64 = (voff + tris[to + 1].to_u64()) * 3
+            let ic: u64 = (voff + tris[to + 2].to_u64()) * 3
+            if ic + 2 >= verts.len() || ib + 2 >= verts.len() || ia + 2 >= verts.len() { continue }
+
+            let ax: f64 = verts[ia]
+            let ay: f64 = verts[ia + 1]
+            let az: f64 = verts[ia + 2]
+            let bx: f64 = verts[ib]
+            let by: f64 = verts[ib + 1]
+            let bz: f64 = verts[ib + 2]
+            let cx: f64 = verts[ic]
+            let cy: f64 = verts[ic + 1]
+            let cz: f64 = verts[ic + 2]
+
+            let e1x: f64 = bx - ax
+            let e1y: f64 = by - ay
+            let e1z: f64 = bz - az
+            let e2x: f64 = cx - ax
+            let e2y: f64 = cy - ay
+            let e2z: f64 = cz - az
+            let nx: f64 = e1y * e2z - e1z * e2y
+            let ny: f64 = e1z * e2x - e1x * e2z
+            let nz: f64 = e1x * e2y - e1y * e2x
+            let nl: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+            if nl <= 1e-12 { continue }
+            nx /= nl
+            ny /= nl
+            nz /= nl
+
+            let facing: f64 = nx * vx + ny * vy + nz * vz
+            if facing <= -1e-4 { continue }
+
+            let x0: f64 = ox2 + (m00 * ax + m01 * ay + m02 * az) * scale2
+            let y0: f64 = oy2 - (m10 * ax + m11 * ay + m12 * az) * scale2
+            let z0: f64 = m20 * ax + m21 * ay + m22 * az
+            let x1: f64 = ox2 + (m00 * bx + m01 * by + m02 * bz) * scale2
+            let y1: f64 = oy2 - (m10 * bx + m11 * by + m12 * bz) * scale2
+            let z1: f64 = m20 * bx + m21 * by + m22 * bz
+            let x2: f64 = ox2 + (m00 * cx + m01 * cy + m02 * cz) * scale2
+            let y2: f64 = oy2 - (m10 * cx + m11 * cy + m12 * cz) * scale2
+            let z2: f64 = m20 * cx + m21 * cy + m22 * cz
+
+            let area: f64 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+            if std.f64.abs(area) < 1e-5 { continue }
+            let inv_area: f64 = 1.0 / area
+            let sign: f64 = if area > 0.0 { 1.0 } else { -1.0 }
+
+            let min_px_i: i64 = floor_i64(std.f64.min(x0, std.f64.min(x1, x2)))
+            let max_px_i: i64 = ceil_i64(std.f64.max(x0, std.f64.max(x1, x2)))
+            let min_py_i: i64 = floor_i64(std.f64.min(y0, std.f64.min(y1, y2)))
+            let max_py_i: i64 = ceil_i64(std.f64.max(y0, std.f64.max(y1, y2)))
+            if min_px_i < 0i64 { min_px_i = 0i64 }
+            if min_py_i < 0i64 { min_py_i = 0i64 }
+            let rw_max: i64 = rw.to_i64() - 1i64
+            let rh_max: i64 = rh.to_i64() - 1i64
+            if max_px_i > rw_max { max_px_i = rw_max }
+            if max_py_i > rh_max { max_py_i = rh_max }
+            if min_px_i > max_px_i || min_py_i > max_py_i { continue }
+
+            let ndl_key: f64 = std.f64.max(0.0, (nx * 0.45 + ny * 0.80 + nz * 0.55) / kl)
+            let ndl_fill: f64 = std.f64.max(0.0, (nx * -0.55 + ny * 0.25 + nz * -0.45) / fl)
+            let hemi: f64 = 0.5 + 0.5 * ny
+            let lum: f64 = 0.26 + 0.16 * hemi + 0.56 * ndl_key + 0.20 * ndl_fill
+            let cr: f64 = std.f64.clamp(br * 255.0 * lum, 0.0, 255.0)
+            let cg: f64 = std.f64.clamp(bgc * 255.0 * lum, 0.0, 255.0)
+            let cb: f64 = std.f64.clamp(bb * 255.0 * lum, 0.0, 255.0)
+            let qnx: i8 = clamp_i8(nx * 127.0)
+            let qny: i8 = clamp_i8(ny * 127.0)
+            let qnz: i8 = clamp_i8(nz * 127.0)
+
+            let py_s: u64 = min_py_i.to_u64()
+            let py_e: u64 = max_py_i.to_u64() + 1
+            let px_s: u64 = min_px_i.to_u64()
+            let px_e: u64 = max_px_i.to_u64() + 1
+
+            for py in py_s..py_e {
+                let sy: f64 = py.to_f64() + 0.5
+                let row_off: u64 = py * rw
+                for px in px_s..px_e {
+                    let sx: f64 = px.to_f64() + 0.5
+                    let w0: f64 = ((x1 - sx) * (y2 - sy) - (y1 - sy) * (x2 - sx)) * sign
+                    if w0 < -1e-4 { continue }
+                    let w1: f64 = ((x2 - sx) * (y0 - sy) - (y2 - sy) * (x0 - sx)) * sign
+                    if w1 < -1e-4 { continue }
+                    let w2: f64 = ((x0 - sx) * (y1 - sy) - (y0 - sy) * (x1 - sx)) * sign
+                    if w2 < -1e-4 { continue }
+
+                    let b0: f64 = (w0 * sign) * inv_area
+                    let b1: f64 = (w1 * sign) * inv_area
+                    let b2: f64 = (w2 * sign) * inv_area
+                    let z: f64 = b0 * z0 + b1 * z1 + b2 * z2
+                    let zf: f32 = z.to_f32()
+                    let idx: u64 = row_off + px
+                    if zf > zbuf[idx] {
+                        zbuf[idx] = zf
+                        idbuf[idx] = pid_u16
+                        let noff: u64 = idx * 3
+                        nbuf[noff] = qnx
+                        nbuf[noff + 1] = qny
+                        nbuf[noff + 2] = qnz
+                        let d_norm: f64 = std.f64.clamp((z - p_min_z) / span_z, 0.0, 1.0)
+                        let df: f64 = if is_fea { 1.0 } else { 0.62 + 0.38 * d_norm }
+                        rgb2[noff] = clamp_u8(cr * df)
+                        rgb2[noff + 1] = clamp_u8(cg * df)
+                        rgb2[noff + 2] = clamp_u8(cb * df)
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 3: 2x SSAA CAD silhouette & dihedral hard-crease outline pass.
+    // idbuf, zbuf, and nbuf are strictly read-only here so rgb2 updates in-place safely.
+    if edge_strength > 0.0 {
+        let depth_jump: f32 = (span_z * 0.035).to_f32()
+        for py in 0..rh {
+            let row: u64 = py * rw
+            for px in 0..rw {
+                let idx: u64 = row + px
+                let id: u16 = idbuf[idx]
+                if id == 0u32.to_u16() { continue }
+                let zc: f32 = zbuf[idx]
+                let n_off: u64 = idx * 3
+                let nx: i32 = nbuf[n_off].to_i32()
+                let ny: i32 = nbuf[n_off + 1].to_i32()
+                let nz: i32 = nbuf[n_off + 2].to_i32()
+
+                let is_sil: bool = false
+                let is_crease: bool = false
+
+                // 4-neighbor silhouette, part-boundary, and depth-jump detection
+                if px == 0 || px + 1 >= rw || py == 0 || py + 1 >= rh {
+                    is_sil = true
+                } else {
+                    let id_l: u16 = idbuf[idx - 1]
+                    let id_r: u16 = idbuf[idx + 1]
+                    let id_u: u16 = idbuf[idx - rw]
+                    let id_d: u16 = idbuf[idx + rw]
+                    if id_l != id || id_r != id || id_u != id || id_d != id {
+                        is_sil = true
+                    } else {
+                        let dl: f32 = zc - zbuf[idx - 1]
+                        let dr: f32 = zc - zbuf[idx + 1]
+                        let du: f32 = zc - zbuf[idx - rw]
+                        let dd: f32 = zc - zbuf[idx + rw]
+                        if dl > depth_jump || dl < -depth_jump ||
+                           dr > depth_jump || dr < -depth_jump ||
+                           du > depth_jump || du < -depth_jump ||
+                           dd > depth_jump || dd < -depth_jump {
+                            is_sil = true
+                        } else {
+                            // Right & down dihedral crease test (cos ~38.7 deg => 12580 / 16129)
+                            let nr_off: u64 = (idx + 1) * 3
+                            let dot_r: i32 = nx * nbuf[nr_off].to_i32() + ny * nbuf[nr_off + 1].to_i32() + nz * nbuf[nr_off + 2].to_i32()
+                            if dot_r < 12580i32 {
+                                is_crease = true
+                            } else {
+                                let nd_off: u64 = (idx + rw) * 3
+                                let dot_d: i32 = nx * nbuf[nd_off].to_i32() + ny * nbuf[nd_off + 1].to_i32() + nz * nbuf[nd_off + 2].to_i32()
+                                if dot_d < 12580i32 {
+                                    is_crease = true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if is_sil || is_crease {
+                    let r0: i32 = rgb2[n_off].to_i32()
+                    let g0: i32 = rgb2[n_off + 1].to_i32()
+                    let b0: i32 = rgb2[n_off + 2].to_i32()
+                    let lum: i32 = (r0 * 30i32 + g0 * 59i32 + b0 * 11i32) / 100i32
+                    if is_sil {
+                        if lum >= 48i32 {
+                            rgb2[n_off] = ((r0 * 34i32) / 100i32).to_u8()
+                            rgb2[n_off + 1] = ((g0 * 34i32) / 100i32).to_u8()
+                            rgb2[n_off + 2] = ((b0 * 34i32) / 100i32).to_u8()
+                        } else {
+                            let rr: i32 = r0 + 24i32
+                            let gg: i32 = g0 + 24i32
+                            let bb2: i32 = b0 + 24i32
+                            rgb2[n_off] = (if rr > 255i32 { 255i32 } else { rr }).to_u8()
+                            rgb2[n_off + 1] = (if gg > 255i32 { 255i32 } else { gg }).to_u8()
+                            rgb2[n_off + 2] = (if bb2 > 255i32 { 255i32 } else { bb2 }).to_u8()
+                        }
+                    } else {
+                        if lum >= 48i32 {
+                            rgb2[n_off] = ((r0 * 66i32) / 100i32).to_u8()
+                            rgb2[n_off + 1] = ((g0 * 66i32) / 100i32).to_u8()
+                            rgb2[n_off + 2] = ((b0 * 66i32) / 100i32).to_u8()
+                        } else {
+                            let rr: i32 = r0 + 14i32
+                            let gg: i32 = g0 + 14i32
+                            let bb2: i32 = b0 + 14i32
+                            rgb2[n_off] = (if rr > 255i32 { 255i32 } else { rr }).to_u8()
+                            rgb2[n_off + 1] = (if gg > 255i32 { 255i32 } else { gg }).to_u8()
+                            rgb2[n_off + 2] = (if bb2 > 255i32 { 255i32 } else { bb2 }).to_u8()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 4: 2x2 box downsample directly into destination framebuffer at (dst_x, dst_y).
+    let dst_row_bytes: u64 = dst_stride * 3
+    let src_row_bytes: u64 = rw * 3
+    for y in 0..ph {
+        let sy0: u64 = (y * 2) * src_row_bytes
+        let sy1: u64 = sy0 + src_row_bytes
+        let dy: u64 = (dst_y + y) * dst_row_bytes + dst_x * 3
+        for x in 0..pw {
+            let sx: u64 = x * 6
+            let d: u64 = dy + x * 3
+            let r_sum: u32 = rgb2[sy0 + sx].to_u32() + rgb2[sy0 + sx + 3].to_u32() + rgb2[sy1 + sx].to_u32() + rgb2[sy1 + sx + 3].to_u32() + 2u32
+            let g_sum: u32 = rgb2[sy0 + sx + 1].to_u32() + rgb2[sy0 + sx + 4].to_u32() + rgb2[sy1 + sx + 1].to_u32() + rgb2[sy1 + sx + 4].to_u32() + 2u32
+            let b_sum: u32 = rgb2[sy0 + sx + 2].to_u32() + rgb2[sy0 + sx + 5].to_u32() + rgb2[sy1 + sx + 2].to_u32() + rgb2[sy1 + sx + 5].to_u32() + 2u32
+            dst_rgb[d] = (r_sum >> 2u32).to_u8()
+            dst_rgb[d + 1] = (g_sum >> 2u32).to_u8()
+            dst_rgb[d + 2] = (b_sum >> 2u32).to_u8()
+        }
+    }
+    1u32
+}

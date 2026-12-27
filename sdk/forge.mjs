@@ -2,6 +2,7 @@
 import { instantiateKernel, loadDefaultWasmBytes } from './wasm_loader.mjs';
 import { createPolyApi } from './poly.mjs';
 import { createStiffApi, Catalog } from './stiff.mjs';
+import { createRenderApi } from './render.mjs';
 import { export3MF } from './export_3mf.mjs';
 import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
@@ -17,14 +18,17 @@ import { optimizeDesign } from './optimize.mjs';
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
   const stiffBytes = opts.stiffWasm ?? await loadDefaultWasmBytes('blood_stiff.wasm');
-  const [polyEx, stiffEx] = await Promise.all([
+  const renderBytes = opts.renderWasm ?? await loadDefaultWasmBytes('blood_render.wasm');
+  const [polyEx, stiffEx, renderEx] = await Promise.all([
     instantiateKernel(polyBytes),
     instantiateKernel(stiffBytes),
+    instantiateKernel(renderBytes),
   ]);
   const poly = createPolyApi(polyEx);
   const stiff = createStiffApi(stiffEx);
+  const render = createRenderApi(renderEx);
   const forge = {
-    versions: { poly: poly.version, stiff: stiff.version },
+    versions: { poly: poly.version, stiff: stiff.version, render: render.version },
     units,
     BUILDER_SCHEMAS,
     earcut: poly.earcut,
@@ -33,15 +37,17 @@ export async function createForge(opts = {}) {
     Solid: poly.Solid,
     FrameModel: stiff.FrameModel,
     Catalog,
+    render,
+    packStudioScene: render.packStudioScene,
     optimizeCutList: stiff.optimizeCutList,
     nestSheets: stiff.nestSheets,
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
-    export3MF,
+    export3MF: (parts, title) => export3MF(parts, title, render),
     exportDXF,
     exportCutSVG,
     renderSheetNestSVG,
-    renderBlueprintSVG,
-    renderBlueprintPNG,
+    renderBlueprintSVG: (input, bpOpts) => renderBlueprintSVG(input, bpOpts, render),
+    renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render),
     renderShopMarkdown,
     packForPrintBed: (parts, pbOpts) => packForPrintBed(forge, parts, pbOpts),
     design: (spec) => buildDesign(forge, spec),
@@ -80,5 +86,6 @@ export {
   diffReports,
   createPolyApi,
   createStiffApi,
+  createRenderApi,
   instantiateKernel,
 };

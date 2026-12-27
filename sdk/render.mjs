@@ -1,0 +1,490 @@
+// JS API wrapping zero-import Blood `blood_render.wasm`:
+//   - RFC 1951 hash-chain LZ77 DEFLATE, RFC 1950 Zlib, IEEE CRC-32, Adler-32
+//   - Adaptive-filter PNG RGB encoder & DEFLATE-compressed PKZIP (.3MF) packer
+//   - 2x SSAA software Z-buffer with CAD crease & silhouette outlines
+//   - Bit-packed 5x7 bitmap text & HUD canvas command interpreter
+//   - Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid buffer packer
+// All private helpers use the `_rn` prefix for pack_studio.mjs concatenation safety.
+import { withArena } from './wasm_loader.mjs';
+
+let _rnDefaultRender = null;
+
+export function setDefaultRenderApi(api) {
+  _rnDefaultRender = api;
+}
+
+export function getDefaultRenderApi() {
+  if (!_rnDefaultRender) {
+    throw new Error('blood_render.wasm is not initialized yet. Call await createForge() first.');
+  }
+  return _rnDefaultRender;
+}
+
+function _rnToU8(data) {
+  if (data instanceof Uint8Array) return data;
+  if (typeof data === 'string') return new TextEncoder().encode(data);
+  return Uint8Array.from(data || []);
+}
+
+export function createRenderApi(ex) {
+  const version = ex.render_version() >>> 0;
+
+  // Persistent reusable WASM output buffers for zero-copy WebGPU vertex/line streaming.
+  let solidPtr = 0;
+  let solidCapBytes = 0;
+  let linePtr = 0;
+  let lineCapBytes = 0;
+
+  const ensurePersistent = (kind, neededBytes) => {
+    const safeBytes = Math.max(256, Math.ceil(neededBytes / 256) * 256);
+    if (kind === 'solid') {
+      if (safeBytes > solidCapBytes) {
+        if (solidPtr) ex.blood_free(solidPtr, solidCapBytes);
+        solidCapBytes = Math.max(safeBytes, solidCapBytes * 2);
+        solidPtr = ex.blood_alloc(solidCapBytes, 16) >>> 0;
+        if (!solidPtr) throw new Error(`blood_alloc(${solidCapBytes}, 16) failed for WebGPU solid buffer`);
+      }
+      return solidPtr;
+    }
+    if (safeBytes > lineCapBytes) {
+      if (linePtr) ex.blood_free(linePtr, lineCapBytes);
+      lineCapBytes = Math.max(safeBytes, lineCapBytes * 2);
+      linePtr = ex.blood_alloc(lineCapBytes, 16) >>> 0;
+      if (!linePtr) throw new Error(`blood_alloc(${lineCapBytes}, 16) failed for WebGPU line buffer`);
+    }
+    return linePtr;
+  };
+
+  const crc32 = (data) => withArena(ex, (a) => {
+    const src = _rnToU8(data);
+    if (src.length === 0) return 0;
+    const buf = a.u8In(src);
+    return ex.render_crc32(buf.ptr, buf.len) >>> 0;
+  });
+
+  const adler32 = (data) => withArena(ex, (a) => {
+    const src = _rnToU8(data);
+    if (src.length === 0) return 1;
+    const buf = a.u8In(src);
+    return ex.render_adler32(buf.ptr, buf.len) >>> 0;
+  });
+
+  const deflateRaw = (data) => withArena(ex, (a) => {
+    const src = _rnToU8(data);
+    const inBuf = a.u8In(src);
+    const maxOut = src.length + Math.ceil(src.length / 65535 + 1) * 5 + 16;
+    const outBuf = a.u8Out(maxOut);
+    const written = ex.render_deflate_raw(inBuf.ptr, inBuf.len, outBuf.ptr, outBuf.len) >>> 0;
+    if (!written) throw new Error(`render_deflate_raw failed (in=${src.length}, cap=${maxOut})`);
+    return outBuf.read(written);
+  });
+
+  const zlibCompress = (data) => withArena(ex, (a) => {
+    const src = _rnToU8(data);
+    const inBuf = a.u8In(src);
+    const maxOut = src.length + Math.ceil(src.length / 65535 + 1) * 5 + 24;
+    const outBuf = a.u8Out(maxOut);
+    const written = ex.render_zlib_compress(inBuf.ptr, inBuf.len, outBuf.ptr, outBuf.len) >>> 0;
+    if (!written) throw new Error(`render_zlib_compress failed (in=${src.length}, cap=${maxOut})`);
+    return outBuf.read(written);
+  });
+
+  const encodePngRgb = (rgb, width, height) => withArena(ex, (a) => {
+    const src = _rnToU8(rgb);
+    const rawLen = width * (height * 3 + 1);
+    const maxOut = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+    const inBuf = a.u8In(src);
+    const outBuf = a.u8Out(maxOut);
+    const written = ex.render_encode_png_rgb(inBuf.ptr, inBuf.len, width >>> 0, height >>> 0, outBuf.ptr, outBuf.len) >>> 0;
+    if (!written) throw new Error(`render_encode_png_rgb failed (${width}x${height})`);
+    return outBuf.read(written);
+  });
+
+  const zipPack = (entries) => withArena(ex, (a) => {
+    const enc = new TextEncoder();
+    const list = Array.isArray(entries) ? entries : [];
+    const nameChunks = [];
+    const dataChunks = [];
+    const meta = new Uint32Array(list.length * 4);
+    let nOff = 0;
+    let dOff = 0;
+    for (let i = 0; i < list.length; i++) {
+      const nameBytes = enc.encode(list[i].name);
+      const bodyBytes = list[i].data instanceof Uint8Array ? list[i].data : enc.encode(list[i].data);
+      meta[i * 4] = nOff;
+      meta[i * 4 + 1] = nameBytes.length;
+      meta[i * 4 + 2] = dOff;
+      meta[i * 4 + 3] = bodyBytes.length;
+      nameChunks.push(nameBytes);
+      dataChunks.push(bodyBytes);
+      nOff += nameBytes.length;
+      dOff += bodyBytes.length;
+    }
+    const allNames = new Uint8Array(nOff);
+    let p = 0;
+    for (const c of nameChunks) { allNames.set(c, p); p += c.length; }
+    const allData = new Uint8Array(dOff);
+    p = 0;
+    for (const c of dataChunks) { allData.set(c, p); p += c.length; }
+
+    const mIn = a.u32In(meta);
+    const nIn = a.u8In(allNames);
+    const dIn = a.u8In(allData);
+    const maxOut = dOff + nOff * 2 + list.length * 100 + Math.ceil(dOff / 65535 + 1) * 16 + 128;
+    const outBuf = a.u8Out(maxOut);
+    const written = ex.render_zip_pack(mIn.ptr, mIn.len, nIn.ptr, nIn.len, dIn.ptr, dIn.len, outBuf.ptr, outBuf.len) >>> 0;
+    if (!written) throw new Error(`render_zip_pack failed (entries=${list.length}, data=${dOff})`);
+    return outBuf.read(written);
+  });
+
+  // Pack all parts once into flat typed arrays shared across all blueprint view panels.
+  const _rnPackRasterScene = (parts, feaByName, colorByFea) => {
+    let totalVF = 0;
+    let totalTI = 0;
+    for (const s of parts) {
+      totalVF += s.verts.length;
+      totalTI += s.tris.length;
+    }
+    const flatVerts = new Float64Array(totalVF);
+    const flatTris = new Uint32Array(totalTI);
+    const partMeta = new Float64Array(parts.length * 9);
+    const partColors = [];
+    let vBase = 0;
+    let tBase = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const s = parts[i];
+      flatVerts.set(s.verts, vBase * 3);
+      flatTris.set(s.tris, tBase * 3);
+      const vCnt = Math.floor(s.verts.length / 3);
+      const tCnt = Math.floor(s.tris.length / 3);
+      const baseCol = s.color || [0.68, 0.74, 0.82];
+      const feaMem = colorByFea && feaByName ? feaByName.get(s.name) : null;
+      partColors.push({ baseCol, feaMem });
+      const mb = i * 9;
+      partMeta[mb] = vBase;
+      partMeta[mb + 1] = vCnt;
+      partMeta[mb + 2] = tBase;
+      partMeta[mb + 3] = tCnt;
+      partMeta[mb + 4] = baseCol[0];
+      partMeta[mb + 5] = baseCol[1];
+      partMeta[mb + 6] = baseCol[2];
+      partMeta[mb + 7] = 0;
+      partMeta[mb + 8] = i + 1;
+      vBase += vCnt;
+      tBase += tCnt;
+    }
+    return { flatVerts, flatTris, partMeta, partColors };
+  };
+
+  const _rnStressRgb01 = (u) => {
+    const t = Math.max(0, Math.min(1, u));
+    const stops = [
+      [0.0, [31, 92, 235]],
+      [0.25, [20, 204, 219]],
+      [0.5, [56, 219, 92]],
+      [0.75, [250, 199, 31]],
+      [1.0, [240, 41, 46]],
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [t0, c0] = stops[i];
+      const [t1, c1] = stops[i + 1];
+      if (t <= t1) {
+        const k = (t - t0) / (t1 - t0);
+        return [(c0[0] + (c1[0] - c0[0]) * k) / 255, (c0[1] + (c1[1] - c0[1]) * k) / 255, (c0[2] + (c1[2] - c0[2]) * k) / 255];
+      }
+    }
+    return [240 / 255, 41 / 255, 46 / 255];
+  };
+
+  const _rnUpdateMetaForFea = (partMeta, partColors, useFea, hasFeaMap) => {
+    for (let i = 0; i < partColors.length; i++) {
+      const { baseCol, feaMem } = partColors[i];
+      const rgb = useFea && feaMem
+        ? _rnStressRgb01(feaMem.util)
+        : (useFea && hasFeaMap ? [0.22, 0.26, 0.33] : baseCol);
+      const mb = i * 9;
+      partMeta[mb + 4] = rgb[0];
+      partMeta[mb + 5] = rgb[1];
+      partMeta[mb + 6] = rgb[2];
+      partMeta[mb + 7] = useFea && feaMem ? 1 : 0;
+    }
+  };
+
+  const rasterPanelPng = (parts, projCfg, feaByName, useFea, pad = 42, edges = true) => withArena(ex, (a) => {
+    const pw = Math.max(20, Math.round(projCfg.w - 2));
+    const ph = Math.max(20, Math.round(projCfg.h - 2));
+    const scene = _rnPackRasterScene(parts, feaByName, useFea);
+    _rnUpdateMetaForFea(scene.partMeta, scene.partColors, useFea, Boolean(feaByName));
+    const vIn = a.f64In(scene.flatVerts);
+    const tIn = a.u32In(scene.flatTris);
+    const mIn = a.f64In(scene.partMeta);
+    const cfg = new Float64Array(22);
+    cfg.set(projCfg.mat, 0);
+    cfg.set(projCfg.dir, 9);
+    cfg[12] = projCfg.x; cfg[13] = projCfg.y; cfg[14] = pw; cfg[15] = ph;
+    cfg[16] = 0; cfg[17] = 0; cfg[18] = pw;
+    cfg[19] = pad;
+    cfg[20] = edges ? 1.0 : 0.0;
+    cfg[21] = (15 << 16) | (21 << 8) | 32;
+    const cIn = a.f64In(cfg);
+    const rgbOut = a.u8Out(pw * ph * 3);
+    const rectOut = a.f64Out(4);
+    const ok = ex.render_raster_panel(vIn.ptr, vIn.len, tIn.ptr, tIn.len, mIn.ptr, mIn.len, cIn.ptr, cIn.len, rgbOut.ptr, rgbOut.len, rectOut.ptr, rectOut.len) >>> 0;
+    if (!ok) throw new Error('render_raster_panel failed');
+
+    const rawLen = pw * (ph * 3 + 1);
+    const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+    const pngOut = a.u8Out(maxPng);
+    const written = ex.render_encode_png_rgb(rgbOut.ptr, rgbOut.len, pw >>> 0, ph >>> 0, pngOut.ptr, pngOut.len) >>> 0;
+    if (!written) throw new Error('render_encode_png_rgb failed on panel');
+    const r = rectOut.read(4);
+    return {
+      png: pngOut.read(written),
+      pw,
+      ph,
+      rect: { x0: r[0], y0: r[1], x1: r[2], y1: r[3] },
+    };
+  });
+
+  // Single-allocation WASM blueprint compositor: clears canvas, rasterizes all panels directly
+  // into the WASM canvas buffer, draws crisp bitmap HUD/dims/FEA bar, and PNG-encodes in-place.
+  const renderBlueprintCompositePng = (W, H, parts, layout, feaByName, buildHudOps, edges = true, pad = 42) => withArena(ex, (a) => {
+    const canvasOut = a.u8Out(W * H * 3);
+    const enc = new TextEncoder();
+
+    const runOps = (opsArr, textStr) => {
+      const txtBytes = enc.encode(textStr);
+      const oIn = a.i32In(opsArr);
+      const sIn = a.u8In(txtBytes);
+      const ok = ex.render_canvas_draw(W >>> 0, H >>> 0, oIn.ptr, oIn.len, sIn.ptr, sIn.len, canvasOut.ptr, canvasOut.len) >>> 0;
+      if (!ok) throw new Error('render_canvas_draw failed');
+    };
+
+    // 1. Background clear (#0b0e14)
+    runOps([1, 11, 14, 20], '');
+
+    // 2. Pack scene geometry ONCE inside WASM arena & rasterize every panel straight into canvasOut
+    const scene = _rnPackRasterScene(parts, feaByName, true);
+    const vIn = a.f64In(scene.flatVerts);
+    const tIn = a.u32In(scene.flatTris);
+    const rectOut = a.f64Out(4);
+    const panelRects = [];
+
+    for (const box of layout) {
+      const pw = Math.max(20, Math.round(box.w - 2));
+      const ph = Math.max(20, Math.round(box.h - 2));
+      _rnUpdateMetaForFea(scene.partMeta, scene.partColors, Boolean(box.fea), Boolean(feaByName));
+      const mIn = a.f64In(scene.partMeta);
+      const cfg = new Float64Array(22);
+      cfg.set(box.mat, 0);
+      cfg.set(box.dir, 9);
+      cfg[12] = box.x; cfg[13] = box.y; cfg[14] = pw; cfg[15] = ph;
+      cfg[16] = box.x + 1; cfg[17] = box.y + 1; cfg[18] = W;
+      cfg[19] = pad;
+      cfg[20] = edges ? 1.0 : 0.0;
+      cfg[21] = (15 << 16) | (21 << 8) | 32;
+      const cIn = a.f64In(cfg);
+      const ok = ex.render_raster_panel(vIn.ptr, vIn.len, tIn.ptr, tIn.len, mIn.ptr, mIn.len, cIn.ptr, cIn.len, canvasOut.ptr, canvasOut.len, rectOut.ptr, rectOut.len) >>> 0;
+      if (!ok) throw new Error(`render_raster_panel failed on ${box.key}`);
+      const r = rectOut.read(4);
+      panelRects.push({ x0: r[0], y0: r[1], x1: r[2], y1: r[3] });
+    }
+
+    // 3. Draw header, borders, cyan dimensions, FEA legend bar, panel labels & footer stats
+    const { ops, text } = buildHudOps(panelRects);
+    runOps(ops, text);
+
+    // 4. Encode PNG directly from WASM canvas buffer — only final compressed bytes cross back to JS
+    const rawLen = W * (H * 3 + 1);
+    const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+    const pngOut = a.u8Out(maxPng);
+    const written = ex.render_encode_png_rgb(canvasOut.ptr, canvasOut.len, W >>> 0, H >>> 0, pngOut.ptr, pngOut.len) >>> 0;
+    if (!written) throw new Error('render_encode_png_rgb failed on composite canvas');
+    return pngOut.read(written);
+  });
+
+  // Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid packer.
+  // Returns Float32Array views directly into ex.memory.buffer (valid until next packStudioScene call).
+  const packStudioScene = (recipeRes, visualMode, feaExag = 12) => {
+    const parts = recipeRes?.parts || [];
+    const feaMode = visualMode === 'fea' && recipeRes?.fea && recipeRes.fea.ok;
+    const useDraft = visualMode === 'mold_draft';
+    const useOverhang = visualMode === 'overhang';
+    const feaMembers = feaMode ? recipeRes.fea.members : [];
+    const feaNameSet = feaMode ? new Set(feaMembers.map((m) => m.name)) : null;
+
+    let totalVF = 0;
+    let totalTI = 0;
+    let totalRF = 0;
+    let activeParts = 0;
+    for (const p of parts) {
+      const s = p.solid;
+      if (feaMode && feaNameSet.has(s.name)) continue;
+      totalVF += s.verts.length;
+      totalTI += s.tris.length;
+      const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
+      if (riskArr && riskArr.length) totalRF += riskArr.length;
+      activeParts++;
+    }
+
+    const flatVerts = new Float64Array(totalVF);
+    const flatTris = new Uint32Array(totalTI);
+    const flatRisks = new Float32Array(totalRF);
+    const partMeta = new Float64Array(activeParts * 11);
+
+    let vBase = 0;
+    let tBase = 0;
+    let rBase = 0;
+    let pIdx = 0;
+    for (const p of parts) {
+      const s = p.solid;
+      if (feaMode && feaNameSet.has(s.name)) continue;
+      flatVerts.set(s.verts, vBase * 3);
+      flatTris.set(s.tris, tBase * 3);
+      const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
+      const hasRisk = Boolean(riskArr && riskArr.length);
+      if (hasRisk) flatRisks.set(riskArr, rBase);
+      const col = s.color || [0.68, 0.72, 0.78];
+      const mb = pIdx * 11;
+      partMeta[mb] = vBase;
+      partMeta[mb + 1] = tBase;
+      partMeta[mb + 2] = Math.floor(s.tris.length / 3);
+      partMeta[mb + 3] = col[0];
+      partMeta[mb + 4] = col[1];
+      partMeta[mb + 5] = col[2];
+      partMeta[mb + 6] = s.roughness ?? 0.45;
+      partMeta[mb + 7] = s.metalness ?? 0.05;
+      partMeta[mb + 8] = rBase;
+      partMeta[mb + 9] = hasRisk ? 1 : 0;
+      partMeta[mb + 10] = feaMode ? -1.0 : 0.0;
+
+      vBase += Math.floor(s.verts.length / 3);
+      tBase += Math.floor(s.tris.length / 3);
+      if (hasRisk) rBase += riskArr.length;
+      pIdx++;
+    }
+
+    let totalSt = 0;
+    let feaSegs = 0;
+    let utilScale = 1.0;
+    if (feaMode && feaMembers.length > 0) {
+      const maxUtilRaw = Math.max(0.01, ...feaMembers.map((m) => m.peakUtilization));
+      utilScale = maxUtilRaw < 0.25 ? (0.85 / maxUtilRaw) : 1.0;
+      for (const mem of feaMembers) {
+        const len = mem.stations.length;
+        totalSt += len;
+        if (len >= 2) feaSegs += len - 1;
+      }
+    }
+
+    const flatStations = new Float64Array(totalSt * 7);
+    const memberMeta = new Float64Array(feaMembers.length * 4);
+    let stBase = 0;
+    for (let mi = 0; mi < feaMembers.length; mi++) {
+      const mem = feaMembers[mi];
+      const sts = mem.stations;
+      const bw = Math.max(18, (mem.sectionDims?.[0] || 50) * 0.55);
+      const bh = Math.max(18, (mem.sectionDims?.[1] || 50) * 0.55);
+      memberMeta[mi * 4] = stBase;
+      memberMeta[mi * 4 + 1] = sts.length;
+      memberMeta[mi * 4 + 2] = bw;
+      memberMeta[mi * 4 + 3] = bh;
+      for (let k = 0; k < sts.length; k++) {
+        const s = sts[k];
+        const o = (stBase + k) * 7;
+        flatStations[o] = s.pos[0];
+        flatStations[o + 1] = s.pos[1];
+        flatStations[o + 2] = s.pos[2];
+        flatStations[o + 3] = s.disp[0];
+        flatStations[o + 4] = s.disp[1];
+        flatStations[o + 5] = s.disp[2];
+        flatStations[o + 6] = s.utilization;
+      }
+      stBase += sts.length;
+    }
+
+    const maxSolidVerts = totalTI + feaSegs * 24;
+    const maxLineVerts = feaSegs * 2 + 256;
+    const solidF32Cap = Math.max(13, maxSolidVerts * 13);
+    const lineF32Cap = Math.max(6, maxLineVerts * 6);
+
+    // Ensure persistent output buffers before allocating temporary arena inputs.
+    const sPtr = ensurePersistent('solid', solidF32Cap * 4);
+    const lPtr = ensurePersistent('line', lineF32Cap * 4);
+
+    let solidVertCount = 0;
+    let lineVertCount = 0;
+    let boundsArr;
+
+    withArena(ex, (a) => {
+      const vIn = a.f64In(flatVerts);
+      const tIn = a.u32In(flatTris);
+      const rIn = a.f32In(flatRisks);
+      const pmIn = a.f64In(partMeta);
+      const bOut = a.f64Out(7);
+      const solidOff = ex.render_pack_scene_solids(
+        vIn.ptr, vIn.len,
+        tIn.ptr, tIn.len,
+        rIn.ptr, rIn.len,
+        pmIn.ptr, pmIn.len,
+        sPtr, solidF32Cap,
+        bOut.ptr, bOut.len,
+      ) >>> 0;
+
+      const stIn = a.f64In(flatStations);
+      const mmIn = a.f64In(memberMeta);
+      const cOut = a.u32Out(2);
+      const ok = ex.render_pack_fea_and_grid(
+        stIn.ptr, stIn.len,
+        mmIn.ptr, mmIn.len,
+        feaExag, utilScale,
+        solidOff,
+        sPtr, solidF32Cap,
+        lPtr, lineF32Cap,
+        bOut.ptr, bOut.len,
+        cOut.ptr, cOut.len,
+      ) >>> 0;
+      if (!ok) throw new Error('render_pack_fea_and_grid failed');
+      const cnt = cOut.read(2);
+      solidVertCount = cnt[0];
+      lineVertCount = cnt[1];
+      boundsArr = bOut.read(7);
+    });
+
+    // Zero-copy typed-array views directly onto WASM linear memory (created AFTER any memory.grow).
+    const verts = new Float32Array(ex.memory.buffer, sPtr, solidVertCount * 13);
+    const lines = new Float32Array(ex.memory.buffer, lPtr, lineVertCount * 6);
+    return {
+      verts,
+      vertCount: solidVertCount,
+      lines,
+      lineVertCount,
+      zeroCopy: true,
+      bounds: {
+        minX: boundsArr[0],
+        maxX: boundsArr[1],
+        minY: boundsArr[2],
+        maxY: boundsArr[3],
+        minZ: boundsArr[4],
+        maxZ: boundsArr[5],
+        span: boundsArr[6],
+      },
+    };
+  };
+
+  const api = {
+    version,
+    get memory() { return ex.memory; },
+    crc32,
+    adler32,
+    deflateRaw,
+    zlibCompress,
+    encodePngRgb,
+    zipPack,
+    rasterPanelPng,
+    renderBlueprintCompositePng,
+    packStudioScene,
+  };
+  setDefaultRenderApi(api);
+  return api;
+}

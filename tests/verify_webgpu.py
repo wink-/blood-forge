@@ -296,6 +296,26 @@ export async function build(forge, params = {}) {
     assert all(v05_res.values()), f"Studio v0.5 declarative API failed: {v05_res}"
     print("  v0.5 design / patchDesign / optimizeDesign / ejectCodemode / Shop Markdown / RPC verified!")
 
+    # Test v0.6 blood_render.wasm: version === 100 and DEFLATE-compressed .3MF export
+    v06_res = await page.evaluate("""async () => {
+        const versions = window.__BLOOD_FORGE_API__.getVersions();
+        await window.__BLOOD_FORGE_API__.selectRecipe('plastic_enclosure', 'pbr');
+        const mfBytes = Array.from(window.__BLOOD_FORGE_API__.export3MF());
+        const zeroCopy = Boolean(window.__BLOOD_FORGE_STATE__.meshData?.zeroCopy);
+        return { versions, mfBytes, zeroCopy };
+    }""")
+    assert v06_res["versions"]["render"] == 100, f"Unexpected render kernel version: {v06_res['versions']}"
+    assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
+    import io, zipfile
+    mf_raw = bytes(v06_res["mfBytes"])
+    assert mf_raw[:2] == b"PK", "3MF must start with PKZIP signature"
+    with zipfile.ZipFile(io.BytesIO(mf_raw)) as zf:
+        assert zf.testzip() is None
+        info = zf.getinfo("3D/3dmodel.model")
+        assert info.compress_type == zipfile.ZIP_DEFLATED, f"Expected ZIP_DEFLATED (8), got {info.compress_type}"
+        assert info.compress_size < info.file_size
+    print(f"  v0.6 blood_render.wasm (v100, zero-copy WebGPU, 3MF DEFLATE {info.file_size}B -> {info.compress_size}B) verified!")
+
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"

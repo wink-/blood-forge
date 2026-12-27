@@ -2,5 +2,6 @@ Workspace {
     members: [
         "crates/blood_poly",
         "crates/blood_stiff",
+        "crates/blood_render",
     ]
 }

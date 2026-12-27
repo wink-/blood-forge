@@ -1,0 +1,211 @@
+// Native Blood unit tests for blood_render (CRC32, Adler32, DEFLATE, PNG, ZIP, rasterizer, canvas, GPU packer).
+namespace blood_render
+
+priv fn u32_be(data: [u8], pos: u64) -> u32 {
+    (data[pos].to_u32() << 24u32) |
+    (data[pos + 1].to_u32() << 16u32) |
+    (data[pos + 2].to_u32() << 8u32) |
+    data[pos + 3].to_u32()
+}
+
+priv fn u16_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32() | (data[pos + 1].to_u32() << 8u32)
+}
+
+priv fn u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32() |
+    (data[pos + 1].to_u32() << 8u32) |
+    (data[pos + 2].to_u32() << 16u32) |
+    (data[pos + 3].to_u32() << 24u32)
+}
+
+test "crc32 and adler32 RFC test vectors" {
+    let empty: [u8; 0] = []
+    assert crc32(empty) == 0u32
+    assert adler32(empty) == 1u32
+
+    let digits: [u8] = "123456789"
+    assert crc32(digits) == 0xCBF4_3926u32
+
+    let wiki: [u8] = "Wikipedia"
+    assert adler32(wiki) == 0x11E6_0398u32
+}
+
+@overflow(wrap)
+priv fn lcg_next(s: u32) -> u32 {
+    s * 1664525u32 + 1013904223u32
+}
+
+test "deflate_raw and zlib handle empty, repetitive, random, and 70KB buffers" {
+    let empty: [u8; 0] = []
+    let de: Vec<u8> = deflate_raw_vec(empty)
+    assert de.len() == 2 && de[0] == 0x03u8 && de[1] == 0x00u8
+
+    // Repetitive XML compresses heavily (> 4x)
+    let xml_pat: [u8] = "<vertex x=\"12.3456\" y=\"-45.6789\" z=\"0.0000\" />\n"
+    let rep: Vec<u8> = Vec.with_capacity<u8>(xml_pat.len() * 100)
+    for _ in 0..100 {
+        for j in 0..xml_pat.len() { rep.push(xml_pat[j]) }
+    }
+    let d_rep: Vec<u8> = deflate_raw_vec(rep.view_of())
+    assert d_rep.len() * 4 < rep.len()
+
+    let z_rep: Vec<u8> = zlib_compress_vec(rep.view_of())
+    assert z_rep[0] == 0x78u8 && z_rep[1] == 0x01u8
+    let zlen: u64 = z_rep.len()
+    assert u32_be(z_rep.view_of(), zlen - 4) == adler32(rep.view_of())
+
+    // Incompressible pseudo-random buffer triggers stored-block fallback
+    let rnd: Vec<u8> = Vec.with_capacity<u8>(2048)
+    let seed: u32 = 0x1234_5678u32
+    for _ in 0..2048 {
+        seed = lcg_next(seed)
+        rnd.push(((seed >> 16u32) & 0xFFu32).to_u8())
+    }
+    let d_rnd: Vec<u8> = deflate_raw_vec(rnd.view_of())
+    assert d_rnd[0] == 0x01u8
+    assert d_rnd.len() == 2048 + 5
+
+    // 70 KB buffer spans >32KB LZ77 window and >64KB stored chunk boundary
+    let big_rnd: Vec<u8> = Vec.with_capacity<u8>(70000)
+    for _ in 0..70000 {
+        seed = lcg_next(seed)
+        big_rnd.push(((seed >> 20u32) & 0xFFu32).to_u8())
+    }
+    let d_big: Vec<u8> = deflate_raw_vec(big_rnd.view_of())
+    assert d_big[0] == 0x00u8
+    assert d_big.len() == 70000 + 10
+}
+
+test "encode_png_rgb produces valid PNG signature, chunks, and CRCs" {
+    let w: u32 = 16u32
+    let h: u32 = 16u32
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(16 * 16 * 3)
+    for y in 0..16 {
+        for x in 0..16 {
+            rgb.push((x * 16).to_u8())
+            rgb.push((y * 16).to_u8())
+            rgb.push(128u8)
+        }
+    }
+    let png: Vec<u8> = encode_png_rgb_vec(rgb.view_of(), w, h)
+    assert png.len() > 64
+    assert png[0] == 137u8 && png[1] == 80u8 && png[2] == 78u8 && png[3] == 71u8
+    assert png[4] == 13u8 && png[5] == 10u8 && png[6] == 26u8 && png[7] == 10u8
+    // Verify all chunk CRCs
+    let off: u64 = 8
+    let saw_iend: bool = false
+    while off + 12 <= png.len() {
+        let clen: u64 = u32_be(png.view_of(), off).to_u64()
+        let crc_exp: u32 = u32_be(png.view_of(), off + 8 + clen)
+        let crc_got: u32 = crc32_range(png.view_of(), off + 4, off + 8 + clen)
+        assert crc_got == crc_exp
+        if png[off + 4] == 73u8 && png[off + 5] == 69u8 && png[off + 6] == 78u8 && png[off + 7] == 68u8 {
+            saw_iend = true
+            break
+        }
+        off += 12 + clen
+    }
+    assert saw_iend
+}
+
+test "zip_pack compresses XML with DEFLATE method 8" {
+    let name: [u8] = "3D/3dmodel.model"
+    let pat: [u8] = "<triangle v1=\"0\" v2=\"1\" v3=\"2\" />\n"
+    let body: Vec<u8> = Vec.with_capacity<u8>(pat.len() * 40)
+    for _ in 0..40 {
+        for j in 0..pat.len() { body.push(pat[j]) }
+    }
+    let meta: [u32; 4] = [0u32, name.len().to_u32(), 0u32, body.len().to_u32()]
+    let z: Vec<u8> = zip_pack_vec(meta, name, body.view_of())
+    assert z.len() > 80
+    assert u32_le(z.view_of(), 0) == 0x0403_4B50u32
+    assert u16_le(z.view_of(), 8) == 8u32
+    assert z.len() < body.len()
+    assert u32_le(z.view_of(), z.len() - 22) == 0x0605_4B50u32
+}
+
+test "raster_panel renders cube with silhouette outlines and rect bounds" {
+    // Simple front-facing quad + side face forming a corner edge in iso view
+    let verts: [f64; 18] = [
+        0.0, 0.0, 10.0,  10.0, 0.0, 10.0,  10.0, 10.0, 10.0,  0.0, 10.0, 10.0,
+        10.0, 0.0, 0.0,  10.0, 10.0, 0.0,
+    ]
+    let tris: [u32; 12] = [
+        0u32, 1u32, 2u32,  0u32, 2u32, 3u32,
+        1u32, 4u32, 5u32,  1u32, 5u32, 2u32,
+    ]
+    let pmeta: [f64; 9] = [0.0, 6.0, 0.0, 4.0, 0.25, 0.65, 0.90, 0.0, 1.0]
+    let cfg: [f64; 22] = [
+        0.7777, 0.0, -0.6288,
+        -0.2788, 0.8961, -0.3448,
+        0.5635, 0.4439, 0.6969,
+        0.5635, 0.4439, 0.6969,
+        0.0, 0.0, 64.0, 64.0,
+        0.0, 0.0, 64.0,
+        10.0, 1.0, (15u32 * 65536u32 + 21u32 * 256u32 + 32u32).to_f64(),
+    ]
+    let dst: Vec<u8> = Vec.with_capacity<u8>(64 * 64 * 3)
+    let dst_len: u64 = 64 * 64 * 3
+    for _ in 0..dst_len { dst.push(0u8) }
+    let rect: [f64; 4] = [0.0; 4]
+    assert raster_panel(verts, tris, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    assert rect[2] > rect[0] + 10.0
+    assert rect[3] > rect[1] + 10.0
+    let non_bg: u32 = 0u32
+    for i in 0..4096u64 {
+        let o: u64 = i * 3
+        if dst[o] != 15u8 || dst[o + 1] != 21u8 || dst[o + 2] != 32u8 {
+            non_bg += 1u32
+        }
+    }
+    assert non_bg > 200u32
+}
+
+test "canvas_draw draws HUD, text, FEA bar, and cyan dimensions" {
+    let txt: [u8] = "HI 120 MM"
+    let ops: [i32; 45] = [
+        1i32, 11i32, 14i32, 20i32,
+        2i32, 4i32, 4i32, 40i32, 10i32, 25i32, 35i32, 50i32,
+        3i32, 0i32, 0i32, 120i32, 80i32, 37i32, 49i32, 69i32,
+        5i32, 6i32, 6i32, 1i32, 0i32, 240i32, 245i32, 250i32, 0i32, 2i32,
+        6i32, 10i32, 60i32, 80i32, 6i32,
+        7i32, 10i32, 100i32, 35i32, 0i32, 0i32, 120i32, 80i32, 3i32, 6i32,
+    ]
+    let canvas: Vec<u8> = Vec.with_capacity<u8>(120 * 80 * 3)
+    let c_len: u64 = 120 * 80 * 3
+    for _ in 0..c_len { canvas.push(0u8) }
+    assert canvas_draw(120u32, 80u32, ops, txt, mut canvas.items.slice_mut(0, canvas.len())) == 1u32
+    // Verify text pixel area + FEA bar right end (peak red) painted
+    let red_o: u64 = (60 * 120 + 89) * 3
+    assert canvas[red_o] > 200u8 && canvas[red_o + 2] < 80u8
+}
+
+test "pack_scene_solids and pack_fea_and_grid produce exact WebGPU buffers" {
+    let verts: [f64; 9] = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0]
+    let tris: [u32; 3] = [0u32, 1u32, 2u32]
+    let risks: [f32; 3] = [0.1f32, 0.5f32, 0.9f32]
+    let pmeta: [f64; 11] = [0.0, 0.0, 1.0, 0.2, 0.6, 0.8, 0.4, 0.1, 0.0, 1.0, 0.0]
+    let vbuf: Vec<f32> = Vec.with_capacity<f32>(27 * 13)
+    let vb_len: u64 = 27 * 13
+    for _ in 0..vb_len { vbuf.push(0.0f32) }
+    let bounds: [f64; 7] = [0.0; 7]
+    let n_sol: u32 = pack_scene_solids(verts, tris, risks, pmeta, mut vbuf.items.slice_mut(0, vbuf.len()), mut bounds)
+    assert n_sol == 3u32
+    assert std.f64.abs(vbuf[5].to_f64() - 1.0) < 1e-5
+    assert std.f64.abs(vbuf[11].to_f64() - 0.1) < 1e-5
+
+    let sts: [f64; 14] = [
+        0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.2,
+        100.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.8,
+    ]
+    let mmeta: [f64; 4] = [0.0, 2.0, 20.0, 20.0]
+    let lbuf: Vec<f32> = Vec.with_capacity<f32>(256 * 6)
+    let lb_len: u64 = 256 * 6
+    for _ in 0..lb_len { lbuf.push(0.0f32) }
+    let counts: [u32; 2] = [0u32; 2]
+    assert pack_fea_and_grid(sts, mmeta, 10.0, 1.0, n_sol, mut vbuf.items.slice_mut(0, vbuf.len()), mut lbuf.items.slice_mut(0, lbuf.len()), mut bounds, mut counts) == 1u32
+    assert counts[0] == 27u32
+    assert counts[1] >= 10u32
+    assert bounds[6] >= 100.0
+}

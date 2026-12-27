@@ -1,0 +1,280 @@
+// Blood-native bit-packed 5x7 bitmap font and flat command-buffer blueprint HUD canvas renderer.
+namespace blood_render
+
+priv fn pack7(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, r6: u64) -> u64 {
+    (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6
+}
+
+priv fn glyph_row(ch_raw: u8, row: u64) -> u32 {
+    let ch: u8 = if ch_raw >= 97u8 && ch_raw <= 122u8 { ch_raw - 32u8 } else { ch_raw }
+    let g: u64 = match ch {
+        48u8 => pack7(14, 17, 19, 21, 25, 17, 14), // 0
+        49u8 => pack7(4, 12, 4, 4, 4, 4, 14),      // 1
+        50u8 => pack7(14, 17, 1, 6, 8, 16, 31),    // 2
+        51u8 => pack7(30, 1, 1, 14, 1, 1, 30),     // 3
+        52u8 => pack7(2, 6, 10, 18, 31, 2, 2),     // 4
+        53u8 => pack7(31, 16, 30, 1, 1, 17, 14),   // 5
+        54u8 => pack7(6, 8, 16, 30, 17, 17, 14),   // 6
+        55u8 => pack7(31, 1, 2, 4, 8, 8, 8),       // 7
+        56u8 => pack7(14, 17, 17, 14, 17, 17, 14), // 8
+        57u8 => pack7(14, 17, 17, 15, 1, 2, 12),   // 9
+        65u8 => pack7(14, 17, 17, 31, 17, 17, 17), // A
+        66u8 => pack7(30, 17, 17, 30, 17, 17, 30), // B
+        67u8 => pack7(14, 17, 16, 16, 16, 17, 14), // C
+        68u8 => pack7(30, 17, 17, 17, 17, 17, 30), // D
+        69u8 => pack7(31, 16, 16, 30, 16, 16, 31), // E
+        70u8 => pack7(31, 16, 16, 30, 16, 16, 16), // F
+        71u8 => pack7(14, 17, 16, 23, 17, 17, 14), // G
+        72u8 => pack7(17, 17, 17, 31, 17, 17, 17), // H
+        73u8 => pack7(14, 4, 4, 4, 4, 4, 14),      // I
+        74u8 => pack7(7, 2, 2, 2, 18, 18, 12),     // J
+        75u8 => pack7(17, 18, 20, 24, 20, 18, 17), // K
+        76u8 => pack7(16, 16, 16, 16, 16, 16, 31), // L
+        77u8 => pack7(17, 27, 21, 21, 17, 17, 17), // M
+        78u8 => pack7(17, 25, 21, 19, 17, 17, 17), // N
+        79u8 => pack7(14, 17, 17, 17, 17, 17, 14), // O
+        80u8 => pack7(30, 17, 17, 30, 16, 16, 16), // P
+        81u8 => pack7(14, 17, 17, 17, 21, 18, 13), // Q
+        82u8 => pack7(30, 17, 17, 30, 20, 18, 17), // R
+        83u8 => pack7(15, 16, 16, 14, 1, 1, 30),   // S
+        84u8 => pack7(31, 4, 4, 4, 4, 4, 4),       // T
+        85u8 => pack7(17, 17, 17, 17, 17, 17, 14), // U
+        86u8 => pack7(17, 17, 17, 17, 17, 10, 4),  // V
+        87u8 => pack7(17, 17, 17, 21, 21, 27, 17), // W
+        88u8 => pack7(17, 17, 10, 4, 10, 17, 17),  // X
+        89u8 => pack7(17, 17, 10, 4, 4, 4, 4),     // Y
+        90u8 => pack7(31, 1, 2, 4, 8, 16, 31),     // Z
+        46u8 => pack7(0, 0, 0, 0, 0, 12, 12),      // .
+        44u8 => pack7(0, 0, 0, 0, 4, 4, 8),        // ,
+        58u8 => pack7(0, 12, 12, 0, 12, 12, 0),    // :
+        45u8 => pack7(0, 0, 0, 31, 0, 0, 0),       // -
+        43u8 => pack7(0, 4, 4, 31, 4, 4, 0),       // +
+        47u8 => pack7(1, 2, 2, 4, 8, 8, 16),       // /
+        40u8 => pack7(2, 4, 8, 8, 8, 4, 2),        // (
+        41u8 => pack7(8, 4, 2, 2, 2, 4, 8),        // )
+        37u8 => pack7(25, 26, 2, 4, 8, 11, 19),    // %
+        95u8 => pack7(0, 0, 0, 0, 0, 0, 31),       // _
+        39u8 => pack7(4, 4, 8, 0, 0, 0, 0),        // '
+        34u8 => pack7(10, 10, 0, 0, 0, 0, 0),      // "
+        38u8 => pack7(12, 18, 20, 8, 21, 18, 13),  // &
+        61u8 => pack7(0, 0, 31, 0, 31, 0, 0),      // =
+        _ => 0,
+    }
+    let shift: u64 = (6 - row) * 5
+    ((g >> shift) & 31).to_u32()
+}
+
+pub fn stress_color_rgb(u: f64) -> (u8, u8, u8) {
+    let t: f64 = std.f64.clamp(u, 0.0, 1.0)
+    let r: f64 = 240.0
+    let g: f64 = 41.0
+    let b: f64 = 46.0
+    if t <= 0.25 {
+        let k: f64 = t / 0.25
+        r = 31.0 + (20.0 - 31.0) * k
+        g = 92.0 + (204.0 - 92.0) * k
+        b = 235.0 + (219.0 - 235.0) * k
+    } else if t <= 0.5 {
+        let k: f64 = (t - 0.25) / 0.25
+        r = 20.0 + (56.0 - 20.0) * k
+        g = 204.0 + (219.0 - 204.0) * k
+        b = 219.0 + (92.0 - 219.0) * k
+    } else if t <= 0.75 {
+        let k: f64 = (t - 0.5) / 0.25
+        r = 56.0 + (250.0 - 56.0) * k
+        g = 219.0 + (199.0 - 219.0) * k
+        b = 92.0 + (31.0 - 92.0) * k
+    } else {
+        let k: f64 = (t - 0.75) / 0.25
+        r = 250.0 + (240.0 - 250.0) * k
+        g = 199.0 + (41.0 - 199.0) * k
+        b = 31.0 + (46.0 - 31.0) * k
+    }
+    ((r + 0.5).to_u8(), (g + 0.5).to_u8(), (b + 0.5).to_u8())
+}
+
+priv fn fill_rect(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8) {
+    let x0: i32 = if x < 0i32 { 0i32 } else { x }
+    let y0: i32 = if y < 0i32 { 0i32 } else { y }
+    let x1: i32 = if x + w > dst_w { dst_w } else { x + w }
+    let y1: i32 = if y + h > dst_h { dst_h } else { y + h }
+    if x0 >= x1 || y0 >= y1 { return }
+    let ws: u64 = dst_w.to_u64() * 3
+    let xs: u64 = x0.to_u64()
+    let xe: u64 = x1.to_u64()
+    let ys: u64 = y0.to_u64()
+    let ye: u64 = y1.to_u64()
+    for py in ys..ye {
+        let row: u64 = py * ws
+        for px in xs..xe {
+            let o: u64 = row + px * 3
+            dst[o] = r
+            dst[o + 1] = g
+            dst[o + 2] = b
+        }
+    }
+}
+
+priv fn stroke_rect(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8) {
+    fill_rect(mut dst, dst_w, dst_h, x, y, w, 1i32, r, g, b)
+    fill_rect(mut dst, dst_w, dst_h, x, y + h - 1i32, w, 1i32, r, g, b)
+    fill_rect(mut dst, dst_w, dst_h, x, y, 1i32, h, r, g, b)
+    fill_rect(mut dst, dst_w, dst_h, x + w - 1i32, y, 1i32, h, r, g, b)
+}
+
+priv fn draw_line(mut dst: [u8], dst_w: i32, dst_h: i32, x0_in: i32, y0_in: i32, x1: i32, y1: i32, r: u8, g: u8, b: u8) {
+    let ix0: i32 = x0_in
+    let iy0: i32 = y0_in
+    let dx: i32 = if x1 >= ix0 { x1 - ix0 } else { ix0 - x1 }
+    let dy: i32 = if y1 >= iy0 { -(y1 - iy0) } else { -(iy0 - y1) }
+    let sx: i32 = if ix0 < x1 { 1i32 } else { -1i32 }
+    let sy: i32 = if iy0 < y1 { 1i32 } else { -1i32 }
+    let err: i32 = dx + dy
+    let ws: u64 = dst_w.to_u64() * 3
+    let guard: i32 = dx - dy + 2i32
+    for _ in 0..guard {
+        if ix0 >= 0i32 && ix0 < dst_w && iy0 >= 0i32 && iy0 < dst_h {
+            let o: u64 = iy0.to_u64() * ws + ix0.to_u64() * 3
+            dst[o] = r
+            dst[o + 1] = g
+            dst[o + 2] = b
+        }
+        if ix0 == x1 && iy0 == y1 { break }
+        let e2: i32 = 2i32 * err
+        if e2 >= dy { err += dy
+        ix0 += sx }
+        if e2 <= dx { err += dx
+        iy0 += sy }
+    }
+}
+
+priv fn text_width(tlen: i32, scale: i32) -> i32 {
+    if tlen <= 0i32 { return 0i32 }
+    tlen * 6i32 * scale - scale
+}
+
+priv fn draw_text(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y: i32, scale_in: i32, align: i32, r: u8, g: u8, b: u8, text: [u8], toff: u64, tlen: u64) {
+    if tlen == 0 || toff + tlen > text.len() { return }
+    let scale: i32 = if scale_in < 1i32 { 1i32 } else { scale_in }
+    let tw: i32 = text_width(tlen.to_i32(), scale)
+    let cx: i32 = if align == 1i32 { x - tw / 2i32 } else if align == 2i32 { x - tw } else { x }
+    for i in 0..tlen {
+        let ch: u8 = text[toff + i]
+        for gy in 0..7 {
+            let bits: u32 = glyph_row(ch, gy)
+            if bits == 0u32 { continue }
+            for gx in 0..5 {
+                let mask: u32 = 1u32 << (4u32 - gx.to_u32())
+                if (bits & mask) != 0u32 {
+                    fill_rect(mut dst, dst_w, dst_h, cx + gx.to_i32() * scale, y + gy.to_i32() * scale, scale, scale, r, g, b)
+                }
+            }
+        }
+        cx += 6i32 * scale
+    }
+}
+
+priv fn draw_dim_h(mut dst: [u8], dst_w: i32, dst_h: i32, x0: i32, x1: i32, y: i32, cx: i32, cy: i32, cw: i32, ch: i32, text: [u8], toff: u64, tlen: u64) {
+    let ly: i32 = if y < cy + 24i32 { cy + 24i32 } else if y > cy + ch - 14i32 { cy + ch - 14i32 } else { y }
+    let lx0: i32 = if x0 < cx + 8i32 { cx + 8i32 } else { x0 }
+    let lx1: i32 = if x1 > cx + cw - 8i32 { cx + cw - 8i32 } else { x1 }
+    if lx1 - lx0 < 16i32 { return }
+    let cr: u8 = 56u8
+    let cg: u8 = 189u8
+    let cb: u8 = 248u8
+    draw_line(mut dst, dst_w, dst_h, lx0, ly, lx1, ly, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx0, ly - 5i32, lx0, ly + 5i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx1, ly - 5i32, lx1, ly + 5i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx0, ly, lx0 + 4i32, ly - 2i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx0, ly, lx0 + 4i32, ly + 2i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx1, ly, lx1 - 4i32, ly - 2i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx1, ly, lx1 - 4i32, ly + 2i32, cr, cg, cb)
+    let pw: i32 = text_width(tlen.to_i32(), 1i32) + 10i32
+    let mx: i32 = (lx0 + lx1) / 2i32
+    fill_rect(mut dst, dst_w, dst_h, mx - pw / 2i32, ly - 6i32, pw, 13i32, 11u8, 14u8, 20u8)
+    stroke_rect(mut dst, dst_w, dst_h, mx - pw / 2i32, ly - 6i32, pw, 13i32, 37u8, 49u8, 69u8)
+    draw_text(mut dst, dst_w, dst_h, mx, ly - 3i32, 1i32, 1i32, 125u8, 211u8, 252u8, text, toff, tlen)
+}
+
+priv fn draw_dim_v(mut dst: [u8], dst_w: i32, dst_h: i32, x: i32, y0: i32, y1: i32, cx: i32, cy: i32, cw: i32, ch: i32, text: [u8], toff: u64, tlen: u64) {
+    let lx: i32 = if x < cx + 12i32 { cx + 12i32 } else if x > cx + cw - 30i32 { cx + cw - 30i32 } else { x }
+    let ly0: i32 = if y0 < cy + 24i32 { cy + 24i32 } else { y0 }
+    let ly1: i32 = if y1 > cy + ch - 8i32 { cy + ch - 8i32 } else { y1 }
+    if ly1 - ly0 < 16i32 { return }
+    let cr: u8 = 56u8
+    let cg: u8 = 189u8
+    let cb: u8 = 248u8
+    draw_line(mut dst, dst_w, dst_h, lx, ly0, lx, ly1, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx - 5i32, ly0, lx + 5i32, ly0, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx - 5i32, ly1, lx + 5i32, ly1, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx, ly0, lx - 2i32, ly0 + 4i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx, ly0, lx + 2i32, ly0 + 4i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx, ly1, lx - 2i32, ly1 - 4i32, cr, cg, cb)
+    draw_line(mut dst, dst_w, dst_h, lx, ly1, lx + 2i32, ly1 - 4i32, cr, cg, cb)
+    let pw: i32 = text_width(tlen.to_i32(), 1i32) + 10i32
+    let my: i32 = (ly0 + ly1) / 2i32
+    let px: i32 = lx - pw / 2i32
+    if px > cx + cw - pw - 4i32 { px = cx + cw - pw - 4i32 }
+    if px < cx + 4i32 { px = cx + 4i32 }
+    fill_rect(mut dst, dst_w, dst_h, px, my - 6i32, pw, 13i32, 11u8, 14u8, 20u8)
+    stroke_rect(mut dst, dst_w, dst_h, px, my - 6i32, pw, 13i32, 37u8, 49u8, 69u8)
+    draw_text(mut dst, dst_w, dst_h, px + 5i32, my - 3i32, 1i32, 0i32, 125u8, 211u8, 252u8, text, toff, tlen)
+}
+
+// Flat command buffer interpreter:
+//   1: CLEAR(r, g, b)                                     [4 i32s]
+//   2: FILL_RECT(x, y, w, h, r, g, b)                     [8 i32s]
+//   3: STROKE_RECT(x, y, w, h, r, g, b)                   [8 i32s]
+//   4: LINE(x0, y0, x1, y1, r, g, b)                      [8 i32s]
+//   5: TEXT(x, y, scale, align, r, g, b, toff, tlen)      [10 i32s]
+//   6: FEA_BAR(x, y, w, h)                                [5 i32s]
+//   7: DIM_H(x0, x1, y, cx, cy, cw, ch, toff, tlen)       [10 i32s]
+//   8: DIM_V(x, y0, y1, cx, cy, cw, ch, toff, tlen)       [10 i32s]
+pub fn canvas_draw(width: u32, height: u32, ops: [i32], text: [u8], mut canvas: [u8]) -> u32 {
+    let w: i32 = width.to_i32()
+    let h: i32 = height.to_i32()
+    let need: u64 = width.to_u64() * height.to_u64() * 3
+    if w <= 0i32 || h <= 0i32 || canvas.len() < need { return 0u32 }
+
+    let n: u64 = ops.len()
+    let i: u64 = 0
+    while i < n {
+        let op: i32 = ops[i]
+        if op == 1i32 && i + 4 <= n {
+            fill_rect(mut canvas, w, h, 0i32, 0i32, w, h, ops[i + 1].to_u8(), ops[i + 2].to_u8(), ops[i + 3].to_u8())
+            i += 4
+        } else if op == 2i32 && i + 8 <= n {
+            fill_rect(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5].to_u8(), ops[i + 6].to_u8(), ops[i + 7].to_u8())
+            i += 8
+        } else if op == 3i32 && i + 8 <= n {
+            stroke_rect(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5].to_u8(), ops[i + 6].to_u8(), ops[i + 7].to_u8())
+            i += 8
+        } else if op == 4i32 && i + 8 <= n {
+            draw_line(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5].to_u8(), ops[i + 6].to_u8(), ops[i + 7].to_u8())
+            i += 8
+        } else if op == 5i32 && i + 10 <= n {
+            draw_text(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5].to_u8(), ops[i + 6].to_u8(), ops[i + 7].to_u8(), text, ops[i + 8].to_u64(), ops[i + 9].to_u64())
+            i += 10
+        } else if op == 6i32 && i + 5 <= n {
+            let bx: i32 = ops[i + 1]
+            let by: i32 = ops[i + 2]
+            let bw: i32 = if ops[i + 3] < 2i32 { 2i32 } else { ops[i + 3] }
+            let bh: i32 = if ops[i + 4] < 1i32 { 1i32 } else { ops[i + 4] }
+            let denom: f64 = (bw - 1i32).to_f64()
+            for gx in 0..bw {
+                let (sr, sg, sb) = stress_color_rgb(gx.to_f64() / denom)
+                fill_rect(mut canvas, w, h, bx + gx, by, 1i32, bh, sr, sg, sb)
+            }
+            i += 5
+        } else if op == 7i32 && i + 10 <= n {
+            draw_dim_h(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5], ops[i + 6], ops[i + 7], text, ops[i + 8].to_u64(), ops[i + 9].to_u64())
+            i += 10
+        } else if op == 8i32 && i + 10 <= n {
+            draw_dim_v(mut canvas, w, h, ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5], ops[i + 6], ops[i + 7], text, ops[i + 8].to_u64(), ops[i + 9].to_u64())
+            i += 10
+        } else {
+            return 0u32
+        }
+    }
+    1u32
+}

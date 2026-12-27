@@ -1,0 +1,123 @@
+// Zero-import WASM32 FFI exports for blood_render (`render_*`).
+namespace blood_render
+
+const RENDER_ROOT_MAGIC: u32 = 0x5245_4E44u32
+
+@export("render_version")
+pub fn render_version() -> u32 { 100u32 }
+
+@export("render_crc32")
+pub fn render_crc32(data: [u8]) -> u32 {
+    crc32(data)
+}
+
+@export("render_adler32")
+pub fn render_adler32(data: [u8]) -> u32 {
+    adler32(data)
+}
+
+priv fn write_bytes(src: Vec<u8>, mut out: [u8]) -> u32 {
+    let n: u64 = src.len()
+    if n == 0 || out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = src[i] }
+    n.to_u32()
+}
+
+@export("render_deflate_raw")
+pub fn render_deflate_raw(input: [u8], mut out: [u8]) -> u32 {
+    write_bytes(deflate_raw_vec(input), mut out)
+}
+
+@export("render_zlib_compress")
+pub fn render_zlib_compress(input: [u8], mut out: [u8]) -> u32 {
+    write_bytes(zlib_compress_vec(input), mut out)
+}
+
+@export("render_encode_png_rgb")
+pub fn render_encode_png_rgb(rgb: [u8], width: u32, height: u32, mut out_png: [u8]) -> u32 {
+    write_bytes(encode_png_rgb_vec(rgb, width, height), mut out_png)
+}
+
+@export("render_zip_pack")
+pub fn render_zip_pack(entry_meta: [u32], names: [u8], data: [u8], mut out_zip: [u8]) -> u32 {
+    write_bytes(zip_pack_vec(entry_meta, names, data), mut out_zip)
+}
+
+@export("render_raster_panel")
+pub fn render_raster_panel(
+    verts: [f64],
+    tris: [u32],
+    part_meta: [f64],
+    proj_cfg: [f64],
+    mut dst_rgb: [u8],
+    mut out_rect: [f64],
+) -> u32 {
+    raster_panel(verts, tris, part_meta, proj_cfg, mut dst_rgb, mut out_rect)
+}
+
+@export("render_canvas_draw")
+pub fn render_canvas_draw(width: u32, height: u32, ops: [i32], text: [u8], mut canvas_rgb: [u8]) -> u32 {
+    canvas_draw(width, height, ops, text, mut canvas_rgb)
+}
+
+@export("render_pack_scene_solids")
+pub fn render_pack_scene_solids(
+    verts: [f64],
+    tris: [u32],
+    risks: [f32],
+    part_meta: [f64],
+    mut out_vbuf: [f32],
+    mut out_bounds: [f64],
+) -> u32 {
+    pack_scene_solids(verts, tris, risks, part_meta, mut out_vbuf, mut out_bounds)
+}
+
+@export("render_pack_fea_and_grid")
+pub fn render_pack_fea_and_grid(
+    stations: [f64],
+    member_meta: [f64],
+    fea_exag: f64,
+    util_scale: f64,
+    vbuf_vert_off: u32,
+    mut out_vbuf: [f32],
+    mut out_lines: [f32],
+    mut out_bounds: [f64],
+    mut out_counts: [u32],
+) -> u32 {
+    pack_fea_and_grid(stations, member_meta, fea_exag, util_scale, vbuf_vert_off, mut out_vbuf, mut out_lines, mut out_bounds, mut out_counts)
+}
+
+@export("render_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == RENDER_ROOT_MAGIC {
+        let bytes: [u8; 4] = [0u8; 4]
+        let out_b: [u8; 16] = [0u8; 16]
+        let em: [u32; 4] = [0u32, 1u32, 0u32, 1u32]
+        let verts: [f64; 9] = [0.0; 9]
+        let tris: [u32; 3] = [0u32, 1u32, 2u32]
+        let pmeta: [f64; 9] = [0.0; 9]
+        let cfg: [f64; 22] = [0.0; 22]
+        let rect: [f64; 4] = [0.0; 4]
+        let ops: [i32; 4] = [1i32, 0i32, 0i32, 0i32]
+        let risks: [f32; 3] = [0.0; 3]
+        let spmeta: [f64; 11] = [0.0; 11]
+        let vbuf: [f32; 39] = [0.0; 39]
+        let lbuf: [f32; 12] = [0.0; 12]
+        let bounds: [f64; 7] = [0.0; 7]
+        let counts: [u32; 2] = [0u32; 2]
+        let sts: [f64; 14] = [0.0; 14]
+        let mmeta: [f64; 4] = [0.0; 4]
+        let _ = render_version()
+        let _ = render_crc32(bytes)
+        let _ = render_adler32(bytes)
+        let _ = render_deflate_raw(bytes, mut out_b)
+        let _ = render_zlib_compress(bytes, mut out_b)
+        let _ = render_encode_png_rgb(bytes, 1u32, 1u32, mut out_b)
+        let _ = render_zip_pack(em, bytes, bytes, mut out_b)
+        let _ = render_raster_panel(verts, tris, pmeta, cfg, mut out_b, mut rect)
+        let _ = render_canvas_draw(1u32, 1u32, ops, bytes, mut out_b)
+        let _ = render_pack_scene_solids(verts, tris, risks, spmeta, mut vbuf, mut bounds)
+        let _ = render_pack_fea_and_grid(sts, mmeta, 1.0, 1.0, 0u32, mut vbuf, mut lbuf, mut bounds, mut counts)
+    }
+    render_version()
+}

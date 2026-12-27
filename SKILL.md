@@ -1,9 +1,9 @@
 ---
 name: blood-forge
-description: Design declaratively in natural human units, auto-optimize structural/material constraints in WASM, patch & diff revisions, render labeled Z-buffered blueprint PNGs (4-view & zoomed single-view with FEA legend), emit shop-ready README_SHOP.md packets, and export watertight .STL/.3MF/.DXF & slice-ready print-bed layouts using blood-forge v0.5.0.
+description: Design declaratively in natural human units, auto-optimize structural/material constraints in WASM, patch & diff revisions, render Blood 2x SSAA crease-outlined blueprint PNGs (4-view & zoomed single-view with FEA legend), emit shop-ready README_SHOP.md packets, and export watertight .STL / DEFLATE-compressed .3MF / .DXF & print-bed layouts using blood-forge v0.6.0.
 ---
 
-# blood-forge Agent Skill (v0.5.0)
+# blood-forge Agent Skill (v0.6.0)
 
 Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exporting physical-world CAD parts, molds, timber/furniture builds, sheet-goods layouts, or welded steel frames.
 

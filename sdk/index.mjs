@@ -21,5 +21,6 @@ export {
   diffReports,
   createPolyApi,
   createStiffApi,
+  createRenderApi,
   instantiateKernel,
 } from './forge.mjs';

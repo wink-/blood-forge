@@ -379,13 +379,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           return merged.toBinarySTL();
         },
         to3MF() {
-          return export3MF(exportParts, title);
+          return export3MF(exportParts, title, forge.render);
         },
         toBlueprintSVG(svgOpts = {}) {
-          return renderBlueprintSVG(report, svgOpts);
+          return renderBlueprintSVG(report, svgOpts, forge.render);
         },
         toBlueprintPNG(pngOpts = {}) {
-          return renderBlueprintPNG(report, pngOpts);
+          return renderBlueprintPNG(report, pngOpts, forge.render);
         },
         toSheetNestSVG(snOpts = {}) {
           return sheetNest ? renderSheetNestSVG(sheetNest, snOpts) : '';
