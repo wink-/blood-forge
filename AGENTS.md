@@ -3,8 +3,8 @@
 `blood-forge` is a zero-dependency Blood WASM + WebGPU physical-world CAD, 3D FEA, DFM, 2.5D slicer, cut-list/nesting, and constraint auto-solver engine for AI agents.
 
 ## Using `blood-forge` to Build Physical Objects
-- **Prefer MCP when available:** run `node bin/blood-forge-mcp.mjs` (stdio JSON-RPC 2.0; tools: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build`, `build_and_verify`, `diff_builds`, `check_interference`, `export_artifacts`).
-- **Or use the CLI:** `node bin/blood-forge.mjs`
+- **Prefer MCP when available:** run `npx -y github:wink-/blood-forge mcp` (zero-clone; or `npx -y blood-forge mcp` once published to npm, or local `node bin/blood-forge-mcp.mjs`). Tools: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build`, `build_and_verify`, `diff_builds`, `check_interference`, `export_artifacts`.
+- **Or use the CLI:** `node bin/blood-forge.mjs` (or `npx -y github:wink-/blood-forge ...`)
   - Discover schemas compactly first: `node bin/blood-forge.mjs builders <kind>` (avoid bare `builders` if terminal output is limited), `design --help`, `catalog`.
   - Design / optimize / export packet: `node bin/blood-forge.mjs design --spec spec.json --optimize goals.json --title "Name" --out-dir ./out --out-name slug --packet`
   - Failed `--optimize` exits `1` (`ok: false`), skips writing deliverable files, and reports `artifactNotes`.

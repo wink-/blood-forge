@@ -39,25 +39,19 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 
 ## Use `blood-forge` With Your AI Agent
 
-`blood-forge` has **zero runtime npm dependencies** — no `npm install` required, just **Node.js 20+**.
+`blood-forge` has **zero runtime npm dependencies** — no `git clone` and no `npm install` needed, just **Node.js 20+**.
 
-### 1. One-Time Clone
+### 1. Connect Your Selected Agent (Zero-Clone `npx`)
 
-```bash
-git clone https://github.com/wink-/blood-forge.git
-# Optional: verify all 26 suites locally
-cd blood-forge && npm test
-```
-
-### 2. Connect Your Selected Agent
-
-| Agent | How to connect |
+| Agent | How to connect (works today without cloning) |
 | :--- | :--- |
-| **Claude Code** | `claude mcp add blood-forge -- node /absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs` *(optional: copy [`SKILL.md`](SKILL.md) to `.claude/skills/blood-forge/SKILL.md`)* |
+| **Claude Code** | `claude mcp add blood-forge -- npx -y github:wink-/blood-forge mcp` *(optional: copy [`SKILL.md`](SKILL.md) to `.claude/skills/blood-forge/SKILL.md`)* |
 | **Claude Desktop / Cursor / Windsurf / VS Code / Cline** | Add the `mcpServers` JSON block below to your client's MCP config |
 | **OpenAI Codex CLI** | Add the `[mcp_servers.blood-forge]` TOML block below to `~/.codex/config.toml` *(Codex also auto-reads [`AGENTS.md`](AGENTS.md) inside the repo)* |
-| **Antigravity / Skill-enabled agents** | Install [`SKILL.md`](SKILL.md) as a skill, or attach the repo / MCP server |
-| **Any agent without MCP (CLI or web-fetch)** | Point it to https://wink-.github.io/blood-forge/llms.txt (or run `node bin/blood-forge.mjs design --help`, `builders <kind>`, `docs`, `skill`) |
+| **Antigravity / Skill-enabled agents** | Install [`SKILL.md`](SKILL.md) as a skill, or attach the MCP server |
+| **Any agent without MCP (CLI or web-fetch)** | Point it to https://wink-.github.io/blood-forge/llms.txt and run `npx -y github:wink-/blood-forge design --help` or `builders <kind>` |
+
+> Once published to npm, simply shorten `github:wink-/blood-forge` → `blood-forge` (`npx -y blood-forge mcp` / `npx -y blood-forge design ...`, zero `git` required, `383 KB` tarball). For offline/contributor use, you can still `git clone https://github.com/wink-/blood-forge.git` and point at `node /path/to/blood-forge/bin/blood-forge-mcp.mjs`.
 
 **Claude Desktop / Cursor / Windsurf / VS Code / Cline (MCP JSON):**
 
@@ -65,8 +59,8 @@ cd blood-forge && npm test
 {
   "mcpServers": {
     "blood-forge": {
-      "command": "node",
-      "args": ["/absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs"]
+      "command": "npx",
+      "args": ["-y", "github:wink-/blood-forge", "mcp"]
     }
   }
 }
@@ -76,15 +70,15 @@ cd blood-forge && npm test
 
 ```toml
 [mcp_servers.blood-forge]
-command = "node"
-args = ["/absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs"]
+command = "npx"
+args = ["-y", "github:wink-/blood-forge", "mcp"]
 ```
 
 **Zero-MCP prompt prefix (for chat or shell agents):**
 
-> Use `blood-forge` to build and verify this part. Read https://wink-.github.io/blood-forge/llms.txt (or run `node bin/blood-forge.mjs design --help` and `node bin/blood-forge.mjs builders <kind>`). Export a full shop packet (`--packet`) and visually inspect the generated blueprint PNG before replying.
+> Use `blood-forge` to build and verify this part. Read https://wink-.github.io/blood-forge/llms.txt (or run `npx -y github:wink-/blood-forge design --help` and `npx -y github:wink-/blood-forge builders <kind>`). Export a full shop packet (`--packet`) and visually inspect the generated blueprint PNG before replying.
 
-### 3. Copy-Paste Human Prompt Examples
+### 2. Copy-Paste Human Prompt Examples
 
 Once connected, just describe what you want to build in plain English and natural units:
 
@@ -196,7 +190,7 @@ npm run eval:llm -- --replay
 | `tests/test_v04_features.mjs` | MaxRects 2D nesting, BVH + Möller 1997 interference, 1:1 `.DXF`/`.SVG`, `packForPrintBed`, `1200×800` PNG, CLI `--dxf`/`--print-bed` | **7/7 passed** |
 | `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.10.0`, compact wire JSON, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts`) | **All passed** |
 | `tests/test_mcp_benchmark.mjs` | Blind-agent MCP benchmark (`npm run bench:mcp`): `7/7` schema-verified first-try pass rate, `3/3` closed-loop repairs, core cold-start **`6,634 tok`**, full **`12,684 tok`**, max turn JSON **`2,587 tok`**, **`872 ms`** | **All passed** |
-| `tests/test_blind_eval_fixes.mjs` | v0.11.0–v0.11.2 blind-eval regression suite (`npm run test:blind-fixes`): multi-combo envelopes & hotspots, weld `throatMm`/`capacityBasis` + `Spec`/`Combo` cols, DXF kerf + `999` comment, per-section cut-lists, planter 45° miters & rip note, fountain 3° chord tolerance & parting-gap BOM, Case 2 multi-seg fillet, enclosure display chamfer, `modifierHistory` & multi-plate floor/`slice.plates`, CLI strict flags/`--help`/`--title`, strict `--optimize` validation, `lock`, `minDraftDeg`/`zeroShallowDraft`, and skipped artifacts on failed optimize | **11/11 passed** |
+| `tests/test_blind_eval_fixes.mjs` | v0.11.0–v0.11.2 blind-eval & ship-readiness regression suite (`npm run test:blind-fixes`): multi-combo envelopes & hotspots, weld `throatMm`/`capacityBasis` + `Spec`/`Combo` cols, DXF kerf + `999` comment, per-section cut-lists, planter 45° miters & rip note, fountain 3° chord tolerance & parting-gap BOM, Case 2 multi-seg fillet, enclosure display chamfer, `modifierHistory` & multi-plate floor/`slice.plates`, CLI strict flags/`--help`/`--title`/`--version`, strict `--optimize` validation, `lock`, `minDraftDeg`/`zeroShallowDraft`, skipped artifacts on failed optimize, and `blood-forge mcp` stdio JSON-RPC | **12/12 passed** |
 | `tests/test_eval_harness.mjs` | Cross-model LLM cold-start eval harness offline `--replay` test (`npm run test:eval-harness`, `scripts/eval_llm_coldstart.mjs`): `7/7` replay (`20` turns, `1,979 ms`) + CLI `--replay --cases --json` (`2/2`) | **All passed** |
 | `tests/test_v05_agent_platform.mjs` | Unit parser, 7 declarative builders, 4 optimizer scenarios (`40.6 ms` trailer / `27.7 ms` bench), labeled PNG, MCP `v0.10.0` session, CLI | **All passed** |
 | `tests/test_wgsl_lint.mjs` | Static W3C WGSL §15.2 reserved-keyword check | **2/2 shaders passed** |

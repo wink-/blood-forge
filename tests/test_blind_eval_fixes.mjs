@@ -787,4 +787,67 @@ const forge = await createForge();
   console.log(`  PASS  11. v0.11.2 --optimize guardrails (strict goals, lock fnt H=${optFntLock.bestSpec.basinHeight}mm / wb 1-sheet, skip fail artifacts, --title, Phase B polish)`);
 }
 
-console.log('\nALL 11 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 12. Ship-readiness: --version / -v, `blood-forge mcp --help`, and `blood-forge mcp` stdio JSON-RPC 2.0
+{
+  const vLong = execFileSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' }).trim();
+  const vShort = execFileSync(process.execPath, [CLI, '-v'], { encoding: 'utf8' }).trim();
+  assert.equal(vLong, '0.10.0', `Expected --version 0.10.0, got ${vLong}`);
+  assert.equal(vShort, '0.10.0', `Expected -v 0.10.0, got ${vShort}`);
+
+  const mcpHelp = execFileSync(process.execPath, [CLI, 'mcp', '--help'], { encoding: 'utf8' });
+  assert.ok(mcpHelp.includes('JSON-RPC 2.0 MCP server'), `Expected MCP help description, got: ${mcpHelp}`);
+
+  const { spawn } = await import('node:child_process');
+  const mcpProc = spawn(process.execPath, [CLI, 'mcp'], { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
+  const stdoutLines = [];
+  let stdoutBuf = '';
+  let stderrBuf = '';
+  const waiters = new Map();
+  mcpProc.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = stdoutBuf.indexOf('\n')) >= 0) {
+      const line = stdoutBuf.slice(0, nl).trim();
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      stdoutLines.push(line);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch (e) {
+        throw new Error(`blood-forge mcp emitted non-JSON stdout line: ${JSON.stringify(line)}`);
+      }
+      if (msg.id !== undefined && waiters.has(msg.id)) {
+        waiters.get(msg.id)(msg);
+        waiters.delete(msg.id);
+      }
+    }
+  });
+  mcpProc.stderr.on('data', (chunk) => { stderrBuf += chunk.toString('utf8'); });
+  const rpc = (id, method, params = {}) => new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error(`Timeout waiting for MCP response ${method} (stderr=${stderrBuf})`)), 10000);
+    waiters.set(id, (msg) => { clearTimeout(timer); res(msg); });
+    mcpProc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  try {
+    const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test12', version: '1.0' } });
+    assert.equal(init.result?.serverInfo?.version, '0.10.0', `Unexpected serverInfo: ${JSON.stringify(init)}`);
+    mcpProc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+    const list = await rpc(2, 'tools/list');
+    assert.ok((list.result?.tools?.length ?? 0) >= 10, `Expected >= 10 tools, got ${list.result?.tools?.length}`);
+    const des = await rpc(3, 'tools/call', {
+      name: 'design',
+      arguments: { spec: { kind: 'enclosure', length: 70, width: 50, height: 24 }, includeBlueprintPng: false },
+    });
+    const desJson = JSON.parse(des.result?.content?.[0]?.text || '{}');
+    assert.equal(desJson.ok, true, `MCP design failed: ${JSON.stringify(des)}`);
+    assert.equal(stdoutLines.length, 3, `Expected exact 3 JSON-RPC stdout lines, got ${stdoutLines.length}`);
+  } finally {
+    mcpProc.stdin.end();
+    await new Promise((res) => mcpProc.once('close', res));
+  }
+  console.log('  PASS  12. Ship-readiness: --version/-v (0.10.0), mcp --help, and `blood-forge mcp` stdio JSON-RPC (3 clean lines, 10 tools)');
+}
+
+console.log('\nALL 12 BLIND-EVAL REGRESSION TESTS PASSED!');

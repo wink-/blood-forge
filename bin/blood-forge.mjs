@@ -21,6 +21,12 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+let PKG_VERSION = '0.10.0';
+try {
+  PKG_VERSION = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version || PKG_VERSION;
+} catch {
+  // Fallback to default version string if package.json is unreadable
+}
 const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
@@ -95,7 +101,7 @@ function printUsage(subcmd = 'help') {
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
     '           --layer-index IDX  --nozzle MM  --layer-height MM  --auto-orient',
-    '  Help:    --help | -h',
+    '  Help:    --help | -h  --version | -v',
     '  Exit codes: 0 = ok:true, 1 = build failed checks (ok:false) or runtime error, 2 = usage / unknown flag error',
   ].join('\n');
   if (subcmd === 'design') {
@@ -108,9 +114,12 @@ function printUsage(subcmd = 'help') {
     console.log('blood-forge builders [enclosure|workbench|trailer|planter|fountain|frame|assembly]\n  Print declarative builder JSON schemas (pass kind for compact single schema).');
   } else if (subcmd === 'catalog') {
     console.log('blood-forge catalog\n  Print materials, structural sections, weld grades, bolt grades, and units/axes conventions.');
+  } else if (subcmd === 'mcp') {
+    console.log('blood-forge mcp\n  Start the zero-dependency stdio JSON-RPC 2.0 MCP server (same as blood-forge-mcp).\n  Example: npx -y blood-forge mcp');
   } else {
     console.log(`blood-forge CLI v0.10.0 (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
 Commands:
+  blood-forge mcp                                              Start stdio JSON-RPC 2.0 MCP server
   blood-forge catalog | builders [kind] (pass kind for compact single schema) | types | docs | skill
   blood-forge diff <before.json> <after.json>
   blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]
@@ -151,15 +160,22 @@ function validateCliFlags(subcmd, argv) {
   }
 }
 
+if (cmd === '--version' || cmd === '-v') {
+  console.log(PKG_VERSION);
+  process.exit(0);
+}
 if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
   printUsage('help');
   process.exit(0);
 }
 if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
-  if (['design', 'run', 'diff', 'builders', 'catalog'].includes(cmd)) {
+  if (['design', 'run', 'diff', 'builders', 'catalog', 'mcp'].includes(cmd)) {
     printUsage(cmd);
     process.exit(0);
   }
+}
+if (cmd === 'mcp') {
+  await import('./blood-forge-mcp.mjs');
 }
 if (cmd === 'design' || cmd === 'run') {
   validateCliFlags(cmd, args);
@@ -630,4 +646,4 @@ if (cmd === 'run') {
   }
 }
 
-printUsage('help');
+if (cmd !== 'mcp') printUsage('help');

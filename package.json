@@ -4,6 +4,30 @@
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://wink-.github.io/blood-forge/",
+  "bugs": {
+    "url": "https://github.com/wink-/blood-forge/issues"
+  },
+  "keywords": [
+    "cad",
+    "wasm",
+    "webgpu",
+    "fea",
+    "3d-printing",
+    "3mf",
+    "stl",
+    "dxf",
+    "cnc",
+    "mcp",
+    "ai-agents",
+    "blood-lang",
+    "parametric-cad",
+    "csg",
+    "slicer"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/wink-/blood-forge.git"
@@ -14,6 +38,7 @@
   },
   "exports": {
     ".": "./sdk/index.mjs",
+    "./package.json": "./package.json",
     "./poly": "./sdk/poly.mjs",
     "./stiff": "./sdk/stiff.mjs",
     "./render": "./sdk/render.mjs",

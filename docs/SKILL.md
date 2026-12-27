@@ -9,8 +9,8 @@ Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exp
 
 ## Primary Workflow (Declarative Fast Path)
 1. **Discover schemas & units (first time only):**
-   - MCP: read resource `blood-forge://builders.json` (or `get_docs({ kind: 'builders' })`), `blood-forge://llms.txt`, `get_catalog` (includes `materials`, `sections`, `welds`, `bolts`), or invoke prompt `design-physical-object`.
-   - CLI: `node bin/blood-forge.mjs builders <kind>` (compact single schema), `catalog`, `docs`, `skill`, or `types` (live: https://wink-.github.io/blood-forge/llms.txt & `SKILL.md`).
+   - MCP (`npx -y github:wink-/blood-forge mcp`, or `npx -y blood-forge mcp` once on npm, or `node bin/blood-forge-mcp.mjs`): read resource `blood-forge://builders.json` (or `get_docs({ kind: 'builders' })`), `blood-forge://llms.txt`, `get_catalog` (includes `materials`, `sections`, `welds`, `bolts`), or invoke prompt `design-physical-object`.
+   - CLI: `node bin/blood-forge.mjs builders <kind>` (or `npx -y github:wink-/blood-forge builders <kind>`), `catalog`, `docs`, `skill`, or `types` (live: https://wink-.github.io/blood-forge/llms.txt & `SKILL.md`).
 2. **Design in one call using natural human units (`"5 ft"`, `"24 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`):**
    - **MCP:** call `design({ spec, buildId })` — returns verified JSON (including `feaBuckling`, `feaJoints`, `feaEnvelopes` when applicable) + labeled blueprint PNG (`detail: 'fast' | 'high'`, `edges`, `colorBy`, `sectionPct`).
    - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --out-dir ./out --out-name v1 --packet` (omit `--out-dir` with `--json` for pure stdout JSON without writing stray files; `--kerf MM` offsets DXF `CUT` outward by `kerf/2` per side).
