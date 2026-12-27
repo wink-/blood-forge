@@ -24,7 +24,7 @@ Prefer declarative JSON specs over hand-writing codemode scripts for standard bu
   - Cold-start eval harness: `npm run eval:llm` (`scripts/eval_llm_coldstart.mjs`, supports `openai`/`anthropic`/`gemini`/`ollama` and offline `--replay`).
 
 ## Zero-Dep Stdio MCP Server v0.11.2 (`bin/blood-forge-mcp.mjs`)
-Start via `npx -y blood-forge mcp` (or zero-clone pre-publish: `npx -y github:wink-/blood-forge mcp`, or local `node bin/blood-forge-mcp.mjs`). Speaks newline-delimited JSON-RPC 2.0 on stdio:
+Start via `npx -y blood-forge mcp` (zero clone, zero deps; or local `node bin/blood-forge-mcp.mjs`). Speaks newline-delimited JSON-RPC 2.0 on stdio:
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object`
 - **Tools (10):**

@@ -3,6 +3,7 @@
 **Agent-native physical-world CAD + 3D Structural FEA + DFM + Cut-List + Constraint Auto-Solver + 2× SSAA Render/DEFLATE Engine powered by zero-import Blood `v0.0.23` WebAssembly and WebGPU.**
 
 **Live WebGPU Studio:** https://wink-.github.io/blood-forge/
+**npm Package:** https://www.npmjs.com/package/blood-forge (`npx -y blood-forge mcp`)
 **For AI Agents:** [`llms.txt`](llms.txt) ([live](https://wink-.github.io/blood-forge/llms.txt)) · [`SKILL.md`](SKILL.md) ([live](https://wink-.github.io/blood-forge/SKILL.md)) · [`AGENTS.md`](AGENTS.md) · [`builders.json`](https://wink-.github.io/blood-forge/builders.json) · [`sdk/index.d.ts`](sdk/index.d.ts) ([live](https://wink-.github.io/blood-forge/types.d.ts)) · [`ROADMAP.md`](ROADMAP.md)
 
 `blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`195.6 KB`** gzip-9 **combined**, `0` imports, `56` exports), paired with a zero-dependency TypeScript/ESM SDK, watertight 3D Solid Boolean CSG, **parametric 3D chamfer/fillet/shell modifiers**, Blood-native 2.5D mesh slicing & Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, R12 DXF emission, Euler column buckling, weld/bolt joint checks, multi-combo LU load envelopes, batch sweep optimization (`6–9×` faster), declarative human-unit builders, crease-outlined blueprint PNGs, **Blood-native slicer `.3MF` exports (Bambu/Prusa/Orca)**, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.11.2 server, a cross-model cold-start LLM eval harness (`npm run eval:llm`), and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
@@ -43,15 +44,15 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 
 ### 1. Connect Your Selected Agent (Zero-Clone `npx`)
 
-| Agent | How to connect (works today without cloning) |
+| Agent | How to connect (zero clone, no git required) |
 | :--- | :--- |
-| **Claude Code** | `claude mcp add blood-forge -- npx -y github:wink-/blood-forge mcp` *(optional: copy [`SKILL.md`](SKILL.md) to `.claude/skills/blood-forge/SKILL.md`)* |
+| **Claude Code** | `claude mcp add blood-forge -- npx -y blood-forge mcp` *(optional: copy [`SKILL.md`](SKILL.md) to `.claude/skills/blood-forge/SKILL.md`)* |
 | **Claude Desktop / Cursor / Windsurf / VS Code / Cline** | Add the `mcpServers` JSON block below to your client's MCP config |
 | **OpenAI Codex CLI** | Add the `[mcp_servers.blood-forge]` TOML block below to `~/.codex/config.toml` *(Codex also auto-reads [`AGENTS.md`](AGENTS.md) inside the repo)* |
 | **Antigravity / Skill-enabled agents** | Install [`SKILL.md`](SKILL.md) as a skill, or attach the MCP server |
-| **Any agent without MCP (CLI or web-fetch)** | Point it to https://wink-.github.io/blood-forge/llms.txt and run `npx -y github:wink-/blood-forge design --help` or `builders <kind>` |
+| **Any agent without MCP (CLI or web-fetch)** | Point it to https://wink-.github.io/blood-forge/llms.txt and run `npx -y blood-forge design --help` or `builders <kind>` |
 
-> Once published to npm, simply shorten `github:wink-/blood-forge` → `blood-forge` (`npx -y blood-forge mcp` / `npx -y blood-forge design ...`, zero `git` required, `383 KB` tarball). For offline/contributor use, you can still `git clone https://github.com/wink-/blood-forge.git` and point at `node /path/to/blood-forge/bin/blood-forge-mcp.mjs`.
+> `blood-forge` is live on [npm](https://www.npmjs.com/package/blood-forge) (`384 KB` tarball, `0` runtime dependencies, no `git` required). For offline/contributor use, you can also `git clone https://github.com/wink-/blood-forge.git` and point at `node /path/to/blood-forge/bin/blood-forge-mcp.mjs`.
 
 **Claude Desktop / Cursor / Windsurf / VS Code / Cline (MCP JSON):**
 
@@ -60,7 +61,7 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
   "mcpServers": {
     "blood-forge": {
       "command": "npx",
-      "args": ["-y", "github:wink-/blood-forge", "mcp"]
+      "args": ["-y", "blood-forge", "mcp"]
     }
   }
 }
@@ -71,12 +72,12 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 ```toml
 [mcp_servers.blood-forge]
 command = "npx"
-args = ["-y", "github:wink-/blood-forge", "mcp"]
+args = ["-y", "blood-forge", "mcp"]
 ```
 
 **Zero-MCP prompt prefix (for chat or shell agents):**
 
-> Use `blood-forge` to build and verify this part. Read https://wink-.github.io/blood-forge/llms.txt (or run `npx -y github:wink-/blood-forge design --help` and `npx -y github:wink-/blood-forge builders <kind>`). Export a full shop packet (`--packet`) and visually inspect the generated blueprint PNG before replying.
+> Use `blood-forge` to build and verify this part. Read https://wink-.github.io/blood-forge/llms.txt (or run `npx -y blood-forge design --help` and `npx -y blood-forge builders <kind>`). Export a full shop packet (`--packet`) and visually inspect the generated blueprint PNG before replying.
 
 ### 2. Copy-Paste Human Prompt Examples
 
