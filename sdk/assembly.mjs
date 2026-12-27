@@ -408,7 +408,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         },
         slice(sliceOpts = {}) {
           const partsToSlice = report.printParts?.length ? report.printParts : exportParts;
-          return forge.slice(partsToSlice, { title, ...sliceOpts });
+          const sr = forge.slice(partsToSlice, { title, ...sliceOpts });
+          report.sliceSummary = sr;
+          return sr;
         },
         toLayerSVG(layerOpts = {}) {
           const sr = report.slice(layerOpts);

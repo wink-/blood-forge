@@ -657,6 +657,28 @@ export function createPolyApi(ex) {
       return out.withMeta(meta || { name: `${this.name}_hull`, color: this.color, material: this.material });
     }
     autoOrient(opts = {}) {
+      if (this.verts.length < 9 || this.tris.length < 3) {
+        return {
+          solid: this,
+          matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+          downDir: [0, -1, 0],
+          tiltDeg: 0,
+          rotated: false,
+          flipped: false,
+          bedContactAreaMm2: 0,
+          overhangAreaMm2: 0,
+          supportVolumeMm3: 0,
+          printHeightMm: 0,
+          score: 0,
+          candidatesEvaluated: 0,
+          hullFacets: 0,
+          hullVerts: 0,
+          uprightOverhangAreaMm2: 0,
+          uprightSupportVolumeMm3: 0,
+          uprightBedContactAreaMm2: 0,
+          supportSavedPct: 0,
+        };
+      }
       const maxOverhangDeg = opts.maxOverhangDeg ?? 45;
       const bedYTol = opts.bedYTol ?? 0.35;
       const r = withArena(ex, (a) => {

@@ -756,18 +756,13 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
-    if (wantShopMd) {
-      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
-      const p = resolve(absOutDir, 'README_SHOP.md');
-      writeFileSync(p, md, 'utf8');
-      filesWritten.push(p);
-    }
     if (args.sliceJson || args.layerSvg || args.layerPng) {
       const sOpts = {};
       for (const k of ['layerHeightMm', 'nozzleWidthMm', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
         if (args[k] !== undefined) sOpts[k] = args[k];
       }
       const sliceRes = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
+      report.sliceSummary = sliceRes;
       if (args.sliceJson) {
         const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
         const p = resolve(absOutDir, `${slug}.slice.json`);
@@ -790,6 +785,15 @@ async function callTool(name, rawArgs) {
           filesWritten.push(p);
         }
       }
+    }
+    if (wantShopMd) {
+      if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
+        report.slice({ autoOrient: true });
+      }
+      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
+      const p = resolve(absOutDir, 'README_SHOP.md');
+      writeFileSync(p, md, 'utf8');
+      filesWritten.push(p);
     }
 
     let printBedSummary;
@@ -885,7 +889,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.7.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }) or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
+            text: `Use blood-forge v0.8.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }), inspect_build({ section: "slice" | "layer" }) for 2.5D print slicing / Quickhull auto-orientation, or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
           },
         }],
       });

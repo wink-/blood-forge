@@ -183,6 +183,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   if (wantSlice || wantLayerSvg || wantLayerPng) {
     const sliceRes = typeof res.slice === 'function' ? res.slice(sliceOpts) : forge.slice(res, sliceOpts);
     const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
+    res.sliceSummary = sliceJson;
     if (wantSlice) {
       summary.slice = sliceJson;
       if (opts.hasOutDir || wantPacket) {
@@ -214,6 +215,9 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     filesWritten.push(p);
   }
   if (wantPacket) {
+    if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
+      res.slice({ autoOrient: true });
+    }
     const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
     const p = resolve(outDir, 'README_SHOP.md');
     writeFileSync(p, md, 'utf8');

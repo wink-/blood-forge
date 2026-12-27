@@ -119,6 +119,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
     if (!src || src.isEmpty()) continue;
     const orientInfo = opts.autoOrient ? src.autoOrient({ maxOverhangDeg: opts.overhangDeg }) : null;
     const solid = orientInfo ? orientInfo.solid : src;
+    if (solid.bbox().size[1] <= 1e-6) continue;
     orientedSolids.push(solid);
     const partIdx = orientedSolids.length - 1;
     const density = _slDensityForSolid(solid, opts.densityGCm3);
@@ -188,6 +189,21 @@ export function sliceSolid(forge, target, rawOpts = {}) {
   if (volSupport > 1.0 && !opts.autoOrient) {
     warnings.push(`Estimated ${_slRound(massSupport, 2)} g of support material (${_slRound(volSupport, 1)} mm³).`);
     hints.push('Re-run with autoOrient: true or packForPrintBed() to search Quickhull resting faces that reduce supports.');
+  }
+
+  if (opts.autoOrient && orientedSolids.length > 1) {
+    const gap = 10;
+    const bboxes = orientedSolids.map((s) => s.bbox());
+    const totalW = bboxes.reduce((acc, bb) => acc + (bb.max[0] - bb.min[0]), 0) + gap * (orientedSolids.length - 1);
+    let cursorX = -0.5 * totalW;
+    for (let i = 0; i < orientedSolids.length; i++) {
+      const bb = bboxes[i];
+      const w = bb.max[0] - bb.min[0];
+      const dx = cursorX - bb.min[0];
+      const dz = -0.5 * (bb.min[2] + bb.max[2]);
+      orientedSolids[i] = orientedSolids[i].translate(dx, 0, dz);
+      cursorX += w + gap;
+    }
   }
 
   const sliceLayerFn = (layerOpts = {}) => {
