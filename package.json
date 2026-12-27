@@ -52,6 +52,7 @@
     "test:earcut": "node tests/test_earcut_upstream.mjs",
     "test:pynite": "node tests/test_pynite_upstream.mjs",
     "test:render": "node tests/test_blood_render.mjs",
+    "test:dogfood-render": "node tests/test_dogfood_item1_render.mjs",
     "test:recipes": "node tests/test_recipes.mjs",
     "test:agent": "node tests/test_agent_dx.mjs",
     "test:dogfood": "node tests/test_dogfood_agent_loops.mjs",
@@ -59,7 +60,7 @@
     "test:mcp": "node tests/test_mcp_server.mjs",
     "test:v05": "node tests/test_v05_agent_platform.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_blood_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_blood_render.mjs && node tests/test_dogfood_item1_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
     "verify": "npm run test && npm run pack"
   },

@@ -3,6 +3,7 @@
 **Agent-native physical-world CAD + 3D Structural FEA + DFM + Cut-List + Constraint Auto-Solver + 2× SSAA Render/DEFLATE Engine powered by zero-import Blood `v0.0.23` WebAssembly and WebGPU.**
 
 Live Studio: **https://wink-.github.io/blood-forge/**
+Roadmap: [**ROADMAP.md**](ROADMAP.md)
 
 `blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`78.6 KB`** gzip-9 **combined**, `0` imports, `40` exports), paired with a zero-dependency TypeScript/ESM SDK, declarative human-unit builders, a WASM constraint auto-solver, crease-outlined blueprint PNGs (9 views, custom orbit, Y-axis section cuts, overhang/mold-draft/part heatmaps), DEFLATE-compressed `.3MF` exports, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.6.1 server, and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
 
@@ -107,6 +108,7 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 | `tests/test_earcut_upstream.mjs` | All **61** official `mapbox/earcut` JSON fixtures (`expected.json`) on `dist/blood_poly.wasm` | **61/61 passed** |
 | `tests/test_pynite_upstream.mjs` | **10** real `JWock82/Pynite` textbook tests on `dist/blood_stiff.wasm` | **10/10 passed** |
 | `tests/test_blood_render.mjs` | RFC CRC-32 (`0xCBF43926`) & Adler-32 (`0x11E60398`), DEFLATE/Zlib vs Node `zlib` (`61.0×` XML + `100 KB` multi-block stored fallback), fast 2-way Sub/Up PNG RGB (filters `[1, 2]`, exact pixel round-trip), DEFLATE `.3MF` (`135,282 B → 17,067 B`, **`7.9×` smaller**), banded 2× SSAA (`all=137.9 ms`, `iso=112.1 ms`, `fast=37.4 ms`, **`heap=9.69 MB`**, crease diff `44,796 B`), 9 views + custom orbit + `sectionPct=50` (`15,635` amber px) + `overhang`/`mold_draft`/`part` + single-arena SVG, zero-copy & `copy:true` WebGPU packer | **7/7 passed** |
+| `tests/test_dogfood_item1_render.mjs` | Item #1 dogfood: MCP 4-face cutout inspection (`back≠front`, `left≠right`, `iso_back` cut `24,843` amber px), fountain draft repair (`1°→8°`, `915 KB` diff) + lazy cross-domain DFM, 360° orbit + underside + extreme sizes (`320×240`, `600×1000`, `1600×480`) + clip edges, 30-iter endurance (`heap=10.31 MB`, `copy:true` intact, `noEdge < edge`), 7 compressed `.3MF` archives (`hi_fountain_96`: `340,484 B → 55,256 B`, `6.2×`) + CLI `--packet` vision flags | **5/5 passed** |
 | `tests/test_recipes.mjs` | All **5** flagship domains: watertightness, binary `.STL`, compressed `.3MF`, FEA safety factors, trailer tongue weight (`12.1%`), 1D cut-lists, 2-sheet 4×8 nesting on Workshop Bench | **5/5 passed** |
 | `tests/test_agent_dx.mjs` | Placement helpers, `Solid.wallWithCutouts()` (`genus=4`), pinpoint FEA diagnostics, `forge.assembly().verify()`, SVG blueprint XML, CLI | **5/5 passed** |
 | `tests/test_dogfood_agent_loops.mjs` | Multi-turn change requests, `diffReports`, `SINGULAR_DOF`, balance sweep, hotspot upsizing, fountain draft repair, floating-shelf detection, CLI guards | **5/5 passed** |
@@ -165,7 +167,7 @@ const codemodeScript = opt.bestReport.toCodemode();
 bash scripts/build_all.sh
 blood lint crates/blood_render
 
-# Run all 10 Node verification suites (Earcut, Pynite, blood_render, Recipes, DX, Dogfood, v0.4, MCP, v0.5, WGSL)
+# Run all 11 Node verification suites (Earcut, Pynite, blood_render, Item #1 Dogfood, Recipes, DX, Dogfood, v0.4, MCP, v0.5, WGSL)
 npm test
 
 # Render showcase Blood-rasterized blueprints & sheet-nest SVG, then pack single-file Studio
