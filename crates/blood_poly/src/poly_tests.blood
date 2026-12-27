@@ -834,4 +834,105 @@ test "slice_mesh_full catches 0.30 mm convex-to-convex curved hole bridge thin w
     assert s_ok[23] == 0.0
 }
 
+test "fab_kerf_compensate_2d expands outer shrinks hole adds dogbones and skips circle" {
+    // 1. Plate 40x40 with centered 10x10 square hole, kerf=2.0 -> outer=42x42, hole=8x8, area=1700.
+    let plate: CrossSection = cs_rect(40.0, 40.0, true)
+    let hole: CrossSection = cs_rect(10.0, 10.0, true)
+    let frame: CrossSection = cs_boolean(1u32, plate, hole)
+    let (kerfed, k_rel) = fab_kerf_compensate_2d(frame, 2.0, 0.0, 0u32, 0u32, 2.0, 4u32)
+    assert k_rel == 0u32
+    assert kerfed.offsets.len() == 2
+    assert std.f64.abs(cs_total_area(kerfed) - 1700.0) < 0.05
 
+    // 2. Dogbone relief on 4 internal 90-deg corners of the square hole (must merge cleanly -> 2 rings).
+    let (dog, d_rel) = fab_kerf_compensate_2d(frame, 0.0, 1.5, 1u32, 0u32, 2.0, 4u32)
+    assert d_rel == 4u32
+    assert dog.offsets.len() == 2
+    assert cs_total_area(dog) < cs_total_area(frame) - 1.0
+
+    // 3. Combined kerf + dogbone relief (kerf applied first -> 2 merged rings, never pinched off).
+    let (kd, kd_rel) = fab_kerf_compensate_2d(frame, 0.4, 3.0, 1u32, 0u32, 2.0, 4u32)
+    assert kd_rel == 4u32
+    assert kd.offsets.len() == 2
+
+    // 4. T-bone X relief on 4 corners of the square hole (must merge cleanly -> 2 rings).
+    let (tbx, t_rel) = fab_kerf_compensate_2d(frame, 0.0, 1.5, 2u32, 0u32, 2.0, 4u32)
+    assert t_rel == 4u32
+    assert tbx.offsets.len() == 2
+    assert cs_total_area(tbx) < cs_total_area(frame) - 1.0
+
+    // 5. Smooth 32-seg circle must NOT trigger false dogbone reliefs.
+    let circ_hole: CrossSection = cs_boolean(1u32, plate, cs_circle(6.0, 32u32))
+    let (_, c_rel) = fab_kerf_compensate_2d(circ_hole, 0.0, 1.5, 1u32, 0u32, 2.0, 4u32)
+    assert c_rel == 0u32
+
+    // 6. Large kerf collapses tiny hole safely while preserving outer contour.
+    let tiny_hole_plate: CrossSection = cs_boolean(1u32, plate, cs_rect(1.0, 1.0, true))
+    let (collapsed, _) = fab_kerf_compensate_2d(tiny_hole_plate, 4.0, 0.0, 0u32, 0u32, 2.0, 4u32)
+    assert collapsed.offsets.len() == 1
+    assert std.f64.abs(cs_total_area(collapsed) - 1936.0) < 0.05
+}
+
+test "fab_project_footprint_2d returns exact hull for convex and concave trace for L-bracket" {
+    let box_cs: CrossSection = cs_rect(20.0, 10.0, true)
+    let box_m: Mesh = solid_extrude(box_cs, 15.0, 1u32, 0.0, 1.0, 1.0)
+    let box_fp: CrossSection = fab_project_footprint_2d(box_m.verts.view_of(), box_m.tris.view_of(), 48u32)
+    assert box_fp.offsets.len() == 1
+    assert std.f64.abs(cs_total_area(box_fp) - 200.0) < 0.05
+
+    let l_xy: [f64] = [0.0, 0.0, 40.0, 0.0, 40.0, 12.0, 12.0, 12.0, 12.0, 40.0, 0.0, 40.0]
+    let l_m: Mesh = solid_extrude(cs_from_flat(l_xy, [0u32]), 10.0, 1u32, 0.0, 1.0, 1.0)
+    let l_fp: CrossSection = fab_project_footprint_2d(l_m.verts.view_of(), l_m.tris.view_of(), 48u32)
+    assert l_fp.offsets.len() >= 1
+    let l_area: f64 = cs_total_area(l_fp)
+    // True L area = 40*12 + 28*12 = 816; bbox/hull is 1600/1208 -> strictly concave!
+    assert l_area >= 800.0 && l_area < 1050.0
+}
+
+test "fab_nest_polygons_2d interlocks two L-brackets and nests small part inside hole" {
+    // Two identical 40x40 L-brackets (thickness 12) fit inside 56x46 sheet (impossible for 40x40 AABBs!).
+    let all_xy: [f64] = [
+        0.0, 0.0, 40.0, 0.0, 40.0, 12.0, 12.0, 12.0, 12.0, 40.0, 0.0, 40.0,
+        0.0, 0.0, 40.0, 0.0, 40.0, 12.0, 12.0, 12.0, 12.0, 40.0, 0.0, 40.0,
+    ]
+    let ring_off: [u32] = [0u32, 6u32]
+    let part_off: [u32] = [0u32, 1u32]
+    let rot_steps: [u32] = [4u32, 4u32]
+    let out_p: [f64; 16] = [0.0; 16]
+    let out_s: [f64; 6] = [0.0; 6]
+    assert fab_nest_polygons_2d(all_xy, ring_off, part_off, rot_steps, 56.0, 46.0, 1.0, 1.0, 1u32, mut out_p, mut out_s) == 1u32
+    assert out_s[0] == 1.0
+    assert out_s[5] > 40.0
+
+    // Part inside hole of a frame: 60x60 frame with 36x36 hole + 20x20 square on a 64x64 sheet.
+    let h_xy: [f64] = [
+        0.0, 0.0, 60.0, 0.0, 60.0, 60.0, 0.0, 60.0,
+        12.0, 12.0, 12.0, 48.0, 48.0, 48.0, 48.0, 12.0,
+        0.0, 0.0, 20.0, 0.0, 20.0, 20.0, 0.0, 20.0,
+    ]
+    let h_roff: [u32] = [0u32, 4u32, 8u32]
+    let h_poff: [u32] = [0u32, 2u32]
+    let h_rot: [u32] = [1u32, 1u32]
+    assert fab_nest_polygons_2d(h_xy, h_roff, h_poff, h_rot, 64.0, 64.0, 2.0, 1.0, 1u32, mut out_p, mut out_s) == 1u32
+    assert out_s[0] == 1.0
+    // With allow_holes=0, cannot fit inside the same 64x64 sheet -> 2 sheets.
+    assert fab_nest_polygons_2d(h_xy, h_roff, h_poff, h_rot, 64.0, 64.0, 2.0, 1.0, 0u32, mut out_p, mut out_s) == 1u32
+    assert out_s[0] == 2.0
+}
+
+test "fab_write_dxf_2d emits valid AC1009 header layers and closed polylines" {
+    let xy: [f64] = [0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 0.0, 10.0]
+    let roff: [u32] = [0u32]
+    let lids: [u32] = [0u32]
+    let srect: [f64] = [0.0, 0.0, 100.0, 50.0]
+    let buf: [u8; 4096] = [0u8; 4096]
+    let out_len: [u32; 1] = [0u32]
+    assert fab_write_dxf_2d(xy, roff, lids, srect, mut buf, mut out_len) == 1u32
+    let n: u64 = out_len[0].to_u64()
+    assert n > 200
+    // Check tiny buffer reports needed length and returns 0.
+    let tiny: [u8; 16] = [0u8; 16]
+    let need_len: [u32; 1] = [0u32]
+    assert fab_write_dxf_2d(xy, roff, lids, srect, mut tiny, mut need_len) == 0u32
+    assert need_len[0] == out_len[0]
+}

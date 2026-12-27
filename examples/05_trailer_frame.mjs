@@ -177,6 +177,7 @@ export async function build(forge, params = {}) {
         maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(1)),
         yieldMpa: steel.fy,
         safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+        ...(Number.isFinite(fea.summary.minBucklingSF) ? { minBucklingSF: Number(fea.summary.minBucklingSF.toFixed(2)) } : {}),
         maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
         hitchRxnN: Number(hitchRxnN.toFixed(0)),
         axleRxnN: Number(axleRxnN.toFixed(0)),

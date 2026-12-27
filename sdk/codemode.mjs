@@ -117,13 +117,19 @@ export function diffReports(beforeRaw, afterRaw) {
 
   const bf = b.feaSummary || (b.fea?.ok ? b.fea.summary : null);
   const af = a.feaSummary || (a.fea?.ok ? a.fea.summary : null);
-  const feaDelta = (bf || af) ? (() => {
+  const bjs = b.feaJoints?.summary || null;
+  const ajs = a.feaJoints?.summary || null;
+  const feaDelta = (bf || af || bjs || ajs) ? (() => {
     const beforeMaxVm = bf ? round(bf.maxVmStress, 2) : null;
     const afterMaxVm = af ? round(af.maxVmStress, 2) : null;
     const beforeSF = bf ? round(bf.minSafetyFactor, 2) : null;
     const afterSF = af ? round(af.minSafetyFactor, 2) : null;
     const beforeMaxDisp = bf ? round(bf.maxDisp, 2) : null;
     const afterMaxDisp = af ? round(af.maxDisp, 2) : null;
+    const beforeBucklingSF = bf && Number.isFinite(bf.minBucklingSF) ? round(bf.minBucklingSF, 2) : null;
+    const afterBucklingSF = af && Number.isFinite(af.minBucklingSF) ? round(af.minBucklingSF, 2) : null;
+    const beforeJointSF = bjs && Number.isFinite(bjs.minJointSF) ? round(bjs.minJointSF, 2) : null;
+    const afterJointSF = ajs && Number.isFinite(ajs.minJointSF) ? round(ajs.minJointSF, 2) : null;
     return {
       beforeMaxVm,
       afterMaxVm,
@@ -134,6 +140,12 @@ export function diffReports(beforeRaw, afterRaw) {
       beforeMaxDisp,
       afterMaxDisp,
       deltaMaxDisp: beforeMaxDisp !== null && afterMaxDisp !== null ? round(afterMaxDisp - beforeMaxDisp, 2) : null,
+      beforeBucklingSF,
+      afterBucklingSF,
+      deltaBucklingSF: beforeBucklingSF !== null && afterBucklingSF !== null ? round(afterBucklingSF - beforeBucklingSF, 2) : null,
+      beforeJointSF,
+      afterJointSF,
+      deltaJointSF: beforeJointSF !== null && afterJointSF !== null ? round(afterJointSF - beforeJointSF, 2) : null,
     };
   })() : null;
 

@@ -7,7 +7,8 @@
  * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
  * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
  * - Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` booleans (`union`/`subtract`/`intersect`) run in zero-import `blood_poly.wasm`.
- * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`) and 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`) also run in `blood_poly.wasm`.
+ * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), and R12 DXF emission (`writeDXF2D`) also run in `blood_poly.wasm` v103.
+ * - Euler buckling (`checkBuckling`), weld throat & bolt shear/tension/bearing checks (`checkJoints`), multi-combo LU load envelopes (`solveEnvelopes`), and batch parametric sweep (`sweep`) run in `blood_stiff.wasm` v101.
  * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
  */
 
@@ -120,6 +121,16 @@ export interface DfmReport {
   vertRisk: Float32Array;
 }
 
+export interface KerfCompensateOptions {
+  /** Cutter radius in mm for CNC internal corner relief (dogbone/T-bone). */
+  toolRadius?: number;
+  /** Internal corner relief mode (`'none' | 'dogbone' | 'tbone_x' | 'tbone_y'`). */
+  dogbone?: 'none' | 'dogbone' | 'tbone_x' | 'tbone_y';
+  joinType?: 'miter' | 'round' | 'bevel';
+  miterLimit?: number;
+  arcSegs?: number;
+}
+
 export interface CrossSection {
   readonly xy: Float64Array;
   readonly offsets: Uint32Array;
@@ -127,6 +138,10 @@ export interface CrossSection {
   rotate(deg: number): CrossSection;
   /** Positive delta expands outward; negative shrinks inward. */
   offset(delta: number, joinType?: 'miter' | 'round' | 'bevel', miterLimit?: number, arcSegs?: number): CrossSection;
+  /** Winding-safe CNC/laser kerf compensation (+kerf/2 outer, -kerf/2 hole) + optional internal-corner dogbone/T-bone reliefs in blood_poly.wasm. */
+  kerfCompensate(kerf?: number, opts?: KerfCompensateOptions): CrossSection;
+  /** Adds CNC dogbone or T-bone internal corner reliefs for a round bit of radius `toolRadius`. */
+  addDogbones(toolRadius: number, mode?: 'dogbone' | 'tbone_x' | 'tbone_y', opts?: Omit<KerfCompensateOptions, 'toolRadius' | 'dogbone'>): CrossSection;
   boolean(op: 'union' | 'difference' | 'intersection', other: CrossSection | number[][]): CrossSection;
   union(other: CrossSection | number[][]): CrossSection;
   subtract(other: CrossSection | number[][]): CrossSection;
@@ -172,6 +187,22 @@ export interface SheetNestItem {
   material?: string;
 }
 
+export interface PolygonNestItem {
+  label?: string;
+  name?: string;
+  layer?: string;
+  material?: string;
+  crossSection?: CrossSection | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> };
+  rings?: number[][] | number[][][];
+  width?: number;
+  height?: number;
+  w?: number;
+  h?: number;
+  qty?: number;
+  rotationSteps?: number;
+  allowRotate?: boolean;
+}
+
 export interface SheetNestPlacement {
   index: number;
   sheet: number;
@@ -182,6 +213,17 @@ export interface SheetNestPlacement {
   width: number;
   height: number;
   rotated: boolean;
+  rotDeg?: number;
+  contours?: CrossSection;
+}
+
+export interface PolygonNestPlacement extends SheetNestPlacement {
+  layer: string;
+  tx: number;
+  ty: number;
+  rotDeg: number;
+  areaMm2: number;
+  contours: CrossSection;
 }
 
 export interface SheetNestResult {
@@ -189,6 +231,7 @@ export interface SheetNestResult {
   sheetH: number;
   kerf: number;
   margin: number;
+  packingMode?: 'rect' | 'polygon';
   sheetsUsed: number;
   totalSheetAreaMm2: number;
   totalPartsAreaMm2: number;
@@ -206,6 +249,15 @@ export interface SheetNestResult {
   placements: SheetNestPlacement[];
   toSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   toDXF(opts?: DxfExportOptions): string;
+  toCutSVG?(opts?: DxfExportOptions): string;
+}
+
+export interface PolygonNestResult extends SheetNestResult {
+  packingMode: 'polygon';
+  bboxAreaSumMm2: number;
+  efficiencyGainPct: number;
+  placements: PolygonNestPlacement[];
+  toCutSVG(opts?: DxfExportOptions): string;
 }
 
 export interface DxfExportOptions {
@@ -215,6 +267,13 @@ export interface DxfExportOptions {
   sheetGap?: number;
   alignBottom?: boolean;
   textHeight?: number;
+  kerf?: number;
+  toolRadius?: number;
+  dogbone?: 'none' | 'dogbone' | 'tbone_x' | 'tbone_y';
+  joinType?: 'miter' | 'round' | 'bevel';
+  miterLimit?: number;
+  arcSegs?: number;
+  poly?: Forge['poly'];
 }
 
 export interface AutoOrientResult {
@@ -343,6 +402,10 @@ export interface PrintBedOptions {
   margin?: number;
   autoOrient?: boolean;
   allowRotate?: boolean;
+  packingMode?: 'polygon' | 'rect';
+  gridRes?: number;
+  rotationSteps?: number;
+  allowHoles?: boolean;
   maxOverhangDeg?: number;
   bedYTol?: number;
   title?: string;
@@ -356,6 +419,7 @@ export interface PrintBedPlacement {
   depth: number;
   height: number;
   rotated: boolean;
+  rotDeg?: number;
   flipped: boolean;
   orientation?: {
     downDir: [number, number, number];
@@ -375,11 +439,14 @@ export interface PrintBedResult {
   bedD: number;
   spacing: number;
   margin: number;
+  packingMode?: 'polygon' | 'rect';
   platesUsed: number;
   fitsSinglePlate: boolean;
   parts: Solid[];
   placements: PrintBedPlacement[];
   nest: SheetNestResult;
+  toNestSVG?(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  toDXF?(opts?: DxfExportOptions): string;
   toSTL(plateIdx?: number): Uint8Array;
   to3MF(plateIdx?: number): Uint8Array;
   slice(opts?: SliceOptions & { plateIdx?: number }): SliceReport;
@@ -419,6 +486,8 @@ export interface Solid {
   intersect(other: Solid, meta?: SolidMeta | null): Solid;
   /** Closed outward-CCW 3D convex hull via Blood-native Quickhull. */
   convexHull(meta?: SolidMeta | null): Solid;
+  /** Projects 3D mesh onto XZ plane as a conservative 2D CrossSection footprint (with holes/concavities). */
+  footprint2D(gridRes?: number): CrossSection;
   /** Multi-axis Quickhull resting-facet print auto-orientation minimizing supports & overhangs. */
   autoOrient(opts?: { maxOverhangDeg?: number; bedYTol?: number }): AutoOrientResult;
   /** Full 2.5D horizontal mesh slicer estimating walls, skins, sparse infill, supports, mass & time. */
@@ -453,6 +522,174 @@ export interface FrameHotspot {
   peakDisp: number;
 }
 
+export type WeldGradeId = 'er70s6' | 'e7018' | 'e6011' | 'er4043';
+export type BoltGradeId = 'grade_5' | 'grade_8' | 'a325' | 'a307' | 'class_8_8' | 'class_10_9';
+
+export interface WeldProps {
+  name: string;
+  fExx: number;
+  defaultLegMm: number;
+}
+
+export interface BoltProps {
+  name: string;
+  fUb: number;
+  threadsInShear: boolean;
+}
+
+export interface BucklingMemberResult {
+  name: string;
+  pCompN: number;
+  pCrN: number;
+  kEff: number;
+  slenderness: number;
+  bucklingSF: number;
+  utilization: number;
+  critAxis: 'y' | 'z';
+}
+
+export interface BucklingReport {
+  summary: {
+    minBucklingSF: number;
+    governingMember: string | null;
+    maxSlenderness: number;
+    compressedMembers: number;
+  };
+  members?: BucklingMemberResult[];
+  hotspots: Array<{
+    name: string;
+    kEff: number;
+    slenderness: number;
+    pCompN: number;
+    pCrN: number;
+    bucklingSF: number;
+    utilization: number;
+  }>;
+}
+
+export interface JointSpec {
+  label?: string;
+  name?: string;
+  type: 'weld' | 'bolt';
+  member?: string;
+  end?: 'i' | 'j';
+  forces?: [number, number, number, number, number, number];
+  weldGrade?: WeldGradeId | string;
+  legMm?: number;
+  fExx?: number;
+  pattern?: 'all_around' | 'two_parallel' | 'single';
+  b?: number;
+  h?: number;
+  length?: number;
+  grade?: BoltGradeId | string;
+  diaMm?: number;
+  count?: number;
+  nBolts?: number;
+  shearPlanes?: number;
+  fUb?: number;
+  threadsInShear?: boolean;
+  plateThickMm?: number;
+  plateFu?: number;
+  spacingMm?: number;
+}
+
+export interface JointCheckItem {
+  label: string;
+  type: 'weld' | 'bolt';
+  demandMpa: number;
+  capacityMpa: number;
+  utilization: number;
+  safetyFactor: number;
+  mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | string;
+  auxStressMpa: number;
+}
+
+export interface JointCheckReport {
+  ok: boolean;
+  summary: {
+    minJointSF: number;
+    maxUtilization: number;
+    governingJoint: string | null;
+  };
+  joints: JointCheckItem[];
+}
+
+export interface LoadComboDef {
+  name: string;
+  factors: Record<string, number>;
+}
+
+export interface EnvelopeComboSummary {
+  name: string;
+  maxDisp: number;
+  maxVmStress: number;
+  minSafetyFactor: number;
+  minBucklingSF: number;
+  governingStressMember: string | null;
+  governingBucklingMember: string | null;
+}
+
+export interface EnvelopeMemberResult {
+  name: string;
+  peakVmStress: number;
+  minSafetyFactor: number;
+  governingStressCombo: string | null;
+  maxDisp: number;
+  maxCompAxial: number;
+  maxTensAxial: number;
+  pCrN: number;
+  minBucklingSF: number;
+  governingBucklingCombo: string | null;
+  maxShear: number;
+  maxMoment: number;
+  kEff: number;
+  endForces: number[];
+}
+
+export interface EnvelopeReport {
+  ok: boolean;
+  status: 'OK' | 'UNSTABLE' | 'INVALID';
+  statusCode?: number;
+  diagnostic?: FrameDiagnostic;
+  summary?: {
+    maxDisp: number;
+    maxVmStress: number;
+    minSafetyFactor: number;
+    totalMassKg: number;
+    minBucklingSF: number;
+    governingStressCombo: string | null;
+    governingDispCombo: string | null;
+    governingBucklingCombo: string | null;
+  };
+  governingStressCombo?: string | null;
+  governingDispCombo?: string | null;
+  governingBucklingCombo?: string | null;
+  combos?: EnvelopeComboSummary[];
+  members?: EnvelopeMemberResult[];
+}
+
+export interface SweepVariant {
+  secIdx?: number[];
+  memberSections?: Record<string, number | string>;
+  nodeXYZ?: number[];
+  nodes?: Record<string, [number, number, number]>;
+  distW?: number[];
+  loadScale?: number;
+  balance?: { hitchX: number; axleX: number; payloadKg: number; payloadX: number; extraAxleKg?: number };
+}
+
+export interface SweepResult {
+  ok: boolean;
+  statusCode: number;
+  maxDisp: number;
+  maxVmStress: number;
+  minSafetyFactor: number;
+  totalMassKg: number;
+  minBucklingSF: number;
+  governingComboIdx: number;
+  tongueWeightPct: number;
+}
+
 export interface FrameSolveResult {
   ok: boolean;
   status: 'OK' | 'UNSTABLE' | 'INVALID';
@@ -461,7 +698,10 @@ export interface FrameSolveResult {
   diagnostic?: FrameDiagnostic;
   warnings?: string[];
   hotspots?: FrameHotspot[];
-  summary?: { maxDisp: number; maxVmStress: number; minSafetyFactor: number; totalMassKg: number };
+  buckling?: BucklingReport | null;
+  joints?: JointCheckReport | null;
+  envelopes?: EnvelopeReport | null;
+  summary?: { maxDisp: number; maxVmStress: number; minSafetyFactor: number; totalMassKg: number; minBucklingSF?: number; governingBucklingMember?: string | null; governingStressCombo?: string | null };
   nodes?: Record<string, {
     disp: { DX: number; DY: number; DZ: number; RX: number; RY: number; RZ: number };
     rxn: { FX: number; FY: number; FZ: number; MX: number; MY: number; MZ: number };
@@ -499,13 +739,18 @@ export interface FrameModel {
   setMaterial(name: string, props: MaterialId | MaterialProps): this;
   addSection(name: string, props: SectionId | SectionProps): this;
   setSection(name: string, props: SectionId | SectionProps): this;
-  addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null): this;
+  addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null, effectiveLengthK?: number): this;
   setMemberSection(memberName: string, secName: string): this;
+  setMemberK(memberName: string, k: number): this;
   defReleases(name: string, r: boolean[]): this;
   addNodalLoad(node: string, dir: NodalLoadDir, mag: number, caseName?: string): this;
   addMemberPtLoad(member: string, dir: MemberPtLoadDir, mag: number, x: number, caseName?: string): this;
   addMemberDistLoad(member: string, dir: MemberDistLoadDir, w1: number, w2: number, x1?: number, x2?: number | null, caseName?: string): this;
   solve(comboFactors?: Record<string, number>, nStations?: number): FrameSolveResult;
+  checkBuckling(solveRes: FrameSolveResult): BucklingReport | null;
+  checkJoints(solveRes: FrameSolveResult, jointSpecs?: JointSpec[]): JointCheckReport;
+  solveEnvelopes(combos: LoadComboDef[] | Record<string, Record<string, number>>, nStations?: number): EnvelopeReport;
+  sweep(variants: SweepVariant[], opts?: { combos?: LoadComboDef[] | Record<string, Record<string, number> | number>; useSentinelX2?: boolean }): SweepResult[];
 }
 
 export interface CutItem {
@@ -581,6 +826,8 @@ export interface ReportDiff {
     beforeMaxVm: number | null; afterMaxVm: number | null; deltaMaxVm: number | null;
     beforeSF: number | null; afterSF: number | null; deltaSF: number | null;
     beforeMaxDisp: number | null; afterMaxDisp: number | null; deltaMaxDisp: number | null;
+    beforeBucklingSF?: number | null; afterBucklingSF?: number | null; deltaBucklingSF?: number | null;
+    beforeJointSF?: number | null; afterJointSF?: number | null; deltaJointSF?: number | null;
   } | null;
   balanceDelta: {
     beforeTonguePct: number | null; afterTonguePct: number | null; deltaTonguePct: number | null;
@@ -603,6 +850,8 @@ export interface ReportDiff {
 
 export interface AssemblyThresholds {
   minSafetyFactor?: number;
+  minBucklingSF?: number;
+  minJointSF?: number;
   maxOverhangDeg?: number;
   minDraftDeg?: number;
   pullDir?: [number, number, number];
@@ -630,6 +879,9 @@ export interface AssemblyReport {
   dfm: Record<string, string | number> | null;
   fea: FrameSolveResult | null;
   feaHotspots: FrameHotspot[];
+  feaBuckling?: BucklingReport | null;
+  feaJoints?: JointCheckReport | null;
+  feaEnvelopes?: EnvelopeReport | null;
   feaWarnings: string[];
   balance: TrailerBalanceResult | null;
   cutList: CutListResult | null;
@@ -651,7 +903,7 @@ export interface AssemblyReport {
   toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
   toDXF(opts?: DxfExportOptions): string;
-  /** Auto-orient and MaxRects-pack exportable parts onto 3D printer build plate(s). */
+  /** Auto-orient and polygon- or MaxRects-pack exportable parts onto 3D printer build plate(s). */
   toPrintBed(opts?: PrintBedOptions): PrintBedResult;
   /** Ready-to-fabricate shop build packet Markdown (`README_SHOP.md`). */
   toShopMarkdown(): string;
@@ -730,6 +982,8 @@ export interface OptimizeGoalSpec {
   constraints?: {
     ok?: boolean;
     minSafetyFactor?: number;
+    minBucklingSF?: number;
+    minJointSF?: number;
     maxDeflectionMm?: number;
     tongueWeightRange?: [number, number];
     maxSheets?: number;
@@ -748,6 +1002,8 @@ export interface OptimizeGoalSpec {
   direction?: 'min' | 'max';
   search?: Record<string, unknown[] | { min: number; max: number; step?: number; steps?: number }>;
   maxEvaluations?: number;
+  /** Use Blood WASM batch sweep acceleration for trailer/workbench/frame specs (default true). */
+  useWasmSweep?: boolean;
 }
 
 export interface OptimizeResult {
@@ -755,6 +1011,7 @@ export interface OptimizeResult {
   metAllConstraints: boolean;
   iterations: number;
   elapsedMs: number;
+  sweepStats?: { usedWasmSweep: boolean; sweepEvaluated: number; fullBuilds: number; sweepMs: number };
   objective: string;
   direction: 'min' | 'max';
   score: number | null;
@@ -772,7 +1029,8 @@ export interface OptimizeResult {
 export interface AssemblyBuilder {
   add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
   addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
-  withFrame(fm: FrameModel, comboFactors?: Record<string, number>, nStations?: number): this;
+  withFrame(fm: FrameModel, comboFactors?: Record<string, number> | Record<string, Record<string, number>> | LoadComboDef[], nStations?: number): this;
+  withJoints(jointSpecs: JointSpec[]): this;
   withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): this;
   withSheetNest(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
@@ -859,6 +1117,8 @@ export interface Forge {
   Catalog: {
     materials: Record<MaterialId, MaterialProps>;
     sections: Record<SectionId, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
+    welds: Record<WeldGradeId, WeldProps>;
+    bolts: Record<BoltGradeId, BoltProps>;
   };
   poly: {
     version: number;
@@ -867,6 +1127,16 @@ export interface Forge {
     deviation: Forge['deviation'];
     CrossSection: Forge['CrossSection'];
     Solid: Forge['Solid'];
+    writeDXF2D(polylines: Array<{ layer?: string; pts: Array<[number, number]> }>, sheetRects?: Array<[number, number, number, number]>): string;
+    nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
+  };
+  stiff: {
+    version: number;
+    readonly memory: WebAssembly.Memory;
+    FrameModel: Forge['FrameModel'];
+    optimizeCutList: Forge['optimizeCutList'];
+    nestSheets: Forge['nestSheets'];
+    analyzeTrailerBalance: Forge['analyzeTrailerBalance'];
   };
   render: RenderApi;
   packStudioScene: RenderApi['packStudioScene'];
@@ -874,6 +1144,8 @@ export interface Forge {
   optimizeCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number): CutListResult;
   /** 2D MaxRects BSSF sheet-goods nesting with kerf, edge margins, and grain-lock rotation flags. */
   nestSheets(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): SheetNestResult;
+  /** Blood-native irregular polygon-with-holes nesting with multi-angle rotation and hole packing. */
+  nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Solid[], title?: string): Uint8Array;
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
@@ -919,11 +1191,13 @@ export function renderSliceLayerPNG(layerData: SliceLayerResult, opts?: SliceLay
 export function exportDXF(
   source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
   opts?: DxfExportOptions,
+  polyApi?: Forge['poly'] | null,
 ): string;
 
 export function exportCutSVG(
   source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
   opts?: DxfExportOptions,
+  polyApi?: Forge['poly'] | null,
 ): string;
 
 export function renderSheetNestSVG(

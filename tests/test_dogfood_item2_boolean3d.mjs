@@ -292,7 +292,7 @@ console.log('Running 5 Item #2 (blood_poly.wasm v101 3D Boolean CSG) dogfood tes
   const mcp = new McpClient();
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.serverInfo.version, '0.8.0');
+    assert.equal(init.serverInfo.version, '0.9.0');
 
     const dRes = await mcp.req('tools/call', {
       name: 'design',

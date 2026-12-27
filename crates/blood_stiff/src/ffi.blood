@@ -4,7 +4,7 @@ namespace blood_stiff
 const STIFF_ROOT_MAGIC: u32 = 0x5354_4946u32
 
 @export("stiff_version")
-pub fn stiff_version() -> u32 { 100u32 }
+pub fn stiff_version() -> u32 { 101u32 }
 
 @export("stiff_solve_frame")
 pub fn stiff_solve_frame(
@@ -199,6 +199,190 @@ pub fn stiff_nest_sheets_2d(
     nest_sheets_2d(part_wh, sheet_w, sheet_h, kerf, margin, mut out_placed, mut out_summary)
 }
 
+priv fn parse_frame_inputs(
+    nodes_f64: [f64],
+    mats_f64: [f64],
+    secs_f64: [f64],
+    mems_f64: [f64],
+) -> (Vec<Node3D>, Vec<Material>, Vec<Section>, Vec<Member3D>) {
+    let nn: u64 = nodes_f64.len() / 9
+    let nmat: u64 = mats_f64.len() / 4
+    let nsec: u64 = secs_f64.len() / 7
+    let nm: u64 = mems_f64.len() / 17
+    let nodes: Vec<Node3D> = []
+    for i in 0..nn {
+        let b: u64 = i * 9
+        nodes.push(make_node(
+            nodes_f64[b], nodes_f64[b + 1], nodes_f64[b + 2],
+            nodes_f64[b + 3] > 0.5, nodes_f64[b + 4] > 0.5, nodes_f64[b + 5] > 0.5,
+            nodes_f64[b + 6] > 0.5, nodes_f64[b + 7] > 0.5, nodes_f64[b + 8] > 0.5,
+        ))
+    }
+    let mats: Vec<Material> = []
+    for i in 0..nmat {
+        let b: u64 = i * 4
+        mats.push(Material {
+            e: mats_f64[b], g: mats_f64[b + 1], rho: mats_f64[b + 2], fy: mats_f64[b + 3],
+        })
+    }
+    let secs: Vec<Section> = []
+    for i in 0..nsec {
+        let b: u64 = i * 7
+        secs.push(Section {
+            a: secs_f64[b], iy: secs_f64[b + 1], iz: secs_f64[b + 2], j: secs_f64[b + 3],
+            sy: secs_f64[b + 4], sz: secs_f64[b + 5], ct: secs_f64[b + 6],
+        })
+    }
+    let mems: Vec<Member3D> = []
+    for i in 0..nm {
+        let b: u64 = i * 17
+        let rel: [bool; 12] = [false; 12]
+        for r in 0..12 { rel[r] = mems_f64[b + 5 + r] > 0.5 }
+        mems.push(Member3D {
+            ni: mems_f64[b].to_u32(),
+            nj: mems_f64[b + 1].to_u32(),
+            mat_idx: mems_f64[b + 2].to_u32(),
+            sec_idx: mems_f64[b + 3].to_u32(),
+            rotation_deg: mems_f64[b + 4],
+            releases: rel,
+        })
+    }
+    (nodes, mats, secs, mems)
+}
+
+priv fn parse_loads(
+    nodal_loads_f64: [f64],
+    pt_loads_f64: [f64],
+    dist_loads_f64: [f64],
+) -> (Vec<NodalLoad>, Vec<MemberPtLoad>, Vec<MemberDistLoad>) {
+    let nls: Vec<NodalLoad> = []
+    let nnl: u64 = nodal_loads_f64.len() / 4
+    for i in 0..nnl {
+        let b: u64 = i * 4
+        nls.push(NodalLoad {
+            node: nodal_loads_f64[b].to_u32(),
+            dir: nodal_loads_f64[b + 1].to_u32(),
+            mag: nodal_loads_f64[b + 2],
+            load_case: nodal_loads_f64[b + 3].to_u32(),
+        })
+    }
+    let pls: Vec<MemberPtLoad> = []
+    let npl: u64 = pt_loads_f64.len() / 5
+    for i in 0..npl {
+        let b: u64 = i * 5
+        pls.push(MemberPtLoad {
+            member: pt_loads_f64[b].to_u32(),
+            dir: pt_loads_f64[b + 1].to_u32(),
+            mag: pt_loads_f64[b + 2],
+            x: pt_loads_f64[b + 3],
+            load_case: pt_loads_f64[b + 4].to_u32(),
+        })
+    }
+    let dls: Vec<MemberDistLoad> = []
+    let ndl: u64 = dist_loads_f64.len() / 7
+    for i in 0..ndl {
+        let b: u64 = i * 7
+        dls.push(MemberDistLoad {
+            member: dist_loads_f64[b].to_u32(),
+            dir: dist_loads_f64[b + 1].to_u32(),
+            w1: dist_loads_f64[b + 2],
+            w2: dist_loads_f64[b + 3],
+            x1: dist_loads_f64[b + 4],
+            x2: dist_loads_f64[b + 5],
+            load_case: dist_loads_f64[b + 6].to_u32(),
+        })
+    }
+    (nls, pls, dls)
+}
+
+@export("stiff_check_buckling")
+pub fn stiff_check_buckling(
+    nodes_f64: [f64],
+    mats_f64: [f64],
+    secs_f64: [f64],
+    mems_f64: [f64],
+    member_peak_comp: [f64],
+    member_k: [f64],
+    mut out_members: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    let (nodes, mats, secs, mems) = parse_frame_inputs(nodes_f64, mats_f64, secs_f64, mems_f64)
+    check_buckling_members(
+        nodes.view_of(), mats.view_of(), secs.view_of(), mems.view_of(),
+        member_peak_comp, member_k, mut out_members, mut out_summary,
+    )
+}
+
+@export("stiff_check_joints")
+pub fn stiff_check_joints(
+    joints_f64: [f64],
+    mut out_joints: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    check_joints(joints_f64, mut out_joints, mut out_summary)
+}
+
+@export("stiff_solve_envelopes")
+pub fn stiff_solve_envelopes(
+    nodes_f64: [f64],
+    mats_f64: [f64],
+    secs_f64: [f64],
+    mems_f64: [f64],
+    nodal_loads_f64: [f64],
+    pt_loads_f64: [f64],
+    dist_loads_f64: [f64],
+    member_k: [f64],
+    combos_flat: [f64],
+    n_combos: u32,
+    n_cases: u32,
+    n_stations_in: u32,
+    mut out_combo_summaries: [f64],
+    mut out_env_members: [f64],
+    mut out_env_end_forces: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    let (nodes, mats, secs, mems) = parse_frame_inputs(nodes_f64, mats_f64, secs_f64, mems_f64)
+    let (nls, pls, dls) = parse_loads(nodal_loads_f64, pt_loads_f64, dist_loads_f64)
+    solve_frame_envelopes(
+        nodes.view_of(), mats.view_of(), secs.view_of(), mems.view_of(),
+        nls.view_of(), pls.view_of(), dls.view_of(), member_k,
+        combos_flat, n_combos.to_u64(), n_cases.to_u64(), n_stations_in,
+        mut out_combo_summaries, mut out_env_members, mut out_env_end_forces, mut out_summary,
+    )
+}
+
+@export("stiff_sweep_frame")
+pub fn stiff_sweep_frame(
+    nodes_f64: [f64],
+    mats_f64: [f64],
+    secs_f64: [f64],
+    mems_f64: [f64],
+    nodal_loads_f64: [f64],
+    pt_loads_f64: [f64],
+    dist_loads_f64: [f64],
+    member_k: [f64],
+    combos_flat: [f64],
+    n_combos: u32,
+    n_cases: u32,
+    n_variants: u32,
+    var_sec_idx: [u32],
+    var_node_xyz: [f64],
+    var_dist_w: [f64],
+    var_load_scale: [f64],
+    var_balance_meta: [f64],
+    mut out_results: [f64],
+) -> u32 {
+    let (nodes, mats, secs, mems) = parse_frame_inputs(nodes_f64, mats_f64, secs_f64, mems_f64)
+    let (nls, pls, dls) = parse_loads(nodal_loads_f64, pt_loads_f64, dist_loads_f64)
+    sweep_frame_batch(
+        nodes.view_of(), mats.view_of(), secs.view_of(), mems.view_of(),
+        nls.view_of(), pls.view_of(), dls.view_of(), member_k,
+        combos_flat, n_combos.to_u64(), n_cases.to_u64(), n_variants.to_u64(),
+        var_sec_idx, var_node_xyz, var_dist_w, var_load_scale, var_balance_meta,
+        mut out_results,
+    )
+}
+
 @export("stiff_root")
 pub fn root(flag: u32) -> u32 {
     if flag == STIFF_ROOT_MAGIC {
@@ -220,11 +404,30 @@ pub fn root(flag: u32) -> u32 {
         let nwh: [f64; 3] = [10.0, 10.0, 1.0]
         let nplaced: [f64; 6] = [0.0; 6]
         let nsum: [f64; 4] = [0.0; 4]
+        let bk_m: [f64; 7] = [0.0; 7]
+        let bk_s: [f64; 4] = [0.0; 4]
+        let j_in: [f64; 16] = [0.0; 16]
+        let j_out: [f64; 6] = [0.0; 6]
+        let j_sum: [f64; 3] = [0.0; 3]
+        let env_cs: [f64; 6] = [0.0; 6]
+        let env_m: [f64; 12] = [0.0; 12]
+        let env_f: [f64; 12] = [0.0; 12]
+        let env_s: [f64; 8] = [0.0; 8]
+        let sw_sec: [u32; 0] = []
+        let sw_xyz: [f64; 0] = []
+        let sw_dw: [f64; 0] = []
+        let sw_ls: [f64; 0] = []
+        let sw_bal: [f64; 0] = []
+        let sw_out: [f64; 8] = [0.0; 8]
         let _ = stiff_version()
         let _ = stiff_solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac, 2u32, mut out_d, mut out_r, mut out_f, mut out_s, mut out_sum)
         let _ = stiff_optimize_cutlist(fac, 10.0, 0.1, mut sticks, mut out_sum)
         let _ = stiff_trailer_balance(fac, fac, 0.0, 10.0, mut tsum)
         let _ = stiff_nest_sheets_2d(nwh, 100.0, 100.0, 1.0, 5.0, mut nplaced, mut nsum)
+        let _ = stiff_check_buckling(nodes, mats, secs, mems, fac, fac, mut bk_m, mut bk_s)
+        let _ = stiff_check_joints(j_in, mut j_out, mut j_sum)
+        let _ = stiff_solve_envelopes(nodes, mats, secs, mems, nls, pls, dls, fac, fac, 1u32, 1u32, 2u32, mut env_cs, mut env_m, mut env_f, mut env_s)
+        let _ = stiff_sweep_frame(nodes, mats, secs, mems, nls, pls, dls, fac, fac, 1u32, 1u32, 1u32, sw_sec, sw_xyz, sw_dw, sw_ls, sw_bal, mut sw_out)
     }
     stiff_version()
 }

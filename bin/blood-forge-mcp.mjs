@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.8.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.9.0.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.8.0' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.9.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +56,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, and exporting a physical object with blood-forge v0.8.0.',
+    description: 'Guide an AI agent through designing, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting a physical object with blood-forge v0.9.0.',
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -264,6 +264,9 @@ const TOOLS = [
         blueprintPng: { type: 'boolean' },
         sheetNestSvg: { type: 'boolean' },
         dxf: { type: 'boolean' },
+        kerf: { type: 'number', description: 'Optional CNC/laser kerf compensation width in mm for DXF export.' },
+        toolRadius: { type: 'number', description: 'Optional CNC cutter radius in mm for internal corner relief.' },
+        dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'], description: 'Internal-corner CNC relief mode for DXF export.' },
         json: { type: 'boolean' },
         codemode: { type: 'boolean' },
         shopMarkdown: { type: 'boolean' },
@@ -324,6 +327,9 @@ function serializeReport(res) {
     feaDiagnostic: res.fea && !res.fea.ok ? res.fea.diagnostic : null,
     feaSummary: res.fea?.ok ? res.fea.summary : null,
     feaHotspots: res.fea?.ok ? (res.fea.hotspots || []) : [],
+    feaBuckling: res.feaBuckling ? { summary: res.feaBuckling.summary, hotspots: res.feaBuckling.hotspots } : (res.fea?.buckling ? { summary: res.fea.buckling.summary, hotspots: res.fea.buckling.hotspots } : null),
+    feaJoints: res.feaJoints || res.fea?.joints || null,
+    feaEnvelopes: res.feaEnvelopes ? { summary: res.feaEnvelopes.summary, governingStressCombo: res.feaEnvelopes.governingStressCombo, governingDispCombo: res.feaEnvelopes.governingDispCombo, governingBucklingCombo: res.feaEnvelopes.governingBucklingCombo, combos: res.feaEnvelopes.combos } : (res.fea?.envelopes ? { summary: res.fea.envelopes.summary, governingStressCombo: res.fea.envelopes.governingStressCombo, governingDispCombo: res.fea.envelopes.governingDispCombo, governingBucklingCombo: res.fea.envelopes.governingBucklingCombo, combos: res.fea.envelopes.combos } : null),
     feaWarnings: res.fea?.warnings || [],
     balance: res.balance || null,
     cutListSummary: res.cutList
@@ -338,13 +344,13 @@ function serializeReport(res) {
         }))
       : null,
     sheetNestSummary: res.sheetNest
-      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)) }
+      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)), ...(res.sheetNest.packingMode ? { packingMode: res.sheetNest.packingMode } : {}) }
       : null,
     sheetNestSheets: res.sheetNest?.sheets
       ? res.sheetNest.sheets.map((sh) => ({
           sheet: sh.sheet,
           wastePct: Number(sh.wastePct.toFixed(2)),
-          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated, ...(p.rotDeg ? { rotDeg: p.rotDeg } : {}) })),
         }))
       : null,
     bom: res.bom || [],
@@ -385,6 +391,8 @@ function getCatalogPayload() {
     units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
     materials: Catalog.materials,
     sections,
+    welds: Catalog.welds,
+    bolts: Catalog.bolts,
     customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
   };
 }
@@ -548,6 +556,7 @@ async function callTool(name, rawArgs) {
       metAllConstraints: opt.metAllConstraints,
       iterations: opt.iterations,
       elapsedMs: opt.elapsedMs,
+      sweepStats: opt.sweepStats,
       objective: opt.objective,
       direction: opt.direction,
       score: opt.score,
@@ -575,7 +584,7 @@ async function callTool(name, rawArgs) {
       const hits = (entry.json.interferences || []).filter((it) => it.partA === pName || it.partB === pName);
       return jsonResult({ part, interferences: hits });
     }
-    if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
+    if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
     if (sec === 'cutlist') return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
     if (sec === 'sheetnest') return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
     if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
@@ -734,9 +743,13 @@ async function callTool(name, rawArgs) {
       }
     }
     if (wantDxf) {
+      const dxfOpts = {};
+      if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
+      if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
+      if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
       let dxfStr = '';
-      if (typeof report.toDXF === 'function') dxfStr = report.toDXF();
-      else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest);
+      if (typeof report.toDXF === 'function') dxfStr = report.toDXF(dxfOpts);
+      else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest, dxfOpts);
       if (dxfStr && dxfStr.length > 0) {
         const p = resolve(absOutDir, `${slug}.dxf`);
         writeFileSync(p, dxfStr, 'utf8');
@@ -889,7 +902,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.8.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }), inspect_build({ section: "slice" | "layer" }) for 2.5D print slicing / Quickhull auto-orientation, or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
+            text: `Use blood-forge v0.9.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone }).`,
           },
         }],
       });

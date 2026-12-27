@@ -1,0 +1,1509 @@
+// Blood-native 2D CNC/laser fabrication kernel for blood_poly:
+//   - Kerf compensation + CNC internal-corner dogbone / T-bone reliefs
+//   - Conservative 3D-to-2D XZ footprint projection (convex hull + concave grid boundary trace)
+//   - Exact polygon-with-holes irregular 2D nesting (multi-sheet, multi-angle, compaction slide)
+//   - Zero-import AutoCAD R12 (AC1009) DXF ASCII byte emission
+namespace blood_poly
+
+const FAB_EPS: f64 = 1e-9
+
+@derive(Copy)
+priv struct FabBbox {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+@derive(Copy)
+priv struct FabPt2 {
+    x: f64,
+    y: f64,
+}
+
+priv struct FabPlaced {
+    sheet: u64,
+    tx: f64,
+    ty: f64,
+    rot_deg: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    cs: CrossSection,
+}
+
+@derive(Copy)
+priv struct FabAnchor {
+    x: f64,
+    y: f64,
+    score: f64,
+}
+
+priv fn fab_cs_bbox(cs: CrossSection) -> FabBbox {
+    let n: u64 = cs.xy.len() / 2
+    if n == 0 {
+        return FabBbox { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
+    }
+    let lo_x: f64 = cs.xy[0]
+    let hi_x: f64 = lo_x
+    let lo_y: f64 = cs.xy[1]
+    let hi_y: f64 = lo_y
+    for i in 1..n {
+        let x: f64 = cs.xy[i * 2]
+        let y: f64 = cs.xy[i * 2 + 1]
+        if x < lo_x { lo_x = x }
+        if x > hi_x { hi_x = x }
+        if y < lo_y { lo_y = y }
+        if y > hi_y { hi_y = y }
+    }
+    FabBbox { min_x: lo_x, min_y: lo_y, max_x: hi_x, max_y: hi_y }
+}
+
+priv fn fab_ring_bbox(xy: [f64], s: u64, e: u64) -> FabBbox {
+    if e <= s {
+        return FabBbox { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
+    }
+    let lo_x: f64 = xy[s * 2]
+    let hi_x: f64 = lo_x
+    let lo_y: f64 = xy[s * 2 + 1]
+    let hi_y: f64 = lo_y
+    for i in (s + 1)..e {
+        let x: f64 = xy[i * 2]
+        let y: f64 = xy[i * 2 + 1]
+        if x < lo_x { lo_x = x }
+        if x > hi_x { hi_x = x }
+        if y < lo_y { lo_y = y }
+        if y > hi_y { hi_y = y }
+    }
+    FabBbox { min_x: lo_x, min_y: lo_y, max_x: hi_x, max_y: hi_y }
+}
+
+priv fn fab_cs_transform(cs: CrossSection, c: f64, s: f64, tx: f64, ty: f64) -> CrossSection {
+    let n: u64 = cs.xy.len() / 2
+    let out_xy: Vec<f64> = []
+    for i in 0..n {
+        let x: f64 = cs.xy[i * 2]
+        let y: f64 = cs.xy[i * 2 + 1]
+        out_xy.push(x * c - y * s + tx)
+        out_xy.push(x * s + y * c + ty)
+    }
+    let out_off: Vec<u32> = []
+    for r in 0..cs.offsets.len() { out_off.push(cs.offsets[r]) }
+    CrossSection { xy: out_xy, offsets: out_off }
+}
+
+priv fn fab_cs_translate(cs: CrossSection, tx: f64, ty: f64) -> CrossSection {
+    let n: u64 = cs.xy.len() / 2
+    let out_xy: Vec<f64> = []
+    for i in 0..n {
+        out_xy.push(cs.xy[i * 2] + tx)
+        out_xy.push(cs.xy[i * 2 + 1] + ty)
+    }
+    let out_off: Vec<u32> = []
+    for r in 0..cs.offsets.len() { out_off.push(cs.offsets[r]) }
+    CrossSection { xy: out_xy, offsets: out_off }
+}
+
+priv fn fab_circle_at(cx: f64, cy: f64, radius: f64, segs: u32) -> CrossSection {
+    let n: u32 = if segs < 8u32 { 8u32 } else { segs }
+    let xy: Vec<f64> = []
+    for i in 0..n {
+        let a: f64 = std.f64.TAU * i.to_f64() / n.to_f64()
+        xy.push(cx + radius * std.f64.cos(a))
+        xy.push(cy + radius * std.f64.sin(a))
+    }
+    CrossSection { xy: xy, offsets: [0u32] }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Kerf compensation + CNC internal-corner dogbone / T-bone reliefs
+// ---------------------------------------------------------------------------
+
+// dogbone_mode: 0 = none, 1 = 45-deg bisector dogbone, 2 = T-bone X, 3 = T-bone Y
+pub fn fab_kerf_compensate_2d(
+    cs_in: CrossSection,
+    kerf: f64,
+    tool_radius: f64,
+    dogbone_mode: u32,
+    join_type: u32,
+    miter_limit: f64,
+    arc_segs: u32,
+) -> (CrossSection, u32) {
+    let cur: CrossSection = cs_ensure_winding(cs_in)
+    if cur.offsets.len() == 0 {
+        return (cur, 0u32)
+    }
+    let corners_relieved: u32 = 0u32
+
+    if kerf > 1e-9 && std.f64.is_finite(kerf) {
+        let half_kerf: f64 = kerf * 0.5
+        let off: CrossSection = cs_offset(cur, half_kerf, join_type, miter_limit, arc_segs)
+        cur = cs_ensure_winding(off)
+    }
+
+    if cur.offsets.len() == 0 {
+        return (cur, 0u32)
+    }
+
+    if dogbone_mode > 0u32 && tool_radius > 1e-6 && std.f64.is_finite(tool_radius) {
+        let orig_area: f64 = cs_total_area(cur)
+        let oxs: Vec<f64> = []
+        let oys: Vec<f64> = []
+        let ors: Vec<f64> = []
+        let nr: u64 = cur.offsets.len()
+        for r in 0..nr {
+            let (s, e) = cs_ring_bounds(cur, r)
+            let n: u64 = e - s
+            if n < 3 { continue }
+            for k in 0..n {
+                let ip: u64 = s + ((k + n - 1) % n)
+                let ic: u64 = s + k
+                let ix: u64 = s + ((k + 1) % n)
+                let px: f64 = cur.xy[ip * 2]
+                let py: f64 = cur.xy[ip * 2 + 1]
+                let cx: f64 = cur.xy[ic * 2]
+                let cy: f64 = cur.xy[ic * 2 + 1]
+                let nx: f64 = cur.xy[ix * 2]
+                let ny: f64 = cur.xy[ix * 2 + 1]
+                let e1x: f64 = cx - px
+                let e1y: f64 = cy - py
+                let e2x: f64 = nx - cx
+                let e2y: f64 = ny - cy
+                let l1: f64 = std.f64.hypot(e1x, e1y)
+                let l2: f64 = std.f64.hypot(e2x, e2y)
+                if l1 <= 1e-9 || l2 <= 1e-9 { continue }
+                let u1x: f64 = e1x / l1
+                let u1y: f64 = e1y / l1
+                let u2x: f64 = e2x / l2
+                let u2y: f64 = e2y / l2
+                // Both CCW outer concave notches and CW hole internal corners turn right (cross < 0).
+                let cross_u: f64 = u1x * u2y - u1y * u2x
+                let dot_u: f64 = u1x * u2x + u1y * u2y
+                if cross_u < -0.5 && dot_u < 0.72 {
+                    // Left-hand normals point INTO material for both CCW outer and CW hole rings.
+                    let ln1x: f64 = -u1y
+                    let ln1y: f64 = u1x
+                    let ln2x: f64 = -u2y
+                    let ln2y: f64 = u2x
+                    let ox: f64 = cx
+                    let oy: f64 = cy
+                    // 16-gon apothem = 1.02 * cos(pi/16) * r = 1.0004 * r > 0.92 * r, guaranteeing clean corner merge.
+                    let dr: f64 = tool_radius * 1.02
+                    if dogbone_mode == 1u32 {
+                        let bx: f64 = ln1x + ln2x
+                        let by: f64 = ln1y + ln2y
+                        let bl: f64 = std.f64.hypot(bx, by)
+                        if bl <= 1e-9 { continue }
+                        ox = cx + (bx / bl) * (tool_radius * 0.92)
+                        oy = cy + (by / bl) * (tool_radius * 0.92)
+                    } else if dogbone_mode == 2u32 {
+                        let use_1: bool = ln1x * ln1x >= ln2x * ln2x
+                        let mx: f64 = if use_1 { ln1x } else { ln2x }
+                        let my: f64 = if use_1 { ln1y } else { ln2y }
+                        ox = cx + mx * (tool_radius * 0.92)
+                        oy = cy + my * (tool_radius * 0.92)
+                    } else {
+                        let use_1: bool = ln1y * ln1y >= ln2y * ln2y
+                        let mx: f64 = if use_1 { ln1x } else { ln2x }
+                        let my: f64 = if use_1 { ln1y } else { ln2y }
+                        ox = cx + mx * (tool_radius * 0.92)
+                        oy = cy + my * (tool_radius * 0.92)
+                    }
+                    oxs.push(ox)
+                    oys.push(oy)
+                    ors.push(dr)
+                }
+            }
+        }
+        if orig_area > 1e-6 {
+            for i in 0..oxs.len() {
+                let disk: CrossSection = fab_circle_at(oxs[i], oys[i], ors[i], 16u32)
+                let next: CrossSection = cs_boolean(1u32, cur, disk)
+                if next.offsets.len() > 0 && cs_total_area(next) > 1e-6 {
+                    cur = next
+                    corners_relieved += 1u32
+                }
+            }
+        }
+    }
+
+    (cur, corners_relieved)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Conservative 3D-to-2D XZ footprint projection
+// ---------------------------------------------------------------------------
+
+priv fn fab_cross2(ox: f64, oy: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+}
+
+priv fn fab_convex_hull_2d(mut pts: Vec<FabPt2>) -> CrossSection {
+    let n: u64 = pts.len()
+    if n < 3 { return cs_empty() }
+    // Insertion sort (or Shell sort for large arrays) by (x, y).
+    let gap: u64 = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let key: FabPt2 = pts[i]
+            let j: u64 = i
+            while j >= gap {
+                let prev: FabPt2 = pts[j - gap]
+                if prev.x > key.x || (prev.x == key.x && prev.y > key.y) {
+                    pts[j] = prev
+                    j -= gap
+                } else {
+                    break
+                }
+            }
+            pts[j] = key
+        }
+        gap /= 2
+    }
+
+    let lower: Vec<FabPt2> = []
+    for i in 0..n {
+        let p: FabPt2 = pts[i]
+        while lower.len() >= 2 {
+            let a: FabPt2 = lower[lower.len() - 2]
+            let b: FabPt2 = lower[lower.len() - 1]
+            if fab_cross2(a.x, a.y, b.x, b.y, p.x, p.y) <= 1e-12 {
+                let _ = lower.pop() ?? p
+            } else {
+                break
+            }
+        }
+        lower.push(p)
+    }
+    let upper: Vec<FabPt2> = []
+    let ii: u64 = n
+    while ii > 0 {
+        ii -= 1
+        let p: FabPt2 = pts[ii]
+        while upper.len() >= 2 {
+            let a: FabPt2 = upper[upper.len() - 2]
+            let b: FabPt2 = upper[upper.len() - 1]
+            if fab_cross2(a.x, a.y, b.x, b.y, p.x, p.y) <= 1e-12 {
+                let _ = upper.pop() ?? p
+            } else {
+                break
+            }
+        }
+        upper.push(p)
+    }
+    let xy: Vec<f64> = []
+    if lower.len() > 1 {
+        for i in 0..(lower.len() - 1) {
+            xy.push(lower[i].x)
+            xy.push(lower[i].y)
+        }
+    }
+    if upper.len() > 1 {
+        for i in 0..(upper.len() - 1) {
+            xy.push(upper[i].x)
+            xy.push(upper[i].y)
+        }
+    }
+    if xy.len() < 6 { return cs_empty() }
+    cs_ensure_winding(CrossSection { xy: xy, offsets: [0u32] })
+}
+
+priv fn fab_seg_hits_rect(
+    x0: f64, y0: f64, x1: f64, y1: f64,
+    rx0: f64, ry0: f64, rx1: f64, ry1: f64,
+) -> bool {
+    let dx: f64 = x1 - x0
+    let dy: f64 = y1 - y0
+    let t0: f64 = 0.0
+    let t1: f64 = 1.0
+    let ps: [f64; 4] = [-dx, dx, -dy, dy]
+    let qs: [f64; 4] = [x0 - rx0, rx1 - x0, y0 - ry0, ry1 - y0]
+    for k in 0..4 {
+        let p: f64 = ps[k]
+        let q: f64 = qs[k]
+        if std.f64.abs(p) <= 1e-15 {
+            if q < -1e-12 { return false }
+        } else {
+            let r: f64 = q / p
+            if p < 0.0 {
+                if r > t1 + 1e-12 { return false }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 - 1e-12 { return false }
+                if r < t1 { t1 = r }
+            }
+        }
+    }
+    t0 <= t1 + 1e-12
+}
+
+priv fn fab_pt_in_tri_2d(
+    px: f64, py: f64,
+    ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64,
+) -> bool {
+    let d1: f64 = fab_cross2(ax, ay, bx, by, px, py)
+    let d2: f64 = fab_cross2(bx, by, cx, cy, px, py)
+    let d3: f64 = fab_cross2(cx, cy, ax, ay, px, py)
+    let has_neg: bool = (d1 < -1e-12) || (d2 < -1e-12) || (d3 < -1e-12)
+    let has_pos: bool = (d1 > 1e-12) || (d2 > 1e-12) || (d3 > 1e-12)
+    !(has_neg && has_pos)
+}
+
+priv fn fab_tri_hits_cell(
+    ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64,
+    rx0: f64, ry0: f64, rx1: f64, ry1: f64,
+) -> bool {
+    if ax >= rx0 - 1e-12 && ax <= rx1 + 1e-12 && ay >= ry0 - 1e-12 && ay <= ry1 + 1e-12 { return true }
+    if bx >= rx0 - 1e-12 && bx <= rx1 + 1e-12 && by >= ry0 - 1e-12 && by <= ry1 + 1e-12 { return true }
+    if cx >= rx0 - 1e-12 && cx <= rx1 + 1e-12 && cy >= ry0 - 1e-12 && cy <= ry1 + 1e-12 { return true }
+    let area2: f64 = std.f64.abs(fab_cross2(ax, ay, bx, by, cx, cy))
+    if area2 > 1e-15 {
+        if fab_pt_in_tri_2d(rx0, ry0, ax, ay, bx, by, cx, cy) { return true }
+        if fab_pt_in_tri_2d(rx1, ry0, ax, ay, bx, by, cx, cy) { return true }
+        if fab_pt_in_tri_2d(rx1, ry1, ax, ay, bx, by, cx, cy) { return true }
+        if fab_pt_in_tri_2d(rx0, ry1, ax, ay, bx, by, cx, cy) { return true }
+    }
+    if fab_seg_hits_rect(ax, ay, bx, by, rx0, ry0, rx1, ry1) { return true }
+    if fab_seg_hits_rect(bx, by, cx, cy, rx0, ry0, rx1, ry1) { return true }
+    fab_seg_hits_rect(cx, cy, ax, ay, rx0, ry0, rx1, ry1)
+}
+
+@derive(Copy)
+priv struct FabGridEdge {
+    ux: u32,
+    uy: u32,
+    vx: u32,
+    vy: u32,
+    used: bool,
+}
+
+priv fn fab_simplify_collinear(xy: [f64], s: u64, e: u64) -> Vec<f64> {
+    let n: u64 = e - s
+    let out: Vec<f64> = []
+    if n < 3 { return out }
+    for k in 0..n {
+        let ip: u64 = s + ((k + n - 1) % n)
+        let ic: u64 = s + k
+        let ix: u64 = s + ((k + 1) % n)
+        let px: f64 = xy[ip * 2]
+        let py: f64 = xy[ip * 2 + 1]
+        let cx: f64 = xy[ic * 2]
+        let cy: f64 = xy[ic * 2 + 1]
+        let nx: f64 = xy[ix * 2]
+        let ny: f64 = xy[ix * 2 + 1]
+        let cr: f64 = (cx - px) * (ny - cy) - (cy - py) * (nx - cx)
+        let dt: f64 = (cx - px) * (nx - cx) + (cy - py) * (ny - cy)
+        if std.f64.abs(cr) > 1e-9 || dt < 0.0 {
+            out.push(cx)
+            out.push(cy)
+        }
+    }
+    out
+}
+
+pub fn fab_project_footprint_2d(verts: [f64], tris: [u32], grid_res_in: u32) -> CrossSection {
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv < 3 || nt == 0 { return cs_empty() }
+
+    let found: bool = false
+    let min_x: f64 = 0.0
+    let max_x: f64 = 0.0
+    let min_z: f64 = 0.0
+    let max_z: f64 = 0.0
+    let pts: Vec<FabPt2> = []
+    for i in 0..nv {
+        let x: f64 = verts[i * 3]
+        let z: f64 = verts[i * 3 + 2]
+        if !std.f64.is_finite(x) || !std.f64.is_finite(z) { continue }
+        if !found {
+            min_x = x
+            max_x = x
+            min_z = z
+            max_z = z
+            found = true
+        } else {
+            if x < min_x { min_x = x }
+            if x > max_x { max_x = x }
+            if z < min_z { min_z = z }
+            if z > max_z { max_z = z }
+        }
+        pts.push(FabPt2 { x: x, y: z })
+    }
+    if !found || pts.len() < 3 { return cs_empty() }
+    let span_x: f64 = max_x - min_x
+    let span_z: f64 = max_z - min_z
+    if span_x <= 1e-9 || span_z <= 1e-9 { return cs_empty() }
+
+    let hull_cs: CrossSection = fab_convex_hull_2d(mut pts)
+    if hull_cs.offsets.len() == 0 { return cs_empty() }
+    let hull_area: f64 = cs_total_area(hull_cs)
+    if hull_area <= 1e-12 { return cs_empty() }
+
+    let g: u64 = grid_res_in.to_u64()
+    if g < 24 { g = 24 }
+    if g > 128 { g = 128 }
+    let pad_g: u64 = g + 2
+    let dx: f64 = span_x / g.to_f64()
+    let dz: f64 = span_z / g.to_f64()
+    let occ: Vec<bool> = Vec.filled(pad_g * pad_g, false)
+
+    for ti in 0..nt {
+        let i0: u64 = tris[ti * 3].to_u64()
+        let i1: u64 = tris[ti * 3 + 1].to_u64()
+        let i2: u64 = tris[ti * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let ax: f64 = verts[i0 * 3]
+        let az: f64 = verts[i0 * 3 + 2]
+        let bx: f64 = verts[i1 * 3]
+        let bz: f64 = verts[i1 * 3 + 2]
+        let cx: f64 = verts[i2 * 3]
+        let cz: f64 = verts[i2 * 3 + 2]
+        if !std.f64.is_finite(ax) || !std.f64.is_finite(az) ||
+           !std.f64.is_finite(bx) || !std.f64.is_finite(bz) ||
+           !std.f64.is_finite(cx) || !std.f64.is_finite(cz) {
+            continue
+        }
+        let tmin_x: f64 = std.f64.min(ax, std.f64.min(bx, cx))
+        let tmax_x: f64 = std.f64.max(ax, std.f64.max(bx, cx))
+        let tmin_z: f64 = std.f64.min(az, std.f64.min(bz, cz))
+        let tmax_z: f64 = std.f64.max(az, std.f64.max(bz, cz))
+        let gx0: i64 = std.f64.floor((tmin_x - min_x) / dx).to_i64()
+        let gx1: i64 = std.f64.floor((tmax_x - min_x) / dx).to_i64()
+        let gz0: i64 = std.f64.floor((tmin_z - min_z) / dz).to_i64()
+        let gz1: i64 = std.f64.floor((tmax_z - min_z) / dz).to_i64()
+        if gx0 < 0i64 { gx0 = 0i64 }
+        if gz0 < 0i64 { gz0 = 0i64 }
+        let g_max: i64 = (g - 1).to_i64()
+        if gx1 > g_max { gx1 = g_max }
+        if gz1 > g_max { gz1 = g_max }
+        let ix: i64 = gx0
+        while ix <= gx1 {
+            let rx0: f64 = min_x + ix.to_f64() * dx
+            let rx1: f64 = rx0 + dx
+            let iz: i64 = gz0
+            while iz <= gz1 {
+                let row_idx: u64 = (iz + 1i64).to_u64() * pad_g + (ix + 1i64).to_u64()
+                if !occ[row_idx] {
+                    let rz0: f64 = min_z + iz.to_f64() * dz
+                    let rz1: f64 = rz0 + dz
+                    if fab_tri_hits_cell(ax, az, bx, bz, cx, cz, rx0, rz0, rx1, rz1) {
+                        occ[row_idx] = true
+                    }
+                }
+                iz += 1i64
+            }
+            ix += 1i64
+        }
+    }
+
+    let occ_cnt: u64 = 0
+    for iz in 1..=g {
+        for ix in 1..=g {
+            if occ[iz * pad_g + ix] { occ_cnt += 1 }
+        }
+    }
+    let cell_area: f64 = dx * dz
+    let occ_area: f64 = occ_cnt.to_f64() * cell_area
+    if occ_cnt == 0 || occ_area >= 0.94 * hull_area {
+        return hull_cs
+    }
+
+    // Emit CCW directed edges around occupied cells (naturally CW around enclosed empty holes).
+    let edges: Vec<FabGridEdge> = []
+    let stride_v: u64 = pad_g + 1
+    let edge_starts: Vec<Vec<u32>> = []
+    for _i in 0..(stride_v * stride_v) { edge_starts.push([]) }
+
+    for iz in 1..=g {
+        for ix in 1..=g {
+            if !occ[iz * pad_g + ix] { continue }
+            let ux: u32 = ix.to_u32()
+            let uy: u32 = iz.to_u32()
+            if !occ[(iz - 1) * pad_g + ix] {
+                let id: u32 = edges.len().to_u32()
+                edges.push(FabGridEdge { ux: ux, uy: uy, vx: ux + 1u32, vy: uy, used: false })
+                edge_starts[iz * stride_v + ix].push(id)
+            }
+            if !occ[iz * pad_g + (ix + 1)] {
+                let id: u32 = edges.len().to_u32()
+                edges.push(FabGridEdge { ux: ux + 1u32, uy: uy, vx: ux + 1u32, vy: uy + 1u32, used: false })
+                edge_starts[iz * stride_v + (ix + 1)].push(id)
+            }
+            if !occ[(iz + 1) * pad_g + ix] {
+                let id: u32 = edges.len().to_u32()
+                edges.push(FabGridEdge { ux: ux + 1u32, uy: uy + 1u32, vx: ux, vy: uy + 1u32, used: false })
+                edge_starts[(iz + 1) * stride_v + (ix + 1)].push(id)
+            }
+            if !occ[iz * pad_g + (ix - 1)] {
+                let id: u32 = edges.len().to_u32()
+                edges.push(FabGridEdge { ux: ux, uy: uy + 1u32, vx: ux, vy: uy, used: false })
+                edge_starts[(iz + 1) * stride_v + ix].push(id)
+            }
+        }
+    }
+
+    let raw_xy: Vec<f64> = []
+    let raw_off: Vec<u32> = []
+    let ne: u64 = edges.len()
+    for start_idx in 0..ne {
+        if edges[start_idx].used { continue }
+        let ring_xy: Vec<f64> = []
+        let cur_idx: u64 = start_idx
+        let sx: u32 = edges[start_idx].ux
+        let sy: u32 = edges[start_idx].uy
+        let closed: bool = false
+        let guard: u64 = 0
+        while guard <= ne + 1 {
+            guard += 1
+            edges[cur_idx].used = true
+            let ux: u32 = edges[cur_idx].ux
+            let uy: u32 = edges[cur_idx].uy
+            let vx: u32 = edges[cur_idx].vx
+            let vy: u32 = edges[cur_idx].vy
+            ring_xy.push(min_x + (ux.to_f64() - 1.0) * dx)
+            ring_xy.push(min_z + (uy.to_f64() - 1.0) * dz)
+            if vx == sx && vy == sy {
+                closed = true
+                break
+            }
+            let in_dx: f64 = ux.to_f64() - vx.to_f64()
+            let in_dy: f64 = uy.to_f64() - vy.to_f64()
+            let base_ang: f64 = std.f64.atan2(in_dy, in_dx)
+            let bucket: u64 = vy.to_u64() * stride_v + vx.to_u64()
+            let best_idx: u64 = ne
+            let best_turn: f64 = 100.0
+            for k in 0..edge_starts[bucket].len() {
+                let cid: u64 = edge_starts[bucket][k].to_u64()
+                if !edges[cid].used {
+                    let odx: f64 = edges[cid].vx.to_f64() - vx.to_f64()
+                    let ody: f64 = edges[cid].vy.to_f64() - vy.to_f64()
+                    let out_ang: f64 = std.f64.atan2(ody, odx)
+                    let turn: f64 = base_ang - out_ang
+                    while turn <= 0.0 { turn += std.f64.TAU }
+                    while turn > std.f64.TAU { turn -= std.f64.TAU }
+                    if turn < best_turn {
+                        best_turn = turn
+                        best_idx = cid
+                    }
+                }
+            }
+            if best_idx == ne { break }
+            cur_idx = best_idx
+        }
+        if closed && ring_xy.len() >= 6 {
+            let simp: Vec<f64> = fab_simplify_collinear(ring_xy.view_of(), 0, ring_xy.len() / 2)
+            let sn: u64 = simp.len() / 2
+            if sn >= 3 {
+                let area: f64 = ring_area_ccw(simp.view_of(), 0, sn)
+                // Drop tiny micro-holes while keeping all outer contours and real interior openings.
+                if area > 0.0 || std.f64.abs(area) >= 4.0 * cell_area {
+                    let base: u32 = (raw_xy.len() / 2).to_u32()
+                    raw_off.push(base)
+                    for i in 0..simp.len() { raw_xy.push(simp[i]) }
+                }
+            }
+        }
+    }
+    if raw_off.len() == 0 { return hull_cs }
+    cs_ensure_winding(CrossSection { xy: raw_xy, offsets: raw_off })
+}
+
+// ---------------------------------------------------------------------------
+// 3. Exact polygon-with-holes irregular 2D nesting
+// ---------------------------------------------------------------------------
+
+priv fn fab_pt_seg_dist_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let abx: f64 = bx - ax
+    let aby: f64 = by - ay
+    let len2: f64 = abx * abx + aby * aby
+    if len2 <= 1e-24 {
+        let dx: f64 = px - ax
+        let dy: f64 = py - ay
+        return dx * dx + dy * dy
+    }
+    let t: f64 = std.f64.clamp(((px - ax) * abx + (py - ay) * aby) / len2, 0.0, 1.0)
+    let cx: f64 = ax + abx * t - px
+    let cy: f64 = ay + aby * t - py
+    cx * cx + cy * cy
+}
+
+priv fn fab_orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+priv fn fab_segs_proper_cross(
+    ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+) -> bool {
+    let o1: f64 = fab_orient(ax, ay, bx, by, cx, cy)
+    let o2: f64 = fab_orient(ax, ay, bx, by, dx, dy)
+    let o3: f64 = fab_orient(cx, cy, dx, dy, ax, ay)
+    let o4: f64 = fab_orient(cx, cy, dx, dy, bx, by)
+    ((o1 > 1e-10 && o2 < -1e-10) || (o1 < -1e-10 && o2 > 1e-10)) &&
+    ((o3 > 1e-10 && o4 < -1e-10) || (o3 < -1e-10 && o4 > 1e-10))
+}
+
+priv fn fab_seg_seg_dist_sq(
+    ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+) -> f64 {
+    if fab_segs_proper_cross(ax, ay, bx, by, cx, cy, dx, dy) {
+        return 0.0
+    }
+    let d1: f64 = fab_pt_seg_dist_sq(ax, ay, cx, cy, dx, dy)
+    let d2: f64 = fab_pt_seg_dist_sq(bx, by, cx, cy, dx, dy)
+    let d3: f64 = fab_pt_seg_dist_sq(cx, cy, ax, ay, bx, by)
+    let d4: f64 = fab_pt_seg_dist_sq(dx, dy, ax, ay, bx, by)
+    std.f64.min(std.f64.min(d1, d2), std.f64.min(d3, d4))
+}
+
+priv fn fab_in_any_outer(cs: CrossSection, px: f64, py: f64) -> bool {
+    for r in 0..cs.offsets.len() {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e > s + 2 && ring_area_ccw(cs.xy.view_of(), s, e) > 0.0 {
+            if cs_point_in_ring(cs.xy.view_of(), s, e, px, py) { return true }
+        }
+    }
+    false
+}
+
+priv fn fab_outer_interior_overlaps(a: CrossSection, b: CrossSection, allow_holes: bool) -> bool {
+    // Check strict interior point of each outer ring + inward-biased midpoint of edges.
+    for r in 0..a.offsets.len() {
+        let (s, e) = cs_ring_bounds(a, r)
+        if e <= s + 2 || ring_area_ccw(a.xy.view_of(), s, e) <= 0.0 { continue }
+        let (ix, iy) = cs_strict_interior_pt(a.xy.view_of(), s, e)
+        if allow_holes {
+            if cs_contains_point(b, ix, iy) { return true }
+        } else {
+            if fab_in_any_outer(b, ix, iy) { return true }
+        }
+        let n: u64 = e - s
+        for k in 0..n {
+            let i0: u64 = s + k
+            let i1: u64 = s + ((k + 1) % n)
+            let x0: f64 = a.xy[i0 * 2]
+            let y0: f64 = a.xy[i0 * 2 + 1]
+            let x1: f64 = a.xy[i1 * 2]
+            let y1: f64 = a.xy[i1 * 2 + 1]
+            let ex: f64 = x1 - x0
+            let ey: f64 = y1 - y0
+            let el: f64 = std.f64.hypot(ex, ey)
+            if el <= 1e-9 { continue }
+            let probe: f64 = std.f64.min(1e-4, el * 0.05)
+            let px: f64 = 0.5 * (x0 + x1) - (ey / el) * probe
+            let py: f64 = 0.5 * (y0 + y1) + (ex / el) * probe
+            if allow_holes {
+                if cs_contains_point(b, px, py) { return true }
+            } else {
+                if fab_in_any_outer(b, px, py) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn fab_polys_conflict(
+    a: CrossSection,
+    ab: FabBbox,
+    b: CrossSection,
+    bb: FabBbox,
+    kerf: f64,
+    allow_holes: bool,
+) -> bool {
+    let k_req: f64 = if kerf > 1e-6 { kerf - 1e-6 } else { 0.0 }
+    if ab.max_x + k_req <= bb.min_x + 1e-12 ||
+       bb.max_x + k_req <= ab.min_x + 1e-12 ||
+       ab.max_y + k_req <= bb.min_y + 1e-12 ||
+       bb.max_y + k_req <= ab.min_y + 1e-12 {
+        return false
+    }
+    let k_sq: f64 = k_req * k_req
+    let check_dist: bool = kerf > 1e-9
+
+    for ra in 0..a.offsets.len() {
+        let (sa, ea) = cs_ring_bounds(a, ra)
+        let na: u64 = ea - sa
+        if na < 3 { continue }
+        for rb in 0..b.offsets.len() {
+            let (sb, eb) = cs_ring_bounds(b, rb)
+            let nb: u64 = eb - sb
+            if nb < 3 { continue }
+            for ka in 0..na {
+                let ia0: u64 = sa + ka
+                let ia1: u64 = sa + ((ka + 1) % na)
+                let ax: f64 = a.xy[ia0 * 2]
+                let ay: f64 = a.xy[ia0 * 2 + 1]
+                let bx: f64 = a.xy[ia1 * 2]
+                let by: f64 = a.xy[ia1 * 2 + 1]
+                let amin_x: f64 = std.f64.min(ax, bx) - k_req
+                let amax_x: f64 = std.f64.max(ax, bx) + k_req
+                let amin_y: f64 = std.f64.min(ay, by) - k_req
+                let amax_y: f64 = std.f64.max(ay, by) + k_req
+                for kb in 0..nb {
+                    let ib0: u64 = sb + kb
+                    let ib1: u64 = sb + ((kb + 1) % nb)
+                    let cx: f64 = b.xy[ib0 * 2]
+                    let cy: f64 = b.xy[ib0 * 2 + 1]
+                    let dx: f64 = b.xy[ib1 * 2]
+                    let dy: f64 = b.xy[ib1 * 2 + 1]
+                    if std.f64.max(cx, dx) < amin_x || std.f64.min(cx, dx) > amax_x ||
+                       std.f64.max(cy, dy) < amin_y || std.f64.min(cy, dy) > amax_y {
+                        continue
+                    }
+                    if check_dist {
+                        if fab_seg_seg_dist_sq(ax, ay, bx, by, cx, cy, dx, dy) < k_sq - 1e-12 {
+                            return true
+                        }
+                    } else {
+                        if fab_segs_proper_cross(ax, ay, bx, by, cx, cy, dx, dy) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if fab_outer_interior_overlaps(a, b, allow_holes) { return true }
+    if fab_outer_interior_overlaps(b, a, allow_holes) { return true }
+    false
+}
+
+priv fn fab_fits_sheet_at(
+    cand_norm: CrossSection,
+    rw: f64,
+    rh: f64,
+    px: f64,
+    py: f64,
+    sheet_idx: u64,
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    allow_holes: bool,
+    placed: [FabPlaced],
+) -> bool {
+    if px < margin - FAB_EPS || py < margin - FAB_EPS { return false }
+    if px + rw > sheet_w - margin + FAB_EPS || py + rh > sheet_h - margin + FAB_EPS { return false }
+    let cb: FabBbox = FabBbox { min_x: px, min_y: py, max_x: px + rw, max_y: py + rh }
+    let shifted: CrossSection = fab_cs_translate(cand_norm, px, py)
+    for i in 0..placed.len() {
+        if placed[i].sheet != sheet_idx { continue }
+        let pb: FabBbox = FabBbox {
+            min_x: placed[i].min_x, min_y: placed[i].min_y,
+            max_x: placed[i].max_x, max_y: placed[i].max_y,
+        }
+        if fab_polys_conflict(shifted, cb, placed[i].cs, pb, kerf, allow_holes) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn fab_compact_slide(
+    cand_norm: CrossSection,
+    rw: f64,
+    rh: f64,
+    start_x: f64,
+    start_y: f64,
+    sheet_idx: u64,
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    allow_holes: bool,
+    placed: [FabPlaced],
+) -> (f64, f64) {
+    let x: f64 = start_x
+    let y: f64 = start_y
+    for _pass in 0..2 {
+        // Slide down (-Y) with binary-halving step.
+        let dy: f64 = y - margin
+        if dy > 0.05 {
+            let step: f64 = dy * 0.5
+            while step >= 0.05 {
+                if y - step >= margin - FAB_EPS &&
+                   fab_fits_sheet_at(cand_norm, rw, rh, x, y - step, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed) {
+                    y -= step
+                }
+                step *= 0.5
+            }
+            if fab_fits_sheet_at(cand_norm, rw, rh, x, margin, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed) {
+                y = margin
+            }
+        }
+        // Slide left (-X) with binary-halving step.
+        let dx: f64 = x - margin
+        if dx > 0.05 {
+            let step: f64 = dx * 0.5
+            while step >= 0.05 {
+                if x - step >= margin - FAB_EPS &&
+                   fab_fits_sheet_at(cand_norm, rw, rh, x - step, y, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed) {
+                    x -= step
+                }
+                step *= 0.5
+            }
+            if fab_fits_sheet_at(cand_norm, rw, rh, margin, y, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed) {
+                x = margin
+            }
+        }
+    }
+    (x, y)
+}
+
+priv fn fab_push_anchor(mut anchors: Vec<FabAnchor>, x: f64, y: f64, max_x: f64, max_y: f64, margin: f64) {
+    if x < margin - FAB_EPS || y < margin - FAB_EPS || x > max_x + FAB_EPS || y > max_y + FAB_EPS {
+        return
+    }
+    let cx: f64 = std.f64.clamp(x, margin, max_x)
+    let cy: f64 = std.f64.clamp(y, margin, max_y)
+    for i in 0..anchors.len() {
+        if std.f64.abs(anchors[i].x - cx) < 0.05 && std.f64.abs(anchors[i].y - cy) < 0.05 {
+            return
+        }
+    }
+    anchors.push(FabAnchor { x: cx, y: cy, score: 0.0 })
+}
+
+priv fn fab_nest_score(env_max_x: f64, env_max_y: f64, px: f64, py: f64, rw: f64, rh: f64) -> f64 {
+    let nx: f64 = std.f64.max(env_max_x, px + rw)
+    let ny: f64 = std.f64.max(env_max_y, py + rh)
+    nx + 0.55 * ny + 0.001 * (nx * ny) + 0.02 * (px + py)
+}
+
+priv fn fab_try_place_on_sheet(
+    part_cs: CrossSection,
+    rot_steps_in: u32,
+    sheet_idx: u64,
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    allow_holes: bool,
+    placed: [FabPlaced],
+) -> (bool, f64, f64, f64, f64, f64, f64, f64, f64, CrossSection) {
+    let rot_steps: u32 = if rot_steps_in < 1u32 { 1u32 } else if rot_steps_in > 36u32 { 36u32 } else { rot_steps_in }
+    let usable_w: f64 = sheet_w - 2.0 * margin
+    let usable_h: f64 = sheet_h - 2.0 * margin
+
+    let env_max_x: f64 = margin
+    let env_max_y: f64 = margin
+    let has_any: bool = false
+    for i in 0..placed.len() {
+        if placed[i].sheet == sheet_idx {
+            has_any = true
+            if placed[i].max_x > env_max_x { env_max_x = placed[i].max_x }
+            if placed[i].max_y > env_max_y { env_max_y = placed[i].max_y }
+        }
+    }
+
+    let found: bool = false
+    let best_score: f64 = 1e30
+    let best_px: f64 = 0.0
+    let best_py: f64 = 0.0
+    let best_tx: f64 = 0.0
+    let best_ty: f64 = 0.0
+    let best_rot: f64 = 0.0
+    let best_rw: f64 = 0.0
+    let best_rh: f64 = 0.0
+    let best_cs: CrossSection = cs_empty()
+
+    for r_i in 0..rot_steps {
+        let ang_deg: f64 = if rot_steps == 2u32 {
+            if r_i == 0u32 { 0.0 } else { 90.0 }
+        } else {
+            360.0 * r_i.to_f64() / rot_steps.to_f64()
+        }
+        let rad: f64 = ang_deg * std.f64.PI / 180.0
+        let c: f64 = std.f64.cos(rad)
+        let s: f64 = std.f64.sin(rad)
+        let rot_cs: CrossSection = fab_cs_transform(part_cs, c, s, 0.0, 0.0)
+        let rb: FabBbox = fab_cs_bbox(rot_cs)
+        let rw: f64 = rb.max_x - rb.min_x
+        let rh: f64 = rb.max_y - rb.min_y
+        if rw > usable_w + FAB_EPS || rh > usable_h + FAB_EPS { continue }
+        let norm_cs: CrossSection = fab_cs_translate(rot_cs, -rb.min_x, -rb.min_y)
+
+        if !has_any {
+            let px: f64 = margin
+            let py: f64 = margin
+            let sc: f64 = fab_nest_score(env_max_x, env_max_y, px, py, rw, rh)
+            if !found || sc < best_score - 1e-9 {
+                found = true
+                best_score = sc
+                best_px = px
+                best_py = py
+                best_tx = px - rb.min_x
+                best_ty = py - rb.min_y
+                best_rot = ang_deg
+                best_rw = rw
+                best_rh = rh
+                best_cs = fab_cs_translate(norm_cs, px, py)
+            }
+            continue
+        }
+
+        let max_px: f64 = sheet_w - margin - rw
+        let max_py: f64 = sheet_h - margin - rh
+        let anchors: Vec<FabAnchor> = []
+        fab_push_anchor(mut anchors, margin, margin, max_px, max_py, margin)
+
+        for i in 0..placed.len() {
+            if placed[i].sheet != sheet_idx { continue }
+            let q: FabPlaced = placed[i]
+            fab_push_anchor(mut anchors, q.max_x + kerf, q.min_y, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.min_x, q.max_y + kerf, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.max_x + kerf, margin, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, margin, q.max_y + kerf, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.max_x + kerf, q.max_y - rh, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.max_x - rw, q.max_y + kerf, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.min_x - rw - kerf, q.min_y, max_px, max_py, margin)
+            fab_push_anchor(mut anchors, q.min_x, q.min_y - rh - kerf, max_px, max_py, margin)
+
+            // Sample up to 16 vertices per placed polygon (prioritizing concave/hole vertices) for interlocking!
+            let q_nv: u64 = q.cs.xy.len() / 2
+            let stride_v: u64 = if q_nv <= 16 { 1 } else { (q_nv + 15) / 16 }
+            for rq in 0..q.cs.offsets.len() {
+                let (qs, qe) = cs_ring_bounds(q.cs, rq)
+                let q_area: f64 = ring_area_ccw(q.cs.xy.view_of(), qs, qe)
+                if allow_holes && q_area < 0.0 {
+                    let hb: FabBbox = fab_ring_bbox(q.cs.xy.view_of(), qs, qe)
+                    let hw: f64 = hb.max_x - hb.min_x
+                    let hh: f64 = hb.max_y - hb.min_y
+                    if hw >= rw + 2.0 * kerf - FAB_EPS && hh >= rh + 2.0 * kerf - FAB_EPS {
+                        fab_push_anchor(mut anchors, hb.min_x + kerf, hb.min_y + kerf, max_px, max_py, margin)
+                        fab_push_anchor(mut anchors, hb.min_x + (hw - rw) * 0.5, hb.min_y + (hh - rh) * 0.5, max_px, max_py, margin)
+                    }
+                }
+                let idx_v: u64 = qs
+                while idx_v < qe {
+                    let vx: f64 = q.cs.xy[idx_v * 2]
+                    let vy: f64 = q.cs.xy[idx_v * 2 + 1]
+                    fab_push_anchor(mut anchors, vx + kerf, vy + kerf, max_px, max_py, margin)
+                    fab_push_anchor(mut anchors, vx + kerf, q.min_y, max_px, max_py, margin)
+                    fab_push_anchor(mut anchors, q.min_x, vy + kerf, max_px, max_py, margin)
+                    fab_push_anchor(mut anchors, vx - rw - kerf, vy + kerf, max_px, max_py, margin)
+                    fab_push_anchor(mut anchors, vx + kerf, vy - rh - kerf, max_px, max_py, margin)
+                    fab_push_anchor(mut anchors, vx - rw - kerf, vy - rh - kerf, max_px, max_py, margin)
+                    idx_v += stride_v
+                }
+            }
+        }
+
+        // Coarse adaptive scan grid across the active sheet envelope to catch diagonal/curved pockets.
+        let grid_n: u64 = 10
+        let scan_x: f64 = std.f64.min(max_px, env_max_x + kerf)
+        let scan_y: f64 = std.f64.min(max_py, env_max_y + kerf)
+        if scan_x > margin + 0.1 && scan_y > margin + 0.1 {
+            for gx in 0..grid_n {
+                let ax: f64 = margin + (scan_x - margin) * gx.to_f64() / (grid_n - 1).to_f64()
+                for gy in 0..grid_n {
+                    let ay: f64 = margin + (scan_y - margin) * gy.to_f64() / (grid_n - 1).to_f64()
+                    fab_push_anchor(mut anchors, ax, ay, max_px, max_py, margin)
+                }
+            }
+        }
+
+        // Score anchors and keep top 4 valid collision-free anchors for compaction slide.
+        for a in mut anchors {
+            a.score = fab_nest_score(env_max_x, env_max_y, a.x, a.y, rw, rh)
+        }
+        // Sort ascending by score.
+        for i in 1..anchors.len() {
+            let key: FabAnchor = anchors[i]
+            let j: u64 = i
+            while j > 0 && anchors[j - 1].score > key.score {
+                anchors[j] = anchors[j - 1]
+                j -= 1
+            }
+            anchors[j] = key
+        }
+
+        let valid_cnt: u64 = 0
+        for i in 0..anchors.len() {
+            let ax: f64 = anchors[i].x
+            let ay: f64 = anchors[i].y
+            if !fab_fits_sheet_at(norm_cs, rw, rh, ax, ay, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed) {
+                continue
+            }
+            let (sx, sy) = fab_compact_slide(norm_cs, rw, rh, ax, ay, sheet_idx, sheet_w, sheet_h, kerf, margin, allow_holes, placed)
+            let sc: f64 = fab_nest_score(env_max_x, env_max_y, sx, sy, rw, rh)
+            if !found || sc < best_score - 1e-9 {
+                found = true
+                best_score = sc
+                best_px = sx
+                best_py = sy
+                best_tx = sx - rb.min_x
+                best_ty = sy - rb.min_y
+                best_rot = ang_deg
+                best_rw = rw
+                best_rh = rh
+                best_cs = fab_cs_translate(norm_cs, sx, sy)
+            }
+            valid_cnt += 1
+            if valid_cnt >= 4 { break }
+        }
+    }
+
+    (found, best_tx, best_ty, best_rot, best_px, best_py, best_rw, best_rh, best_score, best_cs)
+}
+
+// Flat multi-part polygon nesting:
+//   all_xy: concatenated vertex coords [x0, y0, ...]
+//   ring_off: starting vertex index of each ring inside all_xy
+//   part_ring_off: starting ring index of each part inside ring_off (len = n_parts)
+//   part_rot_steps: allowed rotation count per part (len = n_parts; 1=locked, 2=0/90, 4=0/90/180/270, ...)
+//   mode_flags: bit 0 = allow nesting smaller parts inside holes of larger parts
+//   out_placed: >= 8*n [sheet_idx, tx, ty, rot_deg, placed_min_x, placed_min_y, placed_w, placed_h]
+//   out_summary: >= 6 [sheets_used, total_sheet_area, total_parts_area, waste_pct, bbox_area_sum, efficiency_gain_pct]
+pub fn fab_nest_polygons_2d(
+    all_xy: [f64],
+    ring_off: [u32],
+    part_ring_off: [u32],
+    part_rot_steps: [u32],
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    mode_flags: u32,
+    mut out_placed: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    if !(kerf >= 0.0) || !(margin >= 0.0) { return 0u32 }
+    if !(sheet_w > 2.0 * margin) || !(sheet_h > 2.0 * margin) { return 0u32 }
+    let n: u64 = part_ring_off.len()
+    if out_placed.len() < 8 * n || out_summary.len() < 6 { return 0u32 }
+    if n == 0 {
+        for i in 0..6 { out_summary[i] = 0.0 }
+        return 1u32
+    }
+    if part_rot_steps.len() < n { return 0u32 }
+
+    let allow_holes: bool = (mode_flags & 1u32) != 0u32
+    let total_rings: u64 = ring_off.len()
+    let total_verts: u64 = all_xy.len() / 2
+
+    let parts_cs: Vec<CrossSection> = []
+    let parts_area: Vec<f64> = []
+    let parts_maxd: Vec<f64> = []
+    let total_parts_area: f64 = 0.0
+    let bbox_area_sum: f64 = 0.0
+
+    for p in 0..n {
+        let r0: u64 = part_ring_off[p].to_u64()
+        let r1: u64 = if p + 1 < n { part_ring_off[p + 1].to_u64() } else { total_rings }
+        if r1 <= r0 || r1 > total_rings { return 0u32 }
+        let p_xy: Vec<f64> = []
+        let p_off: Vec<u32> = []
+        for r in r0..r1 {
+            let v0: u64 = ring_off[r].to_u64()
+            let v1: u64 = if r + 1 < total_rings { ring_off[r + 1].to_u64() } else { total_verts }
+            if v1 <= v0 + 2 || v1 > total_verts { continue }
+            p_off.push((p_xy.len() / 2).to_u32())
+            for v in v0..v1 {
+                p_xy.push(all_xy[v * 2])
+                p_xy.push(all_xy[v * 2 + 1])
+            }
+        }
+        let cs: CrossSection = cs_ensure_winding(CrossSection { xy: p_xy, offsets: p_off })
+        let area: f64 = cs_total_area(cs)
+        if cs.offsets.len() == 0 || area <= 1e-9 { return 0u32 }
+        let bb: FabBbox = fab_cs_bbox(cs)
+        let w: f64 = bb.max_x - bb.min_x
+        let h: f64 = bb.max_y - bb.min_y
+        parts_cs.push(cs)
+        parts_area.push(area)
+        parts_maxd.push(std.f64.max(w, h))
+        total_parts_area += area
+        bbox_area_sum += w * h
+    }
+
+    // Sort descending by true area, tie-breaking by max bbox dimension.
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    for i in 1..n {
+        let key: u64 = order[i]
+        let ka: f64 = parts_area[key]
+        let km: f64 = parts_maxd[key]
+        let j: u64 = i
+        while j > 0 {
+            let prev: u64 = order[j - 1]
+            let pa: f64 = parts_area[prev]
+            let pm: f64 = parts_maxd[prev]
+            if ka > pa + 1e-9 || (std.f64.abs(ka - pa) <= 1e-9 && km > pm + 1e-9) {
+                order[j] = prev
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j] = key
+    }
+
+    let placed: Vec<FabPlaced> = []
+    let sheet_count: u64 = 0
+
+    for k in 0..n {
+        let pidx: u64 = order[k]
+        let cs: CrossSection = parts_cs[pidx]
+        let rsteps: u32 = part_rot_steps[pidx]
+        let got: bool = false
+        let ch_sheet: u64 = 0
+        let ch_tx: f64 = 0.0
+        let ch_ty: f64 = 0.0
+        let ch_rot: f64 = 0.0
+        let ch_px: f64 = 0.0
+        let ch_py: f64 = 0.0
+        let ch_rw: f64 = 0.0
+        let ch_rh: f64 = 0.0
+        let ch_cs: CrossSection = cs_empty()
+
+        for s in 0..sheet_count {
+            let (ok, tx, ty, rot, px, py, rw, rh, _sc, pcs) =
+                fab_try_place_on_sheet(cs, rsteps, s, sheet_w, sheet_h, kerf, margin, allow_holes, placed.view_of())
+            if ok {
+                got = true
+                ch_sheet = s
+                ch_tx = tx
+                ch_ty = ty
+                ch_rot = rot
+                ch_px = px
+                ch_py = py
+                ch_rw = rw
+                ch_rh = rh
+                ch_cs = pcs
+                break
+            }
+        }
+        if !got {
+            let sid: u64 = sheet_count
+            sheet_count += 1
+            let (ok, tx, ty, rot, px, py, rw, rh, _sc, pcs) =
+                fab_try_place_on_sheet(cs, rsteps, sid, sheet_w, sheet_h, kerf, margin, allow_holes, placed.view_of())
+            if !ok { return 0u32 }
+            ch_sheet = sid
+            ch_tx = tx
+            ch_ty = ty
+            ch_rot = rot
+            ch_px = px
+            ch_py = py
+            ch_rw = rw
+            ch_rh = rh
+            ch_cs = pcs
+        }
+
+        placed.push(FabPlaced {
+            sheet: ch_sheet,
+            tx: ch_tx,
+            ty: ch_ty,
+            rot_deg: ch_rot,
+            min_x: ch_px,
+            min_y: ch_py,
+            max_x: ch_px + ch_rw,
+            max_y: ch_py + ch_rh,
+            cs: ch_cs,
+        })
+
+        let ob: u64 = pidx * 8
+        out_placed[ob] = ch_sheet.to_f64()
+        out_placed[ob + 1] = ch_tx
+        out_placed[ob + 2] = ch_ty
+        out_placed[ob + 3] = ch_rot
+        out_placed[ob + 4] = ch_px
+        out_placed[ob + 5] = ch_py
+        out_placed[ob + 6] = ch_rw
+        out_placed[ob + 7] = ch_rh
+    }
+
+    let sheets_used: f64 = sheet_count.to_f64()
+    let total_sheet_area: f64 = sheets_used * sheet_w * sheet_h
+    let waste_pct: f64 = if total_sheet_area > 0.0 {
+        (total_sheet_area - total_parts_area) / total_sheet_area * 100.0
+    } else {
+        0.0
+    }
+    let gain_pct: f64 = if bbox_area_sum > 1e-9 {
+        (bbox_area_sum - total_parts_area) / bbox_area_sum * 100.0
+    } else {
+        0.0
+    }
+    out_summary[0] = sheets_used
+    out_summary[1] = total_sheet_area
+    out_summary[2] = total_parts_area
+    out_summary[3] = waste_pct
+    out_summary[4] = bbox_area_sum
+    out_summary[5] = gain_pct
+    1u32
+}
+
+// ---------------------------------------------------------------------------
+// 4. Zero-import AutoCAD R12 (AC1009) DXF ASCII byte emission
+// ---------------------------------------------------------------------------
+
+priv fn dxf_push_ascii(mut buf: Vec<u8>, s: str) {
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for i in 0..bytes.len() { buf.push(bytes[i]) }
+}
+
+priv fn dxf_push_uint(mut buf: Vec<u8>, v_in: u64) {
+    if v_in == 0 {
+        buf.push(48u8)
+        return
+    }
+    let digits: Vec<u8> = []
+    let v: u64 = v_in
+    while v > 0 {
+        digits.push((48 + (v % 10)).to_u8())
+        v /= 10
+    }
+    let i: u64 = digits.len()
+    while i > 0 {
+        i -= 1
+        buf.push(digits[i])
+    }
+}
+
+priv fn dxf_push_f64(mut buf: Vec<u8>, val_in: f64) {
+    if !std.f64.is_finite(val_in) || std.f64.abs(val_in) < 1e-9 {
+        buf.push(48u8)
+        return
+    }
+    let v: f64 = val_in
+    if v < 0.0 {
+        v = -v
+        if v >= 0.00005 { buf.push(45u8) }
+    }
+    let scaled: f64 = std.f64.floor(v * 10000.0 + 0.5)
+    let int_part: u64 = std.f64.floor(scaled / 10000.0).to_u64()
+    let frac_part: u64 = (scaled - int_part.to_f64() * 10000.0).to_u64()
+    dxf_push_uint(mut buf, int_part)
+    if frac_part > 0 {
+        buf.push(46u8)
+        let d3: u64 = (frac_part / 1000) % 10
+        let d2: u64 = (frac_part / 100) % 10
+        let d1: u64 = (frac_part / 10) % 10
+        let d0: u64 = frac_part % 10
+        let len_f: u64 = if d0 != 0 { 4 } else if d1 != 0 { 3 } else if d2 != 0 { 2 } else { 1 }
+        buf.push((48 + d3).to_u8())
+        if len_f >= 2 { buf.push((48 + d2).to_u8()) }
+        if len_f >= 3 { buf.push((48 + d1).to_u8()) }
+        if len_f >= 4 { buf.push((48 + d0).to_u8()) }
+    }
+}
+
+priv fn dxf_push_pair(mut buf: Vec<u8>, code: u64, val: str) {
+    dxf_push_uint(mut buf, code)
+    buf.push(10u8)
+    dxf_push_ascii(mut buf, val)
+    buf.push(10u8)
+}
+
+priv fn dxf_push_pair_f64(mut buf: Vec<u8>, code: u64, val: f64) {
+    dxf_push_uint(mut buf, code)
+    buf.push(10u8)
+    dxf_push_f64(mut buf, val)
+    buf.push(10u8)
+}
+
+priv fn dxf_push_pair_u64(mut buf: Vec<u8>, code: u64, val: u64) {
+    dxf_push_uint(mut buf, code)
+    buf.push(10u8)
+    dxf_push_uint(mut buf, val)
+    buf.push(10u8)
+}
+
+priv fn dxf_layer_name(id: u32) -> str {
+    if id == 1u32 { "CUT" }
+    else if id == 2u32 { "HOLES" }
+    else if id == 3u32 { "SHEET" }
+    else { "CUT" }
+}
+
+priv fn dxf_push_polyline_rect(mut buf: Vec<u8>, x: f64, y: f64, w: f64, h: f64) {
+    dxf_push_pair(mut buf, 0, "POLYLINE")
+    dxf_push_pair(mut buf, 8, "SHEET")
+    dxf_push_pair_u64(mut buf, 66, 1)
+    dxf_push_pair(mut buf, 10, "0")
+    dxf_push_pair(mut buf, 20, "0")
+    dxf_push_pair(mut buf, 30, "0")
+    dxf_push_pair_u64(mut buf, 70, 1)
+    let xs: [f64; 4] = [x, x + w, x + w, x]
+    let ys: [f64; 4] = [y, y, y + h, y + h]
+    for i in 0..4 {
+        dxf_push_pair(mut buf, 0, "VERTEX")
+        dxf_push_pair(mut buf, 8, "SHEET")
+        dxf_push_pair_f64(mut buf, 10, xs[i])
+        dxf_push_pair_f64(mut buf, 20, ys[i])
+        dxf_push_pair(mut buf, 30, "0")
+    }
+    dxf_push_pair(mut buf, 0, "SEQEND")
+    dxf_push_pair(mut buf, 8, "SHEET")
+}
+
+// Emits AutoCAD R12 (AC1009) DXF ASCII bytes into out_bytes.
+// ring_layer_ids: 0=auto (CCW->CUT, CW->HOLES), 1=CUT, 2=HOLES, 3=SHEET.
+// sheet_rects: flat 4*k [x, y, w, h] emitted on SHEET layer.
+pub fn fab_write_dxf_2d(
+    all_xy: [f64],
+    ring_off: [u32],
+    ring_layer_ids: [u32],
+    sheet_rects: [f64],
+    mut out_bytes: [u8],
+    mut out_len: [u32],
+) -> u32 {
+    if out_len.len() < 1 { return 0u32 }
+    let total_verts: u64 = all_xy.len() / 2
+    let nr: u64 = ring_off.len()
+    let ns: u64 = sheet_rects.len() / 4
+
+    let has_bb: bool = false
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_x: f64 = 0.0
+    let max_y: f64 = 0.0
+    for si in 0..ns {
+        let sx: f64 = sheet_rects[si * 4]
+        let sy: f64 = sheet_rects[si * 4 + 1]
+        let sw: f64 = sheet_rects[si * 4 + 2]
+        let sh: f64 = sheet_rects[si * 4 + 3]
+        if sw <= 0.0 || sh <= 0.0 { continue }
+        if !has_bb {
+            min_x = sx
+            min_y = sy
+            max_x = sx + sw
+            max_y = sy + sh
+            has_bb = true
+        } else {
+            min_x = std.f64.min(min_x, sx)
+            min_y = std.f64.min(min_y, sy)
+            max_x = std.f64.max(max_x, sx + sw)
+            max_y = std.f64.max(max_y, sy + sh)
+        }
+    }
+    for r in 0..nr {
+        let v0: u64 = ring_off[r].to_u64()
+        let v1: u64 = if r + 1 < nr { ring_off[r + 1].to_u64() } else { total_verts }
+        if v1 <= v0 + 2 || v1 > total_verts { continue }
+        for v in v0..v1 {
+            let x: f64 = all_xy[v * 2]
+            let y: f64 = all_xy[v * 2 + 1]
+            if !has_bb {
+                min_x = x
+                min_y = y
+                max_x = x
+                max_y = y
+                has_bb = true
+            } else {
+                min_x = std.f64.min(min_x, x)
+                min_y = std.f64.min(min_y, y)
+                max_x = std.f64.max(max_x, x)
+                max_y = std.f64.max(max_y, y)
+            }
+        }
+    }
+    if !has_bb {
+        min_x = 0.0
+        min_y = 0.0
+        max_x = 10.0
+        max_y = 10.0
+    }
+
+    let buf: Vec<u8> = []
+    dxf_push_pair(mut buf, 999, "blood-forge AutoCAD R12 (AC1009) DXF - $$INSUNITS = 4 (millimeters)")
+    dxf_push_pair(mut buf, 0, "SECTION")
+    dxf_push_pair(mut buf, 2, "HEADER")
+    dxf_push_pair(mut buf, 9, "$$ACADVER")
+    dxf_push_pair(mut buf, 1, "AC1009")
+    dxf_push_pair(mut buf, 9, "$$INSUNITS")
+    dxf_push_pair_u64(mut buf, 70, 4)
+    dxf_push_pair(mut buf, 9, "$$MEASUREMENT")
+    dxf_push_pair_u64(mut buf, 70, 1)
+    dxf_push_pair(mut buf, 9, "$$EXTMIN")
+    dxf_push_pair_f64(mut buf, 10, min_x)
+    dxf_push_pair_f64(mut buf, 20, min_y)
+    dxf_push_pair(mut buf, 30, "0")
+    dxf_push_pair(mut buf, 9, "$$EXTMAX")
+    dxf_push_pair_f64(mut buf, 10, max_x)
+    dxf_push_pair_f64(mut buf, 20, max_y)
+    dxf_push_pair(mut buf, 30, "0")
+    dxf_push_pair(mut buf, 0, "ENDSEC")
+
+    dxf_push_pair(mut buf, 0, "SECTION")
+    dxf_push_pair(mut buf, 2, "TABLES")
+    dxf_push_pair(mut buf, 0, "TABLE")
+    dxf_push_pair(mut buf, 2, "LTYPE")
+    dxf_push_pair_u64(mut buf, 70, 1)
+    dxf_push_pair(mut buf, 0, "LTYPE")
+    dxf_push_pair(mut buf, 2, "CONTINUOUS")
+    dxf_push_pair_u64(mut buf, 70, 0)
+    dxf_push_pair(mut buf, 3, "Solid line")
+    dxf_push_pair_u64(mut buf, 72, 65)
+    dxf_push_pair_u64(mut buf, 73, 0)
+    dxf_push_pair(mut buf, 40, "0")
+    dxf_push_pair(mut buf, 0, "ENDTAB")
+
+    dxf_push_pair(mut buf, 0, "TABLE")
+    dxf_push_pair(mut buf, 2, "LAYER")
+    dxf_push_pair_u64(mut buf, 70, 4)
+    let lnames: [str; 4] = ["SHEET", "CUT", "HOLES", "LABELS"]
+    let lcols: [u64; 4] = [5, 7, 1, 5]
+    for li in 0..4 {
+        dxf_push_pair(mut buf, 0, "LAYER")
+        dxf_push_pair(mut buf, 2, lnames[li])
+        dxf_push_pair_u64(mut buf, 70, 0)
+        dxf_push_pair_u64(mut buf, 62, lcols[li])
+        dxf_push_pair(mut buf, 6, "CONTINUOUS")
+    }
+    dxf_push_pair(mut buf, 0, "ENDTAB")
+    dxf_push_pair(mut buf, 0, "ENDSEC")
+
+    dxf_push_pair(mut buf, 0, "SECTION")
+    dxf_push_pair(mut buf, 2, "ENTITIES")
+    for si in 0..ns {
+        let sx: f64 = sheet_rects[si * 4]
+        let sy: f64 = sheet_rects[si * 4 + 1]
+        let sw: f64 = sheet_rects[si * 4 + 2]
+        let sh: f64 = sheet_rects[si * 4 + 3]
+        if sw > 0.0 && sh > 0.0 {
+            dxf_push_polyline_rect(mut buf, sx, sy, sw, sh)
+        }
+    }
+    for r in 0..nr {
+        let v0: u64 = ring_off[r].to_u64()
+        let v1: u64 = if r + 1 < nr { ring_off[r + 1].to_u64() } else { total_verts }
+        if v1 <= v0 + 2 || v1 > total_verts { continue }
+        let lid: u32 = if r < ring_layer_ids.len() { ring_layer_ids[r] } else { 0u32 }
+        let lname: str = if lid == 0u32 {
+            if ring_area_ccw(all_xy, v0, v1) < 0.0 { "HOLES" } else { "CUT" }
+        } else {
+            dxf_layer_name(lid)
+        }
+        dxf_push_pair(mut buf, 0, "POLYLINE")
+        dxf_push_pair(mut buf, 8, lname)
+        dxf_push_pair_u64(mut buf, 66, 1)
+        dxf_push_pair(mut buf, 10, "0")
+        dxf_push_pair(mut buf, 20, "0")
+        dxf_push_pair(mut buf, 30, "0")
+        dxf_push_pair_u64(mut buf, 70, 1)
+        for v in v0..v1 {
+            dxf_push_pair(mut buf, 0, "VERTEX")
+            dxf_push_pair(mut buf, 8, lname)
+            dxf_push_pair_f64(mut buf, 10, all_xy[v * 2])
+            dxf_push_pair_f64(mut buf, 20, all_xy[v * 2 + 1])
+            dxf_push_pair(mut buf, 30, "0")
+        }
+        dxf_push_pair(mut buf, 0, "SEQEND")
+        dxf_push_pair(mut buf, 8, lname)
+    }
+    dxf_push_pair(mut buf, 0, "ENDSEC")
+    dxf_push_pair(mut buf, 0, "EOF")
+
+    let need: u64 = buf.len()
+    out_len[0] = need.to_u32()
+    if out_bytes.len() < need { return 0u32 }
+    for i in 0..need { out_bytes[i] = buf[i] }
+    1u32
+}

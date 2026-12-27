@@ -248,6 +248,100 @@ pub fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>
     if r.ok { .Some(r.x) } else { .None }
 }
 
+pub struct LuFactor {
+    ok: bool,
+    n: u64,
+    fail_col: u64,
+    fail_piv: f64,
+    lu: Vec<f64>,
+    piv: Vec<u64>,
+}
+
+// In-place partial-pivoting LU decomposition (P * A = L * U) stored compactly in `lu`.
+// Reuses the exact scale-aware singularity tolerance of solve_linear_diag.
+pub fn lu_factorize(mut a: Vec<f64>, n: u64) -> LuFactor {
+    let piv: Vec<u64> = []
+    for i in 0..n { piv.push(i) }
+    if n == 0 {
+        return LuFactor { ok: true, n: 0, fail_col: 0, fail_piv: 0.0, lu: [], piv: piv }
+    }
+    let max_entry: f64 = 0.0
+    for i in 0..(n * n) {
+        let av: f64 = std.f64.abs(a[i])
+        if av > max_entry { max_entry = av }
+    }
+    if max_entry <= 1e-30 || !std.f64.is_finite(max_entry) {
+        return LuFactor { ok: false, n: n, fail_col: 0, fail_piv: max_entry, lu: [], piv: [] }
+    }
+    let tol: f64 = max_entry * 1e-12
+
+    for k in 0..n {
+        let piv_row: u64 = k
+        let piv_abs: f64 = std.f64.abs(a[k * n + k])
+        for i in (k + 1)..n {
+            let av: f64 = std.f64.abs(a[i * n + k])
+            if av > piv_abs {
+                piv_abs = av
+                piv_row = i
+            }
+        }
+        if piv_abs <= tol || !std.f64.is_finite(piv_abs) {
+            return LuFactor { ok: false, n: n, fail_col: k, fail_piv: piv_abs, lu: [], piv: [] }
+        }
+        if piv_row != k {
+            for j in 0..n {
+                let tmp: f64 = a[k * n + j]
+                a[k * n + j] = a[piv_row * n + j]
+                a[piv_row * n + j] = tmp
+            }
+            let tp: u64 = piv[k]
+            piv[k] = piv[piv_row]
+            piv[piv_row] = tp
+        }
+        let diag: f64 = a[k * n + k]
+        for i in (k + 1)..n {
+            let factor: f64 = a[i * n + k] / diag
+            a[i * n + k] = factor
+            if factor == 0.0 { continue }
+            for j in (k + 1)..n {
+                a[i * n + j] -= factor * a[k * n + j]
+            }
+        }
+    }
+    LuFactor { ok: true, n: n, fail_col: 0, fail_piv: 0.0, lu: a.clone(), piv: piv }
+}
+
+pub fn lu_solve(f: LuFactor, rhs: [f64]) -> Option<Vec<f64>> {
+    if !f.ok { return .None }
+    let n: u64 = f.n
+    if n == 0 { return .Some([]) }
+    if rhs.len() < n { return .None }
+    let y: Vec<f64> = []
+    for i in 0..n { y.push(rhs[f.piv[i]]) }
+    // Forward substitution: L * y = P * rhs (unit diagonal on L)
+    for i in 1..n {
+        let sum: f64 = y[i]
+        for j in 0..i {
+            sum -= f.lu[i * n + j] * y[j]
+        }
+        y[i] = sum
+    }
+    // Back substitution: U * x = y
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    let ii: u64 = n
+    while ii > 0 {
+        ii -= 1
+        let sum: f64 = y[ii]
+        for j in (ii + 1)..n {
+            sum -= f.lu[ii * n + j] * x[j]
+        }
+        let v: f64 = sum / f.lu[ii * n + ii]
+        if !std.f64.is_finite(v) { return .None }
+        x[ii] = v
+    }
+    .Some(x)
+}
+
 // Static condensation of member end releases:
 //   k_cond = k11 - k12 * inv(k22) * k21
 //   fer_cond = fer1 - k12 * inv(k22) * fer2

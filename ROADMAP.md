@@ -45,16 +45,25 @@ Tracks the evolution of `blood-forge` into a fully **Blood-forward**, zero-impor
 
 ---
 
-## Item #4 — Blood-Native Fabrication & Structural Extensions (`blood_poly.wasm` + `blood_stiff.wasm`) — **NEXT UP**
-- [ ] **4a. Polygon-aware 2D nesting & CNC/DXF kernel in Blood:** move geometry-heavy 2D contour kerf compensation, irregular polygon nesting, and print-bed packing out of JS (`sdk/export_dxf.mjs`, `sdk/print_bed.mjs`) into Blood WASM.
-- [ ] **4b. Structural upgrades in `blood_stiff.wasm`:**
-  - Euler column buckling ($P_{cr}$) check per compression member.
-  - Weld throat & bolt-shear joint checks.
-  - In-WASM multi-combo load envelopes (`1.2D+1.6L`, `1.4D`, lateral) + batch parameter sweep to accelerate `forge.optimize` `5–10×`.
+## Item #4 — Blood-Native Fabrication & Structural Extensions (`blood_poly.wasm` v103 + `blood_stiff.wasm` v101)
+- [x] **Shipped in v0.9.0 (`blood_poly.wasm` v103: `237,450 B` shaken / `95.4 KB` gz, `25` exports; `blood_stiff.wasm` v101: `83,643 B` shaken / `34.7 KB` gz, `13` exports; combined `151.6 KB` gz, `0` imports, `53` exports)**
+  - [x] **4a. Polygon-aware 2D fabrication & CNC/DXF kernel (`crates/blood_poly/src/fab2d.blood`):**
+    - `poly_kerf_compensate_2d` (`CrossSection.kerfCompensate` / `addDogbones`): winding-safe kerf offset (`+kerf/2` outer, `-kerf/2` hole) applied *before* CNC internal-corner reliefs (`dogbone`, `tbone_x`, `tbone_y`) using 16-seg disks (`0.92r` offset / `1.02r` radius, apothem `1.0004r > 0.92r`) so reliefs merge cleanly into outer/hole rings without pinching off, skipping smooth curves (32-seg circle = `0` false positives), and collapsing tiny holes safely.
+    - `poly_project_footprint_2d` (`Solid.footprint2D`): Andrew's monotone chain convex hull + conservative Liang-Barsky triangle-cell rasterizer & orthogonal boundary trace for concave/holed 3D parts.
+    - `poly_nest_polygons_2d` (`forge.nestPolygons`, default `packingMode: 'polygon'` in `packForPrintBed`): multi-sheet, multi-angle irregular polygon-with-holes nesting with exact `seg_seg_dist_sq` + even-odd overlap checks, hole nesting (`allowHoles`), reflex/hole anchors, `10×10` coarse grid, and 2-pass binary-halving bottom-left compaction — interlocking L-brackets achieve **`49.0%–49.7%` efficiency gain** over MaxRects AABB (`1` sheet/plate vs `2`).
+    - `poly_write_dxf_2d` (`poly.writeDXF2D` / `exportDXF`): zero-import AutoCAD R12 `AC1009` DXF emitter (`$INSUNITS = 4`, closed `POLYLINE`/`VERTEX`/`SEQEND`, `SHEET`/`CUT`/`HOLES`/`LABELS`).
+  - [x] **4b. Structural upgrades in `blood_stiff.wasm` (`crates/blood_stiff/src/struct_ext.blood`, `matrix.blood`):**
+    - `LuFactor` (`lu_factorize` / `lu_solve`) factoring `K11` once across all load combinations.
+    - `stiff_check_buckling` (`FrameModel.checkBuckling`, auto-run inside `solve()`): Euler column buckling ($P_{cr}=\pi^2 E I_{\min}/(KL)^2$, weak axis, auto `K=2.0/0.5/0.7/1.0` + `setMemberK` override, tension/zero immunity `SF=999`).
+    - `stiff_check_joints` (`FrameModel.checkJoints`, `Catalog.welds`/`Catalog.bolts`, `assembly.withJoints`): fillet weld throat (`all_around`, `two_parallel`, `single`, 6-DOF vector sum) & bolt shear/tension/combined/bearing checks (compression never tensions bolts).
+    - `stiff_solve_envelopes` (`FrameModel.solveEnvelopes`, multi-combo `assembly.withFrame`): single-LU multi-combo envelopes tracking per-member peak VM, yield SF, buckling SF, shear, moment, end forces, and governing combos (`1.4D`, `1.2D+1.6L`, `1.2D+1.0L+1.0W`, `0.9D+1.0W`).
+    - `stiff_sweep_frame` (`FrameModel.sweep`, `forge.optimize` WASM sweep acceleration): batch variant evaluation (sections, moving nodes w/ sentinel `x2`, `distW`, `loadScale`, exact inline trailer CG/`tongueWeightPct`), **`6.3×–8.8×` faster** than full-build JS optimization (`200`-variant sweep in **`17.6 ms`**, `88 µs/variant`).
+  - [x] **Agent & Studio integration:** `sdk/index.d.ts`, `sdk/packet.mjs` (Load Combination Envelopes & Joint Checks tables), **MCP `v0.9.0`** (`get_catalog` welds/bolts, `inspect_build('fea')` buckling/joints/envelopes, `optimize_design` `sweepStats`, `export_artifacts` `kerf`/`toolRadius`/`dogbone`), **CLI `v0.9.0`** (`--kerf`, `--tool-radius`, `--dogbone`, `catalog` welds/bolts), and **WebGPU Studio** (`minBucklingSF`/`minJointSF` color coding, envelopes/joints rows, `nestPolygons` API & RPC).
+  - [x] **Verification:** `57/57` native Blood tests (`0` lint findings on `fab2d.blood`, `struct_ext.blood`), **`tests/test_fab_struct.mjs` (`6/6`)**, **`tests/test_dogfood_item4_fab_struct.mjs` (`5/5`)**, and **`tests/test_fab_struct_torture.mjs` (`5/5`)** (independent pure-JS exact verifier across `12` irregular nesting matrices / `4`-sheet overflow / `allowHoles` `1` vs `2` with `0` overlaps/kerf violations; dogbone merge fix caught & fixed by torture test; Euler buckling `< 1e-6`, welds/bolts `< 1e-6`, 10-combo LU env + 200-variant sweep `< 1e-9` in `17.6 ms`, `poly=1.25 MB`, `stiff=1.13 MB`, `0` imports).
 
 ---
 
-## Item #5 — Parametric 3D Mesh Modifiers & Slicer-Native `.3MF`
+## Item #5 — Parametric 3D Mesh Modifiers & Slicer-Native `.3MF` — **NEXT UP**
 - [ ] **5a.** 3D edge chamfer/fillet & hollow shelling (`Solid.chamfer`, `Solid.shell`) in `blood_poly.wasm`.
 - [ ] **5b.** Multi-material color groups, per-object metadata, and multi-plate definitions in compressed `.3MF` (`blood_render.wasm`) for Bambu Studio, PrusaSlicer, and OrcaSlicer.
 

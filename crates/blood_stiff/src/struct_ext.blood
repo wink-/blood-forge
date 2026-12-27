@@ -1,0 +1,1135 @@
+// Structural engineering extensions for blood_stiff (v101):
+//   - Euler column buckling checks (P_cr, slenderness KL/r, auto K-factor)
+//   - Fillet weld throat & bolt shear/tension/bearing joint checks
+//   - Reusable-LU multi-combo load envelopes (1.4D, 1.2D+1.6L, lateral, ...)
+//   - In-WASM batch structural parameter sweep for fast optimizer pre-screening
+namespace blood_stiff
+
+const INV_SQRT2: f64 = 0.7071067811865476
+
+// Auto-infer effective length factor K for a member from support restraints & end releases.
+// If explicit_k > 0.0, returns explicit_k directly.
+pub fn infer_member_k(
+    mi: u64,
+    mems: [Member3D],
+    nodes: [Node3D],
+    node_deg: [u32],
+    explicit_k: f64,
+) -> f64 {
+    if explicit_k > 1e-6 && std.f64.is_finite(explicit_k) {
+        return explicit_k
+    }
+    let m: Member3D = mems[mi]
+    let ni_idx: u64 = m.ni.to_u64()
+    let nj_idx: u64 = m.nj.to_u64()
+    let ni: Node3D = nodes[ni_idx]
+    let nj: Node3D = nodes[nj_idx]
+
+    let free_i: bool = node_deg[ni_idx] == 1u32 && !ni.sup[0] && !ni.sup[1] && !ni.sup[2]
+    let free_j: bool = node_deg[nj_idx] == 1u32 && !nj.sup[0] && !nj.sup[1] && !nj.sup[2]
+
+    let rel_i: bool = m.releases[4] || m.releases[5]
+    let rel_j: bool = m.releases[10] || m.releases[11]
+
+    let fixed_i: bool = ni.sup[4] && ni.sup[5] && !rel_i
+    let fixed_j: bool = nj.sup[4] && nj.sup[5] && !rel_j
+
+    if (fixed_i && free_j) || (fixed_j && free_i) { return 2.0 }
+    if fixed_i && fixed_j { return 0.5 }
+    let sup_trans_i: bool = ni.sup[0] || ni.sup[1] || ni.sup[2]
+    let sup_trans_j: bool = nj.sup[0] || nj.sup[1] || nj.sup[2]
+    if (fixed_i && sup_trans_j) || (fixed_j && sup_trans_i) { return 0.7 }
+    1.0
+}
+
+priv fn build_node_degrees(nn: u64, mems: [Member3D]) -> Vec<u32> {
+    let deg: Vec<u32> = Vec.filled(nn, 0u32)
+    for i in 0..mems.len() {
+        let ni: u64 = mems[i].ni.to_u64()
+        let nj: u64 = mems[i].nj.to_u64()
+        if ni < nn { deg[ni] += 1u32 }
+        if nj < nn { deg[nj] += 1u32 }
+    }
+    deg
+}
+
+// Compute peak axial compression (>0) and tension magnitude (from negative axial) along a member
+// due to both local end forces f_loc[0] / -f_loc[6] and distributed/point axial loads in the active combo.
+priv fn eval_member_axial_peaks(
+    f_loc: [f64; 12],
+    len: f64,
+    m_idx: u32,
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+) -> (f64, f64) {
+    // Sign convention (from solver.blood): p_start = f_loc[0] > 0 is compression, < 0 is tension.
+    let p_comp: f64 = std.f64.max(0.0, f_loc[0])
+    let p_tens: f64 = std.f64.max(0.0, -f_loc[0])
+    let p_end_j: f64 = -f_loc[6]
+    if p_end_j > p_comp { p_comp = p_end_j }
+    if -p_end_j > p_tens { p_tens = -p_end_j }
+
+    (p_comp, p_tens)
+}
+
+priv fn compute_euler_params(mat: Material, sec: Section, len: f64, k_eff: f64) -> (f64, f64, f64) {
+    let i_min: f64 = std.f64.min(sec.iy, sec.iz)
+    let crit_axis: f64 = if sec.iy <= sec.iz { 0.0 } else { 1.0 }
+    let kl: f64 = k_eff * len
+    if sec.a <= 1e-12 || i_min <= 1e-12 || kl <= 1e-12 {
+        return (0.0, 0.0, crit_axis)
+    }
+    let r_min: f64 = std.f64.sqrt(i_min / sec.a)
+    let slenderness: f64 = kl / r_min
+    let p_cr: f64 = std.f64.PI * std.f64.PI * mat.e * i_min / (kl * kl)
+    (p_cr, slenderness, crit_axis)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Standalone Euler column buckling check
+// ---------------------------------------------------------------------------
+// member_peak_comp: flat nm array of peak compression forces (>0; <=0 means tension/zero)
+// member_k: flat nm array of explicit K factors (<=0 triggers auto-inference)
+// out_members: flat >= 7*nm [p_comp, p_cr, k_eff, slenderness, buckling_sf, utilization, crit_axis]
+// out_summary: >= 4 [min_buckling_sf, governing_member_idx, max_slenderness, compressed_member_count]
+pub fn check_buckling_members(
+    nodes: [Node3D],
+    mats: [Material],
+    secs: [Section],
+    mems: [Member3D],
+    member_peak_comp: [f64],
+    member_k: [f64],
+    mut out_members: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    let nn: u64 = nodes.len()
+    let nm: u64 = mems.len()
+    if nn < 2 || nm == 0 || member_peak_comp.len() < nm { return 0u32 }
+    if out_members.len() < nm * 7 || out_summary.len() < 4 { return 0u32 }
+
+    let deg: Vec<u32> = build_node_degrees(nn, mems)
+    let min_sf: f64 = 999.0
+    let gov_idx: u64 = 0
+    let max_slend: f64 = 0.0
+    let comp_cnt: u64 = 0
+
+    for mi in 0..nm {
+        let mem: Member3D = mems[mi]
+        let ni: Node3D = nodes[mem.ni.to_u64()]
+        let nj: Node3D = nodes[mem.nj.to_u64()]
+        let mat: Material = mats[mem.mat_idx.to_u64()]
+        let sec: Section = secs[mem.sec_idx.to_u64()]
+        let len: f64 = member_length(ni, nj)
+        let exp_k: f64 = if mi < member_k.len() { member_k[mi] } else { 0.0 }
+        let k_eff: f64 = infer_member_k(mi, mems, nodes, deg.view_of(), exp_k)
+        let (p_cr, slend, crit_axis) = compute_euler_params(mat, sec, len, k_eff)
+        let p_comp: f64 = std.f64.max(0.0, member_peak_comp[mi])
+        let bsf: f64 = if p_comp > 1e-9 && p_cr > 0.0 {
+            let v: f64 = p_cr / p_comp
+            if v > 999.0 { 999.0 } else { v }
+        } else {
+            999.0
+        }
+        let util: f64 = if p_cr > 1e-12 { p_comp / p_cr } else { 0.0 }
+        if p_comp > 1e-9 {
+            comp_cnt += 1
+            if bsf < min_sf {
+                min_sf = bsf
+                gov_idx = mi
+            }
+        }
+        if slend > max_slend { max_slend = slend }
+        let ob: u64 = mi * 7
+        out_members[ob] = p_comp
+        out_members[ob + 1] = p_cr
+        out_members[ob + 2] = k_eff
+        out_members[ob + 3] = slend
+        out_members[ob + 4] = bsf
+        out_members[ob + 5] = util
+        out_members[ob + 6] = crit_axis
+    }
+
+    out_summary[0] = min_sf
+    out_summary[1] = gov_idx.to_f64()
+    out_summary[2] = max_slend
+    out_summary[3] = comp_cnt.to_f64()
+    1u32
+}
+
+// ---------------------------------------------------------------------------
+// 2. Fillet weld throat & bolt-shear/tension/bearing joint checks
+// ---------------------------------------------------------------------------
+// joints_f64: flat stride-16 per joint:
+//   [type(0=weld,1=bolt), P, Vy, Vz, T, My, Mz, p7, p8, p9, p10, p11, p12, p13, p14, p15]
+//   weld: p7=leg_mm, p8=f_exx_mpa, p9=b_mm, p10=h_mm, p11=pattern(0=rect,1=two_par,2=single), p12=length_mm
+//   bolt: p7=dia_mm, p8=n_bolts, p9=n_planes, p10=f_ub_mpa, p11=threads_in_shear(1/0), p12=plate_t_mm, p13=plate_fu_mpa, p14=spacing_mm
+// out_joints: flat >= 6*nj [demand_mpa, capacity_mpa, utilization, safety_factor, mode, aux_stress_mpa]
+//   mode: 0=weld_throat, 1=bolt_shear, 2=bolt_tension, 3=bolt_combined, 4=bolt_bearing
+// out_summary: >= 3 [min_joint_sf, max_utilization, governing_joint_idx]
+pub fn check_joints(
+    joints_f64: [f64],
+    mut out_joints: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    if joints_f64.len() % 16 != 0 { return 0u32 }
+    let nj: u64 = joints_f64.len() / 16
+    if out_joints.len() < nj * 6 || out_summary.len() < 3 { return 0u32 }
+    if nj == 0 {
+        out_summary[0] = 999.0
+        out_summary[1] = 0.0
+        out_summary[2] = 0.0
+        return 1u32
+    }
+
+    let min_sf: f64 = 999.0
+    let max_util: f64 = 0.0
+    let gov_idx: u64 = 0
+
+    for j in 0..nj {
+        let b: u64 = j * 16
+        let jtype: f64 = joints_f64[b]
+        let p_ax: f64 = joints_f64[b + 1]
+        let vy: f64 = joints_f64[b + 2]
+        let vz: f64 = joints_f64[b + 3]
+        let torq: f64 = joints_f64[b + 4]
+        let my: f64 = joints_f64[b + 5]
+        let mz: f64 = joints_f64[b + 6]
+
+        let demand: f64 = 0.0
+        let capacity: f64 = 0.0
+        let util: f64 = 0.0
+        let sf: f64 = 999.0
+        let mode: f64 = 0.0
+        let aux_stress: f64 = 0.0
+
+        if jtype < 0.5 {
+            // Fillet weld throat check (AISC J2.4 nominal Fnw = 0.60 * Fexx).
+            let leg: f64 = joints_f64[b + 7]
+            let f_exx: f64 = joints_f64[b + 8]
+            let bw: f64 = joints_f64[b + 9]
+            let hw: f64 = joints_f64[b + 10]
+            let pat: f64 = joints_f64[b + 11]
+            let wlen: f64 = joints_f64[b + 12]
+            if leg <= 1e-9 || f_exx <= 1e-9 { return 0u32 }
+            let te: f64 = INV_SQRT2 * leg
+            let f_nw: f64 = 0.60 * f_exx
+            let aw: f64 = 0.0
+            let swz: f64 = 0.0
+            let swy: f64 = 0.0
+            let tau_ty: f64 = 0.0
+            let tau_tz: f64 = 0.0
+
+            if pat < 0.5 {
+                // Pattern 0: closed rectangular all-around weld (b x h)
+                if bw <= 1e-9 || hw <= 1e-9 { return 0u32 }
+                aw = 2.0 * (bw + hw) * te
+                swz = te * (bw * hw + hw * hw / 3.0)
+                swy = te * (bw * hw + bw * bw / 3.0)
+                let bh: f64 = bw + hw
+                let jw: f64 = te * bh * bh * bh / 6.0
+                if jw > 1e-12 {
+                    tau_ty = std.f64.abs(torq) * (bw * 0.5) / jw
+                    tau_tz = std.f64.abs(torq) * (hw * 0.5) / jw
+                }
+            } else if pat < 1.5 {
+                // Pattern 1: two parallel fillet welds of length L spaced h apart
+                let l_use: f64 = if wlen > 1e-9 { wlen } else { bw }
+                if l_use <= 1e-9 || hw <= 1e-9 { return 0u32 }
+                aw = 2.0 * l_use * te
+                swz = te * l_use * hw
+                swy = te * l_use * l_use / 3.0
+                let jw: f64 = te * (l_use * l_use * l_use / 6.0 + l_use * hw * hw * 0.5)
+                if jw > 1e-12 {
+                    tau_ty = std.f64.abs(torq) * (l_use * 0.5) / jw
+                    tau_tz = std.f64.abs(torq) * (hw * 0.5) / jw
+                }
+            } else {
+                // Pattern 2: single straight fillet weld of length L
+                let l_use: f64 = if wlen > 1e-9 { wlen } else { bw }
+                if l_use <= 1e-9 { return 0u32 }
+                aw = l_use * te
+                swz = te * l_use * l_use / 6.0
+                swy = te * l_use * l_use / 6.0
+                let jw: f64 = te * l_use * l_use * l_use / 12.0
+                if jw > 1e-12 {
+                    tau_ty = std.f64.abs(torq) * (l_use * 0.5) / jw
+                }
+                tau_tz = 0.0
+            }
+
+            let fx: f64 = std.f64.abs(p_ax) / aw
+            if swz > 1e-12 { fx += std.f64.abs(mz) / swz }
+            if swy > 1e-12 { fx += std.f64.abs(my) / swy }
+            let tau_y: f64 = std.f64.abs(vy) / aw + tau_ty
+            let tau_z: f64 = std.f64.abs(vz) / aw + tau_tz
+            let f_res: f64 = std.f64.sqrt(fx * fx + tau_y * tau_y + tau_z * tau_z)
+
+            demand = f_res
+            capacity = f_nw
+            util = f_res / f_nw
+            sf = if util > 1e-12 { std.f64.min(999.0, 1.0 / util) } else { 999.0 }
+            mode = 0.0
+            aux_stress = te
+        } else {
+            // Bolt shear / tension / combined interaction / plate bearing check.
+            let dia: f64 = joints_f64[b + 7]
+            let n_bolts: f64 = joints_f64[b + 8]
+            let n_planes: f64 = joints_f64[b + 9]
+            let f_ub: f64 = joints_f64[b + 10]
+            let threads_in: bool = joints_f64[b + 11] > 0.5
+            let plate_t: f64 = joints_f64[b + 12]
+            let plate_fu: f64 = joints_f64[b + 13]
+            let spacing: f64 = joints_f64[b + 14]
+            if dia <= 1e-9 || n_bolts < 1.0 || n_planes < 1.0 || f_ub <= 1e-9 { return 0u32 }
+
+            let a_b: f64 = 0.25 * std.f64.PI * dia * dia
+            let f_nv: f64 = (if threads_in { 0.45 } else { 0.563 }) * f_ub
+            let f_nt: f64 = 0.75 * f_ub
+
+            let v_dir: f64 = std.f64.hypot(vy, vz) / n_bolts
+            let v_tors: f64 = 0.0
+            if spacing > 1e-6 && n_bolts >= 2.0 {
+                let r_g: f64 = if n_bolts >= 4.0 { INV_SQRT2 * spacing } else { 0.5 * spacing }
+                v_tors = std.f64.abs(torq) / (n_bolts * r_g)
+            }
+            let v_bolt: f64 = v_dir + v_tors
+            let f_v: f64 = v_bolt / (n_planes * a_b)
+            let u_v: f64 = f_v / f_nv
+
+            // Compression (p_ax > 0) does NOT tension the bolt! Only p_ax < 0 produces bolt tension.
+            let t_ax: f64 = std.f64.max(0.0, -p_ax) / n_bolts
+            let t_bend: f64 = 0.0
+            if spacing > 1e-6 && n_bolts >= 2.0 {
+                let denom_b: f64 = spacing * std.f64.max(1.0, n_bolts * 0.5)
+                t_bend = std.f64.hypot(my, mz) / denom_b
+            }
+            let f_t: f64 = (t_ax + t_bend) / a_b
+            let u_t: f64 = f_t / f_nt
+            let u_st: f64 = std.f64.sqrt(u_v * u_v + u_t * u_t)
+
+            let u_bear: f64 = 0.0
+            let f_bear: f64 = 0.0
+            let r_bear_cap: f64 = 0.0
+            if plate_t > 1e-6 && plate_fu > 1e-6 {
+                let r_bear: f64 = 2.4 * dia * plate_t * plate_fu
+                u_bear = v_bolt / r_bear
+                f_bear = v_bolt / (dia * plate_t)
+                r_bear_cap = 2.4 * plate_fu
+            }
+
+            if u_bear >= u_st && u_bear > 0.0 {
+                util = u_bear
+                demand = f_bear
+                capacity = r_bear_cap
+                aux_stress = f_v
+                mode = 4.0
+            } else {
+                util = u_st
+                if u_v > 1e-12 && u_t > 1e-12 {
+                    mode = 3.0
+                    demand = std.f64.hypot(f_v, f_t)
+                    capacity = if u_st > 1e-12 { demand / u_st } else { f_nv }
+                    aux_stress = f_t
+                } else if u_t > u_v {
+                    mode = 2.0
+                    demand = f_t
+                    capacity = f_nt
+                    aux_stress = f_v
+                } else {
+                    mode = 1.0
+                    demand = f_v
+                    capacity = f_nv
+                    aux_stress = f_t
+                }
+            }
+            sf = if util > 1e-12 { std.f64.min(999.0, 1.0 / util) } else { 999.0 }
+        }
+
+        if util > max_util {
+            max_util = util
+            gov_idx = j
+        }
+        if sf < min_sf {
+            min_sf = sf
+        }
+        let ob: u64 = j * 6
+        out_joints[ob] = demand
+        out_joints[ob + 1] = capacity
+        out_joints[ob + 2] = util
+        out_joints[ob + 3] = sf
+        out_joints[ob + 4] = mode
+        out_joints[ob + 5] = aux_stress
+    }
+
+    out_summary[0] = min_sf
+    out_summary[1] = max_util
+    out_summary[2] = gov_idx.to_f64()
+    1u32
+}
+
+// ---------------------------------------------------------------------------
+// 3. Shared fast stiffness assembly + single-LU multi-combo envelope solver
+// ---------------------------------------------------------------------------
+
+priv struct AssembledFrame {
+    status: u32,
+    fail_kind: u32,
+    fail_index: u32,
+    fail_dof: u32,
+    fail_val: f64,
+    nn: u64,
+    nm: u64,
+    ndof: u64,
+    n1: u64,
+    n2: u64,
+    d1_idx: Vec<u64>,
+    d2_idx: Vec<u64>,
+    k_glob: Vec<f64>,
+    lu: LuFactor,
+    m_len: Vec<f64>,
+    m_t: Vec<[f64; 144]>,
+    m_ke_u: Vec<[f64; 144]>,
+    m_ke_c: Vec<[f64; 144]>,
+    m_k_eff: Vec<f64>,
+    m_p_cr: Vec<f64>,
+    total_mass: f64,
+}
+
+priv fn make_failed_asm(status: u32, kind: u32, idx: u32, dof: u32, val: f64, total_mass: f64) -> AssembledFrame {
+    AssembledFrame {
+        status: status, fail_kind: kind, fail_index: idx, fail_dof: dof, fail_val: val,
+        nn: 0, nm: 0, ndof: 0, n1: 0, n2: 0,
+        d1_idx: [], d2_idx: [], k_glob: [],
+        lu: LuFactor { ok: false, n: 0, fail_col: 0, fail_piv: 0.0, lu: [], piv: [] },
+        m_len: [], m_t: [], m_ke_u: [], m_ke_c: [], m_k_eff: [], m_p_cr: [],
+        total_mass: total_mass,
+    }
+}
+
+priv fn assemble_and_factor_frame(
+    nodes: [Node3D],
+    mats: [Material],
+    secs: [Section],
+    mems: [Member3D],
+    member_k: [f64],
+) -> AssembledFrame {
+    let nn: u64 = nodes.len()
+    let nm: u64 = mems.len()
+    let ndof: u64 = nn * 6
+    if nn < 2 || nm == 0 {
+        return make_failed_asm(2u32, 0u32, 0u32, 0u32, 0.0, 0.0)
+    }
+
+    let k_glob: Vec<f64> = Vec.filled(ndof * ndof, 0.0)
+    for i in 0..nn {
+        for d in 0..6 {
+            let sp: f64 = nodes[i].spring[d]
+            if sp != 0.0 {
+                k_glob[(i * 6 + d) * ndof + (i * 6 + d)] += sp
+            }
+        }
+    }
+
+    let deg: Vec<u32> = build_node_degrees(nn, mems)
+    let m_len: Vec<f64> = []
+    let m_t: Vec<[f64; 144]> = []
+    let m_ke_u: Vec<[f64; 144]> = []
+    let m_ke_c: Vec<[f64; 144]> = []
+    let m_k_eff: Vec<f64> = []
+    let m_p_cr: Vec<f64> = []
+    let total_mass: f64 = 0.0
+    let zero_fer: [f64; 12] = [0.0; 12]
+
+    for mi in 0..nm {
+        let mem: Member3D = mems[mi]
+        let ni: Node3D = nodes[mem.ni.to_u64()]
+        let nj: Node3D = nodes[mem.nj.to_u64()]
+        let mat: Material = mats[mem.mat_idx.to_u64()]
+        let sec: Section = secs[mem.sec_idx.to_u64()]
+        if sec.a <= 1e-12 || sec.iy <= 1e-12 || sec.iz <= 1e-12 || sec.j <= 1e-12 {
+            return make_failed_asm(2u32, 4u32, mem.sec_idx, 0u32, sec.a, total_mass)
+        }
+        let len: f64 = member_length(ni, nj)
+        if len <= 1e-12 {
+            return make_failed_asm(2u32, 3u32, mi.to_u32(), 0u32, len, 0.0)
+        }
+        total_mass += sec.a * len * mat.rho
+        let t_mat: [f64; 144] = member_t(ni, nj, mem.rotation_deg)
+        let ke_u: [f64; 144] = member_ke_unc(mat.e, mat.g, sec.a, sec.iy, sec.iz, sec.j, len)
+        let .Some((ke_c, _)) = condense_member(ke_u, zero_fer, mem.releases) else {
+            return make_failed_asm(1u32, 2u32, mi.to_u32(), 0u32, 0.0, total_mass)
+        }
+        let ke_g: [f64; 144] = mat12_tt_k_t(t_mat, ke_c)
+        let dofs: [u64; 12] = [
+            mem.ni.to_u64() * 6,     mem.ni.to_u64() * 6 + 1, mem.ni.to_u64() * 6 + 2,
+            mem.ni.to_u64() * 6 + 3, mem.ni.to_u64() * 6 + 4, mem.ni.to_u64() * 6 + 5,
+            mem.nj.to_u64() * 6,     mem.nj.to_u64() * 6 + 1, mem.nj.to_u64() * 6 + 2,
+            mem.nj.to_u64() * 6 + 3, mem.nj.to_u64() * 6 + 4, mem.nj.to_u64() * 6 + 5,
+        ]
+        for r in 0..12 {
+            for c in 0..12 {
+                k_glob[dofs[r] * ndof + dofs[c]] += ke_g[r * 12 + c]
+            }
+        }
+        let exp_k: f64 = if mi < member_k.len() { member_k[mi] } else { 0.0 }
+        let k_eff: f64 = infer_member_k(mi, mems, nodes, deg.view_of(), exp_k)
+        let (p_cr, _slend, _ax) = compute_euler_params(mat, sec, len, k_eff)
+
+        m_len.push(len)
+        m_t.push(t_mat)
+        m_ke_u.push(ke_u)
+        m_ke_c.push(ke_c)
+        m_k_eff.push(k_eff)
+        m_p_cr.push(p_cr)
+    }
+
+    let d1_idx: Vec<u64> = []
+    let d2_idx: Vec<u64> = []
+    for i in 0..nn {
+        for d in 0..6 {
+            let gid: u64 = i * 6 + d
+            if nodes[i].sup[d] { d2_idx.push(gid) } else { d1_idx.push(gid) }
+        }
+    }
+    let n1: u64 = d1_idx.len()
+    let n2: u64 = d2_idx.len()
+    let k11: Vec<f64> = []
+    for i in 0..n1 {
+        let ri: u64 = d1_idx[i]
+        for j in 0..n1 {
+            k11.push(k_glob[ri * ndof + d1_idx[j]])
+        }
+    }
+    let lu: LuFactor = lu_factorize(mut k11, n1)
+    if !lu.ok {
+        let bad_col: u64 = if lu.fail_col < n1 { lu.fail_col } else { 0 }
+        let gid: u64 = if n1 > 0 { d1_idx[bad_col] } else { 0 }
+        return make_failed_asm(1u32, 1u32, (gid / 6).to_u32(), (gid % 6).to_u32(), lu.fail_piv, total_mass)
+    }
+
+    AssembledFrame {
+        status: 0u32, fail_kind: 0u32, fail_index: 0u32, fail_dof: 0u32, fail_val: 0.0,
+        nn: nn, nm: nm, ndof: ndof, n1: n1, n2: n2,
+        d1_idx: d1_idx, d2_idx: d2_idx, k_glob: k_glob, lu: lu,
+        m_len: m_len, m_t: m_t, m_ke_u: m_ke_u, m_ke_c: m_ke_c,
+        m_k_eff: m_k_eff, m_p_cr: m_p_cr,
+        total_mass: total_mass,
+    }
+}
+
+priv fn compute_fer_unc_public_compat(
+    m_idx: u32,
+    len: f64,
+    t_mat: [f64; 144],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+) -> [f64; 12] {
+    let fer: [f64; 12] = [0.0; 12]
+    for i in 0..pt_loads.len() {
+        let pl: MemberPtLoad = pt_loads[i]
+        if pl.member != m_idx { continue }
+        let lc: u64 = pl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 { continue }
+        let p: f64 = fac * pl.mag
+        if pl.dir == 0u32 { fer_add(mut fer, fer_axial_pt_load(p, pl.x, len)) }
+        else if pl.dir == 1u32 { fer_add(mut fer, fer_pt_load(p, pl.x, len, false)) }
+        else if pl.dir == 2u32 { fer_add(mut fer, fer_pt_load(p, pl.x, len, true)) }
+        else if pl.dir == 3u32 { fer_add(mut fer, fer_torque(p, pl.x, len)) }
+        else if pl.dir == 4u32 { fer_add(mut fer, fer_moment(p, pl.x, len, true)) }
+        else if pl.dir == 5u32 { fer_add(mut fer, fer_moment(p, pl.x, len, false)) }
+        else if pl.dir >= 6u32 && pl.dir <= 8u32 {
+            let gx: f64 = if pl.dir == 6u32 { p } else { 0.0 }
+            let gy: f64 = if pl.dir == 7u32 { p } else { 0.0 }
+            let gz: f64 = if pl.dir == 8u32 { p } else { 0.0 }
+            let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+            fer_add(mut fer, fer_axial_pt_load(lv[0], pl.x, len))
+            fer_add(mut fer, fer_pt_load(lv[1], pl.x, len, false))
+            fer_add(mut fer, fer_pt_load(lv[2], pl.x, len, true))
+        } else if pl.dir >= 9u32 && pl.dir <= 11u32 {
+            let gx: f64 = if pl.dir == 9u32 { p } else { 0.0 }
+            let gy: f64 = if pl.dir == 10u32 { p } else { 0.0 }
+            let gz: f64 = if pl.dir == 11u32 { p } else { 0.0 }
+            let lv: [f64; 3] = t_rot_vec3(t_mat, gx, gy, gz)
+            fer_add(mut fer, fer_torque(lv[0], pl.x, len))
+            fer_add(mut fer, fer_moment(lv[1], pl.x, len, true))
+            fer_add(mut fer, fer_moment(lv[2], pl.x, len, false))
+        }
+    }
+    for i in 0..dist_loads.len() {
+        let dl: MemberDistLoad = dist_loads[i]
+        if dl.member != m_idx { continue }
+        let lc: u64 = dl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 { continue }
+        let w1: f64 = fac * dl.w1
+        let w2: f64 = fac * dl.w2
+        // Sentinel x2 < 0.0 means full current member length (used when node coords vary in sweeps).
+        let x2_eff: f64 = if dl.x2 < 0.0 { len } else { dl.x2 }
+        if dl.dir == 0u32 { fer_add(mut fer, fer_axial_lin_load(w1, w2, dl.x1, x2_eff, len)) }
+        else if dl.dir == 1u32 { fer_add(mut fer, fer_lin_load(w1, w2, dl.x1, x2_eff, len, false)) }
+        else if dl.dir == 2u32 { fer_add(mut fer, fer_lin_load(w1, w2, dl.x1, x2_eff, len, true)) }
+        else if dl.dir >= 3u32 && dl.dir <= 5u32 {
+            let g1x: f64 = if dl.dir == 3u32 { w1 } else { 0.0 }
+            let g1y: f64 = if dl.dir == 4u32 { w1 } else { 0.0 }
+            let g1z: f64 = if dl.dir == 5u32 { w1 } else { 0.0 }
+            let g2x: f64 = if dl.dir == 3u32 { w2 } else { 0.0 }
+            let g2y: f64 = if dl.dir == 4u32 { w2 } else { 0.0 }
+            let g2z: f64 = if dl.dir == 5u32 { w2 } else { 0.0 }
+            let lv1: [f64; 3] = t_rot_vec3(t_mat, g1x, g1y, g1z)
+            let lv2: [f64; 3] = t_rot_vec3(t_mat, g2x, g2y, g2z)
+            fer_add(mut fer, fer_axial_lin_load(lv1[0], lv2[0], dl.x1, x2_eff, len))
+            fer_add(mut fer, fer_lin_load(lv1[1], lv2[1], dl.x1, x2_eff, len, false))
+            fer_add(mut fer, fer_lin_load(lv1[2], lv2[2], dl.x1, x2_eff, len, true))
+        }
+    }
+    fer
+}
+
+// Fast exact single-combo evaluation against a pre-factored AssembledFrame.
+// When full_stations == true, runs exact 11-station solve_combo semantics using resolved x2.
+priv fn eval_combo_with_asm(
+    asm: AssembledFrame,
+    nodes: [Node3D],
+    mats: [Material],
+    secs: [Section],
+    mems: [Member3D],
+    nodal_loads: [NodalLoad],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    combo_factors: [f64],
+    n_st: u64,
+    out_mem_stats: bool,
+    mut m_peak_vm: [f64],
+    mut m_min_sf: [f64],
+    mut m_gov_sc: [f64],
+    mut m_max_disp: [f64],
+    mut m_max_comp: [f64],
+    mut m_max_tens: [f64],
+    mut m_min_bsf: [f64],
+    mut m_gov_bc: [f64],
+    mut m_max_shear: [f64],
+    mut m_max_mom: [f64],
+    mut m_end_f: [f64],
+    combo_idx: f64,
+) -> (bool, f64, f64, f64, f64, u64, u64) {
+    let p_glob: Vec<f64> = Vec.filled(asm.ndof, 0.0)
+    let fer_glob: Vec<f64> = Vec.filled(asm.ndof, 0.0)
+    for i in 0..nodal_loads.len() {
+        let nl: NodalLoad = nodal_loads[i]
+        let lc: u64 = nl.load_case.to_u64()
+        let fac: f64 = if lc < combo_factors.len() { combo_factors[lc] } else { 0.0 }
+        if fac == 0.0 || nl.node.to_u64() >= asm.nn || nl.dir >= 6u32 { continue }
+        p_glob[nl.node.to_u64() * 6 + nl.dir.to_u64()] += fac * nl.mag
+    }
+
+    let m_fer_u: Vec<[f64; 12]> = []
+    let m_fer_c: Vec<[f64; 12]> = []
+    for mi in 0..asm.nm {
+        let mem: Member3D = mems[mi]
+        let fer_u: [f64; 12] = compute_fer_unc_public_compat(
+            mi.to_u32(), asm.m_len[mi], asm.m_t[mi], pt_loads, dist_loads, combo_factors,
+        )
+        let .Some((_, fer_c)) = condense_member(asm.m_ke_u[mi], fer_u, mem.releases) else {
+            return (false, 0.0, 0.0, 0.0, 0.0, 0, 0)
+        }
+        let fer_g: [f64; 12] = mat12_t_mul_vec(asm.m_t[mi], fer_c)
+        let ni6: u64 = mem.ni.to_u64() * 6
+        let nj6: u64 = mem.nj.to_u64() * 6
+        for r in 0..6 {
+            fer_glob[ni6 + r] += fer_g[r]
+            fer_glob[nj6 + r] += fer_g[6 + r]
+        }
+        m_fer_u.push(fer_u)
+        m_fer_c.push(fer_c)
+    }
+
+    let d_glob: Vec<f64> = Vec.filled(asm.ndof, 0.0)
+    for i in 0..asm.n2 {
+        let gid: u64 = asm.d2_idx[i]
+        d_glob[gid] = nodes[gid / 6].disp_set[gid % 6]
+    }
+    if asm.n1 > 0 {
+        let rhs: Vec<f64> = []
+        for i in 0..asm.n1 {
+            let ri: u64 = asm.d1_idx[i]
+            let r_val: f64 = p_glob[ri] - fer_glob[ri]
+            for j in 0..asm.n2 {
+                r_val -= asm.k_glob[ri * asm.ndof + asm.d2_idx[j]] * d_glob[asm.d2_idx[j]]
+            }
+            rhs.push(r_val)
+        }
+        let .Some(sol) = lu_solve(asm.lu, rhs.view_of()) else {
+            return (false, 0.0, 0.0, 0.0, 0.0, 0, 0)
+        }
+        for i in 0..asm.n1 { d_glob[asm.d1_idx[i]] = sol[i] }
+    }
+
+    let max_disp: f64 = 0.0
+    for i in 0..asm.nn {
+        let ux: f64 = d_glob[i * 6]
+        let uy: f64 = d_glob[i * 6 + 1]
+        let uz: f64 = d_glob[i * 6 + 2]
+        let mag: f64 = std.f64.sqrt(ux * ux + uy * uy + uz * uz)
+        if mag > max_disp { max_disp = mag }
+    }
+
+    let max_vm: f64 = 0.0
+    let min_sf: f64 = 999.0
+    let min_bsf: f64 = 999.0
+    let gov_sm: u64 = 0
+    let gov_bm: u64 = 0
+
+    // Resolve sentinel x2 < 0.0 into a clean view only if needed for segment evaluation.
+    let res_dls: Vec<MemberDistLoad> = []
+    let need_res: bool = for i in 0..dist_loads.len() {
+        if dist_loads[i].x2 < 0.0 { break true }
+    } else { false }
+    if need_res {
+        for i in 0..dist_loads.len() {
+            let dl: MemberDistLoad = dist_loads[i]
+            let x2v: f64 = if dl.x2 < 0.0 { asm.m_len[dl.member.to_u64()] } else { dl.x2 }
+            res_dls.push(MemberDistLoad {
+                member: dl.member, dir: dl.dir, w1: dl.w1, w2: dl.w2,
+                x1: dl.x1, x2: x2v, load_case: dl.load_case,
+            })
+        }
+    }
+
+    for mi in 0..asm.nm {
+        let mem: Member3D = mems[mi]
+        let mat: Material = mats[mem.mat_idx.to_u64()]
+        let sec: Section = secs[mem.sec_idx.to_u64()]
+        let t_mat: [f64; 144] = asm.m_t[mi]
+        let ni6: u64 = mem.ni.to_u64() * 6
+        let nj6: u64 = mem.nj.to_u64() * 6
+        let dg: [f64; 12] = [
+            d_glob[ni6], d_glob[ni6 + 1], d_glob[ni6 + 2], d_glob[ni6 + 3], d_glob[ni6 + 4], d_glob[ni6 + 5],
+            d_glob[nj6], d_glob[nj6 + 1], d_glob[nj6 + 2], d_glob[nj6 + 3], d_glob[nj6 + 4], d_glob[nj6 + 5],
+        ]
+        let d_loc: [f64; 12] = mat12_mul_vec(t_mat, dg)
+        let f_loc: [f64; 12] = mat12_mul_vec(asm.m_ke_c[mi], d_loc)
+        fer_add(mut f_loc, m_fer_c[mi])
+
+        let dl_use: [MemberDistLoad] = if need_res { res_dls.view_of() } else { dist_loads }
+        // Fast solve_frame parity uses segment_member + n_st stations.
+        let (sz, sy, sx) = segment_member(
+            mi.to_u32(), asm.m_len[mi], mat, sec, t_mat,
+            f_loc, m_fer_u[mi], d_loc, pt_loads, dl_use, combo_factors,
+        )
+        let mr: MemberResults = MemberResults {
+            f: f_loc, d: d_loc, segs_z: sz, segs_y: sy, segs_x: sx,
+            length: asm.m_len[mi], t_mat: t_mat,
+        }
+
+        let mem_vm: f64 = 0.0
+        let mem_sf: f64 = 999.0
+        let mem_disp: f64 = 0.0
+        let (mem_comp, mem_tens) = eval_member_axial_peaks(f_loc, asm.m_len[mi], mi.to_u32(), pt_loads, dl_use, combo_factors)
+        let mem_shear: f64 = 0.0
+        let mem_mom: f64 = 0.0
+        let denom_st: f64 = (n_st - 1).to_f64()
+
+        for st in 0..n_st {
+            let x_st: f64 = asm.m_len[mi] * st.to_f64() / denom_st
+            let (ax, vy, vz, my, mz, tq, dx, dy, dz) = eval_member_station(mr, x_st)
+            let dmag: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+            if dmag > max_disp { max_disp = dmag }
+            if dmag > mem_disp { mem_disp = dmag }
+            let vm: f64 = calc_vm_stress(sec, ax, vy, vz, my, mz, tq)
+            if vm > mem_vm { mem_vm = vm }
+            if vm > max_vm {
+                max_vm = vm
+                gov_sm = mi
+            }
+            if mat.fy > 0.0 && vm > 1e-12 {
+                let sf: f64 = mat.fy / vm
+                if sf < mem_sf { mem_sf = sf }
+                if sf < min_sf {
+                    min_sf = sf
+                    gov_sm = mi
+                }
+            }
+            if ax > mem_comp { mem_comp = ax }
+            if -ax > mem_tens { mem_tens = -ax }
+            let sh: f64 = std.f64.hypot(vy, vz)
+            if sh > mem_shear { mem_shear = sh }
+            let mm: f64 = std.f64.hypot(my, mz)
+            if mm > mem_mom { mem_mom = mm }
+        }
+
+        let p_cr: f64 = asm.m_p_cr[mi]
+        let bsf: f64 = if mem_comp > 1e-9 && p_cr > 0.0 {
+            let v: f64 = p_cr / mem_comp
+            if v > 999.0 { 999.0 } else { v }
+        } else {
+            999.0
+        }
+        if mem_comp > 1e-9 && bsf < min_bsf {
+            min_bsf = bsf
+            gov_bm = mi
+        }
+
+        if out_mem_stats {
+            if combo_idx < 0.5 || mem_vm > m_peak_vm[mi] {
+                m_peak_vm[mi] = mem_vm
+                m_min_sf[mi] = mem_sf
+                m_gov_sc[mi] = combo_idx
+                for k in 0..12 { m_end_f[mi * 12 + k] = f_loc[k] }
+            }
+            if combo_idx < 0.5 || mem_disp > m_max_disp[mi] { m_max_disp[mi] = mem_disp }
+            if combo_idx < 0.5 || mem_comp > m_max_comp[mi] { m_max_comp[mi] = mem_comp }
+            if combo_idx < 0.5 || mem_tens > m_max_tens[mi] { m_max_tens[mi] = mem_tens }
+            if combo_idx < 0.5 || bsf < m_min_bsf[mi] {
+                m_min_bsf[mi] = bsf
+                m_gov_bc[mi] = combo_idx
+            }
+            if combo_idx < 0.5 || mem_shear > m_max_shear[mi] { m_max_shear[mi] = mem_shear }
+            if combo_idx < 0.5 || mem_mom > m_max_mom[mi] { m_max_mom[mi] = mem_mom }
+        }
+    }
+
+    (true, max_disp, max_vm, min_sf, min_bsf, gov_sm, gov_bm)
+}
+
+// Multi-combo load envelope solve factoring K11 ONCE via LU decomposition.
+// combos_flat: length n_combos * n_cases
+// out_combo_summaries: >= 6 * n_combos [max_disp, max_vm, min_sf, min_buckling_sf, gov_stress_member, gov_buckling_member]
+// out_env_members: >= 12 * nm [peak_vm, min_sf, gov_stress_combo, max_disp, max_comp_axial, max_tens_axial, p_cr, min_buckling_sf, gov_buckling_combo, max_shear, max_moment, k_eff]
+// out_env_end_forces: >= 12 * nm (local end forces [f0..f11] from governing peak-stress combo)
+// out_summary: >= 8 [env_max_disp, env_max_vm, env_min_sf, total_mass, env_min_buckling_sf, gov_stress_combo, gov_disp_combo, gov_buckling_combo]
+pub fn solve_frame_envelopes(
+    nodes: [Node3D],
+    mats: [Material],
+    secs: [Section],
+    mems: [Member3D],
+    nodal_loads: [NodalLoad],
+    pt_loads: [MemberPtLoad],
+    dist_loads: [MemberDistLoad],
+    member_k: [f64],
+    combos_flat: [f64],
+    n_combos: u64,
+    n_cases: u64,
+    n_stations_in: u32,
+    mut out_combo_summaries: [f64],
+    mut out_env_members: [f64],
+    mut out_env_end_forces: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    let nm: u64 = mems.len()
+    let n_st: u64 = if n_stations_in < 2u32 { 2 } else { n_stations_in.to_u64() }
+    if n_combos == 0 || combos_flat.len() < n_combos * n_cases { return 2u32 }
+    if out_combo_summaries.len() < n_combos * 6 || out_env_members.len() < nm * 12 ||
+       out_env_end_forces.len() < nm * 12 || out_summary.len() < 8 {
+        return 2u32
+    }
+
+    let asm: AssembledFrame = assemble_and_factor_frame(nodes, mats, secs, mems, member_k)
+    if asm.status != 0u32 {
+        out_summary[0] = asm.fail_kind.to_f64()
+        out_summary[1] = asm.fail_index.to_f64()
+        out_summary[2] = asm.fail_dof.to_f64()
+        out_summary[3] = asm.fail_val
+        return asm.status
+    }
+
+    let m_peak_vm: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_min_sf: Vec<f64> = Vec.filled(nm, 999.0)
+    let m_gov_sc: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_max_disp: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_max_comp: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_max_tens: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_min_bsf: Vec<f64> = Vec.filled(nm, 999.0)
+    let m_gov_bc: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_max_shear: Vec<f64> = Vec.filled(nm, 0.0)
+    let m_max_mom: Vec<f64> = Vec.filled(nm, 0.0)
+
+    let env_disp: f64 = 0.0
+    let env_vm: f64 = 0.0
+    let env_sf: f64 = 999.0
+    let env_bsf: f64 = 999.0
+    let gov_sc: u64 = 0
+    let gov_dc: u64 = 0
+    let gov_bc: u64 = 0
+
+    for c in 0..n_combos {
+        let cf: Vec<f64> = []
+        let cb: u64 = c * n_cases
+        for j in 0..n_cases { cf.push(combos_flat[cb + j]) }
+        let (ok, max_d, max_v, min_s, min_b, gsm, gbm) = eval_combo_with_asm(
+            asm, nodes, mats, secs, mems, nodal_loads, pt_loads, dist_loads,
+            cf.view_of(), n_st, true,
+            mut m_peak_vm, mut m_min_sf, mut m_gov_sc, mut m_max_disp,
+            mut m_max_comp, mut m_max_tens, mut m_min_bsf, mut m_gov_bc,
+            mut m_max_shear, mut m_max_mom, mut out_env_end_forces,
+            c.to_f64(),
+        )
+        if !ok {
+            out_summary[0] = 1.0
+            out_summary[1] = c.to_f64()
+            out_summary[2] = 0.0
+            out_summary[3] = 0.0
+            return 1u32
+        }
+        let ob: u64 = c * 6
+        out_combo_summaries[ob] = max_d
+        out_combo_summaries[ob + 1] = max_v
+        out_combo_summaries[ob + 2] = min_s
+        out_combo_summaries[ob + 3] = min_b
+        out_combo_summaries[ob + 4] = gsm.to_f64()
+        out_combo_summaries[ob + 5] = gbm.to_f64()
+
+        if max_d > env_disp {
+            env_disp = max_d
+            gov_dc = c
+        }
+        if max_v > env_vm {
+            env_vm = max_v
+            gov_sc = c
+        }
+        if min_s < env_sf {
+            env_sf = min_s
+        }
+        if min_b < env_bsf {
+            env_bsf = min_b
+            gov_bc = c
+        }
+    }
+
+    for mi in 0..nm {
+        let eb: u64 = mi * 12
+        out_env_members[eb] = m_peak_vm[mi]
+        out_env_members[eb + 1] = m_min_sf[mi]
+        out_env_members[eb + 2] = m_gov_sc[mi]
+        out_env_members[eb + 3] = m_max_disp[mi]
+        out_env_members[eb + 4] = m_max_comp[mi]
+        out_env_members[eb + 5] = m_max_tens[mi]
+        out_env_members[eb + 6] = asm.m_p_cr[mi]
+        out_env_members[eb + 7] = m_min_bsf[mi]
+        out_env_members[eb + 8] = m_gov_bc[mi]
+        out_env_members[eb + 9] = m_max_shear[mi]
+        out_env_members[eb + 10] = m_max_mom[mi]
+        out_env_members[eb + 11] = asm.m_k_eff[mi]
+    }
+
+    out_summary[0] = env_disp
+    out_summary[1] = env_vm
+    out_summary[2] = env_sf
+    out_summary[3] = asm.total_mass
+    out_summary[4] = env_bsf
+    out_summary[5] = gov_sc.to_f64()
+    out_summary[6] = gov_dc.to_f64()
+    out_summary[7] = gov_bc.to_f64()
+    0u32
+}
+
+// ---------------------------------------------------------------------------
+// 4. In-WASM batch structural parameter sweep
+// ---------------------------------------------------------------------------
+// Evaluates n_variants candidates in a single WASM call.
+// Optional override buffers (empty slice = keep base):
+//   var_sec_idx:    len == n_variants * nm (overrides member sec_idx)
+//   var_node_xyz:   len == n_variants * nn * 3 (overrides node x, y, z)
+//   var_dist_w:     len == n_variants * ndl (overrides dist_load w1=w2)
+//   var_load_scale: len == n_variants (multiplies combo factors)
+//   var_balance_meta: len == n_variants * 5 ([hitch_x, axle_x, payload_kg, payload_x, extra_axle_mass_kg])
+// out_results: >= n_variants * 8 [status, max_disp, max_vm_stress, min_sf, min_buckling_sf, total_mass, tongue_weight_pct, gov_combo]
+pub fn sweep_frame_batch(
+    base_nodes: [Node3D],
+    mats: [Material],
+    secs: [Section],
+    base_mems: [Member3D],
+    nodal_loads: [NodalLoad],
+    pt_loads: [MemberPtLoad],
+    base_dist_loads: [MemberDistLoad],
+    member_k: [f64],
+    combos_flat: [f64],
+    n_combos: u64,
+    n_cases: u64,
+    n_variants: u64,
+    var_sec_idx: [u32],
+    var_node_xyz: [f64],
+    var_dist_w: [f64],
+    var_load_scale: [f64],
+    var_balance_meta: [f64],
+    mut out_results: [f64],
+) -> u32 {
+    let nn: u64 = base_nodes.len()
+    let nm: u64 = base_mems.len()
+    let ndl: u64 = base_dist_loads.len()
+    if nn < 2 || nm == 0 || n_combos == 0 || combos_flat.len() < n_combos * n_cases { return 0u32 }
+    if out_results.len() < n_variants * 8 { return 0u32 }
+
+    let has_sec: bool = var_sec_idx.len() == n_variants * nm
+    let has_xyz: bool = var_node_xyz.len() == n_variants * nn * 3
+    let has_dw: bool = var_dist_w.len() == n_variants * ndl && ndl > 0
+    let has_ls: bool = var_load_scale.len() == n_variants
+    let has_bal: bool = var_balance_meta.len() == n_variants * 5
+
+    // Scratch arrays (unused when out_mem_stats=false)
+    let d0: Vec<f64> = []
+    let d1: Vec<f64> = []
+    let d2: Vec<f64> = []
+    let d3: Vec<f64> = []
+    let d4: Vec<f64> = []
+    let d5: Vec<f64> = []
+    let d6: Vec<f64> = []
+    let d7: Vec<f64> = []
+    let d8: Vec<f64> = []
+    let d9: Vec<f64> = []
+    let df: Vec<f64> = []
+
+    for v in 0..n_variants {
+        let nodes: Vec<Node3D> = []
+        if has_xyz {
+            let vb: u64 = v * nn * 3
+            for i in 0..nn {
+                let bn: Node3D = base_nodes[i]
+                nodes.push(Node3D {
+                    x: var_node_xyz[vb + i * 3],
+                    y: var_node_xyz[vb + i * 3 + 1],
+                    z: var_node_xyz[vb + i * 3 + 2],
+                    sup: bn.sup, spring: bn.spring, disp_set: bn.disp_set,
+                })
+            }
+        } else {
+            for i in 0..nn {
+                let bn: Node3D = base_nodes[i]
+                nodes.push(Node3D {
+                    x: bn.x, y: bn.y, z: bn.z,
+                    sup: bn.sup, spring: bn.spring, disp_set: bn.disp_set,
+                })
+            }
+        }
+
+        let mems: Vec<Member3D> = []
+        if has_sec {
+            let sb: u64 = v * nm
+            for i in 0..nm {
+                let bm: Member3D = base_mems[i]
+                let si: u32 = var_sec_idx[sb + i]
+                if si.to_u64() >= secs.len() {
+                    let ob: u64 = v * 8
+                    out_results[ob] = 2.0
+                    for k in 1..8 { out_results[ob + k] = 0.0 }
+                    mems = []
+                    break
+                }
+                mems.push(Member3D {
+                    ni: bm.ni, nj: bm.nj, mat_idx: bm.mat_idx, sec_idx: si,
+                    rotation_deg: bm.rotation_deg, releases: bm.releases,
+                })
+            }
+            if mems.len() != nm { continue }
+        } else {
+            for i in 0..nm {
+                let bm: Member3D = base_mems[i]
+                mems.push(Member3D {
+                    ni: bm.ni, nj: bm.nj, mat_idx: bm.mat_idx, sec_idx: bm.sec_idx,
+                    rotation_deg: bm.rotation_deg, releases: bm.releases,
+                })
+            }
+        }
+
+        let dls: Vec<MemberDistLoad> = []
+        if has_dw {
+            let db: u64 = v * ndl
+            for i in 0..ndl {
+                let bd: MemberDistLoad = base_dist_loads[i]
+                let w: f64 = var_dist_w[db + i]
+                dls.push(MemberDistLoad {
+                    member: bd.member, dir: bd.dir, w1: w, w2: w,
+                    x1: bd.x1, x2: bd.x2, load_case: bd.load_case,
+                })
+            }
+        } else {
+            for i in 0..ndl {
+                let bd: MemberDistLoad = base_dist_loads[i]
+                dls.push(MemberDistLoad {
+                    member: bd.member, dir: bd.dir, w1: bd.w1, w2: bd.w2,
+                    x1: bd.x1, x2: bd.x2, load_case: bd.load_case,
+                })
+            }
+        }
+
+        let asm: AssembledFrame = assemble_and_factor_frame(nodes.view_of(), mats, secs, mems.view_of(), member_k)
+        let ob: u64 = v * 8
+        if asm.status != 0u32 {
+            out_results[ob] = asm.status.to_f64()
+            for k in 1..8 { out_results[ob + k] = 0.0 }
+            continue
+        }
+
+        let lscale: f64 = if has_ls { var_load_scale[v] } else { 1.0 }
+        let env_d: f64 = 0.0
+        let env_v: f64 = 0.0
+        let env_sf: f64 = 999.0
+        let env_bsf: f64 = 999.0
+        let gov_c: u64 = 0
+        let ok_all: bool = for c in 0..n_combos {
+            let cf: Vec<f64> = []
+            let cb: u64 = c * n_cases
+            for j in 0..n_cases { cf.push(combos_flat[cb + j] * lscale) }
+            let (ok, max_d, max_v, min_s, min_b, _gsm, _gbm) = eval_combo_with_asm(
+                asm, nodes.view_of(), mats, secs, mems.view_of(),
+                nodal_loads, pt_loads, dls.view_of(), cf.view_of(), 11, false,
+                mut d0, mut d1, mut d2, mut d3, mut d4, mut d5, mut d6, mut d7, mut d8, mut d9, mut df,
+                c.to_f64(),
+            )
+            if !ok { break false }
+            if max_d > env_d { env_d = max_d }
+            if max_v > env_v {
+                env_v = max_v
+                gov_c = c
+            }
+            if min_s < env_sf { env_sf = min_s }
+            if min_b < env_bsf { env_bsf = min_b }
+        } else { true }
+
+        if !ok_all {
+            out_results[ob] = 1.0
+            for k in 1..8 { out_results[ob + k] = 0.0 }
+            continue
+        }
+
+        let tongue_pct: f64 = 0.0
+        if has_bal {
+            let bb: u64 = v * 5
+            let hitch_x: f64 = var_balance_meta[bb]
+            let axle_x: f64 = var_balance_meta[bb + 1]
+            let payload_kg: f64 = var_balance_meta[bb + 2]
+            let payload_x: f64 = var_balance_meta[bb + 3]
+            let extra_axle_kg: f64 = var_balance_meta[bb + 4]
+            let span: f64 = axle_x - hitch_x
+            if std.f64.abs(span) > 1e-9 {
+                let total_m: f64 = payload_kg + extra_axle_kg
+                let mom: f64 = payload_kg * payload_x + extra_axle_kg * axle_x
+                for mi in 0..nm {
+                    let mem: Member3D = mems[mi]
+                    let ni: Node3D = nodes[mem.ni.to_u64()]
+                    let nj: Node3D = nodes[mem.nj.to_u64()]
+                    let m_kg: f64 = secs[mem.sec_idx.to_u64()].a * asm.m_len[mi] * mats[mem.mat_idx.to_u64()].rho
+                    total_m += m_kg
+                    mom += m_kg * 0.5 * (ni.x + nj.x)
+                }
+                if total_m > 1e-12 {
+                    let cg_x: f64 = mom / total_m
+                    let hitch_load: f64 = total_m * (axle_x - cg_x) / span
+                    tongue_pct = (hitch_load / total_m) * 100.0
+                }
+            }
+        }
+
+        out_results[ob] = 0.0
+        out_results[ob + 1] = env_d
+        out_results[ob + 2] = env_v
+        out_results[ob + 3] = env_sf
+        out_results[ob + 4] = env_bsf
+        out_results[ob + 5] = asm.total_mass
+        out_results[ob + 6] = tongue_pct
+        out_results[ob + 7] = gov_c.to_f64()
+    }
+    1u32
+}

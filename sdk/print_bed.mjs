@@ -82,18 +82,46 @@ export function packForPrintBed(forge, parts, opts = {}) {
     };
   }
 
-  const items = oriented.map(({ solid }, idx) => {
-    const bb = solid.bbox();
-    return {
-      label: solid.name || `part_${idx + 1}`,
-      width: bb.size[0],
-      height: bb.size[2],
-      allowRotate,
-    };
-  });
+  const packingMode = (opts.packingMode ?? 'polygon') === 'rect'
+    ? 'rect'
+    : (typeof forge.nestPolygons === 'function' && typeof oriented[0].solid.footprint2D === 'function' ? 'polygon' : 'rect');
 
-  const nest = forge.nestSheets(items, bedW, bedD, { kerf: spacing, margin, allowRotate });
-  const rawPlacements = Array.isArray(nest.placements) ? nest.placements : [];
+  let nest;
+  let rawPlacements;
+  if (packingMode === 'polygon') {
+    const gridRes = opts.gridRes ?? 64;
+    const rotSteps = allowRotate ? (opts.rotationSteps ?? 4) : 1;
+    const allowHoles = opts.allowHoles ?? true;
+    const polyItems = oriented.map(({ solid }, idx) => {
+      const fp = solid.footprint2D(gridRes);
+      return {
+        label: solid.name || `part_${idx + 1}`,
+        crossSection: fp,
+        rotationSteps: rotSteps,
+      };
+    });
+    nest = forge.nestPolygons(polyItems, bedW, bedD, {
+      kerf: spacing,
+      margin,
+      rotationSteps: rotSteps,
+      allowHoles,
+      title,
+    });
+    rawPlacements = Array.isArray(nest.placements) ? nest.placements : [];
+  } else {
+    const items = oriented.map(({ solid }, idx) => {
+      const bb = solid.bbox();
+      return {
+        label: solid.name || `part_${idx + 1}`,
+        width: bb.size[0],
+        height: bb.size[2],
+        allowRotate,
+      };
+    });
+    nest = forge.nestSheets(items, bedW, bedD, { kerf: spacing, margin, allowRotate });
+    rawPlacements = Array.isArray(nest.placements) ? nest.placements : [];
+  }
+
   const placedSolids = new Array(oriented.length);
   const placements = new Array(oriented.length);
 
@@ -102,12 +130,21 @@ export function packForPrintBed(forge, parts, opts = {}) {
     const idx = Number.isInteger(p.index) ? p.index : i;
     const entry = oriented[idx];
     let solid = entry.solid;
-    if (p.rotated) solid = solid.rotateY(90);
-    solid = solid.restOnFloor(0);
-    // Per plate occupies X in [0, bedW], Z in [0, bedD], shifted along +X for multi-plate viewing.
-    const minX = p.sheet * (bedW + _pbPlateGapMm) + p.x;
-    const minZ = p.y;
-    solid = solid.align({ minX, minY: 0, minZ });
+    const rotDeg = packingMode === 'polygon' ? (p.rotDeg ?? 0) : (p.rotated ? 90 : 0);
+    if (packingMode === 'polygon') {
+      // 2D XZ rotation (x', z') = (x cos a - z sin a, x sin a + z cos a) matches rotateY(-a).
+      if (Math.abs(rotDeg % 360) > 1e-4) solid = solid.rotateY(-rotDeg);
+      const minX = p.sheet * (bedW + _pbPlateGapMm) + p.tx;
+      const minZ = p.ty;
+      solid = solid.translate(minX, 0, minZ).restOnFloor(0);
+    } else {
+      if (p.rotated) solid = solid.rotateY(90);
+      solid = solid.restOnFloor(0);
+      // Per plate occupies X in [0, bedW], Z in [0, bedD], shifted along +X for multi-plate viewing.
+      const minX = p.sheet * (bedW + _pbPlateGapMm) + p.x;
+      const minZ = p.y;
+      solid = solid.align({ minX, minY: 0, minZ });
+    }
     const bb = solid.bbox();
 
     const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
@@ -121,6 +158,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
       depth: r2(bb.size[2]),
       height: r2(bb.size[1]),
       rotated: Boolean(p.rotated),
+      rotDeg: r2(rotDeg),
       flipped: entry.flipped,
       ...(entry.orientation ? { orientation: entry.orientation } : {}),
       name: solid.name,
@@ -134,11 +172,18 @@ export function packForPrintBed(forge, parts, opts = {}) {
     bedD,
     spacing,
     margin,
+    packingMode,
     platesUsed,
     fitsSinglePlate: platesUsed <= 1,
     parts: placedSolids,
     placements,
     nest,
+    toNestSVG(svgOpts = {}) {
+      return typeof nest.toSVG === 'function' ? nest.toSVG({ title, ...svgOpts }) : '';
+    },
+    toDXF(dxfOpts = {}) {
+      return typeof nest.toDXF === 'function' ? nest.toDXF(dxfOpts) : '';
+    },
     toSTL(plateIdx) {
       const list = _pbSelectPlate(placedSolids, placements, plateIdx);
       if (list.length === 0) return new Uint8Array(0);

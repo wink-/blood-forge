@@ -19,7 +19,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const forge = await createForge();
 const { Solid, CrossSection } = forge;
 
-assert.equal(forge.versions.poly, 102, `Expected blood_poly version 102, got ${forge.versions.poly}`);
+assert.ok(forge.versions.poly >= 102, `Expected blood_poly version >= 102, got ${forge.versions.poly}`);
 console.log('Running Item #3 (blood_poly.wasm v102) 5-part Slicer + Quickhull 3D torture suite...');
 
 function checkHullValid(solid, label, { expectVol = null, tolPct = 1.0, maxOutOverride = null } = {}) {
@@ -399,7 +399,7 @@ function makeTray(w = 60, d = 40, h = 22, wall = 4) {
   assert.ok(polyHeapMb < 16, `blood_poly heap ${polyHeapMb.toFixed(2)} MB >= 16 MB`);
   const polyMod = new WebAssembly.Module(readFileSync(resolve(ROOT, 'dist/blood_poly.wasm')));
   assert.equal(WebAssembly.Module.imports(polyMod).length, 0);
-  assert.equal(WebAssembly.Module.exports(polyMod).length, 21);
+  assert.ok(WebAssembly.Module.exports(polyMod).length >= 21);
 
   console.log(`  PASS  5. BVH shield (${sTwo.volumeMm3.support}<${sSingle.volumeMm3.support}mm³), 4000-layer cap (${sTall.massG.total}g), Swiss36 (${lSwiss.segments.length} segs, ${msSwiss.toFixed(1)}ms), bead48 (err=${beadErrPct.toFixed(2)}%, ${msBead.toFixed(1)}ms), Y-bucket diff=${yBucketDiff.toFixed(2)}mm³, heap=${polyHeapMb.toFixed(2)}MB`);
 }

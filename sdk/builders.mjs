@@ -4,7 +4,7 @@ import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg } from './units.
 import { renderShopMarkdown } from './packet.mjs';
 
 export const BUILDER_SCHEMAS = {
-  version: '0.7.0',
+  version: '0.9.0',
   unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
   builders: {
     enclosure: {
@@ -135,13 +135,17 @@ export const BUILDER_SCHEMAS = {
         supports: { type: "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
         material: { type: 'MaterialId', default: 'steel_a500b' },
         section: { type: 'SectionId', default: 'rhs_2x3x0120' },
-        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?}>', default: [] },
+        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [] },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
         addSelfWeight: { type: 'boolean', default: false },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
+        combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", ...}>', default: null },
         stockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
         minSafetyFactor: { type: 'number', default: 1.5 },
+        minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
+        minJointSF: { type: 'number', default: 1.0 },
       },
       example: {
         kind: 'frame',
@@ -157,13 +161,14 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), placement helpers, optional frame/cutList/sheetNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), placement helpers, optional frame/cutList/sheetNest/polyNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: { type: 'Array<{name, shape, ...dims, toolOnly?, op?, base?, tools?, subtract?, unionWith?, intersectWith?, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
+        polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
         strictInterference: { type: 'boolean', default: false },
@@ -766,11 +771,22 @@ function _bdBuildWorkbench(forge, raw) {
   fm.addNodalLoad('FL2', 'FX', rackN * 0.5, 'Rack');
   fm.addNodalLoad('BL2', 'FX', rackN * 0.5, 'Rack');
 
-  asm.withFrame(fm, { Live: 1.0, Rack: 1.0 }, 11);
+  asm.withFrame(fm, raw.combos || { Live: 1.0, Rack: 1.0 }, 11);
+  const wbJoints = Array.isArray(raw.joints) ? raw.joints : [
+    { label: 'leg_apron_FL', type: 'bolt', member: 'AF1', end: 'i', diaMm: 9.525, count: 2, shearPlanes: 1, grade: 'a307', plateThickMm: 38.1, plateFu: 35, spacingMm: 50 },
+    { label: 'leg_apron_BL', type: 'bolt', member: 'AB1', end: 'i', diaMm: 9.525, count: 2, shearPlanes: 1, grade: 'a307', plateThickMm: 38.1, plateFu: 35, spacingMm: 50 },
+  ];
+  asm.withJoints(wbJoints);
   asm.withCutList(cuts, lumberStockLen, kerf);
   asm.withSheetNest(sheetItems, sheetW, sheetH, { kerf, margin: sheetMargin });
 
-  const report = asm.verify('wood', { minSafetyFactor: minSF, checkInterference: true, strictInterference });
+  const report = asm.verify('wood', {
+    minSafetyFactor: minSF,
+    minBucklingSF: raw.minBucklingSF ?? minSF,
+    minJointSF: raw.minJointSF ?? 1.0,
+    checkInterference: true,
+    strictInterference,
+  });
   const limitDefl = (fx * 2) / 360;
   report.metrics.loadN = _bdRound(loadN, 0);
   report.metrics.rackingN = _bdRound(rackN, 0);
@@ -926,10 +942,20 @@ function _bdBuildTrailer(forge, raw) {
   massItems.push({ name: 'axle_and_wheels', massKg: 48, x: actualAxleX });
   massItems.push({ name: 'payload', massKg: payloadKg, x: L * 0.5 });
 
-  asm.withFrame(fm, { Dead: 1.0, Payload: dynFactor }, 11);
+  asm.withFrame(fm, raw.combos || { Dead: 1.0, Payload: dynFactor }, 11);
+  const trJoints = Array.isArray(raw.joints) ? raw.joints : [
+    { label: 'tongue_L_weld', type: 'weld', member: 'tongue_L', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+    { label: 'tongue_R_weld', type: 'weld', member: 'tongue_R', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+    { label: 'cross_front_weld', type: 'weld', member: 'cross_0', end: 'i', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+  ];
+  asm.withJoints(trJoints);
   asm.withTrailerBalance(massItems, hitchX, actualAxleX);
 
-  const report = asm.verify('steel_frame', { minSafetyFactor: minSF });
+  const report = asm.verify('steel_frame', {
+    minSafetyFactor: minSF,
+    minBucklingSF: raw.minBucklingSF ?? minSF,
+    minJointSF: raw.minJointSF ?? 1.0,
+  });
 
   // Optimize 1D tube cut-lists strictly per HSS section so distinct profiles never share a stock stick.
   const cutListsBySection = {};
@@ -1323,7 +1349,7 @@ function _bdBuildFrame(forge, raw) {
     const pA = nodeCoords[m.ni];
     const pB = nodeCoords[m.nj];
     if (!pA || !pB) throw new Error(`Frame member "${m.name}" references unknown node (${m.ni}, ${m.nj}).`);
-    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, m.rotationDeg || 0, m.releases || null);
+    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, m.rotationDeg || 0, m.releases || null, m.effectiveLengthK || 0);
     asm.add(Solid.beamBetween(pA, pB, sec.b, sec.h, sec.t, 0, 0, {
       name: m.name, color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.85, material: mat.name,
     }), { allowOverlap: true });
@@ -1338,7 +1364,7 @@ function _bdBuildFrame(forge, raw) {
 
   for (const ld of (raw.loads || [])) {
     const caseName = ld.caseName || 'Default';
-    if (!combo[caseName] && raw.combo === undefined) combo[caseName] = 1.0;
+    if (!combo[caseName] && raw.combo === undefined && raw.combos === undefined) combo[caseName] = 1.0;
     if (ld.kind === 'nodal') {
       fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), caseName);
     } else if (ld.kind === 'memberPoint') {
@@ -1350,9 +1376,14 @@ function _bdBuildFrame(forge, raw) {
     }
   }
 
-  asm.withFrame(fm, combo, 11);
+  asm.withFrame(fm, raw.combos || combo, 11);
+  if (Array.isArray(raw.joints) && raw.joints.length > 0) asm.withJoints(raw.joints);
   if (cuts.length > 0) asm.withCutList(cuts, stockLen, kerf);
-  const report = asm.verify('steel_frame', { minSafetyFactor: minSF });
+  const report = asm.verify('steel_frame', {
+    minSafetyFactor: minSF,
+    minBucklingSF: raw.minBucklingSF ?? minSF,
+    minJointSF: raw.minJointSF ?? 1.0,
+  });
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
   if (report.cutList) {
     report.bom = [{ item: `${defMatId} Structural Members`, qty: `${report.cutList.sticksUsed} sticks`, note: `${frameMassKg.toFixed(1)} kg, ${report.cutList.wastePct.toFixed(1)}% waste` }];
@@ -1501,6 +1532,24 @@ function _bdBuildAssembly(forge, raw) {
     checkInterference: raw.checkInterference !== false,
     strictInterference: Boolean(raw.strictInterference),
   });
+  if (raw.polyNest?.items && typeof forge.nestPolygons === 'function') {
+    const pn = forge.nestPolygons(
+      raw.polyNest.items,
+      _bdNumLen(raw.polyNest.sheetW, 2440),
+      _bdNumLen(raw.polyNest.sheetH, 1220),
+      {
+        kerf: _bdNumLen(raw.polyNest.kerf, 3.2),
+        margin: _bdNumLen(raw.polyNest.margin, 6),
+        rotationSteps: raw.polyNest.rotationSteps ?? 4,
+        allowHoles: raw.polyNest.allowHoles ?? true,
+      },
+    );
+    report.sheetNest = pn;
+    report.metrics.sheetsNeeded = pn.sheetsUsed;
+    report.metrics.sheetWastePct = _bdRound(pn.wastePct, 2);
+    report.toSheetNestSVG = (snOpts = {}) => pn.toSVG(snOpts);
+    report.toDXF = (dxfOpts = {}) => pn.toDXF(dxfOpts);
+  }
   return _bdAttachHelpers(report, { ...raw, kind: 'assembly', title, domain });
 }
 

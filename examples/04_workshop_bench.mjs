@@ -177,6 +177,7 @@ export async function build(forge, params = {}) {
         maxDeflectionMm: Number(fea.summary.maxDisp.toFixed(2)),
         maxVmStressMpa: Number(fea.summary.maxVmStress.toFixed(2)),
         safetyFactor: Number(fea.summary.minSafetyFactor.toFixed(2)),
+        ...(Number.isFinite(fea.summary.minBucklingSF) ? { minBucklingSF: Number(fea.summary.minBucklingSF.toFixed(2)) } : {}),
       } : { feaStatus: fea.status }),
       boards8ftNeeded: cutList.sticksUsed,
       cutWastePct: Number(cutList.wastePct.toFixed(1)),

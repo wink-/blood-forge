@@ -124,13 +124,31 @@ function _dxfTextHeight(w, h, text, override) {
   return Math.max(1.5, Math.min(12, byBox, byWidth));
 }
 
-function _dxfCollectScene(source, opts = {}) {
+function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const polylines = [];
   const texts = [];
   const spacing = Number.isFinite(opts.spacing) ? opts.spacing : 10;
   const sheetGap = Number.isFinite(opts.sheetGap) ? opts.sheetGap : 100;
+  const api = polyApi || opts.poly || null;
+  const kerf = Number.isFinite(opts.kerf) ? opts.kerf : 0;
+  const toolRadius = Number.isFinite(opts.toolRadius) ? opts.toolRadius : 0;
+  const dogbone = opts.dogbone || 'none';
+  const needComp = Boolean(api && (kerf > 1e-9 || (dogbone && dogbone !== 'none' && toolRadius > 1e-6)));
 
-  const pushCrossSection = (cs, offsetX, offsetY, outerLayer, labelName) => {
+  const maybeCompensate = (cs) => {
+    if (!needComp) return cs;
+    if (typeof cs.kerfCompensate === 'function') {
+      return cs.kerfCompensate(kerf, { toolRadius, dogbone, joinType: opts.joinType, miterLimit: opts.miterLimit, arcSegs: opts.arcSegs });
+    }
+    if (api?.CrossSection) {
+      const inst = new api.CrossSection(cs.xy, cs.offsets);
+      return inst.kerfCompensate(kerf, { toolRadius, dogbone, joinType: opts.joinType, miterLimit: opts.miterLimit, arcSegs: opts.arcSegs });
+    }
+    return cs;
+  };
+
+  const pushCrossSection = (rawCs, offsetX, offsetY, outerLayer, labelName) => {
+    const cs = maybeCompensate(rawCs);
     const rings = _dxfExtractCrossSectionRings(cs);
     if (rings.length === 0) return null;
     const shifted = rings.map((r) => ({
@@ -160,6 +178,7 @@ function _dxfCollectScene(source, opts = {}) {
     return bb;
   };
 
+  const sheetRects = [];
   if (_dxfIsCrossSection(source)) {
     pushCrossSection(source, 0, 0, opts.layer || 'CUT', opts.label || '');
   } else if (_dxfIsSheetNest(source)) {
@@ -169,6 +188,7 @@ function _dxfCollectScene(source, opts = {}) {
       const sh = Number(s.sheetH ?? source.sheetH ?? 0);
       const ox = sIdx * (sw + sheetGap);
       if (sw > 0 && sh > 0) {
+        sheetRects.push([ox, 0, sw, sh]);
         polylines.push({ layer: 'SHEET', pts: _dxfRectPts(ox, 0, sw, sh) });
       }
       const list = Array.isArray(s.placements)
@@ -181,6 +201,13 @@ function _dxfCollectScene(source, opts = {}) {
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
         if (!p) continue;
+        const rawLabel = _dxfSanitizeText(p.label ?? p.name ?? '');
+        const rotLabel = p.rotDeg && Math.abs(p.rotDeg % 360) > 1e-4 ? ` [R${Math.round(p.rotDeg)}]` : (p.rotated ? ' [R]' : '');
+        const label = rawLabel ? `${rawLabel}${rotLabel}` : rotLabel.trim();
+        if (p.contours && _dxfIsCrossSection(p.contours)) {
+          pushCrossSection(p.contours, ox, 0, p.layer || 'CUT', label);
+          continue;
+        }
         const px = ox + Number(p.x || 0);
         const py = Number(p.y || 0);
         const pw = Number(p.width ?? p.w ?? 0);
@@ -188,8 +215,6 @@ function _dxfCollectScene(source, opts = {}) {
         if (pw > 0 && ph > 0) {
           polylines.push({ layer: 'CUT', pts: _dxfRectPts(px, py, pw, ph) });
         }
-        const rawLabel = _dxfSanitizeText(p.label ?? p.name ?? '');
-        const label = p.rotated ? (rawLabel ? `${rawLabel} [R]` : '[R]') : rawLabel;
         if (label) {
           texts.push({
             layer: 'LABELS',
@@ -246,7 +271,7 @@ function _dxfCollectScene(source, opts = {}) {
     ? { minX, minY, maxX, maxY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
     : { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10 };
 
-  return { polylines, texts, bbox };
+  return { polylines, texts, sheetRects, bbox };
 }
 
 function _dxfCollectLayers(scene) {
@@ -274,10 +299,44 @@ function _dxfCollectLayers(scene) {
   return layers;
 }
 
-export function exportDXF(source, opts = {}) {
-  const scene = _dxfCollectScene(source, opts);
+export function exportDXF(source, opts = {}, polyApi = null) {
+  const api = polyApi || opts.poly || null;
+  const scene = _dxfCollectScene(source, opts, api);
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
+
+  // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
+  const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
+  if (canUseBlood) {
+    const nonSheet = scene.polylines.filter((pl) => pl.layer !== 'SHEET' || scene.sheetRects.length === 0);
+    let dxf = api.writeDXF2D(nonSheet, scene.sheetRects);
+    if (scene.texts.length > 0) {
+      const txtLines = [];
+      for (let i = 0; i < scene.texts.length; i++) {
+        const t = scene.texts[i];
+        txtLines.push(
+          '0', 'TEXT',
+          '8', String(t.layer),
+          '10', _dxfFmt(t.x),
+          '20', _dxfFmt(t.y),
+          '30', '0',
+          '40', _dxfFmt(t.height),
+          '1', String(t.text),
+          '72', '1',
+          '11', _dxfFmt(t.x),
+          '21', _dxfFmt(t.y),
+          '31', '0',
+          '73', '2',
+        );
+      }
+      const marker = '0\nENDSEC\n0\nEOF\n';
+      if (dxf.endsWith(marker)) {
+        dxf = dxf.slice(0, -marker.length) + txtLines.join('\n') + '\n' + marker;
+      }
+    }
+    return dxf;
+  }
+
   const out = [];
   const push = (code, val) => { out.push(String(code), String(val)); };
 
@@ -370,8 +429,8 @@ export function exportDXF(source, opts = {}) {
   return out.join('\n') + '\n';
 }
 
-export function exportCutSVG(source, opts = {}) {
-  const scene = _dxfCollectScene(source, opts);
+export function exportCutSVG(source, opts = {}, polyApi = null) {
+  const scene = _dxfCollectScene(source, opts, polyApi || opts.poly || null);
   const pad = Number.isFinite(opts.padding) ? Math.max(0, opts.padding) : 5;
   const bb = scene.bbox;
   const width = Math.max(1, bb.width + pad * 2);

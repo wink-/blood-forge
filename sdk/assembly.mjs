@@ -13,6 +13,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let frameModel = null;
   let frameCombo = { Default: 1.0 };
   let frameStations = 11;
+  let jointSpec = null;
   let cutSpec = null;
   let sheetSpec = null;
   let balSpec = null;
@@ -40,6 +41,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       frameStations = nStations;
       return api;
     },
+    withJoints(specs) {
+      jointSpec = Array.isArray(specs) ? specs : null;
+      return api;
+    },
     withCutList(items, stockLen, kerf = 3.2) {
       cutSpec = { items, stockLen, kerf };
       return api;
@@ -60,6 +65,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const warnings = [];
       const hints = [];
       const minSF = thresholds.minSafetyFactor ?? 1.5;
+      const minBucklingSF = thresholds.minBucklingSF ?? minSF;
+      const minJointSF = thresholds.minJointSF ?? 1.0;
       const maxOverhangDeg = thresholds.maxOverhangDeg ?? 45;
       const minDraftDeg = thresholds.minDraftDeg ?? 3.0;
       const pullDir = thresholds.pullDir ?? [0, 1, 0];
@@ -189,7 +196,41 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         hints.push('Increase draft taper or split the casting mold into additional parting halves.');
       }
 
-      const fea = frameModel ? frameModel.solve(frameCombo, frameStations) : null;
+      const isMultiCombo = Boolean(
+        frameModel && (
+          Array.isArray(frameCombo) ||
+          (frameCombo && typeof frameCombo === 'object' && Object.values(frameCombo).length > 0 && typeof Object.values(frameCombo)[0] === 'object')
+        )
+      );
+      let fea = null;
+      let feaEnvelopes = null;
+      if (frameModel) {
+        if (isMultiCombo && typeof frameModel.solveEnvelopes === 'function') {
+          const comboList = Array.isArray(frameCombo)
+            ? frameCombo
+            : Object.entries(frameCombo).map(([name, factors]) => ({ name, factors }));
+          feaEnvelopes = frameModel.solveEnvelopes(comboList, frameStations);
+          if (feaEnvelopes.ok) {
+            const govEntry = comboList.find((c) => c.name === feaEnvelopes.governingStressCombo) || comboList[0];
+            fea = frameModel.solve(govEntry.factors || govEntry, frameStations);
+            if (fea?.ok) {
+              fea.envelopes = feaEnvelopes;
+              fea.summary.governingStressCombo = feaEnvelopes.governingStressCombo;
+              fea.summary.minBucklingSF = Math.min(fea.summary.minBucklingSF ?? 999, feaEnvelopes.summary.minBucklingSF ?? 999);
+            }
+          } else {
+            fea = feaEnvelopes;
+          }
+        } else {
+          fea = frameModel.solve(frameCombo, frameStations);
+        }
+      }
+      const feaBuckling = fea?.ok ? (fea.buckling || null) : null;
+      const feaJoints = (fea?.ok && jointSpec && typeof frameModel?.checkJoints === 'function')
+        ? frameModel.checkJoints(fea, jointSpec)
+        : null;
+      if (fea?.ok && feaJoints) fea.joints = feaJoints;
+
       const feaWarnings = fea?.warnings || [];
       const feaHotspots = fea?.ok ? (fea.hotspots || []) : [];
       let feaZeroLoadError = false;
@@ -203,14 +244,29 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       if (fea && !fea.ok) {
         warnings.push(`FEA solve failed (${fea.status}): ${fea.diagnostic?.hint || 'Check supports and sections.'}`);
         if (fea.diagnostic?.hint) hints.push(fea.diagnostic.hint);
-      } else if (fea && fea.summary.minSafetyFactor < minSF) {
-        const hs = feaHotspots[0];
-        if (hs) {
-          warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF} (hotspot: "${hs.name}" [${hs.section}], ${hs.peakVmStress} MPa, SF=${hs.safetyFactor}).`);
-          hints.push(`Upsize member "${hs.name}" (section "${hs.section}") via setSection()/setMemberSection() or add bracing to reduce bending span.`);
-        } else {
-          warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`);
-          hints.push('Upsize the highest-utilization member section or add bracing to reduce bending span.');
+      } else if (fea) {
+        if (fea.summary.minSafetyFactor < minSF) {
+          const hs = feaHotspots[0];
+          if (hs) {
+            warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF} (hotspot: "${hs.name}" [${hs.section}], ${hs.peakVmStress} MPa, SF=${hs.safetyFactor}).`);
+            hints.push(`Upsize member "${hs.name}" (section "${hs.section}") via setSection()/setMemberSection() or add bracing to reduce bending span.`);
+          } else {
+            warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`);
+            hints.push('Upsize the highest-utilization member section or add bracing to reduce bending span.');
+          }
+        }
+        if (Number.isFinite(fea.summary.minBucklingSF) && fea.summary.minBucklingSF < minBucklingSF) {
+          const govB = fea.summary.governingBucklingMember || feaBuckling?.summary?.governingMember || 'member';
+          warnings.push(`Euler buckling SF ${fea.summary.minBucklingSF.toFixed(2)} below target ${minBucklingSF} (member: "${govB}").`);
+          hints.push(`Reduce unbraced length, add lateral bracing, or upsize weak-axis stiffness (Iy/Iz) on "${govB}".`);
+        }
+        if (feaJoints?.ok && feaJoints.summary.minJointSF < minJointSF) {
+          const gj = feaJoints.summary.governingJoint || 'joint';
+          const jRec = feaJoints.joints.find((j) => j.label === gj);
+          warnings.push(`Joint "${gj}" (${jRec?.mode || 'check'}) safety factor ${feaJoints.summary.minJointSF.toFixed(2)} below target ${minJointSF}.`);
+          hints.push(jRec?.type === 'weld'
+            ? `Increase fillet weld legMm or weldGrade strength on joint "${gj}".`
+            : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
         }
       }
 
@@ -290,6 +346,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         metrics.maxVmStressMpa = Number(fea.summary.maxVmStress.toFixed(2));
         metrics.safetyFactor = Number(fea.summary.minSafetyFactor.toFixed(2));
         metrics.maxDeflectionMm = Number(fea.summary.maxDisp.toFixed(2));
+        if (Number.isFinite(fea.summary.minBucklingSF)) {
+          metrics.minBucklingSF = Number(fea.summary.minBucklingSF.toFixed(2));
+        }
+      }
+      if (feaJoints?.ok) {
+        metrics.minJointSF = Number(feaJoints.summary.minJointSF.toFixed(2));
       }
       if (balance) {
         metrics.tongueWeightPct = Number(balance.tongueWeightPct.toFixed(1));
@@ -308,7 +370,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const ok = allManifold
         && detachedParts.length === 0
         && (!thresholds.strictInterference || interferences.length === 0)
-        && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF))
+        && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
+        && (!feaJoints || feaJoints.summary.minJointSF >= minJointSF)
         && (!balance || balance.inSafeBand);
 
       const report = {
@@ -326,6 +389,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         dfm,
         fea,
         feaHotspots,
+        feaBuckling,
+        feaJoints,
+        feaEnvelopes,
         feaWarnings,
         balance,
         cutList,
@@ -348,6 +414,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             feaDiagnostic: fea && !fea.ok ? fea.diagnostic : null,
             feaSummary: fea?.ok ? fea.summary : null,
             feaHotspots: report.feaHotspots,
+            feaBuckling: report.feaBuckling ? { summary: report.feaBuckling.summary, hotspots: report.feaBuckling.hotspots } : null,
+            feaJoints: report.feaJoints,
+            feaEnvelopes: report.feaEnvelopes ? { summary: report.feaEnvelopes.summary, governingStressCombo: report.feaEnvelopes.governingStressCombo, governingDispCombo: report.feaEnvelopes.governingDispCombo, governingBucklingCombo: report.feaEnvelopes.governingBucklingCombo, combos: report.feaEnvelopes.combos } : null,
             feaWarnings: report.feaWarnings,
             balance: report.balance,
             cutListSummary: report.cutList
@@ -364,13 +433,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               : null,
             ...(report.cutListsBySection ? { cutListsBySection: report.cutListsBySection } : {}),
             sheetNestSummary: report.sheetNest
-              ? { sheetW: report.sheetNest.sheetW, sheetH: report.sheetNest.sheetH, kerf: report.sheetNest.kerf, margin: report.sheetNest.margin, sheetsUsed: report.sheetNest.sheetsUsed, wastePct: Number(report.sheetNest.wastePct.toFixed(2)) }
+              ? { sheetW: report.sheetNest.sheetW, sheetH: report.sheetNest.sheetH, kerf: report.sheetNest.kerf, margin: report.sheetNest.margin, sheetsUsed: report.sheetNest.sheetsUsed, wastePct: Number(report.sheetNest.wastePct.toFixed(2)), ...(report.sheetNest.packingMode ? { packingMode: report.sheetNest.packingMode } : {}) }
               : null,
             sheetNestSheets: report.sheetNest
               ? report.sheetNest.sheets.map((sh) => ({
                   sheet: sh.sheet,
                   wastePct: Number(sh.wastePct.toFixed(2)),
-                  placements: sh.placements.map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+                  placements: sh.placements.map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated, ...(p.rotDeg ? { rotDeg: p.rotDeg } : {}) })),
                 }))
               : null,
             bom: report.bom,
@@ -396,7 +465,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           return sheetNest ? renderSheetNestSVG(sheetNest, snOpts) : '';
         },
         toDXF(dxfOpts = {}) {
-          if (sheetNest) return exportDXF(sheetNest, dxfOpts);
+          if (sheetNest) return exportDXF(sheetNest, dxfOpts, forge.poly);
           return '';
         },
         toPrintBed(pbOpts = {}) {

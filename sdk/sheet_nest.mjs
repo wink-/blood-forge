@@ -119,12 +119,16 @@ function _snNormPart(p, sIdx, pIdx) {
   const w = Math.max(0, Number(p?.width ?? p?.w ?? 0) || 0);
   const h = Math.max(0, Number(p?.height ?? p?.h ?? 0) || 0);
   const colorIdx = Number.isFinite(p?.index) ? Math.abs(Math.floor(p.index)) : (sIdx * 5 + pIdx);
+  const rotDeg = Number.isFinite(p?.rotDeg) ? p.rotDeg : (p?.rotated ? 90 : 0);
+  const contours = p?.contours && p.contours.xy && p.contours.offsets ? p.contours : null;
   return {
     x: Number(p?.x ?? 0) || 0,
     y: Number(p?.y ?? 0) || 0,
     width: w,
     height: h,
-    rotated: Boolean(p?.rotated),
+    rotated: Boolean(p?.rotated || Math.abs(rotDeg % 360) > 1e-4),
+    rotDeg,
+    contours,
     label: String(p?.label ?? p?.name ?? `P${pIdx + 1}`),
     colorIdx,
   };
@@ -163,6 +167,24 @@ function _snDimV(x, y0, y1, label) {
   ].join('');
 }
 
+function _snContourPathD(contours, ox, oy, scale) {
+  const xy = contours.xy;
+  const off = contours.offsets;
+  const nVerts = Math.floor(xy.length / 2);
+  const segs = [];
+  for (let r = 0; r < off.length; r++) {
+    const s = off[r];
+    const e = r + 1 < off.length ? off[r + 1] : nVerts;
+    if (e - s < 3) continue;
+    const parts = [];
+    for (let i = s; i < e; i++) {
+      parts.push(`${i === s ? 'M' : 'L'}${_snFmt(ox + xy[i * 2] * scale)},${_snFmt(oy + xy[i * 2 + 1] * scale)}`);
+    }
+    segs.push(parts.join(' ') + ' Z');
+  }
+  return segs.join(' ');
+}
+
 function _snRenderPart(part, ox, oy, scale, clipId) {
   const px = ox + part.x * scale;
   const py = oy + part.y * scale;
@@ -171,13 +193,18 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
   const fill = _snFills[part.colorIdx % _snFills.length];
   const stroke = _snStrokes[part.colorIdx % _snStrokes.length];
   const dimText = _snDimLabel(part.width, part.height);
-  const tooltip = `${part.label} (${dimText}${part.rotated ? ', rotated 90°' : ''})`;
+  const rotTag = part.rotDeg && Math.abs(part.rotDeg % 360) > 1e-4 ? `, rotated ${Math.round(part.rotDeg)}°` : (part.rotated ? ', rotated 90°' : '');
+  const tooltip = `${part.label} (${dimText}${rotTag})`;
+
+  const shapeSvg = part.contours
+    ? `<path d="${_snContourPathD(part.contours, ox, oy, scale)}" fill="${fill}" fill-rule="evenodd" stroke="${stroke}" stroke-width="1.1"/>`
+    : `<rect x="${_snFmt(px)}" y="${_snFmt(py)}" width="${_snFmt(pw)}" height="${_snFmt(ph)}" rx="1.5" fill="${fill}" stroke="${stroke}" stroke-width="1.1"/>`;
 
   const lines = [
     `<clipPath id="${clipId}"><rect x="${_snFmt(px)}" y="${_snFmt(py)}" width="${_snFmt(pw)}" height="${_snFmt(ph)}" rx="2"/></clipPath>`,
     `<g>`,
     `<title>${_snEscXml(tooltip)}</title>`,
-    `<rect x="${_snFmt(px)}" y="${_snFmt(py)}" width="${_snFmt(pw)}" height="${_snFmt(ph)}" rx="1.5" fill="${fill}" stroke="${stroke}" stroke-width="1.1"/>`,
+    shapeSvg,
     `<g clip-path="url(#${clipId})">`,
   ];
 
@@ -344,6 +371,6 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
   <rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>
   <text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>
   <text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Rotated 90°</text>
-  <text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">MaxRects BSSF · Top-left origin · mm</text>
+  <text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${nestResult?.packingMode === 'polygon' ? 'Blood Polygon Nest · Top-left origin · mm' : 'MaxRects BSSF · Top-left origin · mm'}</text>
 </svg>`;
 }

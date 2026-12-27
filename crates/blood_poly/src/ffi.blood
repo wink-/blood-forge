@@ -4,7 +4,7 @@ namespace blood_poly
 const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
 
 @export("poly_version")
-pub fn poly_version() -> u32 { 102u32 }
+pub fn poly_version() -> u32 { 103u32 }
 
 @export("poly_earcut_f64")
 pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
@@ -252,6 +252,76 @@ pub fn poly_slice_layer(
     slice_layer_toolpaths(verts, tris, params, mut out_xy, mut out_off, mut out_kind, mut out_segs, mut out_counts, mut out_stats)
 }
 
+@export("poly_kerf_compensate_2d")
+pub fn poly_kerf_compensate_2d(
+    rings_xy: [f64],
+    ring_off: [u32],
+    kerf: f64,
+    tool_radius: f64,
+    dogbone_mode: u32,
+    join_type: u32,
+    miter_limit: f64,
+    arc_segs: u32,
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let (cs, relieved) = fab_kerf_compensate_2d(
+        cs_from_flat(rings_xy, ring_off),
+        kerf, tool_radius, dogbone_mode, join_type, miter_limit, arc_segs,
+    )
+    if out_counts.len() >= 3 {
+        out_counts[2] = relieved
+    }
+    write_cs(cs, mut out_xy, mut out_off, mut out_counts)
+}
+
+@export("poly_project_footprint_2d")
+pub fn poly_project_footprint_2d(
+    verts: [f64],
+    tris: [u32],
+    grid_res: u32,
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let cs: CrossSection = fab_project_footprint_2d(verts, tris, grid_res)
+    write_cs(cs, mut out_xy, mut out_off, mut out_counts)
+}
+
+@export("poly_nest_polygons_2d")
+pub fn poly_nest_polygons_2d(
+    all_xy: [f64],
+    ring_off: [u32],
+    part_ring_off: [u32],
+    part_rot_steps: [u32],
+    sheet_w: f64,
+    sheet_h: f64,
+    kerf: f64,
+    margin: f64,
+    mode_flags: u32,
+    mut out_placed: [f64],
+    mut out_summary: [f64],
+) -> u32 {
+    fab_nest_polygons_2d(
+        all_xy, ring_off, part_ring_off, part_rot_steps,
+        sheet_w, sheet_h, kerf, margin, mode_flags,
+        mut out_placed, mut out_summary,
+    )
+}
+
+@export("poly_write_dxf_2d")
+pub fn poly_write_dxf_2d(
+    all_xy: [f64],
+    ring_off: [u32],
+    ring_layer_ids: [u32],
+    sheet_rects: [f64],
+    mut out_bytes: [u8],
+    mut out_len: [u32],
+) -> u32 {
+    fab_write_dxf_2d(all_xy, ring_off, ring_layer_ids, sheet_rects, mut out_bytes, mut out_len)
+}
+
 @export("poly_root")
 pub fn root(flag: u32) -> u32 {
     if flag == POLY_ROOT_MAGIC {
@@ -265,8 +335,10 @@ pub fn root(flag: u32) -> u32 {
         let verts: [f64; 24] = [0.0; 24]
         let out_verts: [f64; 24] = [0.0; 24]
         let counts: [u32; 2] = [0u32; 2]
+        let kcounts: [u32; 3] = [0u32; 3]
         let lcounts: [u32; 3] = [0u32; 3]
         let sl_cnt: [u32; 1] = [0u32; 1]
+        let dxf_len: [u32; 1] = [0u32; 1]
         let stats: [f64; 11] = [0.0; 11]
         let flags: [u32; 9] = [0u32; 9]
         let risk: [f32; 8] = [0.0; 8]
@@ -279,7 +351,14 @@ pub fn root(flag: u32) -> u32 {
         let l_params: [f64; 8] = [0.0; 8]
         let l_segs: [f64; 5] = [0.0; 5]
         let l_stats: [f64; 14] = [0.0; 14]
+        let n_placed: [f64; 8] = [0.0; 8]
+        let n_sum: [f64; 6] = [0.0; 6]
+        let part_off: [u32; 1] = [0u32; 1]
+        let part_rot: [u32; 1] = [1u32; 1]
+        let ring_lids: [u32; 1] = [0u32; 1]
+        let s_rects: [f64; 4] = [0.0; 4]
         let stl: [u8; 84] = [0u8; 84]
+        let dxf_buf: [u8; 64] = [0u8; 64]
         let _ = poly_version()
         let _ = poly_earcut_f64(coords, holes, 2u32, mut tris)
         let _ = poly_deviation_f64(coords, holes, 2u32, tris)
@@ -297,6 +376,10 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_auto_orient_3d(verts, tris, 45.0, 0.35, mut orient_res)
         let _ = poly_slice_mesh(verts, tris, sl_params, mut sl_sum, mut sl_thin, mut sl_cnt)
         let _ = poly_slice_layer(verts, tris, l_params, mut out_coords, mut out_holes, mut out_kinds, mut l_segs, mut lcounts, mut l_stats)
+        let _ = poly_kerf_compensate_2d(coords, holes, 0.2, 1.0, 1u32, 0u32, 2.0, 4u32, mut out_coords, mut out_holes, mut kcounts)
+        let _ = poly_project_footprint_2d(verts, tris, 32u32, mut out_coords, mut out_holes, mut counts)
+        let _ = poly_nest_polygons_2d(coords, holes, part_off, part_rot, 100.0, 100.0, 1.0, 2.0, 1u32, mut n_placed, mut n_sum)
+        let _ = poly_write_dxf_2d(coords, holes, ring_lids, s_rects, mut dxf_buf, mut dxf_len)
     }
     poly_version()
 }

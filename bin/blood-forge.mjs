@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Agent-friendly CLI for blood-forge v0.8.0.
+// Agent-friendly CLI for blood-forge v0.9.0.
 // Usage:
 //   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
-//   blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
-//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+//   blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -56,19 +56,22 @@ function serializeReport(res) {
     feaDiagnostic: res.fea && !res.fea.ok ? res.fea.diagnostic : null,
     feaSummary: res.fea?.ok ? res.fea.summary : null,
     feaHotspots: res.fea?.ok ? (res.fea.hotspots || []) : [],
+    feaBuckling: res.feaBuckling ? { summary: res.feaBuckling.summary, hotspots: res.feaBuckling.hotspots } : (res.fea?.buckling ? { summary: res.fea.buckling.summary, hotspots: res.fea.buckling.hotspots } : null),
+    feaJoints: res.feaJoints || res.fea?.joints || null,
+    feaEnvelopes: res.feaEnvelopes ? { summary: res.feaEnvelopes.summary, governingStressCombo: res.feaEnvelopes.governingStressCombo, governingDispCombo: res.feaEnvelopes.governingDispCombo, governingBucklingCombo: res.feaEnvelopes.governingBucklingCombo, combos: res.feaEnvelopes.combos } : (res.fea?.envelopes ? { summary: res.fea.envelopes.summary, governingStressCombo: res.fea.envelopes.governingStressCombo, governingDispCombo: res.fea.envelopes.governingDispCombo, governingBucklingCombo: res.fea.envelopes.governingBucklingCombo, combos: res.fea.envelopes.combos } : null),
     feaWarnings: res.fea?.warnings || [],
     balance: res.balance || null,
     cutListSummary: res.cutList
       ? { stockLen: res.cutList.stockLen, kerf: res.cutList.kerf, sticksUsed: res.cutList.sticksUsed, wastePct: Number(res.cutList.wastePct.toFixed(2)) }
       : null,
     sheetNestSummary: res.sheetNest
-      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)) }
+      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)), ...(res.sheetNest.packingMode ? { packingMode: res.sheetNest.packingMode } : {}) }
       : null,
     sheetNestSheets: res.sheetNest?.sheets
       ? res.sheetNest.sheets.map((sh) => ({
           sheet: sh.sheet,
           wastePct: Number(sh.wastePct.toFixed(2)),
-          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+          placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated, ...(p.rotDeg ? { rotDeg: p.rotDeg } : {}) })),
         }))
       : null,
     bom: res.bom || [],
@@ -115,8 +118,19 @@ function parseSliceOpts() {
   return opts;
 }
 
+function parseDxfOpts() {
+  const opts = {};
+  const kerf = flagVal('--kerf');
+  if (kerf !== null && Number.isFinite(Number(kerf))) opts.kerf = Number(kerf);
+  const tr = flagVal('--tool-radius');
+  if (tr !== null && Number.isFinite(Number(tr))) opts.toolRadius = Number(tr);
+  const db = flagVal('--dogbone');
+  if (db && ['none', 'dogbone', 'tbone_x', 'tbone_y'].includes(db)) opts.dogbone = db;
+  return opts;
+}
+
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, renderOpts = {}, sliceOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
+  const { outDir, slug, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
   const filesWritten = [];
   const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
   if (!needDir) return filesWritten;
@@ -173,7 +187,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
   }
   if (doDxf) {
-    const dxf = typeof res.toDXF === 'function' ? res.toDXF() : (res.sheetNest ? exportDXF(res.sheetNest) : '');
+    const dxf = typeof res.toDXF === 'function' ? res.toDXF(dxfOpts) : (res.sheetNest ? exportDXF(res.sheetNest, dxfOpts, forge.poly) : '');
     if (dxf && dxf.length > 0) {
       const p = resolve(outDir, `${slug}.dxf`);
       writeFileSync(p, dxf, 'utf8');
@@ -247,7 +261,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
         writeFileSync(p, bStl);
         filesWritten.push(p);
       }
-      summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
+      summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, packingMode: bed.packingMode, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
     } catch (err) {
       if (!wantPacket) throw err;
     }
@@ -269,6 +283,8 @@ if (cmd === 'catalog') {
     units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
     materials: Catalog.materials,
     sections,
+    welds: Catalog.welds,
+    bolts: Catalog.bolts,
     customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
   }, null, 2));
   process.exit(0);
@@ -323,7 +339,7 @@ if (cmd === 'design') {
       const goal = existsSync(resolve(optRaw)) ? JSON.parse(readFileSync(resolve(optRaw), 'utf8')) : JSON.parse(optRaw);
       const opt = await forge.optimize(spec, goal);
       res = opt.bestReport;
-      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
+      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
     } else {
       res = forge.design(spec);
     }
@@ -336,6 +352,7 @@ if (cmd === 'design') {
       slug,
       renderOpts: parseRenderOpts(),
       sliceOpts: parseSliceOpts(),
+      dxfOpts: parseDxfOpts(),
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
@@ -366,7 +383,7 @@ if (cmd === 'run') {
     const evalCode = flagVal('--eval');
     const scriptPath = evalCode ? null : args[1];
     if (!evalCode && (!scriptPath || scriptPath.startsWith('--'))) {
-      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]' } }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]' } }, null, 2));
       process.exit(2);
     }
     const paramsRaw = flagVal('--params');
@@ -391,6 +408,7 @@ if (cmd === 'run') {
       slug,
       renderOpts: parseRenderOpts(),
       sliceOpts: parseSliceOpts(),
+      dxfOpts: parseDxfOpts(),
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
@@ -415,10 +433,10 @@ if (cmd === 'run') {
   }
 }
 
-console.log(`blood-forge CLI v0.8.0 (zero-import Blood WASM CAD + 3D CSG + 2.5D Slicer + Quickhull + 3D FEA + Render/DEFLATE)
+console.log(`blood-forge CLI v0.9.0 (zero-import Blood WASM CAD + 3D CSG + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA Buckling/Joints/Envelopes/Sweep + Render/DEFLATE)
 Commands:
   blood-forge catalog | builders | types | docs | skill
   blood-forge diff <before.json> <after.json>
-  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
-  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
 `);

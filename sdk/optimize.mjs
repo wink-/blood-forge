@@ -2,6 +2,8 @@
 // All private helpers use the `_op` prefix for pack_studio.mjs concatenation safety.
 import { buildDesign, patchSpec } from './builders.mjs';
 import { compileCodemodeScript, diffReports } from './codemode.mjs';
+import { parseLengthMm, parseMassKg, parseForceN } from './units.mjs';
+import { Catalog } from './stiff.mjs';
 
 function _opExpandRange(spec) {
   if (Array.isArray(spec)) return spec;
@@ -57,6 +59,14 @@ function _opCheckConstraints(report, constraints = {}) {
   if (constraints.minSafetyFactor !== undefined) {
     const sf = report?.fea?.ok ? report.fea.summary.minSafetyFactor : (report?.metrics?.safetyFactor ?? 0);
     add('minSafetyFactor', sf >= constraints.minSafetyFactor, Number(Number(sf).toFixed(2)), `>= ${constraints.minSafetyFactor}`);
+  }
+  if (constraints.minBucklingSF !== undefined) {
+    const bsf = report?.fea?.ok ? (report.fea.summary.minBucklingSF ?? 999) : (report?.metrics?.minBucklingSF ?? 0);
+    add('minBucklingSF', bsf >= constraints.minBucklingSF, Number(Number(bsf).toFixed(2)), `>= ${constraints.minBucklingSF}`);
+  }
+  if (constraints.minJointSF !== undefined) {
+    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary.minJointSF : (report?.metrics?.minJointSF ?? 0);
+    add('minJointSF', jsf >= constraints.minJointSF, Number(Number(jsf).toFixed(2)), `>= ${constraints.minJointSF}`);
   }
   if (constraints.maxDeflectionMm !== undefined) {
     const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.metrics?.maxDeflectionMm ?? Infinity);
@@ -218,6 +228,362 @@ function _opCartesian(search) {
   return acc;
 }
 
+function _opScoreWasmTrailer(forge, baseSpec, candidates, constraints, objective, direction) {
+  const groups = new Map();
+  const secSet = new Set([baseSpec.railSection || 'rhs_2x3x0120', baseSpec.crossSection || 'shs_2x2x0120']);
+  for (const patch of candidates) {
+    const sp = patchSpec(baseSpec, patch);
+    const L = parseLengthMm(sp.deckLength, 2438);
+    const W = parseLengthMm(sp.deckWidth, 1524);
+    const tongueL = parseLengthMm(sp.tongueLength, 1150);
+    const axleOffsetPct = Number(sp.axleOffsetPct ?? 63);
+    const axleX = (L * axleOffsetPct) / 100;
+    const rawXs = [0, L * 0.25, L * 0.5, axleX, L * 0.75, L].sort((a, b) => a - b);
+    const xs = [];
+    for (const x of rawXs) {
+      if (xs.length === 0 || Math.abs(x - xs[xs.length - 1]) > 40) xs.push(x);
+    }
+    const axleIdx = xs.reduce((best, x, i) => (Math.abs(x - axleX) < Math.abs(xs[best] - axleX) ? i : best), 0);
+    const rId = sp.railSection || 'rhs_2x3x0120';
+    const cId = sp.crossSection || 'shs_2x2x0120';
+    const mId = sp.material || 'steel_a500b';
+    secSet.add(rId);
+    secSet.add(cId);
+    const key = `${mId}|${xs.length}|${axleIdx}`;
+    if (!groups.has(key)) groups.set(key, { mId, nx: xs.length, axleIdx, items: [] });
+    groups.get(key).items.push({ patch, sp, L, W, tongueL, xs, actualAxleX: xs[axleIdx], rId, cId });
+  }
+
+  const allSecs = [...secSet].filter((id) => Catalog.sections[id]);
+  const secIdxMap = new Map(allSecs.map((id, i) => [id, i]));
+  const out = [];
+
+  for (const grp of groups.values()) {
+    const steel = Catalog.materials[grp.mId] || Catalog.materials.steel_a500b;
+    const fm = new forge.FrameModel();
+    const yFrame = 420;
+    fm.addNode('HITCH', -1150, yFrame, 0);
+    for (let i = 0; i < grp.nx; i++) {
+      fm.addNode(`L${i}`, i * 500, yFrame, -762);
+      fm.addNode(`R${i}`, i * 500, yFrame, 762);
+    }
+    fm.defSupport('HITCH', true, true, true, false, false, false);
+    fm.defSupport(`L${grp.axleIdx}`, false, true, true, false, false, false);
+    fm.defSupport(`R${grp.axleIdx}`, false, true, false, false, false, false);
+    fm.addMaterial(grp.mId, grp.mId);
+    for (const sid of allSecs) fm.addSection(sid, sid);
+    const baseSec = allSecs[0];
+    for (let i = 0; i < grp.nx - 1; i++) {
+      fm.addMember(`rail_L_${i}`, `L${i}`, `L${i + 1}`, grp.mId, baseSec);
+      fm.addMember(`rail_R_${i}`, `R${i}`, `R${i + 1}`, grp.mId, baseSec);
+    }
+    for (let i = 0; i < grp.nx; i++) {
+      fm.addMember(`cross_${i}`, `L${i}`, `R${i}`, grp.mId, baseSec);
+    }
+    fm.addMember('tongue_L', 'HITCH', 'L0', grp.mId, baseSec);
+    fm.addMember('tongue_R', 'HITCH', 'R0', grp.mId, baseSec);
+    for (let i = 0; i < grp.nx - 1; i++) {
+      fm.addMemberDistLoad(`rail_L_${i}`, 'FY', -1, -1, 0, null, 'Payload');
+      fm.addMemberDistLoad(`rail_R_${i}`, 'FY', -1, -1, 0, null, 'Payload');
+      fm.addMemberDistLoad(`rail_L_${i}`, 'FY', -1, -1, 0, null, 'Dead');
+      fm.addMemberDistLoad(`rail_R_${i}`, 'FY', -1, -1, 0, null, 'Dead');
+    }
+
+    const variants = [];
+    const meta = [];
+    for (const it of grp.items) {
+      const { sp, L, W, tongueL, xs, actualAxleX, rId, cId } = it;
+      const hw = W * 0.5;
+      const hitchX = -tongueL;
+      const payloadKg = parseMassKg(sp.payload ?? sp.payloadKg, 1134);
+      const dynFactor = Number(sp.dynFactor ?? 1.5);
+      const rSi = secIdxMap.get(rId) ?? 0;
+      const cSi = secIdxMap.get(cId) ?? 0;
+      const rSec = Catalog.sections[rId] || Catalog.sections.rhs_2x3x0120;
+      const wAvg = -(payloadKg * 9.81 * 0.5) / L;
+      const wSelf = -rSec.a * steel.rho * 9.81;
+
+      const nodes = { HITCH: [hitchX, yFrame, 0] };
+      for (let i = 0; i < xs.length; i++) {
+        nodes[`L${i}`] = [xs[i], yFrame, -hw];
+        nodes[`R${i}`] = [xs[i], yFrame, hw];
+      }
+      const secIdx = [];
+      for (let i = 0; i < xs.length - 1; i++) { secIdx.push(rSi, rSi); }
+      for (let i = 0; i < xs.length; i++) {
+        const isEnd = i === 0 || i === xs.length - 1;
+        secIdx.push(isEnd ? rSi : cSi);
+      }
+      secIdx.push(rSi, rSi);
+      const distW = [];
+      for (let i = 0; i < xs.length - 1; i++) distW.push(wAvg, wAvg, wSelf, wSelf);
+
+      variants.push({
+        secIdx,
+        nodes,
+        distW,
+        balance: { hitchX, axleX: actualAxleX, payloadKg, payloadX: L * 0.5, extraAxleKg: 48 },
+      });
+      meta.push({ patch: it.patch, sp, dynFactor });
+    }
+
+    // Group by dynFactor so each combo call uses exact factors
+    const byDyn = new Map();
+    for (let i = 0; i < variants.length; i++) {
+      const df = meta[i].dynFactor;
+      if (!byDyn.has(df)) byDyn.set(df, { vars: [], metas: [] });
+      byDyn.get(df).vars.push(variants[i]);
+      byDyn.get(df).metas.push(meta[i]);
+    }
+    for (const [df, bucket] of byDyn.entries()) {
+      const swept = fm.sweep(bucket.vars, { combos: { Dead: 1.0, Payload: df }, useSentinelX2: true });
+      for (let i = 0; i < swept.length; i++) {
+        const sr = swept[i];
+        const m = bucket.metas[i];
+        const tMin = Number(m.sp.targetTongueMinPct ?? 10);
+        const tMax = Number(m.sp.targetTongueMaxPct ?? 15);
+        const minSF = Number(m.sp.minSafetyFactor ?? constraints.minSafetyFactor ?? 1.5);
+        const reqSF = constraints.minSafetyFactor ?? minSF;
+        const reqBSF = constraints.minBucklingSF;
+        const twRange = Array.isArray(constraints.tongueWeightRange) ? constraints.tongueWeightRange : [tMin, tMax];
+        let failCnt = 0;
+        if (!sr.ok) failCnt += 2;
+        if (sr.minSafetyFactor < reqSF) failCnt++;
+        if (sr.minSafetyFactor < minSF) failCnt++;
+        if (reqBSF !== undefined && sr.minBucklingSF < reqBSF) failCnt++;
+        if (constraints.maxDeflectionMm !== undefined && sr.maxDisp > constraints.maxDeflectionMm) failCnt++;
+        if (sr.tongueWeightPct < twRange[0] || sr.tongueWeightPct > twRange[1]) failCnt++;
+        if (sr.tongueWeightPct < 10 || sr.tongueWeightPct > 15) failCnt++;
+        if (constraints.maxWeightKg !== undefined && sr.totalMassKg > constraints.maxWeightKg) failCnt++;
+        let score = sr.totalMassKg;
+        if (objective === 'deflection') score = sr.maxDisp;
+        else if (objective === 'safetyFactor') score = sr.minSafetyFactor;
+        out.push({ patch: m.patch, spec: m.sp, failCnt, metAll: failCnt === 0, score, sr });
+      }
+    }
+  }
+
+  out.sort((a, b) => {
+    if (a.metAll !== b.metAll) return a.metAll ? -1 : 1;
+    if (a.failCnt !== b.failCnt) return a.failCnt - b.failCnt;
+    return direction === 'max' ? b.score - a.score : a.score - b.score;
+  });
+  return out;
+}
+
+function _opScoreWasmWorkbench(forge, baseSpec, candidates, constraints, objective, direction) {
+  const secSet = new Set([baseSpec.legSection || 'lumber_4x4', baseSpec.apronSection || 'lumber_2x4']);
+  for (const patch of candidates) {
+    const sp = patchSpec(baseSpec, patch);
+    secSet.add(sp.legSection || 'lumber_4x4');
+    secSet.add(sp.apronSection || 'lumber_2x4');
+  }
+  const allSecs = [...secSet].filter((id) => Catalog.sections[id]);
+  const secIdxMap = new Map(allSecs.map((id, i) => [id, i]));
+  const fm = new forge.FrameModel();
+  const baseNodes = [
+    ['BL0', -650, 0, -200], ['BR0', 650, 0, -200], ['FR0', 650, 0, 200], ['FL0', -650, 0, 200],
+    ['BL1', -650, 200, -200], ['BR1', 650, 200, -200], ['FR1', 650, 200, 200], ['FL1', -650, 200, 200],
+    ['BL2', -650, 780, -200], ['BR2', 650, 780, -200], ['FR2', 650, 780, 200], ['FL2', -650, 780, 200],
+    ['MB2', 0, 780, -200], ['MF2', 0, 780, 200],
+  ];
+  for (const [id, x, y, z] of baseNodes) fm.addNode(id, x, y, z);
+  fm.defSupport('BL0', true, true, true, false, false, false);
+  fm.defSupport('BR0', true, true, true, false, false, false);
+  fm.defSupport('FR0', true, true, true, false, false, false);
+  fm.defSupport('FL0', true, true, true, false, false, false);
+  fm.addMaterial('Fir', 'douglas_fir');
+  for (const sid of allSecs) fm.addSection(sid, sid);
+  const s0 = allSecs[0];
+  fm.addMember('L1a', 'BL0', 'BL1', 'Fir', s0).addMember('L1b', 'BL1', 'BL2', 'Fir', s0);
+  fm.addMember('L2a', 'BR0', 'BR1', 'Fir', s0).addMember('L2b', 'BR1', 'BR2', 'Fir', s0);
+  fm.addMember('L3a', 'FR0', 'FR1', 'Fir', s0).addMember('L3b', 'FR1', 'FR2', 'Fir', s0);
+  fm.addMember('L4a', 'FL0', 'FL1', 'Fir', s0).addMember('L4b', 'FL1', 'FL2', 'Fir', s0);
+  fm.addMember('SB', 'BL1', 'BR1', 'Fir', s0).addMember('SF', 'FL1', 'FR1', 'Fir', s0);
+  fm.addMember('SL', 'BL1', 'FL1', 'Fir', s0).addMember('SR', 'BR1', 'FR1', 'Fir', s0);
+  fm.addMember('AB1', 'BL2', 'MB2', 'Fir', s0).addMember('AB2', 'MB2', 'BR2', 'Fir', s0);
+  fm.addMember('AF1', 'FL2', 'MF2', 'Fir', s0).addMember('AF2', 'MF2', 'FR2', 'Fir', s0);
+  fm.addMember('AL', 'BL2', 'FL2', 'Fir', s0).addMember('AR', 'BR2', 'FR2', 'Fir', s0);
+  fm.addMember('CM', 'MB2', 'MF2', 'Fir', s0);
+  fm.addMemberDistLoad('AB1', 'FY', -1, -1, 0, null, 'Live');
+  fm.addMemberDistLoad('AB2', 'FY', -1, -1, 0, null, 'Live');
+  fm.addMemberDistLoad('AF1', 'FY', -1, -1, 0, null, 'Live');
+  fm.addMemberDistLoad('AF2', 'FY', -1, -1, 0, null, 'Live');
+
+  const variants = [];
+  const meta = [];
+  for (const patch of candidates) {
+    const sp = patchSpec(baseSpec, patch);
+    const L = parseLengthMm(sp.length, 1524);
+    const D = parseLengthMm(sp.depth, 610);
+    const H = parseLengthMm(sp.height, 865);
+    const loadN = parseForceN(sp.load ?? sp.loadN, 1800);
+    const topPlies = Math.max(1, Math.round(Number(sp.topPlies ?? 2)));
+    const plyT = parseLengthMm(sp.plyThickness, 19.05);
+    const legSecId = sp.legSection || 'lumber_4x4';
+    const apronSecId = sp.apronSection || 'lumber_2x4';
+    const legSec = Catalog.sections[legSecId] || Catalog.sections.lumber_4x4;
+    const apronSec = Catalog.sections[apronSecId] || Catalog.sections.lumber_2x4;
+    const lowerShelf = sp.lowerShelf !== false;
+    const shelfY = parseLengthMm(sp.shelfHeight, 200);
+    const topT = topPlies * plyT;
+    const legW = Math.max(legSec.b, legSec.h);
+    const legD = Math.min(legSec.b, legSec.h);
+    const apronH = Math.max(apronSec.b, apronSec.h);
+    const fx = Math.max(legW + 40, L * 0.5 - 55 - legW * 0.5);
+    const fz = Math.max(legD + 40, D * 0.5 - 55 - legD * 0.5);
+    const legH = Math.max(200, H - topT);
+    const upperY = legH - apronH * 0.5;
+    const wTop = -(loadN * 0.45) / (fx * 2);
+
+    const nodes = {
+      BL0: [-fx, 0, -fz], BR0: [fx, 0, -fz], FR0: [fx, 0, fz], FL0: [-fx, 0, fz],
+      BL1: [-fx, shelfY, -fz], BR1: [fx, shelfY, -fz], FR1: [fx, shelfY, fz], FL1: [-fx, shelfY, fz],
+      BL2: [-fx, upperY, -fz], BR2: [fx, upperY, -fz], FR2: [fx, upperY, fz], FL2: [-fx, upperY, fz],
+      MB2: [0, upperY, -fz], MF2: [0, upperY, fz],
+    };
+    const lSi = secIdxMap.get(legSecId) ?? 0;
+    const aSi = secIdxMap.get(apronSecId) ?? 0;
+    const secIdx = [
+      lSi, lSi, lSi, lSi, lSi, lSi, lSi, lSi,
+      aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi,
+    ];
+    variants.push({ nodes, secIdx, distW: [wTop, wTop, wTop, wTop] });
+    meta.push({ patch, sp, L, D, fx, fz, legW, legD, topPlies, lowerShelf });
+  }
+
+  // Note: add point/rack loads via a base-free check if rackN is non-zero by using first candidate rackN
+  const rackN = parseForceN(baseSpec.racking ?? baseSpec.rackingN, 450);
+  const loadN0 = parseForceN(baseSpec.load ?? baseSpec.loadN, 1800);
+  fm.addNodalLoad('MF2', 'FY', -loadN0 * 0.10, 'Live');
+  fm.addNodalLoad('FL2', 'FX', rackN * 0.5, 'Rack');
+  fm.addNodalLoad('BL2', 'FX', rackN * 0.5, 'Rack');
+
+  const swept = fm.sweep(variants, { combos: { Live: 1.0, Rack: 1.0 }, useSentinelX2: true });
+  const out = [];
+  for (let i = 0; i < swept.length; i++) {
+    const sr = swept[i];
+    const m = meta[i];
+    const sp = m.sp;
+    let sheetsUsed = 1;
+    let sheetWastePct = 0;
+    if (constraints.maxSheets !== undefined || objective === 'sheets' || objective === 'waste') {
+      const sheetW = parseLengthMm(sp.sheetW, 2440);
+      const sheetH = parseLengthMm(sp.sheetH, 1220);
+      const kerf = parseLengthMm(sp.kerf, 3.2);
+      const margin = parseLengthMm(sp.sheetMargin, 6);
+      const items = [{ label: 'Benchtop Lam', width: m.L, height: m.D, qty: m.topPlies }];
+      if (m.lowerShelf) {
+        items.push({ label: 'Lower Shelf', width: Math.max(40, m.fx * 2 - m.legW), height: Math.max(60, m.fz * 2 - m.legD), qty: 1 });
+      }
+      try {
+        const sn = forge.nestSheets(items, sheetW, sheetH, { kerf, margin });
+        sheetsUsed = sn.sheetsUsed;
+        sheetWastePct = sn.wastePct;
+      } catch {
+        sheetsUsed = Infinity;
+        sheetWastePct = 100;
+      }
+    }
+    const minSF = Number(sp.minSafetyFactor ?? constraints.minSafetyFactor ?? 2.0);
+    const reqSF = constraints.minSafetyFactor ?? minSF;
+    const reqBSF = constraints.minBucklingSF;
+    const l360 = (m.fx * 2) / 360;
+    const enforceL360 = sp.enforceL360 !== false;
+    let failCnt = 0;
+    if (!sr.ok) failCnt += 2;
+    if (sr.minSafetyFactor < reqSF) failCnt++;
+    if (sr.minSafetyFactor < minSF) failCnt++;
+    if (reqBSF !== undefined && sr.minBucklingSF < reqBSF) failCnt++;
+    if (constraints.maxDeflectionMm !== undefined && sr.maxDisp > constraints.maxDeflectionMm) failCnt++;
+    if (enforceL360 && sr.maxDisp > l360) failCnt++;
+    if (constraints.maxSheets !== undefined && sheetsUsed > constraints.maxSheets) failCnt++;
+    let score = sr.totalMassKg;
+    if (objective === 'deflection') score = sr.maxDisp;
+    else if (objective === 'safetyFactor') score = sr.minSafetyFactor;
+    else if (objective === 'sheets') score = sheetsUsed;
+    else if (objective === 'waste') score = sheetWastePct;
+    out.push({ patch: m.patch, spec: sp, failCnt, metAll: failCnt === 0, score, sr });
+  }
+  out.sort((a, b) => {
+    if (a.metAll !== b.metAll) return a.metAll ? -1 : 1;
+    if (a.failCnt !== b.failCnt) return a.failCnt - b.failCnt;
+    return direction === 'max' ? b.score - a.score : a.score - b.score;
+  });
+  return out;
+}
+
+function _opScoreWasmFrame(forge, baseSpec, candidates, constraints, objective, direction) {
+  const defMatId = baseSpec.material || 'steel_a500b';
+  const defSecId = baseSpec.section || 'rhs_2x3x0120';
+  const members = Array.isArray(baseSpec.members) ? baseSpec.members : [];
+  if (members.length === 0 || !baseSpec.nodes) return null;
+  const matIds = new Set([defMatId]);
+  const secIds = new Set([defSecId]);
+  for (const m of members) {
+    if (m.material) matIds.add(m.material);
+    if (m.section) secIds.add(m.section);
+  }
+  for (const patch of candidates) {
+    if (patch.section) secIds.add(patch.section);
+  }
+  const allSecs = [...secIds].filter((id) => Catalog.sections[id]);
+  const secIdxMap = new Map(allSecs.map((id, i) => [id, i]));
+  const fm = new forge.FrameModel();
+  for (const [id, pt] of Object.entries(baseSpec.nodes)) {
+    fm.addNode(id, parseLengthMm(pt[0], 0), parseLengthMm(pt[1], 0), parseLengthMm(pt[2], 0));
+  }
+  for (const [id, sup] of Object.entries(baseSpec.supports || {})) {
+    const arr = Array.isArray(sup) ? sup.map(Boolean)
+      : (sup === 'fixed' ? [true, true, true, true, true, true]
+        : (sup === 'roller_y' ? [false, true, false, false, false, false]
+          : (sup === 'roller_yz' ? [false, true, true, false, false, false]
+            : [true, true, true, false, false, false])));
+    fm.defSupport(id, arr[0], arr[1], arr[2], arr[3], arr[4], arr[5]);
+  }
+  for (const id of matIds) fm.addMaterial(id, id);
+  for (const id of allSecs) fm.addSection(id, id);
+  for (const m of members) {
+    fm.addMember(m.name, m.ni, m.nj, m.material || defMatId, m.section || defSecId, m.rotationDeg || 0, m.releases || null, m.effectiveLengthK || 0);
+  }
+  const combo = baseSpec.combo && typeof baseSpec.combo === 'object' ? { ...baseSpec.combo } : { Default: 1.0 };
+  for (const ld of (baseSpec.loads || [])) {
+    const cname = ld.caseName || 'Default';
+    if (!combo[cname] && baseSpec.combo === undefined && baseSpec.combos === undefined) combo[cname] = 1.0;
+    if (ld.kind === 'nodal') fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), cname);
+    else if (ld.kind === 'memberPoint') fm.addMemberPtLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), parseLengthMm(ld.x, 0), cname);
+    else if (ld.kind === 'memberDist') fm.addMemberDistLoad(ld.target, ld.dir, Number(ld.w1 ?? 0), Number(ld.w2 ?? ld.w1 ?? 0), parseLengthMm(ld.x1, 0), ld.x2 ?? null, cname);
+  }
+  const variants = candidates.map((patch) => {
+    const sp = patchSpec(baseSpec, patch);
+    const si = secIdxMap.get(sp.section || defSecId) ?? 0;
+    return { secIdx: members.map((m) => (patch.section ? si : (secIdxMap.get(m.section || defSecId) ?? si))) };
+  });
+  const swept = fm.sweep(variants, { combos: baseSpec.combos || combo });
+  const out = swept.map((sr, i) => {
+    const sp = patchSpec(baseSpec, candidates[i]);
+    const minSF = Number(sp.minSafetyFactor ?? constraints.minSafetyFactor ?? 1.5);
+    const reqSF = constraints.minSafetyFactor ?? minSF;
+    const reqBSF = constraints.minBucklingSF ?? minSF;
+    let failCnt = 0;
+    if (!sr.ok) failCnt += 2;
+    if (sr.minSafetyFactor < reqSF) failCnt++;
+    if (sr.minBucklingSF < reqBSF) failCnt++;
+    if (constraints.maxDeflectionMm !== undefined && sr.maxDisp > constraints.maxDeflectionMm) failCnt++;
+    if (constraints.maxWeightKg !== undefined && sr.totalMassKg > constraints.maxWeightKg) failCnt++;
+    let score = sr.totalMassKg;
+    if (objective === 'deflection') score = sr.maxDisp;
+    else if (objective === 'safetyFactor') score = sr.minSafetyFactor;
+    return { patch: candidates[i], spec: sp, failCnt, metAll: failCnt === 0, score, sr };
+  });
+  out.sort((a, b) => {
+    if (a.metAll !== b.metAll) return a.metAll ? -1 : 1;
+    if (a.failCnt !== b.failCnt) return a.failCnt - b.failCnt;
+    return direction === 'max' ? b.score - a.score : a.score - b.score;
+  });
+  return out;
+}
+
 export async function optimizeDesign(forge, target, goalSpec = {}) {
   const t0 = performance.now();
   const constraints = goalSpec.constraints || goalSpec.goals || {};
@@ -291,22 +657,6 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     metAll: startMet,
   }];
 
-  let iterations = 1;
-  for (const patch of candidates) {
-    if (iterations >= maxEval) break;
-    if (Object.keys(patch).length === 0) continue;
-    try {
-      const ev = await evalFn(patch);
-      const checks = _opCheckConstraints(ev.report, constraints);
-      const metAll = checks.every((c) => c.pass);
-      const score = _opExtractMetric(ev.report, objective);
-      scored.push({ patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
-      iterations++;
-    } catch {
-      iterations++;
-    }
-  }
-
   const cmp = (a, b) => {
     if (a.metAll !== b.metAll) return a.metAll ? -1 : 1;
     const aFail = a.checks.filter((c) => !c.pass).length;
@@ -315,34 +665,135 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     if (direction === 'max') return b.score - a.score;
     return a.score - b.score;
   };
-  scored.sort(cmp);
 
-  // Local fine refinement for trailer axleOffsetPct around winning band
-  if (mode === 'spec' && baseSpec.kind === 'trailer' && scored.length > 0 && !goalSpec.search?.axleOffsetPct && iterations < maxEval) {
-    const win = scored[0];
-    const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
-    const fineOffsets = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1].filter((v) => v >= 50 && v <= 72);
-    for (const ax of fineOffsets) {
+  let iterations = 1;
+  let fullBuilds = 1;
+  let usedWasmSweep = false;
+  let sweepEvaluated = 0;
+  let sweepMs = 0;
+
+  const specKind = mode === 'spec' ? String(baseSpec.kind || '').toLowerCase() : '';
+  const canUseSweep = (
+    goalSpec.useWasmSweep !== false &&
+    mode === 'spec' &&
+    typeof forge.FrameModel?.prototype?.sweep === 'function' &&
+    (specKind === 'trailer' || specKind === 'workbench' || specKind === 'frame') &&
+    !baseSpec.combos &&
+    !baseSpec.joints &&
+    constraints.minJointSF === undefined &&
+    constraints.zeroUndercuts === undefined &&
+    constraints.fitsSinglePrintPlate === undefined &&
+    (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
+    (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
+    (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && candidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor'))))
+  );
+
+  if (canUseSweep && candidates.length > 0) {
+    const validCands = candidates.filter((p) => Object.keys(p).length > 0);
+    // Avoid workbench sweep mismatch if load is varied in search (since MF2 point load depends on loadN).
+    const wbVaryLoad = specKind === 'workbench' && validCands.some((p) => p.load !== undefined || p.loadN !== undefined || p.racking !== undefined || p.rackingN !== undefined);
+    if (validCands.length > 0 && !wbVaryLoad) {
+      const ts = performance.now();
+      let ranked = null;
+      if (specKind === 'trailer') ranked = _opScoreWasmTrailer(forge, baseSpec, validCands, constraints, objective, direction);
+      else if (specKind === 'workbench') ranked = _opScoreWasmWorkbench(forge, baseSpec, validCands, constraints, objective, direction);
+      else if (specKind === 'frame') ranked = _opScoreWasmFrame(forge, baseSpec, validCands, constraints, objective, direction);
+      sweepMs = Number((performance.now() - ts).toFixed(2));
+      if (Array.isArray(ranked) && ranked.length > 0) {
+        usedWasmSweep = true;
+        sweepEvaluated = ranked.length;
+        iterations += ranked.length;
+        // Build full 3D solids for the top-ranked swept finalist; only try #2/#3 if a JS-side check fails.
+        const finalists = ranked.slice(0, Math.min(3, ranked.length));
+        for (const fin of finalists) {
+          try {
+            const ev = await evalFn(fin.patch);
+            const checks = _opCheckConstraints(ev.report, constraints);
+            const metAll = checks.every((c) => c.pass);
+            const score = _opExtractMetric(ev.report, objective);
+            scored.push({ patch: fin.patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
+            fullBuilds++;
+            if (metAll) break;
+          } catch {
+            // Skip failing finalist
+          }
+        }
+        scored.sort(cmp);
+        // Fine trailer axle refinement inside WASM sweep!
+        if (specKind === 'trailer' && scored.length > 0 && !goalSpec.search?.axleOffsetPct && iterations < maxEval) {
+          const win = scored[0];
+          const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
+          const finePatches = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1]
+            .filter((v) => v >= 50 && v <= 72)
+            .map((ax) => ({ ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) }));
+          if (finePatches.length > 0) {
+            const tf = performance.now();
+            const fineRanked = _opScoreWasmTrailer(forge, baseSpec, finePatches, constraints, objective, direction);
+            sweepMs = Number((sweepMs + (performance.now() - tf)).toFixed(2));
+            sweepEvaluated += finePatches.length;
+            iterations += finePatches.length;
+            if (fineRanked.length > 0) {
+              const ev = await evalFn(fineRanked[0].patch);
+              const checks = _opCheckConstraints(ev.report, constraints);
+              scored.push({
+                patch: fineRanked[0].patch, spec: ev.spec, params: ev.params, report: ev.report,
+                score: _opExtractMetric(ev.report, objective), checks, metAll: checks.every((c) => c.pass),
+              });
+              fullBuilds++;
+              scored.sort(cmp);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!usedWasmSweep) {
+    for (const patch of candidates) {
       if (iterations >= maxEval) break;
-      const patch = { ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) };
+      if (Object.keys(patch).length === 0) continue;
       try {
         const ev = await evalFn(patch);
         const checks = _opCheckConstraints(ev.report, constraints);
-        scored.push({
-          patch,
-          spec: ev.spec,
-          params: ev.params,
-          report: ev.report,
-          score: _opExtractMetric(ev.report, objective),
-          checks,
-          metAll: checks.every((c) => c.pass),
-        });
+        const metAll = checks.every((c) => c.pass);
+        const score = _opExtractMetric(ev.report, objective);
+        scored.push({ patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
         iterations++;
+        fullBuilds++;
       } catch {
         iterations++;
       }
     }
     scored.sort(cmp);
+
+    // Local fine refinement for trailer axleOffsetPct around winning band
+    if (mode === 'spec' && baseSpec.kind === 'trailer' && scored.length > 0 && !goalSpec.search?.axleOffsetPct && iterations < maxEval) {
+      const win = scored[0];
+      const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
+      const fineOffsets = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1].filter((v) => v >= 50 && v <= 72);
+      for (const ax of fineOffsets) {
+        if (iterations >= maxEval) break;
+        const patch = { ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) };
+        try {
+          const ev = await evalFn(patch);
+          const checks = _opCheckConstraints(ev.report, constraints);
+          scored.push({
+            patch,
+            spec: ev.spec,
+            params: ev.params,
+            report: ev.report,
+            score: _opExtractMetric(ev.report, objective),
+            checks,
+            metAll: checks.every((c) => c.pass),
+          });
+          iterations++;
+          fullBuilds++;
+        } catch {
+          iterations++;
+        }
+      }
+      scored.sort(cmp);
+    }
   }
 
   const best = scored[0];
@@ -356,15 +807,17 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   }));
 
   const truncNote = truncatedFrom ? ` (stride-sampled from ${truncatedFrom} grid candidates)` : '';
+  const sweepNote = usedWasmSweep ? ` [WASM sweep: ${sweepEvaluated} in ${sweepMs} ms, ${fullBuilds} full builds]` : '';
   const explanation = best.metAll
-    ? `Found feasible design in ${iterations} evaluations (${elapsedMs} ms)${truncNote} with ${objective}=${Number.isFinite(best.score) ? best.score.toFixed(2) : best.score} (${direction}).`
-    : `No candidate satisfied all constraints within ${iterations} evaluations (${elapsedMs} ms)${truncNote}. Closest candidate failed: ${best.checks.filter((c) => !c.pass).map((c) => `${c.name} (${c.actual} vs ${c.target})`).join(', ')}.`;
+    ? `Found feasible design in ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote} with ${objective}=${Number.isFinite(best.score) ? best.score.toFixed(2) : best.score} (${direction}).`
+    : `No candidate satisfied all constraints within ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote}. Closest candidate failed: ${best.checks.filter((c) => !c.pass).map((c) => `${c.name} (${c.actual} vs ${c.target})`).join(', ')}.`;
 
   return {
     ok: best.metAll,
     metAllConstraints: best.metAll,
     iterations,
     elapsedMs,
+    sweepStats: { usedWasmSweep, sweepEvaluated, fullBuilds, sweepMs },
     objective,
     direction,
     score: Number.isFinite(best.score) ? Number(best.score.toFixed(3)) : null,

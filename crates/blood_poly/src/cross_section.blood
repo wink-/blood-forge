@@ -141,7 +141,7 @@ pub fn cs_contains_point(cs: CrossSection, px: f64, py: f64) -> bool {
 }
 
 // Returns a strictly interior sample point inside a simple polygon ring using an extreme-vertex ear.
-priv fn cs_strict_interior_pt(xy: [f64], s: u64, e: u64) -> (f64, f64) {
+pub fn cs_strict_interior_pt(xy: [f64], s: u64, e: u64) -> (f64, f64) {
     let n: u64 = e - s
     if n < 3 { return (0.0, 0.0) }
     let v_min: u64 = s

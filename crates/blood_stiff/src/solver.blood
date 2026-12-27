@@ -143,7 +143,7 @@ priv fn make_empty_seg(x1: f64, x2: f64, ei: f64, ea: f64) -> BeamSeg {
     }
 }
 
-priv fn segment_member(
+pub fn segment_member(
     m_idx: u32,
     len: f64,
     mat: Material,

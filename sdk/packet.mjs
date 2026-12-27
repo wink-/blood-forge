@@ -73,6 +73,10 @@ export function renderShopMarkdown(report, spec = null) {
       const s = r.fea.summary;
       lines.push(`- **Peak von Mises Stress:** ${s.maxVmStress.toFixed(2)} MPa`);
       lines.push(`- **Min Safety Factor:** ${s.minSafetyFactor.toFixed(2)}`);
+      if (Number.isFinite(s.minBucklingSF)) {
+        const bGov = s.governingBucklingMember ? ` (\`${s.governingBucklingMember}\`)` : '';
+        lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF.toFixed(2)}${bGov}`);
+      }
       lines.push(`- **Max Deflection:** ${s.maxDisp.toFixed(2)} mm`);
       lines.push(`- **Frame Mass:** ${s.totalMassKg.toFixed(2)} kg`);
       const hotspots = r.feaHotspots || r.fea.hotspots || [];
@@ -82,6 +86,29 @@ export function renderShopMarkdown(report, spec = null) {
         lines.push('| --- | --- | --- | ---: | ---: | ---: |');
         for (const h of hotspots) {
           lines.push(`| \`${_pkEsc(h.name)}\` | ${_pkEsc(h.section)} | ${_pkEsc(h.material)} | ${h.peakVmStress} | ${h.safetyFactor} | ${(h.peakUtilization * 100).toFixed(1)}% |`);
+        }
+      }
+      const env = r.feaEnvelopes || r.fea.envelopes;
+      if (env && Array.isArray(env.combos) && env.combos.length > 0) {
+        lines.push('');
+        lines.push('### Load Combination Envelopes');
+        lines.push('');
+        lines.push('| Load Combo | Max Disp (mm) | Peak σvM (MPa) | Min Yield SF | Min Buckling SF | Gov. Member |');
+        lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
+        for (const c of env.combos) {
+          const star = c.name === env.governingStressCombo ? ' ★' : '';
+          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${c.maxDisp.toFixed(2)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${c.minBucklingSF.toFixed(2)} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
+        }
+      }
+      const joints = r.feaJoints || r.fea.joints;
+      if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
+        lines.push('');
+        lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
+        lines.push('');
+        lines.push('| Joint | Type | Mode | Demand (MPa) | Capacity (MPa) | Util | SF |');
+        lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
+        for (const jt of joints.joints) {
+          lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
         }
       }
     } else {

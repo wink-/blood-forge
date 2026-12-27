@@ -174,7 +174,7 @@ console.log('Running 5 Item #1 (blood_render.wasm v0.6.1) dogfood tests...');
   const mcp = new McpClient();
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.serverInfo.version, '0.8.0');
+    assert.equal(init.serverInfo.version, '0.9.0');
 
     const encSpec = {
       kind: 'enclosure',

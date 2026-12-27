@@ -58,6 +58,22 @@ export const Catalog = {
     lumber_4x4: rectTube(88.9, 88.9, 0),
     customRect: rectTube,
   },
+  welds: {
+    // Fillet weld consumables: fExx (MPa)
+    er70s6: { name: 'ER70S-6 MIG (70 ksi)', fExx: 482.6, defaultLegMm: 4.8 },
+    e7018: { name: 'E7018 Stick (70 ksi)', fExx: 482.6, defaultLegMm: 6.4 },
+    e6011: { name: 'E6011 Stick (60 ksi)', fExx: 413.7, defaultLegMm: 4.8 },
+    er4043: { name: 'ER4043 Aluminum MIG', fExx: 186.0, defaultLegMm: 4.8 },
+  },
+  bolts: {
+    // Structural bolt grades: fUb (MPa)
+    grade_5: { name: 'SAE Grade 5', fUb: 827, threadsInShear: true },
+    grade_8: { name: 'SAE Grade 8', fUb: 1034, threadsInShear: true },
+    a325: { name: 'ASTM A325 (F3125)', fUb: 827, threadsInShear: true },
+    a307: { name: 'ASTM A307 / Carriage', fUb: 414, threadsInShear: true },
+    class_8_8: { name: 'ISO Class 8.8', fUb: 830, threadsInShear: true },
+    class_10_9: { name: 'ISO Class 10.9', fUb: 1040, threadsInShear: true },
+  },
 };
 
 export function createStiffApi(ex) {
@@ -147,7 +163,7 @@ export function createStiffApi(ex) {
       };
       return this;
     }
-    addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null) {
+    addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null, effectiveK = 0) {
       if (this.memberMap.has(name)) {
         throw new Error(`Duplicate member "${name}". Choose a unique member ID.`);
       }
@@ -163,8 +179,14 @@ export function createStiffApi(ex) {
       }
       const rel = releases ? releases.map((v) => (v ? 1 : 0)) : new Array(12).fill(0);
       const idx = this.members.length;
-      this.members.push({ name, niName, njName, ni, nj, matIdx: mi, secIdx: si, rotationDeg, releases: rel });
+      this.members.push({ name, niName, njName, ni, nj, matIdx: mi, secIdx: si, rotationDeg, releases: rel, effectiveK: Number(effectiveK) || 0 });
       this.memberMap.set(name, idx);
+      return this;
+    }
+    setMemberK(memberName, k) {
+      const mi = this.memberMap.get(memberName);
+      if (mi === undefined) throw new Error(`Unknown member "${memberName}"`);
+      this.members[mi].effectiveK = Number(k) || 0;
       return this;
     }
     setMemberSection(memberName, secName) {
@@ -407,7 +429,7 @@ export function createStiffApi(ex) {
             peakDisp: Number(m.peakDisp.toFixed(2)),
           }));
 
-        return {
+        const solveRes = {
           ok: true,
           status: 'OK',
           statusCode: 0,
@@ -418,10 +440,461 @@ export function createStiffApi(ex) {
             maxVmStress: sum[1],
             minSafetyFactor: sum[2],
             totalMassKg: sum[3],
+            minBucklingSF: 999,
+            governingBucklingMember: null,
           },
           nodes: nodeResults,
           members: memberResults,
         };
+        const bk = this.checkBuckling(solveRes);
+        if (bk) {
+          solveRes.buckling = bk;
+          solveRes.summary.minBucklingSF = bk.summary.minBucklingSF;
+          solveRes.summary.governingBucklingMember = bk.summary.governingMember;
+          solveRes.bucklingHotspots = bk.hotspots;
+          for (let mi = 0; mi < memberResults.length; mi++) {
+            memberResults[mi].buckling = bk.members[mi];
+          }
+        }
+        return solveRes;
+      });
+    }
+    _packBase() {
+      const nn = this.nodes.length;
+      const nm = this.members.length;
+      const nodesArr = new Float64Array(nn * 9);
+      this.nodes.forEach((n, i) => nodesArr.set([n.x, n.y, n.z, ...n.sup], i * 9));
+      const matsArr = new Float64Array(this.materials.length * 4);
+      this.materials.forEach((m, i) => matsArr.set([m.e, m.g, m.rho, m.fy], i * 4));
+      const secsArr = new Float64Array(this.sections.length * 7);
+      this.sections.forEach((s, i) => secsArr.set([s.a, s.iy, s.iz, s.j, s.sy, s.sz, s.ct], i * 7));
+      const memsArr = new Float64Array(nm * 17);
+      const kArr = new Float64Array(nm);
+      this.members.forEach((m, i) => {
+        memsArr.set([m.ni, m.nj, m.matIdx, m.secIdx, m.rotationDeg, ...m.releases], i * 17);
+        kArr[i] = m.effectiveK || 0;
+      });
+      const nlArr = new Float64Array(this.nodalLoads.length * 4);
+      this.nodalLoads.forEach((l, i) => nlArr.set([l.ni, l.dir, l.mag, l.caseId], i * 4));
+      const plArr = new Float64Array(this.ptLoads.length * 5);
+      this.ptLoads.forEach((l, i) => plArr.set([l.mi, l.dir, l.mag, l.x, l.caseId], i * 5));
+      const dlArr = new Float64Array(this.distLoads.length * 7);
+      this.distLoads.forEach((l, i) => dlArr.set([l.mi, l.dir, l.w1, l.w2, l.x1, l.x2, l.caseId], i * 7));
+      return { nn, nm, nodesArr, matsArr, secsArr, memsArr, kArr, nlArr, plArr, dlArr };
+    }
+    checkBuckling(solveRes) {
+      if (!solveRes || !solveRes.ok) return null;
+      const { nm, nodesArr, matsArr, secsArr, memsArr, kArr } = this._packBase();
+      const peakComp = new Float64Array(nm);
+      for (let mi = 0; mi < nm; mi++) {
+        const mr = solveRes.members[mi];
+        let pc = 0;
+        if (mr?.endForces?.length >= 7) {
+          pc = Math.max(pc, mr.endForces[0], -mr.endForces[6]);
+        }
+        if (Array.isArray(mr?.stations)) {
+          for (const st of mr.stations) {
+            if (st.axial > pc) pc = st.axial;
+          }
+        }
+        peakComp[mi] = pc;
+      }
+      return withArena(ex, (a) => {
+        const nIn = a.f64In(nodesArr);
+        const mIn = a.f64In(matsArr);
+        const sIn = a.f64In(secsArr);
+        const eIn = a.f64In(memsArr);
+        const pIn = a.f64In(peakComp);
+        const kIn = a.f64In(kArr);
+        const outM = a.f64Out(nm * 7);
+        const outS = a.f64Out(4);
+        const ok = ex.stiff_check_buckling(
+          nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
+          pIn.ptr, pIn.len, kIn.ptr, kIn.len, outM.ptr, outM.len, outS.ptr, outS.len,
+        ) >>> 0;
+        if (!ok) return null;
+        const rm = outM.read();
+        const rs = outS.read();
+        const members = this.members.map((m, mi) => {
+          const b = mi * 7;
+          return {
+            name: m.name,
+            pCompN: rm[b],
+            pCrN: rm[b + 1],
+            kEff: rm[b + 2],
+            slenderness: rm[b + 3],
+            bucklingSF: rm[b + 4],
+            utilization: rm[b + 5],
+            critAxis: rm[b + 6] < 0.5 ? 'y' : 'z',
+          };
+        });
+        const govIdx = Math.round(rs[1]);
+        const compressedCount = Math.round(rs[3]);
+        const hotspots = [...members]
+          .filter((m) => m.pCompN > 1e-6)
+          .sort((a, b) => b.utilization - a.utilization)
+          .slice(0, 3)
+          .map((m) => ({
+            name: m.name,
+            kEff: m.kEff,
+            slenderness: Number(m.slenderness.toFixed(1)),
+            pCompN: Number(m.pCompN.toFixed(1)),
+            pCrN: Number(m.pCrN.toFixed(1)),
+            bucklingSF: Number(m.bucklingSF.toFixed(2)),
+            utilization: Number(m.utilization.toFixed(3)),
+          }));
+        return {
+          summary: {
+            minBucklingSF: rs[0],
+            governingMember: compressedCount > 0 ? (this.members[govIdx]?.name ?? null) : null,
+            maxSlenderness: rs[2],
+            compressedMembers: compressedCount,
+          },
+          members,
+          hotspots,
+        };
+      });
+    }
+    checkJoints(solveRes, jointSpecs = []) {
+      const specs = Array.isArray(jointSpecs) ? jointSpecs : [];
+      if (specs.length === 0) {
+        return { ok: true, summary: { minJointSF: 999, maxUtilization: 0, governingJoint: null }, joints: [] };
+      }
+      const modeNames = ['weld_throat', 'bolt_shear', 'bolt_tension', 'bolt_combined', 'bolt_bearing'];
+      const arr = new Float64Array(specs.length * 16);
+      const labels = [];
+      const types = [];
+      for (let i = 0; i < specs.length; i++) {
+        const sp = specs[i];
+        const jType = String(sp.type || 'weld').toLowerCase() === 'bolt' ? 1 : 0;
+        let f6 = sp.forces;
+        if (!Array.isArray(f6) && solveRes?.ok && sp.member) {
+          const mr = solveRes.members.find((m) => m.name === sp.member);
+          if (mr) {
+            const ef = mr.endForces;
+            const atJ = String(sp.end || 'i').toLowerCase() === 'j';
+            // Member end forces at i: [f0..f5]; at j: negate sign so forces act on the joint consistently.
+            f6 = atJ
+              ? [-ef[6], -ef[7], -ef[8], -ef[9], -ef[10], -ef[11]]
+              : [ef[0], ef[1], ef[2], ef[3], ef[4], ef[5]];
+          }
+        }
+        const [P = 0, Vy = 0, Vz = 0, T = 0, My = 0, Mz = 0] = f6 || [0, 0, 0, 0, 0, 0];
+        const b = i * 16;
+        arr[b] = jType;
+        arr[b + 1] = P; arr[b + 2] = Vy; arr[b + 3] = Vz;
+        arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
+        if (jType === 0) {
+          const preset = typeof sp.weldGrade === 'string' ? Catalog.welds[sp.weldGrade] : null;
+          const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
+          const defB = mr?.sectionDims?.[0] || 50.8;
+          const defH = mr?.sectionDims?.[1] || 50.8;
+          const patStr = String(sp.pattern || 'all_around').toLowerCase();
+          const pat = patStr === 'two_parallel' ? 1 : (patStr === 'single' ? 2 : 0);
+          arr[b + 7] = Number(sp.legMm ?? preset?.defaultLegMm ?? 4.8);
+          arr[b + 8] = Number(sp.fExx ?? preset?.fExx ?? 482.6);
+          arr[b + 9] = Number(sp.b ?? defB);
+          arr[b + 10] = Number(sp.h ?? defH);
+          arr[b + 11] = pat;
+          arr[b + 12] = Number(sp.length ?? sp.b ?? defB);
+        } else {
+          const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
+          arr[b + 7] = Number(sp.diaMm ?? 12);
+          arr[b + 8] = Number(sp.count ?? sp.nBolts ?? 2);
+          arr[b + 9] = Number(sp.shearPlanes ?? 1);
+          arr[b + 10] = Number(sp.fUb ?? preset?.fUb ?? 827);
+          arr[b + 11] = (sp.threadsInShear ?? preset?.threadsInShear ?? true) ? 1 : 0;
+          arr[b + 12] = Number(sp.plateThickMm ?? 0);
+          arr[b + 13] = Number(sp.plateFu ?? 400);
+          arr[b + 14] = Number(sp.spacingMm ?? 0);
+        }
+        labels.push(sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`));
+        types.push(jType === 0 ? 'weld' : 'bolt');
+      }
+      return withArena(ex, (a) => {
+        const jIn = a.f64In(arr);
+        const outJ = a.f64Out(specs.length * 6);
+        const outS = a.f64Out(3);
+        const ok = ex.stiff_check_joints(jIn.ptr, jIn.len, outJ.ptr, outJ.len, outS.ptr, outS.len) >>> 0;
+        if (!ok) throw new Error('checkJoints failed (check weld leg/Fexx or bolt dia/count/grade)');
+        const rj = outJ.read();
+        const rs = outS.read();
+        const joints = specs.map((_, i) => {
+          const b = i * 6;
+          return {
+            label: labels[i],
+            type: types[i],
+            demandMpa: rj[b],
+            capacityMpa: rj[b + 1],
+            utilization: rj[b + 2],
+            safetyFactor: rj[b + 3],
+            mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
+            auxStressMpa: rj[b + 5],
+          };
+        });
+        const govIdx = Math.round(rs[2]);
+        return {
+          ok: true,
+          summary: {
+            minJointSF: rs[0],
+            maxUtilization: rs[1],
+            governingJoint: labels[govIdx] ?? null,
+          },
+          joints,
+        };
+      });
+    }
+    solveEnvelopes(combos, nStations = 11) {
+      const { nn, nm, nodesArr, matsArr, secsArr, memsArr, kArr, nlArr, plArr, dlArr } = this._packBase();
+      const comboList = Array.isArray(combos)
+        ? combos
+        : Object.entries(combos || { Default: { Default: 1.0 } }).map(([name, factors]) => ({ name, factors }));
+      if (nn < 2 || nm < 1 || comboList.length === 0) {
+        return { ok: false, status: 'INVALID', diagnostic: { kind: 'INVALID_MODEL', hint: 'Need >=2 nodes, >=1 member, and >=1 load combo.' } };
+      }
+      const nCases = Math.max(1, this.cases.size);
+      const nCombos = comboList.length;
+      const combosFlat = new Float64Array(nCombos * nCases);
+      for (let c = 0; c < nCombos; c++) {
+        const facMap = comboList[c].factors || comboList[c];
+        for (const [cname, cid] of this.cases.entries()) {
+          combosFlat[c * nCases + cid] = Number(facMap?.[cname] ?? 0);
+        }
+      }
+      return withArena(ex, (a) => {
+        const nIn = a.f64In(nodesArr);
+        const mIn = a.f64In(matsArr);
+        const sIn = a.f64In(secsArr);
+        const eIn = a.f64In(memsArr);
+        const nlIn = a.f64In(nlArr);
+        const plIn = a.f64In(plArr);
+        const dlIn = a.f64In(dlArr);
+        const kIn = a.f64In(kArr);
+        const cIn = a.f64In(combosFlat);
+        const outCS = a.f64Out(nCombos * 6);
+        const outEM = a.f64Out(nm * 12);
+        const outEF = a.f64Out(nm * 12);
+        const outSum = a.f64Out(8);
+        const status = ex.stiff_solve_envelopes(
+          nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
+          nlIn.ptr, nlIn.len, plIn.ptr, plIn.len, dlIn.ptr, dlIn.len,
+          kIn.ptr, kIn.len, cIn.ptr, cIn.len,
+          nCombos >>> 0, nCases >>> 0, nStations >>> 0,
+          outCS.ptr, outCS.len, outEM.ptr, outEM.len, outEF.ptr, outEF.len, outSum.ptr, outSum.len,
+        ) >>> 0;
+        const rs = outSum.read();
+        if (status !== 0) {
+          const failKind = Math.round(rs[0]);
+          const failIdx = Math.round(rs[1]);
+          const failDof = Math.round(rs[2]);
+          const dofNames = ['DX', 'DY', 'DZ', 'RX', 'RY', 'RZ'];
+          let diagnostic = { kind: status === 1 ? 'UNSTABLE' : 'INVALID', hint: 'Inspect supports and sections.' };
+          if (failKind === 1) {
+            diagnostic = {
+              kind: 'SINGULAR_DOF',
+              node: this.nodes[failIdx]?.name ?? `#${failIdx}`,
+              dof: dofNames[failDof] ?? `#${failDof}`,
+              pivot: rs[3],
+              hint: `Node "${this.nodes[failIdx]?.name ?? `#${failIdx}`}" is unrestrained in ${dofNames[failDof] ?? failDof}.`,
+            };
+          }
+          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic };
+        }
+        const rcs = outCS.read();
+        const rem = outEM.read();
+        const ref = outEF.read();
+        const comboResults = comboList.map((cl, c) => {
+          const b = c * 6;
+          return {
+            name: cl.name || `Combo_${c + 1}`,
+            maxDisp: rcs[b],
+            maxVmStress: rcs[b + 1],
+            minSafetyFactor: rcs[b + 2],
+            minBucklingSF: rcs[b + 3],
+            governingStressMember: this.members[Math.round(rcs[b + 4])]?.name ?? null,
+            governingBucklingMember: this.members[Math.round(rcs[b + 5])]?.name ?? null,
+          };
+        });
+        const envMembers = this.members.map((m, mi) => {
+          const b = mi * 12;
+          return {
+            name: m.name,
+            peakVmStress: rem[b],
+            minSafetyFactor: rem[b + 1],
+            governingStressCombo: comboList[Math.round(rem[b + 2])]?.name ?? null,
+            maxDisp: rem[b + 3],
+            maxCompAxial: rem[b + 4],
+            maxTensAxial: rem[b + 5],
+            pCrN: rem[b + 6],
+            minBucklingSF: rem[b + 7],
+            governingBucklingCombo: comboList[Math.round(rem[b + 8])]?.name ?? null,
+            maxShear: rem[b + 9],
+            maxMoment: rem[b + 10],
+            kEff: rem[b + 11],
+            endForces: Array.from(ref.slice(b, b + 12)),
+          };
+        });
+        return {
+          ok: true,
+          status: 'OK',
+          summary: {
+            maxDisp: rs[0],
+            maxVmStress: rs[1],
+            minSafetyFactor: rs[2],
+            totalMassKg: rs[3],
+            minBucklingSF: rs[4],
+            governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
+            governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
+            governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+          },
+          governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
+          governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
+          governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+          combos: comboResults,
+          members: envMembers,
+        };
+      });
+    }
+    sweep(variants, opts = {}) {
+      const { nn, nm, nodesArr, matsArr, secsArr, memsArr, kArr, nlArr, plArr, dlArr } = this._packBase();
+      const nv = variants.length;
+      if (nv === 0) return [];
+      const nCases = Math.max(1, this.cases.size);
+      const combosInput = opts.combos || { Default: Object.fromEntries([...this.cases.keys()].map((k) => [k, 1])) };
+      const comboList = Array.isArray(combosInput)
+        ? combosInput
+        : (typeof Object.values(combosInput)[0] === 'object'
+          ? Object.entries(combosInput).map(([name, factors]) => ({ name, factors }))
+          : [{ name: 'Default', factors: combosInput }]);
+      const nCombos = comboList.length;
+      const combosFlat = new Float64Array(nCombos * nCases);
+      for (let c = 0; c < nCombos; c++) {
+        const fm = comboList[c].factors || comboList[c];
+        for (const [cname, cid] of this.cases.entries()) {
+          combosFlat[c * nCases + cid] = Number(fm?.[cname] ?? 0);
+        }
+      }
+
+      const hasSec = variants.some((v) => v.secIdx || v.memberSections);
+      const hasXyz = variants.some((v) => v.nodeXYZ || v.nodes);
+      const hasDw = variants.some((v) => v.distW);
+      const hasLs = variants.some((v) => v.loadScale !== undefined);
+      const hasBal = variants.some((v) => v.balance);
+
+      const varSec = hasSec ? new Uint32Array(nv * nm) : new Uint32Array(0);
+      const varXyz = hasXyz ? new Float64Array(nv * nn * 3) : new Float64Array(0);
+      const ndl = this.distLoads.length;
+      const varDw = hasDw && ndl > 0 ? new Float64Array(nv * ndl) : new Float64Array(0);
+      const varLs = hasLs ? new Float64Array(nv) : new Float64Array(0);
+      const varBal = hasBal ? new Float64Array(nv * 5) : new Float64Array(0);
+
+      for (let v = 0; v < nv; v++) {
+        const spec = variants[v];
+        if (hasSec) {
+          const sb = v * nm;
+          for (let mi = 0; mi < nm; mi++) {
+            const m = this.members[mi];
+            let si = m.secIdx;
+            if (Array.isArray(spec.secIdx)) si = spec.secIdx[mi];
+            else if (spec.memberSections && spec.memberSections[m.name] !== undefined) {
+              const ref = spec.memberSections[m.name];
+              si = typeof ref === 'number' ? ref : (this.secMap.get(ref) ?? si);
+            }
+            varSec[sb + mi] = si >>> 0;
+          }
+        }
+        if (hasXyz) {
+          const vb = v * nn * 3;
+          for (let ni = 0; ni < nn; ni++) {
+            const n = this.nodes[ni];
+            const ov = spec.nodes?.[n.name];
+            if (Array.isArray(spec.nodeXYZ)) {
+              varXyz[vb + ni * 3] = spec.nodeXYZ[ni * 3];
+              varXyz[vb + ni * 3 + 1] = spec.nodeXYZ[ni * 3 + 1];
+              varXyz[vb + ni * 3 + 2] = spec.nodeXYZ[ni * 3 + 2];
+            } else if (Array.isArray(ov)) {
+              varXyz[vb + ni * 3] = ov[0];
+              varXyz[vb + ni * 3 + 1] = ov[1];
+              varXyz[vb + ni * 3 + 2] = ov[2];
+            } else {
+              varXyz[vb + ni * 3] = n.x;
+              varXyz[vb + ni * 3 + 1] = n.y;
+              varXyz[vb + ni * 3 + 2] = n.z;
+            }
+          }
+        }
+        if (varDw.length > 0) {
+          const db = v * ndl;
+          for (let di = 0; di < ndl; di++) {
+            varDw[db + di] = Array.isArray(spec.distW) ? spec.distW[di] : this.distLoads[di].w1;
+          }
+        }
+        if (hasLs) varLs[v] = spec.loadScale ?? 1.0;
+        if (hasBal && spec.balance) {
+          const bb = v * 5;
+          varBal[bb] = spec.balance.hitchX;
+          varBal[bb + 1] = spec.balance.axleX;
+          varBal[bb + 2] = spec.balance.payloadKg;
+          varBal[bb + 3] = spec.balance.payloadX;
+          varBal[bb + 4] = spec.balance.extraAxleKg ?? 0;
+        }
+      }
+
+      // If caller passes useSentinelX2, mark full-length dist loads with x2 = -1 so moving nodes preserve uniform load span.
+      const dlPacked = dlArr.slice();
+      if (opts.useSentinelX2 && dlPacked.length > 0) {
+        for (let i = 0; i < ndl; i++) {
+          const dl = this.distLoads[i];
+          const m = this.members[dl.mi];
+          const ni = this.nodes[m.ni], nj = this.nodes[m.nj];
+          const baseL = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+          if (dl.x1 === 0 && Math.abs(dl.x2 - baseL) < 1e-6) dlPacked[i * 7 + 5] = -1.0;
+        }
+      }
+
+      return withArena(ex, (a) => {
+        const nIn = a.f64In(nodesArr);
+        const mIn = a.f64In(matsArr);
+        const sIn = a.f64In(secsArr);
+        const eIn = a.f64In(memsArr);
+        const nlIn = a.f64In(nlArr);
+        const plIn = a.f64In(plArr);
+        const dlIn = a.f64In(dlPacked);
+        const kIn = a.f64In(kArr);
+        const cIn = a.f64In(combosFlat);
+        const vsIn = a.u32In(varSec);
+        const vxIn = a.f64In(varXyz);
+        const vdIn = a.f64In(varDw);
+        const vlIn = a.f64In(varLs);
+        const vbIn = a.f64In(varBal);
+        const outR = a.f64Out(nv * 8);
+        const ok = ex.stiff_sweep_frame(
+          nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
+          nlIn.ptr, nlIn.len, plIn.ptr, plIn.len, dlIn.ptr, dlIn.len,
+          kIn.ptr, kIn.len, cIn.ptr, cIn.len,
+          nCombos >>> 0, nCases >>> 0, nv >>> 0,
+          vsIn.ptr, vsIn.len, vxIn.ptr, vxIn.len, vdIn.ptr, vdIn.len,
+          vlIn.ptr, vlIn.len, vbIn.ptr, vbIn.len,
+          outR.ptr, outR.len,
+        ) >>> 0;
+        if (!ok) throw new Error('FrameModel.sweep failed');
+        const rr = outR.read();
+        const out = new Array(nv);
+        for (let v = 0; v < nv; v++) {
+          const b = v * 8;
+          out[v] = {
+            ok: Math.round(rr[b]) === 0,
+            status: Math.round(rr[b]),
+            maxDisp: rr[b + 1],
+            maxVmStress: rr[b + 2],
+            minSafetyFactor: rr[b + 3],
+            minBucklingSF: rr[b + 4],
+            totalMassKg: rr[b + 5],
+            tongueWeightPct: rr[b + 6],
+            governingCombo: comboList[Math.round(rr[b + 7])]?.name ?? null,
+          };
+        }
+        return out;
       });
     }
   }
@@ -629,6 +1102,7 @@ export function createStiffApi(ex) {
 
   return {
     version: ex.stiff_version() >>> 0,
+    memory: ex.memory,
     Catalog,
     FrameModel,
     optimizeCutList,

@@ -307,7 +307,8 @@ export async function build(forge, params = {}) {
         const fastPng = Array.from(window.__BLOOD_FORGE_API__.getBlueprintPNG({ view: 'back', sectionPct: 50, colorBy: 'part', detail: 'fast' }));
         return { versions, mfBytes, zeroCopy, retainedVertsView, fastPng };
     }""")
-    assert v06_res["versions"]["poly"] == 102, f"Unexpected poly kernel version: {v06_res['versions']}"
+    assert v06_res["versions"]["poly"] == 103, f"Unexpected poly kernel version: {v06_res['versions']}"
+    assert v06_res["versions"]["stiff"] == 101, f"Unexpected stiff kernel version: {v06_res['versions']}"
     assert v06_res["versions"]["render"] == 101, f"Unexpected render kernel version: {v06_res['versions']}"
     assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
     assert v06_res["retainedVertsView"] is False, "state.meshData must drop raw WASM verts view after GPU upload"
@@ -335,7 +336,33 @@ export async function build(forge, params = {}) {
     assert v08_res["hasSvg"] and v08_res["svgLen"] > 500, "Expected valid slice layer SVG"
     layer_img = Image.open(io.BytesIO(bytes(v08_res["png"])))
     assert layer_img.size == (640, 480), f"Expected 640x480 layer PNG, got {layer_img.size}"
-    print(f"  v0.8.0 slicer & Quickhull (poly v102, mass={v08_res['sl']['massG']['total']}g, svg={v08_res['svgLen']}B, layer PNG 640x480) verified!")
+    print(f"  v0.8.0 slicer & Quickhull (poly v103, mass={v08_res['sl']['massG']['total']}g, svg={v08_res['svgLen']}B, layer PNG 640x480) verified!")
+
+    # Test v0.9.0 Item #4: irregular polygon nesting, Blood DXF kerf/dogbone, buckling & joint checks inside WebGPU Studio
+    v09_res = await page.evaluate("""async () => {
+        const api = window.__BLOOD_FORGE_API__;
+        const lShape = [[0, 0], [80, 0], [80, 24], [24, 24], [24, 80], [0, 80]];
+        const pn = api.nestPolygons(
+            [{ label: 'L1', rings: lShape, qty: 2 }],
+            120, 120,
+            { kerf: 2, margin: 4, rotationSteps: 4 }
+        );
+        const dxf = pn.toDXF({ kerf: 0.2, toolRadius: 3.175, dogbone: 'dogbone' });
+        await api.selectRecipe('trailer_frame', 'fea');
+        const rep = api.getReport();
+        return {
+            sheetsUsed: pn.sheetsUsed,
+            packingMode: pn.packingMode,
+            hasAc1009: dxf.includes('AC1009'),
+            hasPoly: dxf.includes('POLYLINE') && dxf.includes('SEQEND'),
+            minBucklingSF: rep?.metrics?.minBucklingSF ?? null,
+            hasJoints: Boolean(rep?.feaJoints?.joints?.length || rep?.feaBuckling?.summary),
+        };
+    }""")
+    assert v09_res["packingMode"] == "polygon" and v09_res["sheetsUsed"] == 1, f"Unexpected polygon nest: {v09_res}"
+    assert v09_res["hasAc1009"] and v09_res["hasPoly"], f"Expected AC1009 DXF from Blood kernel: {v09_res}"
+    assert v09_res["minBucklingSF"] is not None, f"Expected minBucklingSF on trailer report: {v09_res}"
+    print(f"  v0.9.0 fab & struct (poly v103, stiff v101, L-nest 1 sheet, AC1009 DXF, trailer minBucklingSF={v09_res['minBucklingSF']}) verified!")
 
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"

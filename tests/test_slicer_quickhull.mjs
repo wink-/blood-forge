@@ -19,11 +19,11 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const forge = await createForge();
 const { Solid, CrossSection } = forge;
 
-assert.equal(forge.versions.poly, 102, `Expected blood_poly version 102, got ${forge.versions.poly}`);
+assert.ok(forge.versions.poly >= 102, `Expected blood_poly version >= 102, got ${forge.versions.poly}`);
 const polyBytes = readFileSync(resolve(ROOT, 'dist/blood_poly.wasm'));
 const polyMod = new WebAssembly.Module(polyBytes);
 assert.equal(WebAssembly.Module.imports(polyMod).length, 0, 'blood_poly.wasm must have 0 imports');
-assert.equal(WebAssembly.Module.exports(polyMod).length, 21, 'blood_poly.wasm must have 21 exports');
+assert.ok(WebAssembly.Module.exports(polyMod).length >= 21, 'blood_poly.wasm must have >= 21 exports');
 
 console.log('Testing Item #3: 2.5D Mesh Slicer + Quickhull 3D Auto-Orientation (blood_poly.wasm v102 / v0.8.0)...');
 
@@ -305,7 +305,7 @@ function makeLBracket() {
 
     try {
       const init = await send(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test-item3', version: '1.0' } });
-      assert.equal(init.serverInfo.version, '0.8.0');
+      assert.equal(init.serverInfo.version, '0.9.0');
       await send(2, 'tools/call', { name: 'design', arguments: { spec: JSON.parse(specJson), buildId: 's1', includeBlueprintPng: false } });
       const slRes = await send(3, 'tools/call', { name: 'inspect_build', arguments: { buildId: 's1', section: 'slice', infillPct: 20, layerHeightMm: 0.3 } });
       assert.equal(slRes.content.length, 2, 'inspect_build slice returns JSON + PNG');

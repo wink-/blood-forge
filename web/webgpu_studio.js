@@ -736,17 +736,20 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       feaDiagnostic: r.fea && !r.fea.ok ? r.fea.diagnostic : null,
       feaSummary: r.fea?.ok ? r.fea.summary : null,
       feaHotspots: r.fea?.ok ? (r.fea.hotspots || []) : [],
+      feaBuckling: r.feaBuckling ? { summary: r.feaBuckling.summary, hotspots: r.feaBuckling.hotspots } : (r.fea?.buckling ? { summary: r.fea.buckling.summary, hotspots: r.fea.buckling.hotspots } : null),
+      feaJoints: r.feaJoints || r.fea?.joints || null,
+      feaEnvelopes: r.feaEnvelopes ? { summary: r.feaEnvelopes.summary, governingStressCombo: r.feaEnvelopes.governingStressCombo, governingDispCombo: r.feaEnvelopes.governingDispCombo, governingBucklingCombo: r.feaEnvelopes.governingBucklingCombo, combos: r.feaEnvelopes.combos } : (r.fea?.envelopes ? { summary: r.fea.envelopes.summary, governingStressCombo: r.fea.envelopes.governingStressCombo, governingDispCombo: r.fea.envelopes.governingDispCombo, governingBucklingCombo: r.fea.envelopes.governingBucklingCombo, combos: r.fea.envelopes.combos } : null),
       feaWarnings: r.fea?.warnings || [],
       balance: r.balance || null,
       cutListSummary: r.cutList ? { stockLen: r.cutList.stockLen, kerf: r.cutList.kerf, sticksUsed: r.cutList.sticksUsed, wastePct: Number(r.cutList.wastePct.toFixed(2)) } : null,
       sheetNestSummary: r.sheetNest
-        ? { sheetW: r.sheetNest.sheetW, sheetH: r.sheetNest.sheetH, kerf: r.sheetNest.kerf, margin: r.sheetNest.margin, sheetsUsed: r.sheetNest.sheetsUsed, wastePct: Number(r.sheetNest.wastePct.toFixed(2)) }
+        ? { sheetW: r.sheetNest.sheetW, sheetH: r.sheetNest.sheetH, kerf: r.sheetNest.kerf, margin: r.sheetNest.margin, sheetsUsed: r.sheetNest.sheetsUsed, wastePct: Number(r.sheetNest.wastePct.toFixed(2)), ...(r.sheetNest.packingMode ? { packingMode: r.sheetNest.packingMode } : {}) }
         : null,
       sheetNestSheets: r.sheetNest?.sheets
         ? r.sheetNest.sheets.map((sh) => ({
             sheet: sh.sheet,
             wastePct: Number(sh.wastePct.toFixed(2)),
-            placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated })),
+            placements: (sh.placements || []).map((p) => ({ label: p.label, x: Number(p.x.toFixed(1)), y: Number(p.y.toFixed(1)), width: p.width, height: p.height, rotated: p.rotated, ...(p.rotDeg ? { rotDeg: p.rotDeg } : {}) })),
           }))
         : null,
       bom: r.bom || [],
@@ -765,7 +768,8 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const mRows = Object.entries(r.metrics || {}).map(([k, v]) => {
         let cls = '';
         if (k === 'watertight') cls = v ? 'ok' : 'bad';
-        if (k === 'safetyFactor') cls = v >= 2 ? 'ok' : (v >= 1.5 ? 'warn' : 'bad');
+        if (k === 'safetyFactor' || k === 'minBucklingSF') cls = v >= 2 ? 'ok' : (v >= 1.5 ? 'warn' : 'bad');
+        if (k === 'minJointSF') cls = v >= 1.5 ? 'ok' : (v >= 1.0 ? 'warn' : 'bad');
         if (k === 'tongueWeightPct') cls = (v >= 10 && v <= 15) ? 'ok' : 'bad';
         return `<div class="kv"><span class="k">${esc(k)}</span><span class="v ${cls}">${esc(String(v))}</span></div>`;
       }).join('');
@@ -776,6 +780,20 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         balHtml = `<div class="sec-title" style="margin-top:12px"><span>Trailer Tongue Weight</span><span style="color:${r.balance.inSafeBand ? '#4ade80' : '#f87171'}">${r.balance.tongueWeightPct.toFixed(1)}%</span></div>
           <div class="gauge"><div class="gauge-track"><div class="gauge-safe"></div><div class="gauge-pin" style="left:${pinLeft}%"></div></div>
           <div style="display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted);margin-top:2px"><span>0%</span><span>Safe 10–15%</span><span>25%</span></div></div>`;
+      }
+      let envHtml = '';
+      const envObj = r.feaEnvelopes || r.fea?.envelopes;
+      if (envObj?.summary) {
+        envHtml = `<div class="sec-title" style="margin-top:12px"><span>Load Envelopes</span><span style="color:var(--cyan)">${esc(String(envObj.combos?.length ?? 0))} combos</span></div>`
+          + `<div class="kv"><span class="k">governingStress</span><span class="v">${esc(String(envObj.governingStressCombo || ''))}</span></div>`
+          + `<div class="kv"><span class="k">governingBuckling</span><span class="v">${esc(String(envObj.governingBucklingCombo || ''))}</span></div>`
+          + `<div class="kv"><span class="k">governingDisp</span><span class="v">${esc(String(envObj.governingDispCombo || ''))}</span></div>`;
+      }
+      let jointHtml = '';
+      const jointObj = r.feaJoints || r.fea?.joints;
+      if (jointObj?.joints?.length) {
+        jointHtml = `<div class="sec-title" style="margin-top:12px"><span>Joint Checks</span><span style="color:${jointObj.summary.minJointSF >= 1.5 ? '#4ade80' : (jointObj.summary.minJointSF >= 1.0 ? '#fbbf24' : '#f87171')}">SF ${jointObj.summary.minJointSF.toFixed(2)}</span></div>`
+          + jointObj.joints.map((j) => `<div class="kv"><span class="k">${esc(j.label)} (${esc(j.mode)})</span><span class="v ${j.safetyFactor >= 1.5 ? 'ok' : (j.safetyFactor >= 1.0 ? 'warn' : 'bad')}">${j.safetyFactor.toFixed(2)}</span></div>`).join('');
       }
       let interHtml = '';
       if (Array.isArray(r.interferences) && r.interferences.length > 0) {
@@ -791,7 +809,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
       const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
       const pillLabel = r.ok ? '✓ PASS · WATERTIGHT' : (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS');
-      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
+      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${envHtml}${jointHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
       let html = '';
       if (r.cutList) {
@@ -1083,6 +1101,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     getBlueprintPNG,
     getSheetNestSVG,
     exportDXF: exportDXFText,
+    nestPolygons: forge.nestPolygons,
     exportSTL: exportSTLBytes,
     export3MF: export3MFBytes,
     async design(spec, opts = {}) {
@@ -1180,6 +1199,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'getBlueprintPNG') data = Array.from(api.getBlueprintPNG(payload || {}));
       else if (action === 'getSheetNestSVG') data = api.getSheetNestSVG(payload || {});
       else if (action === 'exportDXF') data = api.exportDXF(payload || {});
+      else if (action === 'nestPolygons') data = api.nestPolygons(payload?.items || [], payload?.sheetW, payload?.sheetH, payload?.opts || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());
       else if (action === 'export3MF') data = Array.from(api.export3MF());
       else if (action === 'getVersions') data = api.getVersions();

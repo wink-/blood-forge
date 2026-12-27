@@ -1,6 +1,7 @@
 // Codemode JS API wrapping the zero-import Blood `blood_poly.wasm` kernel.
 import { withArena } from './wasm_loader.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
+import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
 
 function normalizeRings(rings) {
@@ -187,6 +188,47 @@ export function createPolyApi(ex) {
     subtract(other) { return this.boolean('difference', other); }
     intersect(other) { return this.boolean('intersection', other); }
     isEmpty() { return this.offsets.length === 0 || this.xy.length < 6; }
+    kerfCompensate(kerf = 0, opts = {}) {
+      const jt = opts.joinType === 'round' ? 1 : opts.joinType === 'bevel' ? 2 : 0;
+      const dbRaw = opts.dogbone ?? 'none';
+      const dbMode = dbRaw === 'dogbone' || dbRaw === 1 ? 1
+        : (dbRaw === 'tbone_x' || dbRaw === 2 ? 2 : (dbRaw === 'tbone_y' || dbRaw === 3 ? 3 : 0));
+      const toolR = Number(opts.toolRadius ?? 0);
+      const miterLimit = Number(opts.miterLimit ?? 2.0);
+      const arcSegs = (opts.arcSegs ?? 6) >>> 0;
+      let xyCap = Math.max(512, this.xy.length * 6);
+      let offCap = Math.max(32, this.offsets.length * 2 + 8);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const res = withArena(ex, (a) => {
+          const xIn = a.f64In(this.xy);
+          const oIn = a.u32In(this.offsets);
+          const outXy = a.f64Out(xyCap);
+          const outOff = a.u32Out(offCap);
+          const counts = a.u32Out(3);
+          const ok = ex.poly_kerf_compensate_2d(
+            xIn.ptr, xIn.len, oIn.ptr, oIn.len,
+            Number(kerf) || 0, toolR, dbMode >>> 0, jt >>> 0, miterLimit, arcSegs,
+            outXy.ptr, outXy.len, outOff.ptr, outOff.len, counts.ptr, counts.len,
+          ) >>> 0;
+          const [needXy, needOff, relieved] = counts.read(3);
+          if (ok === 1) {
+            return { ok: true, xy: outXy.read(needXy), offsets: outOff.read(needOff), relieved };
+          }
+          return { ok: false, needXy, needOff };
+        });
+        if (res.ok) {
+          const out = new CrossSection(res.xy, res.offsets);
+          out.cornersRelieved = res.relieved;
+          return out;
+        }
+        xyCap = Math.max(xyCap * 2, res.needXy + 64);
+        offCap = Math.max(offCap * 2, res.needOff + 16);
+      }
+      throw new Error('CrossSection.kerfCompensate buffer expansion exceeded retries');
+    }
+    addDogbones(toolRadius, mode = 'dogbone', opts = {}) {
+      return this.kerfCompensate(0, { ...opts, toolRadius, dogbone: mode });
+    }
     bbox() {
       if (this.isEmpty()) {
         return { min: [0, 0], max: [0, 0], size: [0, 0], center: [0, 0] };
@@ -204,8 +246,8 @@ export function createPolyApi(ex) {
         center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5],
       };
     }
-    toDXF(opts = {}) { return exportDXF(this, opts); }
-    toSVG(opts = {}) { return exportCutSVG(this, opts); }
+    toDXF(opts = {}) { return exportDXF(this, opts, _polyApiRef); }
+    toSVG(opts = {}) { return exportCutSVG(this, opts, _polyApiRef); }
     extrude(height, opts = {}) {
       if (!(Number.isFinite(height) && height > 0)) {
         throw new Error(`CrossSection.extrude height must be > 0 (got ${height})`);
@@ -916,14 +958,254 @@ export function createPolyApi(ex) {
         return out.read(written);
       });
     }
+    footprint2D(gridRes = 64) {
+      if (this.verts.length < 9 || this.tris.length < 3) {
+        return new CrossSection(new Float64Array(0), new Uint32Array(0));
+      }
+      return callCsOut((a, outXy, outOff, counts) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        return ex.poly_project_footprint_2d(
+          vIn.ptr, vIn.len, tIn.ptr, tIn.len, (gridRes ?? 64) >>> 0,
+          outXy.ptr, outXy.len, outOff.ptr, outOff.len, counts.ptr, counts.len,
+        );
+      }, 512, 32);
+    }
   }
 
-  return {
+  const writeDXF2D = (polylines, sheetRects = []) => {
+    const xyList = [];
+    const ringOff = [];
+    const layerIds = [];
+    for (let i = 0; i < (polylines || []).length; i++) {
+      const pl = polylines[i];
+      if (!pl || !Array.isArray(pl.pts) || pl.pts.length < 3) continue;
+      ringOff.push(xyList.length / 2);
+      const lname = String(pl.layer || '').toUpperCase();
+      layerIds.push(lname === 'CUT' ? 1 : (lname === 'HOLES' ? 2 : (lname === 'SHEET' ? 3 : 0)));
+      for (let j = 0; j < pl.pts.length; j++) {
+        xyList.push(Number(pl.pts[j][0]), Number(pl.pts[j][1]));
+      }
+    }
+    const rectArr = [];
+    for (let i = 0; i < (sheetRects || []).length; i++) {
+      const sr = sheetRects[i];
+      if (!sr || sr.length < 4) continue;
+      rectArr.push(Number(sr[0]), Number(sr[1]), Number(sr[2]), Number(sr[3]));
+    }
+    let byteCap = Math.max(2048, xyList.length * 32 + rectArr.length * 64 + 1024);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = withArena(ex, (a) => {
+        const xyIn = a.f64In(xyList);
+        const roIn = a.u32In(ringOff);
+        const liIn = a.u32In(layerIds);
+        const srIn = a.f64In(rectArr);
+        const outB = a.u8Out(byteCap);
+        const outL = a.u32Out(1);
+        const ok = ex.poly_write_dxf_2d(
+          xyIn.ptr, xyIn.len, roIn.ptr, roIn.len, liIn.ptr, liIn.len, srIn.ptr, srIn.len,
+          outB.ptr, outB.len, outL.ptr, outL.len,
+        ) >>> 0;
+        const need = outL.read(1)[0] >>> 0;
+        if (ok === 1) return { ok: true, bytes: outB.read(need) };
+        return { ok: false, need };
+      });
+      if (res.ok) return new TextDecoder('ascii').decode(res.bytes);
+      byteCap = Math.max(byteCap * 2, res.need + 256);
+    }
+    throw new Error('poly.writeDXF2D buffer expansion exceeded retries');
+  };
+
+  const nestPolygons = (items, sheetW, sheetH, opts = {}) => {
+    if (!(Number.isFinite(sheetW) && sheetW > 0 && Number.isFinite(sheetH) && sheetH > 0)) {
+      throw new Error(`nestPolygons requires positive sheetW and sheetH (got ${sheetW}, ${sheetH}).`);
+    }
+    const kerf = opts.kerf ?? 3.2;
+    const margin = opts.margin ?? 5;
+    const defaultRotSteps = opts.rotationSteps ?? (opts.allowRotate === false ? 1 : 4);
+    const allowHoles = opts.allowHoles ?? true;
+    const title = opts.title ?? 'Polygon Nesting Cut Map';
+    if (!(Number.isFinite(kerf) && kerf >= 0)) throw new Error(`nestPolygons kerf must be >= 0 (got ${kerf}).`);
+    if (!(Number.isFinite(margin) && margin >= 0)) throw new Error(`nestPolygons margin must be >= 0 (got ${margin}).`);
+    if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
+      throw new Error(`nestPolygons usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
+    }
+
+    const expanded = [];
+    for (let i = 0; i < (items || []).length; i++) {
+      const it = items[i];
+      if (!it) continue;
+      let cs;
+      if (it instanceof CrossSection || (it.xy && it.offsets)) {
+        cs = it instanceof CrossSection ? it : new CrossSection(it.xy, it.offsets);
+      } else if (it.crossSection) {
+        cs = it.crossSection instanceof CrossSection ? it.crossSection : CrossSection.from(it.crossSection);
+      } else if (it.rings) {
+        cs = CrossSection.from(it.rings);
+      } else if (Number.isFinite(it.width ?? it.w) && Number.isFinite(it.height ?? it.h)) {
+        cs = CrossSection.rect(Number(it.width ?? it.w), Number(it.height ?? it.h), false);
+      } else {
+        continue;
+      }
+      if (cs.isEmpty()) continue;
+      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+      const qty = Math.max(1, Math.round(it.qty ?? 1));
+      const rSteps = Math.max(1, Math.min(36, Math.round(it.rotationSteps ?? (it.allowRotate === false ? 1 : defaultRotSteps))));
+      for (let q = 0; q < qty; q++) {
+        expanded.push({
+          label: qty > 1 ? `${lbl} #${q + 1}` : lbl,
+          layer: it.layer || 'CUT',
+          material: it.material,
+          cs,
+          rotSteps: rSteps,
+        });
+      }
+    }
+
+    if (expanded.length === 0) {
+      const emptyRes = {
+        sheetW, sheetH, kerf, margin, packingMode: 'polygon',
+        sheetsUsed: 0, totalSheetAreaMm2: 0, totalPartsAreaMm2: 0, bboxAreaSumMm2: 0, efficiencyGainPct: 0, wastePct: 0,
+        sheets: [], placements: [],
+        toSVG(o = {}) { return renderSheetNestSVG(emptyRes, { title, ...o }); },
+        toDXF(o = {}) { return exportDXF(emptyRes, o, _polyApiRef); },
+        toCutSVG(o = {}) { return exportCutSVG(emptyRes, o, _polyApiRef); },
+      };
+      return emptyRes;
+    }
+
+    const allXy = [];
+    const ringOff = [];
+    const partRingOff = [];
+    const partRotSteps = [];
+    for (let i = 0; i < expanded.length; i++) {
+      const cs = expanded[i].cs;
+      partRingOff.push(ringOff.length);
+      partRotSteps.push(expanded[i].rotSteps);
+      const vBase = allXy.length / 2;
+      const totalV = Math.floor(cs.xy.length / 2);
+      for (let r = 0; r < cs.offsets.length; r++) {
+        const s = cs.offsets[r];
+        const e = r + 1 < cs.offsets.length ? cs.offsets[r + 1] : totalV;
+        if (e - s < 3) continue;
+        ringOff.push(allXy.length / 2);
+        for (let v = s; v < e; v++) {
+          allXy.push(cs.xy[v * 2], cs.xy[v * 2 + 1]);
+        }
+      }
+      if (ringOff.length === partRingOff[partRingOff.length - 1]) {
+        throw new Error(`nestPolygons item "${expanded[i].label}" has no valid polygon rings.`);
+      }
+      void vBase;
+    }
+
+    const modeFlags = allowHoles ? 1 : 0;
+    return withArena(ex, (a) => {
+      const xIn = a.f64In(allXy);
+      const roIn = a.u32In(ringOff);
+      const prIn = a.u32In(partRingOff);
+      const rsIn = a.u32In(partRotSteps);
+      const outP = a.f64Out(expanded.length * 8);
+      const outS = a.f64Out(6);
+      const ok = ex.poly_nest_polygons_2d(
+        xIn.ptr, xIn.len, roIn.ptr, roIn.len, prIn.ptr, prIn.len, rsIn.ptr, rsIn.len,
+        sheetW, sheetH, kerf, margin, modeFlags >>> 0,
+        outP.ptr, outP.len, outS.ptr, outS.len,
+      ) >>> 0;
+      if (ok !== 1) throw new Error('nestPolygons failed (check polygon dimensions against usable sheet size).');
+      const pl = outP.read();
+      const s = outS.read();
+      const sheetsUsed = Math.round(s[0]);
+      const sheets = Array.from({ length: sheetsUsed }, (_, idx) => ({
+        sheet: idx + 1,
+        sheetW,
+        sheetH,
+        margin,
+        kerf,
+        usedAreaMm2: 0,
+        wastePct: 0,
+        placements: [],
+      }));
+      const placements = [];
+      const _polyArea = (cs) => {
+        let sum = 0;
+        const nv = Math.floor(cs.xy.length / 2);
+        for (let r = 0; r < cs.offsets.length; r++) {
+          const st = cs.offsets[r];
+          const en = r + 1 < cs.offsets.length ? cs.offsets[r + 1] : nv;
+          if (en - st < 3) continue;
+          let acc = 0;
+          for (let k = st, j = en - 1; k < en; j = k++) {
+            acc += cs.xy[j * 2] * cs.xy[k * 2 + 1] - cs.xy[k * 2] * cs.xy[j * 2 + 1];
+          }
+          sum += 0.5 * acc;
+        }
+        return Math.abs(sum);
+      };
+      for (let i = 0; i < expanded.length; i++) {
+        const b = i * 8;
+        const sIdx = Math.round(pl[b]);
+        const tx = pl[b + 1];
+        const ty = pl[b + 2];
+        const rotDeg = pl[b + 3];
+        const contours = (Math.abs(rotDeg % 360) > 1e-4 ? expanded[i].cs.rotate(rotDeg) : expanded[i].cs).translate(tx, ty);
+        const areaMm2 = _polyArea(expanded[i].cs);
+        const entry = {
+          index: i,
+          sheet: sIdx,
+          label: expanded[i].label,
+          layer: expanded[i].layer,
+          material: expanded[i].material,
+          tx,
+          ty,
+          rotDeg,
+          rotated: Math.abs(rotDeg % 360) > 1e-4,
+          x: pl[b + 4],
+          y: pl[b + 5],
+          width: pl[b + 6],
+          height: pl[b + 7],
+          areaMm2,
+          contours,
+        };
+        placements.push(entry);
+        sheets[sIdx].placements.push(entry);
+        sheets[sIdx].usedAreaMm2 += areaMm2;
+      }
+      const sheetArea = sheetW * sheetH;
+      for (const sh of sheets) {
+        sh.wastePct = sheetArea > 0 ? ((sheetArea - sh.usedAreaMm2) / sheetArea) * 100 : 0;
+      }
+      const result = {
+        sheetW,
+        sheetH,
+        kerf,
+        margin,
+        packingMode: 'polygon',
+        sheetsUsed,
+        totalSheetAreaMm2: s[1],
+        totalPartsAreaMm2: s[2],
+        wastePct: s[3],
+        bboxAreaSumMm2: s[4],
+        efficiencyGainPct: s[5],
+        sheets,
+        placements,
+        toSVG(o = {}) { return renderSheetNestSVG(result, { title, ...o }); },
+        toDXF(o = {}) { return exportDXF(result, o, _polyApiRef); },
+        toCutSVG(o = {}) { return exportCutSVG(result, o, _polyApiRef); },
+      };
+      return result;
+    });
+  };
+
+  const _polyApiRef = {
     version: ex.poly_version() >>> 0,
     memory: ex.memory,
     earcut,
     deviation,
     CrossSection,
     Solid,
+    writeDXF2D,
+    nestPolygons,
   };
+  return _polyApiRef;
 }
