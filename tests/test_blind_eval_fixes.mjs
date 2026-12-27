@@ -739,19 +739,23 @@ const forge = await createForge();
     assert.equal(existsSync(join(outFail, 'README_SHOP.md')), false, 'Failed optimize must NOT write README_SHOP.md');
     assert.equal(existsSync(join(outFail, 'fail_fnt.stl')), false, 'Failed optimize must NOT write STL');
 
-    // CLI --title override + design --help Optimize section
+    // CLI --title override + packet report.json includes optimization + design --help Optimize/kerf/2 notes
+    const outTr = join(tmpOpt, 'tr_pkt');
     const trTitleJson = JSON.parse(execFileSync(process.execPath, [
       CLI, 'design',
       '--spec', JSON.stringify({ kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2000 lb' }),
       '--optimize', JSON.stringify({ goals: { minSafetyFactor: 1.5 }, objective: 'mass' }),
       '--title', 'Optimized Trailer v2',
-      '--json',
+      '--out-dir', outTr, '--out-name', 'tr_opt', '--packet',
     ], { encoding: 'utf8' }));
     assert.equal(trTitleJson.title, 'Optimized Trailer v2');
     assert.equal(trTitleJson.optimization.bestSpec.title, 'Optimized Trailer v2');
+    const trDiskReport = JSON.parse(readFileSync(join(outTr, 'tr_opt.report.json'), 'utf8'));
+    assert.equal(trDiskReport.optimization?.metAllConstraints, true, 'Packet report.json must include optimization.metAllConstraints');
+    assert.equal(trDiskReport.optimization?.bestSpec?.title, 'Optimized Trailer v2');
 
     const helpText = execFileSync(process.execPath, [CLI, 'design', '--help'], { encoding: 'utf8' });
-    for (const tok of ['Optimize:', 'minDraftDeg', 'zeroShallowDraft', 'lock', '--title']) {
+    for (const tok of ['Optimize:', 'minDraftDeg', 'zeroShallowDraft', 'lock', '--title', 'kerf/2']) {
       assert.ok(helpText.includes(tok), `Expected "${tok}" in design --help`);
     }
   } finally {

@@ -92,7 +92,7 @@ function printUsage(subcmd = 'help') {
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --no-edges  --detail fast|high',
-    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
+    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
     '           --layer-index IDX  --nozzle MM  --layer-height MM  --auto-orient',
     '  Help:    --help | -h',
@@ -105,13 +105,13 @@ function printUsage(subcmd = 'help') {
   } else if (subcmd === 'diff') {
     console.log('blood-forge diff <before.json> <after.json>\n  Exit codes: 0 = success, 1 = read/parse error, 2 = usage error');
   } else if (subcmd === 'builders') {
-    console.log('blood-forge builders [enclosure|workbench|trailer|planter|fountain|frame|assembly]\n  Print declarative builder JSON schemas (all builders or a single kind).');
+    console.log('blood-forge builders [enclosure|workbench|trailer|planter|fountain|frame|assembly]\n  Print declarative builder JSON schemas (pass kind for compact single schema).');
   } else if (subcmd === 'catalog') {
     console.log('blood-forge catalog\n  Print materials, structural sections, weld grades, bolt grades, and units/axes conventions.');
   } else {
     console.log(`blood-forge CLI v0.10.0 (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
 Commands:
-  blood-forge catalog | builders [kind] | types | docs | skill
+  blood-forge catalog | builders [kind] (pass kind for compact single schema) | types | docs | skill
   blood-forge diff <before.json> <after.json>
   blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]
   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]
@@ -519,6 +519,9 @@ if (cmd === 'design') {
         if (!summary.warnings.includes(w)) summary.warnings.push(w);
       }
     }
+    const diffPath = flagVal('--diff');
+    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
+    if (optMeta) summary.optimization = optMeta;
     const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
     let filesWritten = [];
     let artifactNotes = [];
@@ -554,9 +557,6 @@ if (cmd === 'design') {
         wantJson: args.includes('--json'),
       }));
     }
-    const diffPath = flagVal('--diff');
-    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
-    if (optMeta) summary.optimization = optMeta;
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
@@ -596,6 +596,8 @@ if (cmd === 'run') {
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
+    const diffPath = flagVal('--diff');
+    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     const { filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
@@ -618,8 +620,6 @@ if (cmd === 'run') {
       wantCodemode: args.includes('--codemode'),
       wantJson: args.includes('--json'),
     });
-    const diffPath = flagVal('--diff');
-    if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
