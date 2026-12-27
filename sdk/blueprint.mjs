@@ -227,11 +227,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   const footerH = 74;
   const gw = (W - 24) / 2;
   const gh = (H - headerH - footerH - 24) / 2;
+  const forceFeaAll = colorBy === 'fea' && colorByFea && colorMode === 0 && !partColoring;
   const boxes = [
-    { key: 'TOP', label: `TOP VIEW (X × Z)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: false },
+    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
     { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
-    { key: 'FRONT', label: `FRONT VIEW (X × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: false },
-    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: false },
+    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
+    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
   ];
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
@@ -459,13 +460,13 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
         ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
       if (box.legend && colorMode === 0 && box.fea) {
-        const lx = box.x + box.w - 170;
+        const lx = box.x + box.w - 166;
         const ly = box.y + box.h - 22;
-        fillRect(lx - 6, ly - 5, 166, 20, [11, 14, 20]);
-        strokeRect(lx - 6, ly - 5, 166, 20, borderCol);
-        drawText(lx, ly + 1, 'LOW', [148, 163, 184], 1, 0);
-        ops.push(6, Math.round(lx + 24), Math.round(ly + 1), 90, 7);
-        drawText(lx + 120, ly + 1, 'PEAK', [248, 113, 113], 1, 0);
+        fillRect(lx - 6, ly - 5, 162, 20, [11, 14, 20]);
+        strokeRect(lx - 6, ly - 5, 162, 20, borderCol);
+        drawText(lx, ly + 1, '0%', [148, 163, 184], 1, 0);
+        ops.push(6, Math.round(lx + 18), Math.round(ly + 1), 90, 7);
+        drawText(lx + 114, ly + 1, 'YIELD', [248, 113, 113], 1, 0);
       } else if (box.legend && (colorMode === 1 || colorMode === 2)) {
         const isDraft = colorMode === 2;
         const leftLbl = isDraft ? 'DRAFT' : 'SAFE';

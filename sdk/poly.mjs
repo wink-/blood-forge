@@ -292,12 +292,16 @@ export function createPolyApi(ex) {
       this.material = meta.material || 'generic';
       if (meta.slicerMeta) this.slicerMeta = { ...meta.slicerMeta };
       if (meta.modifierInfo) this.modifierInfo = { ...meta.modifierInfo };
+      if (Array.isArray(meta.modifierHistory) && meta.modifierHistory.length > 0) {
+        this.modifierHistory = meta.modifierHistory.map((m) => ({ ...m }));
+      }
     }
     withMeta(meta) {
       const mergedSlicer = meta.slicerMeta !== undefined
         ? (meta.slicerMeta ? { ...(this.slicerMeta || {}), ...meta.slicerMeta } : undefined)
         : this.slicerMeta;
       const mergedModifier = meta.modifierInfo !== undefined ? meta.modifierInfo : this.modifierInfo;
+      const mergedHistory = meta.modifierHistory !== undefined ? meta.modifierHistory : this.modifierHistory;
       return new Solid(this.verts, this.tris, {
         name: meta.name ?? this.name,
         color: meta.color ?? this.color,
@@ -306,6 +310,7 @@ export function createPolyApi(ex) {
         material: meta.material ?? this.material,
         ...(mergedSlicer ? { slicerMeta: mergedSlicer } : {}),
         ...(mergedModifier ? { modifierInfo: mergedModifier } : {}),
+        ...(Array.isArray(mergedHistory) && mergedHistory.length > 0 ? { modifierHistory: mergedHistory } : {}),
       });
     }
     withSlicerMeta(slicerMeta) {
@@ -598,7 +603,10 @@ export function createPolyApi(ex) {
       }
       if (this.isEmpty() || dist <= 1e-9) {
         const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
-        cloned.modifierInfo = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
+        const info = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
+        const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+        cloned.modifierInfo = info;
+        cloned.modifierHistory = [...prevHist, info];
         return cloned;
       }
       const segs = Math.max(1, Math.min(16, Math.round(opts.segments ?? 1)));
@@ -639,7 +647,7 @@ export function createPolyApi(ex) {
       }
       if (!outRes) throw new Error('Solid.chamfer buffer expansion exceeded retries');
       const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
-      s.modifierInfo = {
+      const info = {
         kind: segs > 1 ? 'fillet' : 'chamfer',
         requestedDistance: dist,
         appliedDistance: outRes.appliedDistance,
@@ -648,6 +656,9 @@ export function createPolyApi(ex) {
         edgesModified: outRes.edgesModified,
         clamped: outRes.clamped,
       };
+      const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+      s.modifierInfo = info;
+      s.modifierHistory = [...prevHist, info];
       return s;
     }
     fillet(radius, opts = {}) {
@@ -662,7 +673,10 @@ export function createPolyApi(ex) {
       const signedT = outward ? -Math.abs(rawT) : Math.abs(rawT);
       if (this.isEmpty() || Math.abs(signedT) <= 1e-9) {
         const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
-        cloned.modifierInfo = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
+        const info = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
+        const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+        cloned.modifierInfo = info;
+        cloned.modifierHistory = [...prevHist, info];
         return cloned;
       }
       let openMask = 0;
@@ -718,7 +732,7 @@ export function createPolyApi(ex) {
       }
       if (!outRes) throw new Error('Solid.shell buffer expansion exceeded retries');
       const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
-      s.modifierInfo = {
+      const info = {
         kind: 'shell',
         requestedThickness: signedT,
         appliedThickness: outRes.appliedThickness,
@@ -726,6 +740,9 @@ export function createPolyApi(ex) {
         openFacesRemoved: outRes.openFacesRemoved,
         clamped: outRes.clamped,
       };
+      const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+      s.modifierInfo = info;
+      s.modifierHistory = [...prevHist, info];
       return s;
     }
     validate() {

@@ -115,6 +115,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           volumeCm3: r2(rep.volumeCm3),
           watertight: rep.isManifold,
           openEdges: rep.openEdges,
+          ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
+          ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
+          ...(s.slicerMeta ? { slicerMeta: s.slicerMeta } : {}),
         });
         if (!rep.isManifold) {
           allManifold = false;
@@ -159,15 +162,23 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
 
       // Detect floating/detached parts using minimum 3D AABB gap distance.
+      // When multiple distinct explicit print plates exist, floor-seated parts are checked within their own plate.
       const detachedParts = [];
+      const distinctPlates = new Set(entries.map((e) => e.solid.slicerMeta?.plate).filter((p) => p !== undefined && p !== null));
+      const hasMultiPlate = distinctPlates.size > 1;
       if (entries.length > 1 && !thresholds.allowFloatingParts) {
         for (let i = 0; i < entries.length; i++) {
           if (entries[i].allowFloating) continue;
           const bi = partReports[i].bbox;
+          const plateI = entries[i].solid.slicerMeta?.plate;
+          const floorOnOwnPlate = hasMultiPlate && plateI !== undefined && plateI !== null && Math.abs(bi.min[1]) <= 0.5;
           let minGap = Infinity;
           let nearestPart = '';
+          let samePlatePeers = 0;
           for (let j = 0; j < entries.length; j++) {
             if (i === j) continue;
+            if (floorOnOwnPlate && entries[j].solid.slicerMeta?.plate !== plateI) continue;
+            if (floorOnOwnPlate) samePlatePeers++;
             const bj = partReports[j].bbox;
             const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
             const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
@@ -178,6 +189,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               nearestPart = partReports[j].name;
             }
           }
+          if (floorOnOwnPlate && samePlatePeers === 0) continue;
           if (minGap > floatingTolMm) {
             const gRounded = r1(minGap);
             detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });
@@ -228,6 +240,48 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 if (fea.buckling?.summary) {
                   fea.buckling.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
                   fea.buckling.summary.governingMember = govBMem;
+                }
+              }
+              if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
+                const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
+                fea.hotspots = [...feaEnvelopes.members]
+                  .map((em) => {
+                    const bm = memByName.get(em.name);
+                    const util = bm?.fy > 0 ? em.peakVmStress / bm.fy : 0;
+                    return {
+                      name: em.name,
+                      section: bm?.section || '',
+                      material: bm?.material || '',
+                      peakVmStress: Number(em.peakVmStress.toFixed(2)),
+                      safetyFactor: em.peakVmStress > 1e-9 && bm?.fy > 0 ? Number((bm.fy / em.peakVmStress).toFixed(2)) : Number(em.minSafetyFactor.toFixed(2)),
+                      peakUtilization: Number(util.toFixed(3)),
+                      peakDisp: Number(em.maxDisp.toFixed(2)),
+                      governingCombo: em.governingStressCombo,
+                    };
+                  })
+                  .sort((a, b) => b.peakUtilization - a.peakUtilization)
+                  .slice(0, 3);
+                if (fea.buckling) {
+                  const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
+                  fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
+                  fea.buckling.hotspots = [...feaEnvelopes.members]
+                    .filter((em) => em.maxCompAxial > 1e-6)
+                    .sort((a, b) => a.minBucklingSF - b.minBucklingSF)
+                    .slice(0, 3)
+                    .map((em) => {
+                      const bb = bkByName.get(em.name);
+                      const util = em.pCrN > 1e-9 ? em.maxCompAxial / em.pCrN : 0;
+                      return {
+                        name: em.name,
+                        kEff: em.kEff,
+                        slenderness: Number((bb?.slenderness ?? 0).toFixed(1)),
+                        pCompN: Number(em.maxCompAxial.toFixed(1)),
+                        pCrN: Number(em.pCrN.toFixed(1)),
+                        bucklingSF: Number(em.minBucklingSF.toFixed(2)),
+                        utilization: Number(util.toFixed(3)),
+                        governingCombo: em.governingBucklingCombo,
+                      };
+                    });
                 }
               }
             }

@@ -390,6 +390,7 @@ export interface SliceReport {
   warnings: string[];
   hints: string[];
   parts: Array<Record<string, unknown>>;
+  plates?: Array<{ plate: number; parts: string[]; layerCount: number; heightMm: number; massG: number; timeMin: number; filamentLengthM: number }>;
   sliceLayer(opts?: SliceLayerOptions): SliceLayerResult | null;
   toLayerSVG(opts?: SliceLayerOptions): string;
   toLayerPNG(opts?: SliceLayerOptions): Uint8Array;
@@ -539,6 +540,7 @@ export interface Solid {
   readonly material: string;
   readonly slicerMeta?: SlicerPartMeta;
   readonly modifierInfo?: ModifierInfo;
+  readonly modifierHistory?: Array<ModifierInfo | { kind: 'boolean'; op: 'subtract' | 'union' | 'intersect'; tools: string[] }>;
   withMeta(meta: SolidMeta & { slicerMeta?: SlicerPartMeta | null }): Solid;
   withSlicerMeta(slicerMeta: SlicerPartMeta | null): Solid;
   isEmpty(): boolean;
@@ -604,6 +606,7 @@ export interface FrameHotspot {
   safetyFactor: number;
   peakUtilization: number;
   peakDisp: number;
+  governingCombo?: string | null;
 }
 
 export type WeldGradeId = 'er70s6' | 'e7018' | 'e6011' | 'er4043';
@@ -636,6 +639,7 @@ export interface BucklingReport {
   summary: {
     minBucklingSF: number;
     governingMember: string | null;
+    governingCombo?: string | null;
     maxSlenderness: number;
     compressedMembers: number;
   };
@@ -648,6 +652,7 @@ export interface BucklingReport {
     pCrN: number;
     bucklingSF: number;
     utilization: number;
+    governingCombo?: string | null;
   }>;
 }
 
@@ -686,6 +691,16 @@ export interface JointCheckItem {
   safetyFactor: number;
   mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | string;
   auxStressMpa: number;
+  throatMm?: number;
+  legMm?: number;
+  pattern?: string;
+  weldGrade?: string | null;
+  capacityBasis?: string;
+  bearingStressMpa?: number;
+  diaMm?: number;
+  count?: number;
+  grade?: string | null;
+  governingCombo?: string;
 }
 
 export interface JointCheckReport {
@@ -694,6 +709,7 @@ export interface JointCheckReport {
     minJointSF: number;
     maxUtilization: number;
     governingJoint: string | null;
+    governingJointCombo?: string;
   };
   joints: JointCheckItem[];
 }

@@ -103,21 +103,34 @@ export function renderShopMarkdown(report, spec = null) {
       const joints = r.feaJoints || r.fea.joints;
       if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
         const hasComboCol = joints.joints.some((jt) => Boolean(jt.governingCombo));
+        const hasSpecCol = joints.joints.some((jt) => jt.legMm !== undefined || jt.diaMm !== undefined);
+        const hasWeld = joints.joints.some((jt) => jt.type === 'weld');
         lines.push('');
         lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
         lines.push('');
-        if (hasComboCol) {
-          lines.push('| Joint | Type | Mode | Combo | Demand (MPa) | Capacity (MPa) | Util | SF |');
-          lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: |');
-          for (const jt of joints.joints) {
-            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | \`${_pkEsc(jt.governingCombo || '—')}\` | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
+        const cols = ['Joint', 'Type', 'Mode'];
+        const align = ['---', '---', '---'];
+        if (hasSpecCol) { cols.push('Spec'); align.push('---'); }
+        if (hasComboCol) { cols.push('Combo'); align.push('---'); }
+        cols.push('Demand (MPa)', 'Capacity (MPa)', 'Util', 'SF');
+        align.push('---:', '---:', '---:', '---:');
+        lines.push(`| ${cols.join(' | ')} |`);
+        lines.push(`| ${align.join(' | ')} |`);
+        for (const jt of joints.joints) {
+          const row = [`\`${_pkEsc(jt.label)}\``, jt.type, jt.mode];
+          if (hasSpecCol) {
+            const spTxt = jt.type === 'weld' && jt.legMm !== undefined
+              ? `${jt.legMm}mm ${jt.pattern || 'all_around'}`
+              : (jt.type === 'bolt' && jt.diaMm !== undefined ? `${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim() : '—');
+            row.push(_pkEsc(spTxt));
           }
-        } else {
-          lines.push('| Joint | Type | Mode | Demand (MPa) | Capacity (MPa) | Util | SF |');
-          lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
-          for (const jt of joints.joints) {
-            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
-          }
+          if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
+          row.push(jt.demandMpa.toFixed(1), jt.capacityMpa.toFixed(1), `${(jt.utilization * 100).toFixed(1)}%`, jt.safetyFactor.toFixed(2));
+          lines.push(`| ${row.join(' | ')} |`);
+        }
+        if (hasWeld) {
+          lines.push('');
+          lines.push('*Weld capacity uses AWS D1.1 nominal throat strength (`0.6·FEXX`) without LRFD φ; `minJointSF` acts as the ASD safety factor Ω.*');
         }
       }
     } else {
@@ -154,10 +167,13 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('## 3D Print Slice Estimate (2.5D)');
     lines.push('');
     lines.push(`- **Layers:** ${sl.layerCount} @ ${sl.layerHeightMm} mm (nozzle ${sl.nozzleWidthMm} mm, ${sl.wallLoops} wall loops, ${sl.infillPct}% ${sl.infillPattern || 'rectilinear'})`);
-    lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m)`);
+    lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m) *(vs \`estimatedMassG\` which assumes 100% solid volume)*`);
     lines.push(`- **Print Time:** ${sl.timeMin?.total ?? sl.timeMin} min`);
     if (sl.massG?.support !== undefined) lines.push(`- **Support Mass:** ${sl.massG.support} g`);
     lines.push(`- **Min Wall Thickness:** ${sl.minWallThicknessMm !== null && sl.minWallThicknessMm !== undefined ? `${sl.minWallThicknessMm} mm` : 'N/A'} (${sl.thinWallLayerCount || 0} thin-wall layer(s))`);
+    if (Array.isArray(sl.plates) && sl.plates.length > 1) {
+      lines.push(`- **Per-Plate Breakdown:** ${sl.plates.map((pl) => `Plate ${pl.plate} (${pl.parts.join(', ')}): ${pl.massG} g, ${pl.timeMin} min, ${pl.layerCount} layers`).join(' · ')}`);
+    }
     lines.push('');
   }
 
@@ -167,6 +183,9 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push(`## 1D Stock Cut-List (${cl.sticksUsed} sticks · ${cl.wastePct.toFixed(1)}% waste @ ${cl.kerf} mm kerf)`);
     lines.push('');
     lines.push(`Stock length: ${_pkFmtMmIn(cl.stockLen)}`);
+    if (domain === 'steel_frame') {
+      lines.push('*Lengths are node-to-node centerlines; deduct half-width or add cope/miter allowance at intersecting joints.*');
+    }
     lines.push('');
     for (const st of cl.sticks) {
       const secTag = st.section ? ` [${st.section}]` : '';

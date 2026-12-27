@@ -13,12 +13,12 @@ export const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
         width: { type: 'length', default: 76 },
-        height: { type: 'length', default: 36 },
+        height: { type: 'length', default: 36, note: 'Body height only; total outer height = height + lidThickness + lidGap.' },
         wall: { type: 'length', default: 2.6 },
         floor: { type: 'length', default: 'max(2.4, wall)' },
         cornerR: { type: 'length', default: 6, note: 'Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction).' },
-        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to boolean-unioned printParts.' },
-        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to boolean-unioned printParts.' },
+        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to both display and printParts.' },
+        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to both display and printParts.' },
         material: { type: 'MaterialId', default: 'pla' },
         bodyColor: { type: '[r,g,b] | "#rrggbb"', default: 'material.color', note: 'Optional body color override (0-1 or 0-255 RGB array, or hex string).' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
@@ -29,9 +29,9 @@ export const BUILDER_SCHEMAS = {
         lidGap: { type: 'length', default: 0 },
         mountingEars: { type: 'boolean', default: false },
         earHoleDia: { type: 'length', default: 4.4 },
-        bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Internal PCB standoff bosses stopping below the recessed lid lip (not lid-fastening bosses).' },
+        bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
         bossScrew: { type: "'M2.5' | 'M3' | 'M4'", default: 'M3' },
-        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Side faces: x=0 centered horizontally, y=0 at floor top (wall bottom). Top face: (x,y) maps to world (X,Z) centered at (0,0).' },
+        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y. Side faces: x=0 centered, y=0 at floor top. Top: (x,y)->(X,Z).' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
         strictInterference: { type: 'boolean', default: true },
@@ -147,12 +147,12 @@ export const BUILDER_SCHEMAS = {
         supports: { type: "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
         material: { type: 'MaterialId', default: 'steel_a500b' },
         section: { type: 'SectionId', default: 'rhs_2x3x0120' },
-        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [] },
+        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines.' },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
         addSelfWeight: { type: 'boolean', default: false },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'Multi-combo frames check every joint across all load combinations and report per-joint governingCombo plus feaJoints.summary.governingJointCombo.' },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo.' },
         stockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
         minSafetyFactor: { type: 'number', default: 1.5 },
@@ -180,7 +180,7 @@ export const BUILDER_SCHEMAS = {
         parts: {
           type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
           default: [],
-          note: 'Pipeline order per part: primitive -> rotate/restOnFloor/placeOnTopOf/align/translate -> modifiers (chamfer -> fillet -> shell, shell accepts {thickness, openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"]}) -> inline booleans (subtract -> unionWith -> intersectWith) -> slicerMeta (extruder/plate are 1-based).',
+          note: 'Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -555,12 +555,36 @@ function _bdBuildEnclosure(forge, raw) {
     throw new Error(`Enclosure wall thickness (${t} mm) collapses interior of ${L}×${W} mm shell.`);
   }
 
+  const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
+  const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
+  const applyEncEdgeMod = (solid, edgeFilter) => {
+    if (edgeFillet > 1e-6 && typeof solid.fillet === 'function') {
+      let mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter });
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0) {
+        mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter, minAngleDeg: 5 });
+      }
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0 && typeof solid.chamfer === 'function') {
+        mod = solid.chamfer(edgeFillet, { edgeFilter });
+      }
+      return mod;
+    }
+    if (edgeChamfer > 1e-6 && typeof solid.chamfer === 'function') {
+      return solid.chamfer(edgeChamfer, { edgeFilter });
+    }
+    return solid;
+  };
+
   const asm = forge.assembly(title);
   const bodySolids = [];
   const lidSolids = [];
-  const floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
+  let bodyModInfo = null;
+  let floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
     name: 'enclosure_floor', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
   });
+  if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+    floor = applyEncEdgeMod(floor, 'bottom');
+    bodyModInfo = floor.modifierInfo || null;
+  }
   asm.add(floor);
   bodySolids.push(floor);
 
@@ -659,6 +683,7 @@ function _bdBuildEnclosure(forge, raw) {
   }
 
   // Optional lid (recessed lip or flat) with top-face cutouts.
+  let lidModInfo = null;
   let lidProfile = outerCS;
   for (const tc of topCuts) {
     // Note: extrude maps 2D (x, y) -> 3D (x, h, -y), so invert y to align with world +Z
@@ -666,9 +691,13 @@ function _bdBuildEnclosure(forge, raw) {
     lidProfile = lidProfile.subtract(hole);
   }
   if (lidType !== 'none' && !lidProfile.isEmpty()) {
-    const lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
+    let lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
       name: 'enclosure_lid', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name,
     });
+    if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+      lidTop = applyEncEdgeMod(lidTop, 'top');
+      lidModInfo = lidTop.modifierInfo || null;
+    }
     asm.add(lidTop, { allowFloating: lidGap > 0 });
     lidSolids.push(lidTop);
     if (lidType === 'recessed') {
@@ -738,49 +767,15 @@ function _bdBuildEnclosure(forge, raw) {
     report.bom[1].qty = `${lidMassG.toFixed(0)} g (${lidFilM.toFixed(1)} m)`;
   }
 
-  // Apply 3D chamfer/fillet on clean prism floor/lidTop BEFORE boolean union so edges are never clamped to 0.
-  const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
-  const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
-  const applyEncEdgeMod = (solid, edgeFilter) => {
-    if (edgeFillet > 1e-6 && typeof solid.fillet === 'function') {
-      let mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter });
-      if ((mod.modifierInfo?.edgesModified ?? 0) === 0) {
-        mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter, minAngleDeg: 5 });
-      }
-      if ((mod.modifierInfo?.edgesModified ?? 0) === 0 && typeof solid.chamfer === 'function') {
-        mod = solid.chamfer(edgeFillet, { edgeFilter });
-      }
-      return mod;
-    }
-    if (edgeChamfer > 1e-6 && typeof solid.chamfer === 'function') {
-      return solid.chamfer(edgeChamfer, { edgeFilter });
-    }
-    return solid;
-  };
-
-  let bodyModInfo = null;
-  let bodyUnionInputs = bodySolids;
-  if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
-    const modFloor = applyEncEdgeMod(bodySolids[0], 'bottom');
-    bodyModInfo = modFloor.modifierInfo || null;
-    bodyUnionInputs = [modFloor, ...bodySolids.slice(1)];
-  }
-  let bodyPrint = Solid.unionAll(bodyUnionInputs, { name: 'enclosure_body', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
+  let bodyPrint = Solid.unionAll(bodySolids, { name: 'enclosure_body', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
   if (bodyModInfo) bodyPrint = bodyPrint.withMeta({ modifierInfo: bodyModInfo });
   if (typeof bodyPrint.withSlicerMeta === 'function') {
     bodyPrint = bodyPrint.withSlicerMeta({ extruder: 1 });
   }
   report.printParts = [bodyPrint];
 
-  let lidModInfo = null;
   if (lidSolids.length > 0) {
-    let lidUnionInputs = lidSolids;
-    if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
-      const modLidTop = applyEncEdgeMod(lidSolids[0], 'top');
-      lidModInfo = modLidTop.modifierInfo || null;
-      lidUnionInputs = [modLidTop, ...lidSolids.slice(1)];
-    }
-    let lidPrint = Solid.unionAll(lidUnionInputs, { name: 'enclosure_lid_assembly', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
+    let lidPrint = Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
     if (lidModInfo) lidPrint = lidPrint.withMeta({ modifierInfo: lidModInfo });
     if (typeof lidPrint.withSlicerMeta === 'function') {
       lidPrint = lidPrint.withSlicerMeta({ extruder: matId === lidMatId ? 1 : 2 });
@@ -1754,28 +1749,52 @@ function _bdBuildAssembly(forge, raw) {
     if (p.subtract !== undefined) {
       const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
       const tools = list.map((tn) => {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" subtract expects part name string(s) referencing earlier parts (e.g. "bolt_hole"), not an inline object — define the cutter earlier in parts[] with toolOnly: true.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
       const prevMod = s.modifierInfo;
-      s = Solid.subtractAll(s, tools, { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+      s = Solid.subtractAll(s, tools, {
+        ...meta,
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'subtract', tools: list }],
+      });
     }
     if (p.unionWith !== undefined) {
       const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
       const others = list.map((tn) => {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" unionWith expects part name string(s) referencing earlier parts, not an inline object.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
       const prevMod = s.modifierInfo;
-      s = Solid.unionAll([s, ...others], { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+      s = Solid.unionAll([s, ...others], {
+        ...meta,
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'union', tools: list }],
+      });
     }
     if (p.intersectWith !== undefined) {
       const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
       const prevMod = s.modifierInfo;
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
       for (const tn of list) {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" intersectWith expects part name string(s) referencing earlier parts, not an inline object.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
         s = s.intersect(solidMap.get(tn), { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
       }
+      s = s.withMeta({
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'intersect', tools: list }],
+      });
     }
     const smObj = { ...(p.slicerMeta && typeof p.slicerMeta === 'object' ? p.slicerMeta : {}) };
     if (p.extruder !== undefined) smObj.extruder = p.extruder;

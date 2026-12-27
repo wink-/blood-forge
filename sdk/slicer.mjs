@@ -128,6 +128,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       name: solid.name || `part_${partIdx + 1}`,
       material: solid.material || 'generic',
       densityGCm3: density,
+      plate: solid.slicerMeta?.plate ?? null,
       oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct } : null,
       ...pr,
     });
@@ -283,6 +284,33 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       return ld ? renderSliceLayerPNG(ld, layerOpts, forge.render) : new Uint8Array(0);
     },
   };
+  if (partReports.some((pr) => pr.plate !== null && pr.plate !== undefined)) {
+    const byPlate = new Map();
+    for (const pr of partReports) {
+      const pk = pr.plate ?? 1;
+      if (!byPlate.has(pk)) {
+        byPlate.set(pk, { plate: pk, parts: [], layerCount: 0, heightMm: 0, massG: 0, timeMin: 0, filamentLengthM: 0 });
+      }
+      const entry = byPlate.get(pk);
+      entry.parts.push(pr.name);
+      entry.layerCount = Math.max(entry.layerCount, pr.layerCount);
+      entry.heightMm = Math.max(entry.heightMm, pr.heightMm);
+      entry.massG += pr.massG.total;
+      entry.timeMin += pr.timeMin.total;
+      entry.filamentLengthM += pr.filamentLengthM;
+    }
+    report.plates = [...byPlate.values()]
+      .sort((a, b) => Number(a.plate) - Number(b.plate))
+      .map((pl) => ({
+        plate: pl.plate,
+        parts: pl.parts,
+        layerCount: pl.layerCount,
+        heightMm: _slRound(pl.heightMm, 2),
+        massG: _slRound(pl.massG, 2),
+        timeMin: _slRound(pl.timeMin, 2),
+        filamentLengthM: _slRound(pl.filamentLengthM, 2),
+      }));
+  }
   return report;
 }
 

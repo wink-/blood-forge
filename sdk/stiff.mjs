@@ -564,6 +564,7 @@ export function createStiffApi(ex) {
       const arr = new Float64Array(specs.length * 16);
       const labels = [];
       const types = [];
+      const jMeta = [];
       for (let i = 0; i < specs.length; i++) {
         const sp = specs[i];
         const jType = String(sp.type || 'weld').toLowerCase() === 'bolt' ? 1 : 0;
@@ -597,6 +598,7 @@ export function createStiffApi(ex) {
           arr[b + 10] = Number(sp.h ?? defH);
           arr[b + 11] = pat;
           arr[b + 12] = Number(sp.length ?? sp.b ?? defB);
+          jMeta.push({ legMm: Number(arr[b + 7].toFixed(2)), pattern: patStr, weldGrade: sp.weldGrade || null });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
           arr[b + 7] = Number(sp.diaMm ?? 12);
@@ -607,6 +609,7 @@ export function createStiffApi(ex) {
           arr[b + 12] = Number(sp.plateThickMm ?? 0);
           arr[b + 13] = Number(sp.plateFu ?? 400);
           arr[b + 14] = Number(sp.spacingMm ?? 0);
+          jMeta.push({ diaMm: Number(arr[b + 7].toFixed(2)), count: Math.round(arr[b + 8]), grade: sp.grade || null });
         }
         labels.push(sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`));
         types.push(jType === 0 ? 'weld' : 'bolt');
@@ -621,7 +624,8 @@ export function createStiffApi(ex) {
         const rs = outS.read();
         const joints = specs.map((_, i) => {
           const b = i * 6;
-          return {
+          const isWeld = types[i] === 'weld';
+          const base = {
             label: labels[i],
             type: types[i],
             demandMpa: rj[b],
@@ -630,6 +634,23 @@ export function createStiffApi(ex) {
             safetyFactor: rj[b + 3],
             mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
             auxStressMpa: rj[b + 5],
+          };
+          if (isWeld) {
+            return {
+              ...base,
+              throatMm: Number(rj[b + 5].toFixed(3)),
+              legMm: jMeta[i].legMm,
+              pattern: jMeta[i].pattern,
+              weldGrade: jMeta[i].weldGrade,
+              capacityBasis: '0.6*FEXX nominal (AWS D1.1; minJointSF acts as ASD Omega)',
+            };
+          }
+          return {
+            ...base,
+            bearingStressMpa: Number(rj[b + 5].toFixed(2)),
+            diaMm: jMeta[i].diaMm,
+            count: jMeta[i].count,
+            grade: jMeta[i].grade,
           };
         });
         const govIdx = Math.round(rs[2]);

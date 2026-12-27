@@ -511,4 +511,133 @@ const forge = await createForge();
   console.log('  PASS  9. Case 2 multi-seg fillet, fountain 3° chord tolerance, planter 45° miters, all-joint warnings + Combo col, 0-edge mod warning');
 }
 
-console.log('\nALL 9 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 10. v0.11.1 Claude Sonnet & Opus eval fixes: CLI strict flags & --help, enclosure display chamfer,
+//     envelope-synced hotspots + weld capacity basis, modifierHistory, multi-plate floor check,
+//     inline-object subtract rejection, and per-plate slice breakdown.
+{
+  // CLI subcommand --help exits 0 and documents slice flags + exit codes.
+  const helpOut = execFileSync(process.execPath, [CLI, 'design', '--help'], { encoding: 'utf8' });
+  for (const tok of ['--slice', '--wall-loops', '--infill', 'Exit codes']) {
+    assert.ok(helpOut.includes(tok), `Expected "${tok}" in design --help`);
+  }
+  // Unknown CLI flag --infill-pct exits 2 with JSON suggesting --infill.
+  let badFlagErr = null;
+  try {
+    execFileSync(process.execPath, [CLI, 'design', '--spec', '{"kind":"enclosure"}', '--infill-pct', '25'], { encoding: 'utf8' });
+  } catch (err) {
+    badFlagErr = err;
+  }
+  assert.ok(badFlagErr && badFlagErr.status === 2, `Expected exit 2 for --infill-pct, got ${badFlagErr?.status}`);
+  const badFlagJson = JSON.parse(badFlagErr.stdout);
+  assert.equal(badFlagJson.ok, false);
+  assert.equal(badFlagJson.error.name, 'UsageError');
+  assert.ok(badFlagJson.error.message.includes('--infill'), `Expected --infill suggestion: ${JSON.stringify(badFlagJson)}`);
+  // Negative --yaw value must not be rejected as an unknown flag.
+  const negYawOut = JSON.parse(execFileSync(process.execPath, [
+    CLI, 'design', '--spec', '{"kind":"enclosure","length":60,"width":40,"height":24}', '--yaw', '-30', '--json',
+  ], { encoding: 'utf8' }));
+  assert.equal(negYawOut.ok, true);
+
+  // Enclosure edgeChamfer updates display meshes, metrics (vol/tris), AND rendered blueprint PNG.
+  const encBase = forge.design({ kind: 'enclosure', length: 98, width: 68, height: 31, cornerR: 6, edgeChamfer: 0 });
+  const encCh = forge.design({ kind: 'enclosure', length: 98, width: 68, height: 31, cornerR: 6, edgeChamfer: 1.5 });
+  assert.equal(encCh.ok, true, `Chamfered enclosure failed: ${encCh.warnings.join('; ')}`);
+  assert.equal(encCh.interferences.length, 0);
+  assert.ok(encCh.metrics.volumeCm3 < encBase.metrics.volumeCm3, `Expected chamfered volume < base (${encCh.metrics.volumeCm3} vs ${encBase.metrics.volumeCm3})`);
+  assert.ok(encCh.metrics.totalTris > encBase.metrics.totalTris, `Expected chamfered tris > base (${encCh.metrics.totalTris} vs ${encBase.metrics.totalTris})`);
+  const pngBase = decodePngRgb(encBase.toBlueprintPNG({ view: 'iso' }));
+  const pngCh = decodePngRgb(encCh.toBlueprintPNG({ view: 'iso' }));
+  let encDiffPx = 0;
+  for (let i = 0; i < pngBase.rgb.length; i += 3) {
+    if (Math.abs(pngBase.rgb[i] - pngCh.rgb[i]) + Math.abs(pngBase.rgb[i + 1] - pngCh.rgb[i + 1]) + Math.abs(pngBase.rgb[i + 2] - pngCh.rgb[i + 2]) > 18) encDiffPx++;
+  }
+  assert.ok(encDiffPx > 20, `Expected visible chamfer diff in iso PNG, got ${encDiffPx} px`);
+
+  // Multi-combo gantry: hotspots & buckling.hotspots synced to envelopes, semantic weld fields, shop notes.
+  const g2 = forge.design({
+    kind: 'frame',
+    title: 'Envelope Sync Gantry',
+    nodes: { BL: [0, 0, 0], BR: [2400, 0, 0], TL: [0, 2000, 0], TR: [2400, 2000, 0] },
+    supports: { BL: 'fixed', BR: 'fixed' },
+    section: 'rhs_2x4x0120',
+    members: [
+      { name: 'col_L', ni: 'BL', nj: 'TL' },
+      { name: 'col_R', ni: 'BR', nj: 'TR' },
+      { name: 'beam', ni: 'TL', nj: 'TR' },
+    ],
+    loads: [
+      { kind: 'memberPoint', target: 'beam', dir: 'FY', mag: -8000, x: 1200, caseName: 'Lift' },
+      { kind: 'nodal', target: 'TL', dir: 'FX', mag: 2500, caseName: 'Sway' },
+    ],
+    combos: [
+      { name: 'LC1_Lift', factors: { Lift: 1.0, Sway: 0.0 } },
+      { name: 'LC2_Lift_Plus_Sway', factors: { Lift: 0.85, Sway: 1.0 } },
+    ],
+    joints: [
+      { label: 'knee_L', type: 'weld', member: 'col_L', end: 'j', legMm: 6.0, weldGrade: 'er70s6', pattern: 'all_around' },
+      { label: 'knee_R', type: 'weld', member: 'col_R', end: 'j', legMm: 6.0, weldGrade: 'er70s6', pattern: 'all_around' },
+    ],
+    minSafetyFactor: 2.0,
+    minJointSF: 2.0,
+  });
+  assert.equal(g2.ok, true);
+  assert.equal(g2.feaBuckling.hotspots[0].bucklingSF, Number(g2.feaBuckling.summary.minBucklingSF.toFixed(2)));
+  assert.equal(g2.feaBuckling.hotspots[0].governingCombo, 'LC2_Lift_Plus_Sway');
+  assert.equal(g2.feaBuckling.summary.governingCombo, 'LC2_Lift_Plus_Sway');
+  assert.ok(g2.feaHotspots[0].governingCombo, 'feaHotspots[0] must include governingCombo');
+  const beamEnv = g2.feaEnvelopes.members.find((m) => m.name === g2.feaHotspots[0].name);
+  assert.equal(g2.feaHotspots[0].peakDisp, Number(beamEnv.maxDisp.toFixed(2)));
+  const w0 = g2.feaJoints.joints[0];
+  assert.ok(Math.abs(w0.throatMm - 6 / Math.sqrt(2)) < 0.01);
+  assert.equal(w0.legMm, 6);
+  assert.equal(w0.pattern, 'all_around');
+  assert.ok(w0.capacityBasis.includes('0.6*FEXX'));
+  const gMd = g2.toShopMarkdown();
+  assert.ok(gMd.includes('0.6·FEXX'), 'Shop markdown must note AWS D1.1 0.6·FEXX basis');
+  assert.ok(gMd.includes('all_around'), 'Shop markdown must include weld Spec column');
+  assert.ok(gMd.includes('centerlines'), 'Shop markdown must note steel frame centerline cut-list lengths');
+
+  // Assembly: partsSummary exposes modifierInfo/modifierHistory/slicerMeta, floor-seated multi-plate ok:true,
+  //           inline subtract object rejected, and slice() reports per-plate breakdown.
+  const dual = forge.design({
+    kind: 'assembly',
+    title: 'Multi-Plate Dual Bracket',
+    domain: '3d_print',
+    parts: [
+      { name: 'bolt_hole', shape: 'cylinder', h: 30, rBot: 4, rTop: 4, centered: true, toolOnly: true },
+      { name: 'cup', shape: 'box', sx: 40, sy: 18, sz: 30, chamfer: 1.5, shell: { thickness: 2, openFaces: ['top'] }, subtract: 'bolt_hole', restOnFloor: true, extruder: 1, plate: 1, material: 'pla' },
+      { name: 'cover', shape: 'box', sx: 40, sy: 6, sz: 30, fillet: { radius: 1.2, segments: 3, edgeFilter: 'top' }, restOnFloor: true, translate: [55, 0, 0], extruder: 2, plate: 2, material: 'petg' },
+    ],
+  });
+  assert.equal(dual.ok, true, `Separated floor-seated multi-plate assembly must pass without allowFloating: ${JSON.stringify(dual.warnings)}`);
+  assert.equal(dual.detachedParts.length, 0);
+  const cupSum = dual.partsSummary.find((p) => p.name === 'cup');
+  assert.equal(cupSum.modifierInfo?.kind, 'shell');
+  assert.deepEqual(cupSum.modifierHistory?.map((h) => h.kind), ['chamfer', 'shell', 'boolean']);
+  assert.equal(cupSum.slicerMeta?.plate, 1);
+  const dualSlice = dual.slice();
+  assert.equal(dualSlice.plates?.length, 2, `Expected 2 plates in slice report, got ${JSON.stringify(dualSlice.plates)}`);
+  assert.equal(dualSlice.plates[0].plate, 1);
+  assert.equal(dualSlice.plates[1].plate, 2);
+  dual.sliceSummary = dualSlice;
+  assert.ok(dual.toShopMarkdown().includes('Per-Plate Breakdown'), 'Shop markdown must include per-plate breakdown');
+
+  assert.throws(() => forge.design({
+    kind: 'assembly',
+    parts: [{ name: 'bad', shape: 'box', sx: 10, sy: 10, sz: 10, subtract: { shape: 'box', sx: 2, sy: 2, sz: 2 } }],
+  }), /part name string.*toolOnly: true/i);
+
+  // Elevated part on another plate must STILL trigger floating detection.
+  const elev = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [
+      { name: 'p1', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: true, plate: 1 },
+      { name: 'p2', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: 15, translate: [50, 0, 0], plate: 2 },
+    ],
+  });
+  assert.equal(elev.detachedParts.length, 1, 'Elevated part on another plate must still be flagged as floating');
+  console.log(`  PASS  10. v0.11.1 polish: CLI strict flags/--help, enc display chamfer (diff=${encDiffPx} px), envelope-synced hotspots + weld basis, modifierHistory, multi-plate floor & slice.plates`);
+}
+
+console.log('\nALL 10 BLIND-EVAL REGRESSION TESTS PASSED!');

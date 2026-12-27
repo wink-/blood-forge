@@ -24,6 +24,138 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
+const CLI_BOOL_FLAGS = new Set([
+  '--packet', '--stl', '--3mf', '--svg', '--png', '--dxf', '--print-bed',
+  '--slice', '--layer-svg', '--layer-png', '--codemode', '--json',
+  '--no-edges', '--auto-orient', '--help', '-h',
+]);
+const CLI_VALUE_FLAGS = new Set([
+  '--spec', '--optimize', '--out-dir', '--out-name', '--slicer', '--wall-loops',
+  '--infill', '--kerf', '--tool-radius', '--dogbone', '--diff', '--color-by',
+  '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--detail',
+  '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height',
+  '--eval', '--params',
+]);
+const CLI_ENUMS = {
+  '--color-by': ['material', 'fea', 'overhang', 'mold_draft', 'part'],
+  '--slicer': ['all', 'bambu', 'prusa', 'orca', 'core'],
+  '--dogbone': ['none', 'dogbone', 'tbone_x', 'tbone_y'],
+  '--detail': ['fast', 'high'],
+  '--view': ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'],
+};
+const CLI_ALIASES = {
+  '--infill-pct': '--infill',
+  '--wall-loop': '--wall-loops',
+  '--layer-height-mm': '--layer-height',
+  '--nozzle-width': '--nozzle',
+  '--out': '--out-dir',
+  '--name': '--out-name',
+  '--color': '--color-by',
+};
+
+function cliLevenshtein(a, b) {
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+function suggestFlag(flag) {
+  if (CLI_ALIASES[flag]) return CLI_ALIASES[flag];
+  let best = null;
+  let bestD = 99;
+  for (const cand of [...CLI_BOOL_FLAGS, ...CLI_VALUE_FLAGS]) {
+    if (cand === '-h') continue;
+    const d = cliLevenshtein(flag, cand);
+    if (d < bestD) { bestD = d; best = cand; }
+  }
+  return bestD <= 4 ? best : null;
+}
+
+function printUsage(subcmd = 'help') {
+  const commonFlags = [
+    '  Output:  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
+    '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
+    '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --no-edges  --detail fast|high',
+    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
+    '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
+    '           --layer-index IDX  --nozzle MM  --layer-height MM  --auto-orient',
+    '  Help:    --help | -h',
+    '  Exit codes: 0 = ok:true, 1 = build failed checks (ok:false) or runtime error, 2 = usage / unknown flag error',
+  ].join('\n');
+  if (subcmd === 'design') {
+    console.log(`blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]\n\n${commonFlags}`);
+  } else if (subcmd === 'run') {
+    console.log(`blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]\n\n${commonFlags}`);
+  } else if (subcmd === 'diff') {
+    console.log('blood-forge diff <before.json> <after.json>\n  Exit codes: 0 = success, 1 = read/parse error, 2 = usage error');
+  } else if (subcmd === 'builders') {
+    console.log('blood-forge builders [enclosure|workbench|trailer|planter|fountain|frame|assembly]\n  Print declarative builder JSON schemas (all builders or a single kind).');
+  } else if (subcmd === 'catalog') {
+    console.log('blood-forge catalog\n  Print materials, structural sections, weld grades, bolt grades, and units/axes conventions.');
+  } else {
+    console.log(`blood-forge CLI v0.10.0 (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
+Commands:
+  blood-forge catalog | builders [kind] | types | docs | skill
+  blood-forge diff <before.json> <after.json>
+  blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]
+  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]
+
+${commonFlags}`);
+  }
+}
+
+function usageFail(message, hint = 'Run `node bin/blood-forge.mjs --help` for valid flags.') {
+  console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message, hint } }, null, 2));
+  process.exit(2);
+}
+
+function validateCliFlags(subcmd, argv) {
+  const start = subcmd === 'diff' ? 1 : (subcmd === 'run' && argv[1] && !argv[1].startsWith('-') ? 2 : 1);
+  for (let i = start; i < argv.length; i++) {
+    const tok = argv[i];
+    if (!tok.startsWith('-')) continue;
+    if (CLI_BOOL_FLAGS.has(tok)) continue;
+    if (CLI_VALUE_FLAGS.has(tok)) {
+      if (i + 1 >= argv.length) {
+        usageFail(`Flag "${tok}" requires a value.`, `Pass a value after ${tok}, or run \`node bin/blood-forge.mjs ${subcmd} --help\`.`);
+      }
+      const val = argv[i + 1];
+      if (CLI_ENUMS[tok] && !CLI_ENUMS[tok].includes(val)) {
+        usageFail(`Invalid value "${val}" for "${tok}". Valid: ${CLI_ENUMS[tok].join(', ')}.`);
+      }
+      i++;
+      continue;
+    }
+    const sug = suggestFlag(tok);
+    usageFail(
+      `Unknown flag "${tok}"${sug ? `. Did you mean "${sug}"?` : '.'}`,
+      sug ? `Replace "${tok}" with "${sug}". Run \`node bin/blood-forge.mjs ${subcmd} --help\` to list all flags.` : `Run \`node bin/blood-forge.mjs ${subcmd} --help\` to list all flags.`,
+    );
+  }
+}
+
+if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
+  printUsage('help');
+  process.exit(0);
+}
+if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+  if (['design', 'run', 'diff', 'builders', 'catalog'].includes(cmd)) {
+    printUsage(cmd);
+    process.exit(0);
+  }
+}
+if (cmd === 'design' || cmd === 'run') {
+  validateCliFlags(cmd, args);
+}
+
 function flagVal(name) {
   const idx = args.indexOf(name);
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
@@ -460,10 +592,4 @@ if (cmd === 'run') {
   }
 }
 
-console.log(`blood-forge CLI v0.10.0 (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
-Commands:
-  blood-forge catalog | builders | types | docs | skill
-  blood-forge diff <before.json> <after.json>
-  blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
-  blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
-`);
+printUsage('help');

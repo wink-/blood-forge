@@ -948,6 +948,7 @@ function sliceSolid(forge, target, rawOpts = {}) {
       name: solid.name || `part_${partIdx + 1}`,
       material: solid.material || 'generic',
       densityGCm3: density,
+      plate: solid.slicerMeta?.plate ?? null,
       oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct } : null,
       ...pr,
     });
@@ -1103,6 +1104,33 @@ function sliceSolid(forge, target, rawOpts = {}) {
       return ld ? renderSliceLayerPNG(ld, layerOpts, forge.render) : new Uint8Array(0);
     },
   };
+  if (partReports.some((pr) => pr.plate !== null && pr.plate !== undefined)) {
+    const byPlate = new Map();
+    for (const pr of partReports) {
+      const pk = pr.plate ?? 1;
+      if (!byPlate.has(pk)) {
+        byPlate.set(pk, { plate: pk, parts: [], layerCount: 0, heightMm: 0, massG: 0, timeMin: 0, filamentLengthM: 0 });
+      }
+      const entry = byPlate.get(pk);
+      entry.parts.push(pr.name);
+      entry.layerCount = Math.max(entry.layerCount, pr.layerCount);
+      entry.heightMm = Math.max(entry.heightMm, pr.heightMm);
+      entry.massG += pr.massG.total;
+      entry.timeMin += pr.timeMin.total;
+      entry.filamentLengthM += pr.filamentLengthM;
+    }
+    report.plates = [...byPlate.values()]
+      .sort((a, b) => Number(a.plate) - Number(b.plate))
+      .map((pl) => ({
+        plate: pl.plate,
+        parts: pl.parts,
+        layerCount: pl.layerCount,
+        heightMm: _slRound(pl.heightMm, 2),
+        massG: _slRound(pl.massG, 2),
+        timeMin: _slRound(pl.timeMin, 2),
+        filamentLengthM: _slRound(pl.filamentLengthM, 2),
+      }));
+  }
   return report;
 }
 
@@ -3252,11 +3280,12 @@ function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   const footerH = 74;
   const gw = (W - 24) / 2;
   const gh = (H - headerH - footerH - 24) / 2;
+  const forceFeaAll = colorBy === 'fea' && colorByFea && colorMode === 0 && !partColoring;
   const boxes = [
-    { key: 'TOP', label: `TOP VIEW (X × Z)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: false },
+    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
     { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
-    { key: 'FRONT', label: `FRONT VIEW (X × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: false },
-    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${colorMode || partColoring ? _bpColorSuffix(colorBy, false) : ''}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: false },
+    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
+    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
   ];
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
@@ -3484,13 +3513,13 @@ function renderBlueprintPNG(input, opts = {}, renderApi = null) {
         ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
       if (box.legend && colorMode === 0 && box.fea) {
-        const lx = box.x + box.w - 170;
+        const lx = box.x + box.w - 166;
         const ly = box.y + box.h - 22;
-        fillRect(lx - 6, ly - 5, 166, 20, [11, 14, 20]);
-        strokeRect(lx - 6, ly - 5, 166, 20, borderCol);
-        drawText(lx, ly + 1, 'LOW', [148, 163, 184], 1, 0);
-        ops.push(6, Math.round(lx + 24), Math.round(ly + 1), 90, 7);
-        drawText(lx + 120, ly + 1, 'PEAK', [248, 113, 113], 1, 0);
+        fillRect(lx - 6, ly - 5, 162, 20, [11, 14, 20]);
+        strokeRect(lx - 6, ly - 5, 162, 20, borderCol);
+        drawText(lx, ly + 1, '0%', [148, 163, 184], 1, 0);
+        ops.push(6, Math.round(lx + 18), Math.round(ly + 1), 90, 7);
+        drawText(lx + 114, ly + 1, 'YIELD', [248, 113, 113], 1, 0);
       } else if (box.legend && (colorMode === 1 || colorMode === 2)) {
         const isDraft = colorMode === 2;
         const leftLbl = isDraft ? 'DRAFT' : 'SAFE';
@@ -3641,21 +3670,34 @@ function renderShopMarkdown(report, spec = null) {
       const joints = r.feaJoints || r.fea.joints;
       if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
         const hasComboCol = joints.joints.some((jt) => Boolean(jt.governingCombo));
+        const hasSpecCol = joints.joints.some((jt) => jt.legMm !== undefined || jt.diaMm !== undefined);
+        const hasWeld = joints.joints.some((jt) => jt.type === 'weld');
         lines.push('');
         lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
         lines.push('');
-        if (hasComboCol) {
-          lines.push('| Joint | Type | Mode | Combo | Demand (MPa) | Capacity (MPa) | Util | SF |');
-          lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: |');
-          for (const jt of joints.joints) {
-            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | \`${_pkEsc(jt.governingCombo || '—')}\` | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
+        const cols = ['Joint', 'Type', 'Mode'];
+        const align = ['---', '---', '---'];
+        if (hasSpecCol) { cols.push('Spec'); align.push('---'); }
+        if (hasComboCol) { cols.push('Combo'); align.push('---'); }
+        cols.push('Demand (MPa)', 'Capacity (MPa)', 'Util', 'SF');
+        align.push('---:', '---:', '---:', '---:');
+        lines.push(`| ${cols.join(' | ')} |`);
+        lines.push(`| ${align.join(' | ')} |`);
+        for (const jt of joints.joints) {
+          const row = [`\`${_pkEsc(jt.label)}\``, jt.type, jt.mode];
+          if (hasSpecCol) {
+            const spTxt = jt.type === 'weld' && jt.legMm !== undefined
+              ? `${jt.legMm}mm ${jt.pattern || 'all_around'}`
+              : (jt.type === 'bolt' && jt.diaMm !== undefined ? `${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim() : '—');
+            row.push(_pkEsc(spTxt));
           }
-        } else {
-          lines.push('| Joint | Type | Mode | Demand (MPa) | Capacity (MPa) | Util | SF |');
-          lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
-          for (const jt of joints.joints) {
-            lines.push(`| \`${_pkEsc(jt.label)}\` | ${jt.type} | ${jt.mode} | ${jt.demandMpa.toFixed(1)} | ${jt.capacityMpa.toFixed(1)} | ${(jt.utilization * 100).toFixed(1)}% | ${jt.safetyFactor.toFixed(2)} |`);
-          }
+          if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
+          row.push(jt.demandMpa.toFixed(1), jt.capacityMpa.toFixed(1), `${(jt.utilization * 100).toFixed(1)}%`, jt.safetyFactor.toFixed(2));
+          lines.push(`| ${row.join(' | ')} |`);
+        }
+        if (hasWeld) {
+          lines.push('');
+          lines.push('*Weld capacity uses AWS D1.1 nominal throat strength (`0.6·FEXX`) without LRFD φ; `minJointSF` acts as the ASD safety factor Ω.*');
         }
       }
     } else {
@@ -3692,10 +3734,13 @@ function renderShopMarkdown(report, spec = null) {
     lines.push('## 3D Print Slice Estimate (2.5D)');
     lines.push('');
     lines.push(`- **Layers:** ${sl.layerCount} @ ${sl.layerHeightMm} mm (nozzle ${sl.nozzleWidthMm} mm, ${sl.wallLoops} wall loops, ${sl.infillPct}% ${sl.infillPattern || 'rectilinear'})`);
-    lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m)`);
+    lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m) *(vs \`estimatedMassG\` which assumes 100% solid volume)*`);
     lines.push(`- **Print Time:** ${sl.timeMin?.total ?? sl.timeMin} min`);
     if (sl.massG?.support !== undefined) lines.push(`- **Support Mass:** ${sl.massG.support} g`);
     lines.push(`- **Min Wall Thickness:** ${sl.minWallThicknessMm !== null && sl.minWallThicknessMm !== undefined ? `${sl.minWallThicknessMm} mm` : 'N/A'} (${sl.thinWallLayerCount || 0} thin-wall layer(s))`);
+    if (Array.isArray(sl.plates) && sl.plates.length > 1) {
+      lines.push(`- **Per-Plate Breakdown:** ${sl.plates.map((pl) => `Plate ${pl.plate} (${pl.parts.join(', ')}): ${pl.massG} g, ${pl.timeMin} min, ${pl.layerCount} layers`).join(' · ')}`);
+    }
     lines.push('');
   }
 
@@ -3705,6 +3750,9 @@ function renderShopMarkdown(report, spec = null) {
     lines.push(`## 1D Stock Cut-List (${cl.sticksUsed} sticks · ${cl.wastePct.toFixed(1)}% waste @ ${cl.kerf} mm kerf)`);
     lines.push('');
     lines.push(`Stock length: ${_pkFmtMmIn(cl.stockLen)}`);
+    if (domain === 'steel_frame') {
+      lines.push('*Lengths are node-to-node centerlines; deduct half-width or add cope/miter allowance at intersecting joints.*');
+    }
     lines.push('');
     for (const st of cl.sticks) {
       const secTag = st.section ? ` [${st.section}]` : '';
@@ -4021,12 +4069,12 @@ const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
         width: { type: 'length', default: 76 },
-        height: { type: 'length', default: 36 },
+        height: { type: 'length', default: 36, note: 'Body height only; total outer height = height + lidThickness + lidGap.' },
         wall: { type: 'length', default: 2.6 },
         floor: { type: 'length', default: 'max(2.4, wall)' },
         cornerR: { type: 'length', default: 6, note: 'Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction).' },
-        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to boolean-unioned printParts.' },
-        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to boolean-unioned printParts.' },
+        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to both display and printParts.' },
+        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to both display and printParts.' },
         material: { type: 'MaterialId', default: 'pla' },
         bodyColor: { type: '[r,g,b] | "#rrggbb"', default: 'material.color', note: 'Optional body color override (0-1 or 0-255 RGB array, or hex string).' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
@@ -4037,9 +4085,9 @@ const BUILDER_SCHEMAS = {
         lidGap: { type: 'length', default: 0 },
         mountingEars: { type: 'boolean', default: false },
         earHoleDia: { type: 'length', default: 4.4 },
-        bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Internal PCB standoff bosses stopping below the recessed lid lip (not lid-fastening bosses).' },
+        bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
         bossScrew: { type: "'M2.5' | 'M3' | 'M4'", default: 'M3' },
-        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Side faces: x=0 centered horizontally, y=0 at floor top (wall bottom). Top face: (x,y) maps to world (X,Z) centered at (0,0).' },
+        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y. Side faces: x=0 centered, y=0 at floor top. Top: (x,y)->(X,Z).' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
         strictInterference: { type: 'boolean', default: true },
@@ -4155,12 +4203,12 @@ const BUILDER_SCHEMAS = {
         supports: { type: "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
         material: { type: 'MaterialId', default: 'steel_a500b' },
         section: { type: 'SectionId', default: 'rhs_2x3x0120' },
-        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [] },
+        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines.' },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
         addSelfWeight: { type: 'boolean', default: false },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'Multi-combo frames check every joint across all load combinations and report per-joint governingCombo plus feaJoints.summary.governingJointCombo.' },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo.' },
         stockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
         minSafetyFactor: { type: 'number', default: 1.5 },
@@ -4188,7 +4236,7 @@ const BUILDER_SCHEMAS = {
         parts: {
           type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
           default: [],
-          note: 'Pipeline order per part: primitive -> rotate/restOnFloor/placeOnTopOf/align/translate -> modifiers (chamfer -> fillet -> shell, shell accepts {thickness, openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"]}) -> inline booleans (subtract -> unionWith -> intersectWith) -> slicerMeta (extruder/plate are 1-based).',
+          note: 'Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -4563,12 +4611,36 @@ function _bdBuildEnclosure(forge, raw) {
     throw new Error(`Enclosure wall thickness (${t} mm) collapses interior of ${L}×${W} mm shell.`);
   }
 
+  const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
+  const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
+  const applyEncEdgeMod = (solid, edgeFilter) => {
+    if (edgeFillet > 1e-6 && typeof solid.fillet === 'function') {
+      let mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter });
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0) {
+        mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter, minAngleDeg: 5 });
+      }
+      if ((mod.modifierInfo?.edgesModified ?? 0) === 0 && typeof solid.chamfer === 'function') {
+        mod = solid.chamfer(edgeFillet, { edgeFilter });
+      }
+      return mod;
+    }
+    if (edgeChamfer > 1e-6 && typeof solid.chamfer === 'function') {
+      return solid.chamfer(edgeChamfer, { edgeFilter });
+    }
+    return solid;
+  };
+
   const asm = forge.assembly(title);
   const bodySolids = [];
   const lidSolids = [];
-  const floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
+  let bodyModInfo = null;
+  let floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
     name: 'enclosure_floor', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
   });
+  if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+    floor = applyEncEdgeMod(floor, 'bottom');
+    bodyModInfo = floor.modifierInfo || null;
+  }
   asm.add(floor);
   bodySolids.push(floor);
 
@@ -4667,6 +4739,7 @@ function _bdBuildEnclosure(forge, raw) {
   }
 
   // Optional lid (recessed lip or flat) with top-face cutouts.
+  let lidModInfo = null;
   let lidProfile = outerCS;
   for (const tc of topCuts) {
     // Note: extrude maps 2D (x, y) -> 3D (x, h, -y), so invert y to align with world +Z
@@ -4674,9 +4747,13 @@ function _bdBuildEnclosure(forge, raw) {
     lidProfile = lidProfile.subtract(hole);
   }
   if (lidType !== 'none' && !lidProfile.isEmpty()) {
-    const lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
+    let lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
       name: 'enclosure_lid', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name,
     });
+    if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
+      lidTop = applyEncEdgeMod(lidTop, 'top');
+      lidModInfo = lidTop.modifierInfo || null;
+    }
     asm.add(lidTop, { allowFloating: lidGap > 0 });
     lidSolids.push(lidTop);
     if (lidType === 'recessed') {
@@ -4746,49 +4823,15 @@ function _bdBuildEnclosure(forge, raw) {
     report.bom[1].qty = `${lidMassG.toFixed(0)} g (${lidFilM.toFixed(1)} m)`;
   }
 
-  // Apply 3D chamfer/fillet on clean prism floor/lidTop BEFORE boolean union so edges are never clamped to 0.
-  const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
-  const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
-  const applyEncEdgeMod = (solid, edgeFilter) => {
-    if (edgeFillet > 1e-6 && typeof solid.fillet === 'function') {
-      let mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter });
-      if ((mod.modifierInfo?.edgesModified ?? 0) === 0) {
-        mod = solid.fillet(edgeFillet, { segments: 3, edgeFilter, minAngleDeg: 5 });
-      }
-      if ((mod.modifierInfo?.edgesModified ?? 0) === 0 && typeof solid.chamfer === 'function') {
-        mod = solid.chamfer(edgeFillet, { edgeFilter });
-      }
-      return mod;
-    }
-    if (edgeChamfer > 1e-6 && typeof solid.chamfer === 'function') {
-      return solid.chamfer(edgeChamfer, { edgeFilter });
-    }
-    return solid;
-  };
-
-  let bodyModInfo = null;
-  let bodyUnionInputs = bodySolids;
-  if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
-    const modFloor = applyEncEdgeMod(bodySolids[0], 'bottom');
-    bodyModInfo = modFloor.modifierInfo || null;
-    bodyUnionInputs = [modFloor, ...bodySolids.slice(1)];
-  }
-  let bodyPrint = Solid.unionAll(bodyUnionInputs, { name: 'enclosure_body', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
+  let bodyPrint = Solid.unionAll(bodySolids, { name: 'enclosure_body', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
   if (bodyModInfo) bodyPrint = bodyPrint.withMeta({ modifierInfo: bodyModInfo });
   if (typeof bodyPrint.withSlicerMeta === 'function') {
     bodyPrint = bodyPrint.withSlicerMeta({ extruder: 1 });
   }
   report.printParts = [bodyPrint];
 
-  let lidModInfo = null;
   if (lidSolids.length > 0) {
-    let lidUnionInputs = lidSolids;
-    if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
-      const modLidTop = applyEncEdgeMod(lidSolids[0], 'top');
-      lidModInfo = modLidTop.modifierInfo || null;
-      lidUnionInputs = [modLidTop, ...lidSolids.slice(1)];
-    }
-    let lidPrint = Solid.unionAll(lidUnionInputs, { name: 'enclosure_lid_assembly', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
+    let lidPrint = Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
     if (lidModInfo) lidPrint = lidPrint.withMeta({ modifierInfo: lidModInfo });
     if (typeof lidPrint.withSlicerMeta === 'function') {
       lidPrint = lidPrint.withSlicerMeta({ extruder: matId === lidMatId ? 1 : 2 });
@@ -5762,28 +5805,52 @@ function _bdBuildAssembly(forge, raw) {
     if (p.subtract !== undefined) {
       const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
       const tools = list.map((tn) => {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" subtract expects part name string(s) referencing earlier parts (e.g. "bolt_hole"), not an inline object — define the cutter earlier in parts[] with toolOnly: true.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
       const prevMod = s.modifierInfo;
-      s = Solid.subtractAll(s, tools, { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+      s = Solid.subtractAll(s, tools, {
+        ...meta,
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'subtract', tools: list }],
+      });
     }
     if (p.unionWith !== undefined) {
       const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
       const others = list.map((tn) => {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" unionWith expects part name string(s) referencing earlier parts, not an inline object.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
         return solidMap.get(tn);
       });
       const prevMod = s.modifierInfo;
-      s = Solid.unionAll([s, ...others], { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+      s = Solid.unionAll([s, ...others], {
+        ...meta,
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'union', tools: list }],
+      });
     }
     if (p.intersectWith !== undefined) {
       const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
       const prevMod = s.modifierInfo;
+      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
       for (const tn of list) {
+        if (typeof tn !== 'string') {
+          throw new Error(`Assembly part "${name}" intersectWith expects part name string(s) referencing earlier parts, not an inline object.`);
+        }
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
         s = s.intersect(solidMap.get(tn), { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
       }
+      s = s.withMeta({
+        ...(prevMod ? { modifierInfo: prevMod } : {}),
+        modifierHistory: [...prevHist, { kind: 'boolean', op: 'intersect', tools: list }],
+      });
     }
     const smObj = { ...(p.slicerMeta && typeof p.slicerMeta === 'object' ? p.slicerMeta : {}) };
     if (p.extruder !== undefined) smObj.extruder = p.extruder;
@@ -6827,6 +6894,9 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
           volumeCm3: r2(rep.volumeCm3),
           watertight: rep.isManifold,
           openEdges: rep.openEdges,
+          ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
+          ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
+          ...(s.slicerMeta ? { slicerMeta: s.slicerMeta } : {}),
         });
         if (!rep.isManifold) {
           allManifold = false;
@@ -6871,15 +6941,23 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
 
       // Detect floating/detached parts using minimum 3D AABB gap distance.
+      // When multiple distinct explicit print plates exist, floor-seated parts are checked within their own plate.
       const detachedParts = [];
+      const distinctPlates = new Set(entries.map((e) => e.solid.slicerMeta?.plate).filter((p) => p !== undefined && p !== null));
+      const hasMultiPlate = distinctPlates.size > 1;
       if (entries.length > 1 && !thresholds.allowFloatingParts) {
         for (let i = 0; i < entries.length; i++) {
           if (entries[i].allowFloating) continue;
           const bi = partReports[i].bbox;
+          const plateI = entries[i].solid.slicerMeta?.plate;
+          const floorOnOwnPlate = hasMultiPlate && plateI !== undefined && plateI !== null && Math.abs(bi.min[1]) <= 0.5;
           let minGap = Infinity;
           let nearestPart = '';
+          let samePlatePeers = 0;
           for (let j = 0; j < entries.length; j++) {
             if (i === j) continue;
+            if (floorOnOwnPlate && entries[j].solid.slicerMeta?.plate !== plateI) continue;
+            if (floorOnOwnPlate) samePlatePeers++;
             const bj = partReports[j].bbox;
             const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
             const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
@@ -6890,6 +6968,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
               nearestPart = partReports[j].name;
             }
           }
+          if (floorOnOwnPlate && samePlatePeers === 0) continue;
           if (minGap > floatingTolMm) {
             const gRounded = r1(minGap);
             detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });
@@ -6940,6 +7019,48 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                 if (fea.buckling?.summary) {
                   fea.buckling.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
                   fea.buckling.summary.governingMember = govBMem;
+                }
+              }
+              if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
+                const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
+                fea.hotspots = [...feaEnvelopes.members]
+                  .map((em) => {
+                    const bm = memByName.get(em.name);
+                    const util = bm?.fy > 0 ? em.peakVmStress / bm.fy : 0;
+                    return {
+                      name: em.name,
+                      section: bm?.section || '',
+                      material: bm?.material || '',
+                      peakVmStress: Number(em.peakVmStress.toFixed(2)),
+                      safetyFactor: em.peakVmStress > 1e-9 && bm?.fy > 0 ? Number((bm.fy / em.peakVmStress).toFixed(2)) : Number(em.minSafetyFactor.toFixed(2)),
+                      peakUtilization: Number(util.toFixed(3)),
+                      peakDisp: Number(em.maxDisp.toFixed(2)),
+                      governingCombo: em.governingStressCombo,
+                    };
+                  })
+                  .sort((a, b) => b.peakUtilization - a.peakUtilization)
+                  .slice(0, 3);
+                if (fea.buckling) {
+                  const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
+                  fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
+                  fea.buckling.hotspots = [...feaEnvelopes.members]
+                    .filter((em) => em.maxCompAxial > 1e-6)
+                    .sort((a, b) => a.minBucklingSF - b.minBucklingSF)
+                    .slice(0, 3)
+                    .map((em) => {
+                      const bb = bkByName.get(em.name);
+                      const util = em.pCrN > 1e-9 ? em.maxCompAxial / em.pCrN : 0;
+                      return {
+                        name: em.name,
+                        kEff: em.kEff,
+                        slenderness: Number((bb?.slenderness ?? 0).toFixed(1)),
+                        pCompN: Number(em.maxCompAxial.toFixed(1)),
+                        pCrN: Number(em.pCrN.toFixed(1)),
+                        bucklingSF: Number(em.minBucklingSF.toFixed(2)),
+                        utilization: Number(util.toFixed(3)),
+                        governingCombo: em.governingBucklingCombo,
+                      };
+                    });
                 }
               }
             }
@@ -7598,12 +7719,16 @@ function createPolyApi(ex) {
       this.material = meta.material || 'generic';
       if (meta.slicerMeta) this.slicerMeta = { ...meta.slicerMeta };
       if (meta.modifierInfo) this.modifierInfo = { ...meta.modifierInfo };
+      if (Array.isArray(meta.modifierHistory) && meta.modifierHistory.length > 0) {
+        this.modifierHistory = meta.modifierHistory.map((m) => ({ ...m }));
+      }
     }
     withMeta(meta) {
       const mergedSlicer = meta.slicerMeta !== undefined
         ? (meta.slicerMeta ? { ...(this.slicerMeta || {}), ...meta.slicerMeta } : undefined)
         : this.slicerMeta;
       const mergedModifier = meta.modifierInfo !== undefined ? meta.modifierInfo : this.modifierInfo;
+      const mergedHistory = meta.modifierHistory !== undefined ? meta.modifierHistory : this.modifierHistory;
       return new Solid(this.verts, this.tris, {
         name: meta.name ?? this.name,
         color: meta.color ?? this.color,
@@ -7612,6 +7737,7 @@ function createPolyApi(ex) {
         material: meta.material ?? this.material,
         ...(mergedSlicer ? { slicerMeta: mergedSlicer } : {}),
         ...(mergedModifier ? { modifierInfo: mergedModifier } : {}),
+        ...(Array.isArray(mergedHistory) && mergedHistory.length > 0 ? { modifierHistory: mergedHistory } : {}),
       });
     }
     withSlicerMeta(slicerMeta) {
@@ -7904,7 +8030,10 @@ function createPolyApi(ex) {
       }
       if (this.isEmpty() || dist <= 1e-9) {
         const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
-        cloned.modifierInfo = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
+        const info = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
+        const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+        cloned.modifierInfo = info;
+        cloned.modifierHistory = [...prevHist, info];
         return cloned;
       }
       const segs = Math.max(1, Math.min(16, Math.round(opts.segments ?? 1)));
@@ -7945,7 +8074,7 @@ function createPolyApi(ex) {
       }
       if (!outRes) throw new Error('Solid.chamfer buffer expansion exceeded retries');
       const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
-      s.modifierInfo = {
+      const info = {
         kind: segs > 1 ? 'fillet' : 'chamfer',
         requestedDistance: dist,
         appliedDistance: outRes.appliedDistance,
@@ -7954,6 +8083,9 @@ function createPolyApi(ex) {
         edgesModified: outRes.edgesModified,
         clamped: outRes.clamped,
       };
+      const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+      s.modifierInfo = info;
+      s.modifierHistory = [...prevHist, info];
       return s;
     }
     fillet(radius, opts = {}) {
@@ -7968,7 +8100,10 @@ function createPolyApi(ex) {
       const signedT = outward ? -Math.abs(rawT) : Math.abs(rawT);
       if (this.isEmpty() || Math.abs(signedT) <= 1e-9) {
         const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
-        cloned.modifierInfo = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
+        const info = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
+        const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+        cloned.modifierInfo = info;
+        cloned.modifierHistory = [...prevHist, info];
         return cloned;
       }
       let openMask = 0;
@@ -8024,7 +8159,7 @@ function createPolyApi(ex) {
       }
       if (!outRes) throw new Error('Solid.shell buffer expansion exceeded retries');
       const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
-      s.modifierInfo = {
+      const info = {
         kind: 'shell',
         requestedThickness: signedT,
         appliedThickness: outRes.appliedThickness,
@@ -8032,6 +8167,9 @@ function createPolyApi(ex) {
         openFacesRemoved: outRes.openFacesRemoved,
         clamped: outRes.clamped,
       };
+      const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
+      s.modifierInfo = info;
+      s.modifierHistory = [...prevHist, info];
       return s;
     }
     validate() {
@@ -9230,6 +9368,7 @@ function createStiffApi(ex) {
       const arr = new Float64Array(specs.length * 16);
       const labels = [];
       const types = [];
+      const jMeta = [];
       for (let i = 0; i < specs.length; i++) {
         const sp = specs[i];
         const jType = String(sp.type || 'weld').toLowerCase() === 'bolt' ? 1 : 0;
@@ -9263,6 +9402,7 @@ function createStiffApi(ex) {
           arr[b + 10] = Number(sp.h ?? defH);
           arr[b + 11] = pat;
           arr[b + 12] = Number(sp.length ?? sp.b ?? defB);
+          jMeta.push({ legMm: Number(arr[b + 7].toFixed(2)), pattern: patStr, weldGrade: sp.weldGrade || null });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
           arr[b + 7] = Number(sp.diaMm ?? 12);
@@ -9273,6 +9413,7 @@ function createStiffApi(ex) {
           arr[b + 12] = Number(sp.plateThickMm ?? 0);
           arr[b + 13] = Number(sp.plateFu ?? 400);
           arr[b + 14] = Number(sp.spacingMm ?? 0);
+          jMeta.push({ diaMm: Number(arr[b + 7].toFixed(2)), count: Math.round(arr[b + 8]), grade: sp.grade || null });
         }
         labels.push(sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`));
         types.push(jType === 0 ? 'weld' : 'bolt');
@@ -9287,7 +9428,8 @@ function createStiffApi(ex) {
         const rs = outS.read();
         const joints = specs.map((_, i) => {
           const b = i * 6;
-          return {
+          const isWeld = types[i] === 'weld';
+          const base = {
             label: labels[i],
             type: types[i],
             demandMpa: rj[b],
@@ -9296,6 +9438,23 @@ function createStiffApi(ex) {
             safetyFactor: rj[b + 3],
             mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
             auxStressMpa: rj[b + 5],
+          };
+          if (isWeld) {
+            return {
+              ...base,
+              throatMm: Number(rj[b + 5].toFixed(3)),
+              legMm: jMeta[i].legMm,
+              pattern: jMeta[i].pattern,
+              weldGrade: jMeta[i].weldGrade,
+              capacityBasis: '0.6*FEXX nominal (AWS D1.1; minJointSF acts as ASD Omega)',
+            };
+          }
+          return {
+            ...base,
+            bearingStressMpa: Number(rj[b + 5].toFixed(2)),
+            diaMm: jMeta[i].diaMm,
+            count: jMeta[i].count,
+            grade: jMeta[i].grade,
           };
         });
         const govIdx = Math.round(rs[2]);
