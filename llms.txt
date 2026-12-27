@@ -17,8 +17,8 @@ Prefer declarative JSON specs over hand-writing codemode scripts for standard bu
 
 - **Goal-Driven WASM Constraint Auto-Solver (`forge.optimize(target, goalSpec)`):**
   - Automatically accelerated via `blood_stiff.wasm` batch `sweep()` (`6–9×` faster on `trailer`, `workbench`, and `frame` specs, including `trailer` with `minJointSF`; pass `useWasmSweep: false` to opt out).
-  - Accepts `constraints` (or alias `goals`): `ok`, `minSafetyFactor`, `minBucklingSF`, `minJointSF`, `maxDeflectionMm`, `tongueWeightRange: [lo, hi]`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, `fitsSinglePrintPlate`.
-  - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`.
+  - Strictly validates keys (throws with suggestions e.g. `maxCuredWeightKg` → `maxWeightKg`). Accepts `goals`/`constraints`: `ok`, `minSafetyFactor`, `minBucklingSF`, `minJointSF`, `maxDeflectionMm`, `tongueWeightRange: [lo, hi]`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, `zeroShallowDraft`, `minDraftDeg`, `fitsSinglePrintPlate`; plus top-level `lock` (hold dims fixed), `title` (CLI `--title`), `search`, `objective`, `direction`, `maxEvaluations`.
+  - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, changedParams, warnings, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`. Failed CLI `--optimize` exits `1` (`ok: false`) and skips writing deliverables.
   - Cold-start eval harness: `npm run eval:llm` (`scripts/eval_llm_coldstart.mjs`, supports `openai`/`anthropic`/`gemini`/`ollama` and offline `--replay`).
 
 ## Zero-Dep Stdio MCP Server v0.10.0 (`bin/blood-forge-mcp.mjs`)

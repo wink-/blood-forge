@@ -30,7 +30,7 @@ const CLI_BOOL_FLAGS = new Set([
   '--no-edges', '--auto-orient', '--help', '-h',
 ]);
 const CLI_VALUE_FLAGS = new Set([
-  '--spec', '--optimize', '--out-dir', '--out-name', '--slicer', '--wall-loops',
+  '--spec', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
   '--infill', '--kerf', '--tool-radius', '--dogbone', '--diff', '--color-by',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height',
@@ -80,8 +80,16 @@ function suggestFlag(flag) {
 }
 
 function printUsage(subcmd = 'help') {
+  const optimizeHelp = [
+    '  Optimize: --optimize <file.json|JSON>',
+    '            Keys: goals|constraints, objective (mass|waste|sheets|sticks|deflection|safetyFactor|volume),',
+    '                  direction (min|max), search ({param:[...]|{min,max,step}}), lock (["param",...]), title, maxEvaluations',
+    '            Goals: ok, minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange ([lo,hi]),',
+    '                   maxSheets, maxSticks, maxWeightKg, maxMassG, zeroInterference, zeroUndercuts,',
+    '                   zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate',
+  ].join('\n');
   const commonFlags = [
-    '  Output:  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
+    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --no-edges  --detail fast|high',
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
@@ -91,7 +99,7 @@ function printUsage(subcmd = 'help') {
     '  Exit codes: 0 = ok:true, 1 = build failed checks (ok:false) or runtime error, 2 = usage / unknown flag error',
   ].join('\n');
   if (subcmd === 'design') {
-    console.log(`blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]\n\n${commonFlags}`);
+    console.log(`blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]\n\n${optimizeHelp}\n${commonFlags}`);
   } else if (subcmd === 'run') {
     console.log(`blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]\n\n${commonFlags}`);
   } else if (subcmd === 'diff') {
@@ -108,6 +116,7 @@ Commands:
   blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]
   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]
 
+${optimizeHelp}
 ${commonFlags}`);
   }
 }
@@ -167,6 +176,7 @@ function makeHint(err) {
   if (msg.includes('Unknown material')) return 'Run `node bin/blood-forge.mjs catalog` to list valid MaterialId keys.';
   if (msg.includes('Unknown section')) return 'Run `node bin/blood-forge.mjs catalog` to list valid SectionId keys or use Catalog.sections.customRect(b, h, t).';
   if (msg.includes('Unknown builder kind')) return 'Run `node bin/blood-forge.mjs builders` to list valid declarative builder schemas.';
+  if (msg.includes('Unknown optimize') || msg.includes('Invalid optimize')) return 'Run `node bin/blood-forge.mjs design --help` to list valid optimize options and goal keys.';
   if (msg.includes('empty CrossSection')) return 'Check inward CrossSection.offset() delta — it exceeded half the narrowest wall thickness.';
   if (msg.includes('exceeds stockLen')) return 'Split the long member into shorter segments or pass a larger stockLen to optimizeCutList().';
   if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') return 'Ensure your script is valid JS/ESM exporting `async function build(forge, params)`.';
@@ -485,42 +495,65 @@ if (cmd === 'design') {
       process.exit(2);
     }
     const spec = existsSync(resolve(specRaw)) ? JSON.parse(readFileSync(resolve(specRaw), 'utf8')) : JSON.parse(specRaw);
+    const titleFlag = flagVal('--title');
+    if (titleFlag) spec.title = titleFlag;
     const optRaw = flagVal('--optimize');
     const forge = await createForge();
     let res;
     let optMeta = null;
     if (optRaw) {
       const goal = existsSync(resolve(optRaw)) ? JSON.parse(readFileSync(resolve(optRaw), 'utf8')) : JSON.parse(optRaw);
+      if (titleFlag && !goal.title) goal.title = titleFlag;
       const opt = await forge.optimize(spec, goal);
       res = opt.bestReport;
-      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
+      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
     } else {
       res = forge.design(spec);
     }
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || spec.kind || 'design').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
-    const { filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
-      outDir: outDirFlag || process.cwd(),
-      hasOutDir: Boolean(outDirFlag),
-      slug,
-      renderOpts: parseRenderOpts(),
-      sliceOpts: parseSliceOpts(),
-      dxfOpts: parseDxfOpts(),
-      mfOpts: parseMfOpts(),
-      wantPacket: args.includes('--packet'),
-      wantStl: args.includes('--stl'),
-      want3mf: args.includes('--3mf'),
-      wantSvg: args.includes('--svg'),
-      wantPng: args.includes('--png'),
-      wantDxf: args.includes('--dxf'),
-      wantPrintBed: args.includes('--print-bed'),
-      wantSlice: args.includes('--slice'),
-      wantLayerSvg: args.includes('--layer-svg'),
-      wantLayerPng: args.includes('--layer-png'),
-      wantCodemode: args.includes('--codemode'),
-      wantJson: args.includes('--json'),
-    });
+    if (optMeta?.warnings?.length) {
+      summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
+      for (const w of optMeta.warnings) {
+        if (!summary.warnings.includes(w)) summary.warnings.push(w);
+      }
+    }
+    const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
+    let filesWritten = [];
+    let artifactNotes = [];
+    if (optMeta && !optMeta.metAllConstraints) {
+      summary.ok = false;
+      summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
+      summary.hints = Array.isArray(summary.hints) ? summary.hints : [];
+      summary.warnings.push(`Optimization failed: ${optMeta.explanation}`);
+      summary.hints.push('Inspect optimization.constraintChecks and widen search ranges or adjust lock/goals, then re-run.');
+      if (anyArtifactRequested) {
+        artifactNotes.push('Artifacts skipped: --optimize did not satisfy all constraints (metAllConstraints=false). Fix goals/search/lock and re-run to write deliverables.');
+      }
+    } else {
+      ({ filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
+        outDir: outDirFlag || process.cwd(),
+        hasOutDir: Boolean(outDirFlag),
+        slug,
+        renderOpts: parseRenderOpts(),
+        sliceOpts: parseSliceOpts(),
+        dxfOpts: parseDxfOpts(),
+        mfOpts: parseMfOpts(),
+        wantPacket: args.includes('--packet'),
+        wantStl: args.includes('--stl'),
+        want3mf: args.includes('--3mf'),
+        wantSvg: args.includes('--svg'),
+        wantPng: args.includes('--png'),
+        wantDxf: args.includes('--dxf'),
+        wantPrintBed: args.includes('--print-bed'),
+        wantSlice: args.includes('--slice'),
+        wantLayerSvg: args.includes('--layer-svg'),
+        wantLayerPng: args.includes('--layer-png'),
+        wantCodemode: args.includes('--codemode'),
+        wantJson: args.includes('--json'),
+      }));
+    }
     const diffPath = flagVal('--diff');
     if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
     if (optMeta) summary.optimization = optMeta;
@@ -555,6 +588,11 @@ if (cmd === 'run') {
       res = await mod.build(forge, { ...(mod.meta?.defaults || {}), ...params });
     }
     if (!res || typeof res !== 'object') throw new Error('build() did not return a report object');
+    const titleFlag = flagVal('--title');
+    if (titleFlag) {
+      res.title = titleFlag;
+      if (res.spec && typeof res.spec === 'object') res.spec.title = titleFlag;
+    }
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);

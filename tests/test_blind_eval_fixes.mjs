@@ -640,4 +640,147 @@ const forge = await createForge();
   console.log(`  PASS  10. v0.11.1 polish: CLI strict flags/--help, enc display chamfer (diff=${encDiffPx} px), envelope-synced hotspots + weld basis, modifierHistory, multi-plate floor & slice.plates`);
 }
 
-console.log('\nALL 10 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 11. v0.11.2 --optimize guardrails, lock/title/draft constraints, failed CLI artifact skip & Phase B polish
+{
+  // Strict optimize goal/option validation (SDK + CLI)
+  await assert.rejects(
+    () => forge.optimize({ kind: 'fountain' }, { goals: { maxCuredWeightKg: 15 } }),
+    /maxCuredWeightKg.*maxWeightKg/,
+  );
+  await assert.rejects(
+    () => forge.optimize({ kind: 'fountain' }, { maxWeightKg: 15 }),
+    /inside "goals" or "constraints"/,
+  );
+  await assert.rejects(
+    () => forge.optimize({ kind: 'fountain' }, { lock: ['basinRadius'], search: { basinRadius: [150, 200] } }),
+    /cannot appear in both "lock" and "search"/,
+  );
+  let badGoalErr = null;
+  try {
+    execFileSync(process.execPath, [
+      CLI, 'design',
+      '--spec', JSON.stringify({ kind: 'fountain' }),
+      '--optimize', JSON.stringify({ goals: { maxCuredWeightKg: 15 } }),
+    ], { encoding: 'utf8' });
+  } catch (err) {
+    badGoalErr = err;
+  }
+  assert.ok(badGoalErr && badGoalErr.status === 1, `Expected exit 1 for unknown goal key, got ${badGoalErr?.status}`);
+  const badGoalJson = JSON.parse(badGoalErr.stdout);
+  assert.equal(badGoalJson.ok, false);
+  assert.ok(badGoalJson.error.message.includes('maxWeightKg'), `Expected maxWeightKg suggestion: ${JSON.stringify(badGoalJson)}`);
+
+  // Locked fountain optimize with minDraftDeg + zeroShallowDraft + title override + metrics/BOM wording
+  const optFntLock = await forge.optimize(
+    { kind: 'fountain', basinRadius: '8 in', wallThick: '1 in', draftDeg: 2 },
+    {
+      goals: { maxWeightKg: 15, minDraftDeg: 3, zeroShallowDraft: true, zeroUndercuts: true },
+      lock: ['basinRadius', 'wallThick'],
+      objective: 'mass',
+      title: 'Locked Fountain v2',
+    },
+  );
+  assert.equal(optFntLock.metAllConstraints, true, `Locked fountain optimize failed: ${optFntLock.explanation}`);
+  assert.equal(optFntLock.bestSpec.basinRadius, '8 in');
+  assert.equal(optFntLock.bestReport.spec.basinRadius, 203.2);
+  assert.equal(optFntLock.bestSpec.wallThick, '1 in');
+  assert.equal(optFntLock.bestReport.spec.wallThick, 25.4);
+  assert.ok(optFntLock.bestReport.metrics.curedWeightKg <= 15, `Expected curedWeightKg <= 15, got ${optFntLock.bestReport.metrics.curedWeightKg}`);
+  assert.equal(optFntLock.bestReport.dfm.shallowDraftTris, 0);
+  assert.equal(optFntLock.bestReport.dfm.undercutTris, 0);
+  assert.equal(optFntLock.bestReport.title, 'Locked Fountain v2');
+  assert.equal(optFntLock.bestReport.metrics.wallThickMm, 25.4);
+  assert.equal(optFntLock.bestReport.metrics.basinRadiusMm, 203.2);
+  assert.equal(optFntLock.bestReport.metrics.basinHeightMm, optFntLock.bestSpec.basinHeight);
+  assert.ok(optFntLock.bestReport.bom.some((b) => b.item.includes('174° each / 6° parting gap')));
+
+  // Workbench locked dims vs unlocked warning
+  const optWbLock = await forge.optimize(
+    { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' },
+    { goals: { maxSheets: 1, minSafetyFactor: 2.0 }, lock: ['length', 'depth'], objective: 'waste' },
+  );
+  assert.equal(optWbLock.metAllConstraints, true, `Locked workbench optimize failed: ${optWbLock.explanation}`);
+  assert.equal(optWbLock.bestSpec.length, '5 ft');
+  assert.equal(optWbLock.bestReport.spec.length, 1524);
+  assert.equal(optWbLock.bestSpec.depth, '24 in');
+  assert.equal(optWbLock.bestReport.spec.depth, 609.6);
+  assert.equal(optWbLock.bestReport.sheetNest.sheetsUsed, 1);
+  assert.ok(optWbLock.bestReport.metrics.safetyFactor >= 2.0);
+  assert.equal(optWbLock.warnings.length, 0, `Unexpected locked workbench warnings: ${JSON.stringify(optWbLock.warnings)}`);
+
+  const optWbUnlock = await forge.optimize(
+    { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' },
+    { goals: { maxSheets: 1, minSafetyFactor: 2.0 }, objective: 'waste' },
+  );
+  assert.equal(optWbUnlock.metAllConstraints, true);
+  assert.ok(Object.keys(optWbUnlock.changedParams).some((k) => k === 'length' || k === 'depth'), `Expected changedParams dims: ${JSON.stringify(optWbUnlock.changedParams)}`);
+  assert.ok(optWbUnlock.warnings.some((w) => w.includes('adjusted envelope dimension') && w.includes('lock:')), `Expected lock suggestion warning: ${JSON.stringify(optWbUnlock.warnings)}`);
+
+  // Failed CLI --optimize --packet must return ok:false, exit 1, skip writing artifacts, and emit artifactNotes
+  const tmpOpt = mkdtempSync(join(tmpdir(), 'bf-opt-guards-'));
+  try {
+    const outFail = join(tmpOpt, 'fail_pkt');
+    let failErr = null;
+    try {
+      execFileSync(process.execPath, [
+        CLI, 'design',
+        '--spec', JSON.stringify({ kind: 'fountain', basinRadius: '8 in', wallThick: '1 in', draftDeg: 6 }),
+        '--optimize', JSON.stringify({ goals: { maxWeightKg: 1 }, lock: ['basinRadius', 'wallThick', 'basinHeight', 'includePedestal'] }),
+        '--out-dir', outFail, '--out-name', 'fail_fnt', '--packet',
+      ], { encoding: 'utf8' });
+    } catch (err) {
+      failErr = err;
+    }
+    assert.ok(failErr && failErr.status === 1, `Expected exit 1 on infeasible optimize, got ${failErr?.status}`);
+    const failJson = JSON.parse(failErr.stdout);
+    assert.equal(failJson.ok, false);
+    assert.equal(failJson.optimization.metAllConstraints, false);
+    assert.ok(failJson.artifactNotes?.some((n) => n.toLowerCase().includes('artifacts skipped')), `Expected skipped note: ${JSON.stringify(failJson.artifactNotes)}`);
+    assert.equal(existsSync(join(outFail, 'README_SHOP.md')), false, 'Failed optimize must NOT write README_SHOP.md');
+    assert.equal(existsSync(join(outFail, 'fail_fnt.stl')), false, 'Failed optimize must NOT write STL');
+
+    // CLI --title override + design --help Optimize section
+    const trTitleJson = JSON.parse(execFileSync(process.execPath, [
+      CLI, 'design',
+      '--spec', JSON.stringify({ kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2000 lb' }),
+      '--optimize', JSON.stringify({ goals: { minSafetyFactor: 1.5 }, objective: 'mass' }),
+      '--title', 'Optimized Trailer v2',
+      '--json',
+    ], { encoding: 'utf8' }));
+    assert.equal(trTitleJson.title, 'Optimized Trailer v2');
+    assert.equal(trTitleJson.optimization.bestSpec.title, 'Optimized Trailer v2');
+
+    const helpText = execFileSync(process.execPath, [CLI, 'design', '--help'], { encoding: 'utf8' });
+    for (const tok of ['Optimize:', 'minDraftDeg', 'zeroShallowDraft', 'lock', '--title']) {
+      assert.ok(helpText.includes(tok), `Expected "${tok}" in design --help`);
+    }
+  } finally {
+    rmSync(tmpOpt, { recursive: true, force: true });
+  }
+
+  // Phase B polish: planter rip-cut note, tension buckling sentinel N/A, DXF kerf 999 comment
+  const plRip = forge.design({ kind: 'planter', length: '4 ft', width: '20 in', height: '22 in', slatSection: 'lumber_2x6' });
+  assert.ok(Number.isFinite(plRip.metrics.slatRipHeightMm) && plRip.metrics.slatRipHeightMm < 139.7, `Expected slatRipHeightMm < 139.7, got ${plRip.metrics.slatRipHeightMm}`);
+  assert.ok(plRip.bom.some((b) => (b.note || '').includes('rip slats from')), `Expected rip-cut note in planter BOM: ${JSON.stringify(plRip.bom)}`);
+
+  const tensionFrame = forge.design({
+    kind: 'frame',
+    title: 'Pure Tension Bar',
+    nodes: { A: [0, 0, 0], B: [1000, 0, 0] },
+    supports: { A: 'fixed' },
+    section: 'shs_2x2x0120',
+    members: [{ name: 'bar', ni: 'A', nj: 'B' }],
+    loads: [{ kind: 'nodal', target: 'B', dir: 'FX', mag: 5000 }],
+  });
+  assert.equal(tensionFrame.fea.summary.minBucklingSF, 999);
+  assert.ok(tensionFrame.toShopMarkdown().includes('N/A (no members in axial compression; sentinel 999)'));
+
+  const wbDxf = forge.design({ kind: 'workbench' });
+  const dxfKerf = wbDxf.toDXF({ kerf: 3.2 });
+  const dxfZero = wbDxf.toDXF({ kerf: 0 });
+  assert.ok(dxfKerf.startsWith('999\nblood-forge kerf=3.2 mm\n'), `Expected kerf 999 header, got: ${dxfKerf.slice(0, 60)}`);
+  assert.equal(dxfZero.startsWith('999\nblood-forge kerf='), false, 'kerf=0 DXF must not prepend kerf comment');
+  console.log(`  PASS  11. v0.11.2 --optimize guardrails (strict goals, lock fnt H=${optFntLock.bestSpec.basinHeight}mm / wb 1-sheet, skip fail artifacts, --title, Phase B polish)`);
+}
+
+console.log('\nALL 11 BLIND-EVAL REGRESSION TESTS PASSED!');

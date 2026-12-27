@@ -308,11 +308,24 @@ function _dxfCollectLayers(scene) {
   return layers;
 }
 
+function _dxfCompComment(opts) {
+  const kerf = Number.isFinite(opts?.kerf) ? opts.kerf : 0;
+  const toolRadius = Number.isFinite(opts?.toolRadius) ? opts.toolRadius : 0;
+  const dogbone = opts?.dogbone || 'none';
+  const hasKerf = kerf > 1e-9;
+  const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
+  if (!hasKerf && !hasDogbone) return '';
+  let msg = `blood-forge kerf=${_dxfFmt(kerf)} mm`;
+  if (hasDogbone) msg += `, toolRadius=${_dxfFmt(toolRadius)} mm, dogbone=${dogbone}`;
+  return msg;
+}
+
 export function exportDXF(source, opts = {}, polyApi = null) {
   const api = polyApi || opts.poly || null;
   const scene = _dxfCollectScene(source, opts, api);
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
+  const compComment = _dxfCompComment(opts);
 
   // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
   const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
@@ -343,12 +356,13 @@ export function exportDXF(source, opts = {}, polyApi = null) {
         dxf = dxf.slice(0, -marker.length) + txtLines.join('\n') + '\n' + marker;
       }
     }
-    return dxf;
+    return compComment ? `999\n${compComment}\n${dxf}` : dxf;
   }
 
   const out = [];
   const push = (code, val) => { out.push(String(code), String(val)); };
 
+  if (compComment) push(999, compComment);
   push(999, 'blood-forge AutoCAD R12 (AC1009) DXF - $INSUNITS = 4 (millimeters)');
   push(0, 'SECTION');
   push(2, 'HEADER');

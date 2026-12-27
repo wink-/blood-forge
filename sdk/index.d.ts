@@ -1102,6 +1102,8 @@ export interface OptimizeGoalSpec {
     maxMassG?: number;
     zeroInterference?: boolean;
     zeroUndercuts?: boolean;
+    zeroShallowDraft?: boolean;
+    minDraftDeg?: number;
     fitsSinglePrintPlate?: boolean;
     bedW?: number;
     bedD?: number;
@@ -1111,6 +1113,10 @@ export interface OptimizeGoalSpec {
   objective?: 'mass' | 'waste' | 'sheets' | 'sticks' | 'deflection' | 'volume' | 'safetyFactor' | string;
   direction?: 'min' | 'max';
   search?: Record<string, unknown[] | { min: number; max: number; step?: number; steps?: number }>;
+  /** Parameter names to hold fixed during default optimization search. */
+  lock?: string | string[];
+  /** Optional title override applied to the optimized design spec and report. */
+  title?: string;
   maxEvaluations?: number;
   /** Use Blood WASM batch sweep acceleration for trailer/workbench/frame specs (default true). */
   useWasmSweep?: boolean;
@@ -1128,6 +1134,8 @@ export interface OptimizeResult {
   searchUsed: unknown;
   bestSpec: DesignSpec | null;
   bestParams: Record<string, unknown>;
+  changedParams: Record<string, { from: unknown; to: unknown }>;
+  warnings: string[];
   bestReport: AssemblyReport;
   startReport: AssemblyReport;
   diffFromStart: ReportDiff;

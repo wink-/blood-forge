@@ -24,8 +24,8 @@ Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exp
 3. **Iterate with targeted patches (never rewrite the whole spec):**
    - **MCP:** `patch_design({ buildId, newBuildId, patch })` — supports scalar overrides plus `addCutouts`, `removeCutoutIndex`, `addParts`, `removeParts`, `addMembers`, `addLoads`. Returns updated report, semantic `diff` (`partsMoved`, `feaDelta` incl. `deltaBucklingSF`/`deltaJointSF`, `sheetNestDelta`, `interferenceDelta`), and PNG.
 4. **Auto-solve constraints directly in WASM (batch sweep accelerated `6–9×`):**
-   - **MCP:** `optimize_design({ spec | code | buildId, goals, objective, direction, search?, maxEvaluations?, newBuildId })` (returns `sweepStats`, `searchUsed`, `topCandidates`, `diffFromStart`, `explanation`, and PNG).
-   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"minSafetyFactor":2.5,"minBucklingSF":2.0,"tongueWeightRange":[11,13]},"objective":"mass"}' --packet`.
+   - **MCP:** `optimize_design({ spec | code | buildId, goals, lock?, title?, objective, direction, search?, maxEvaluations?, newBuildId })` (strictly validates keys; supports `minDraftDeg`/`zeroShallowDraft`; returns `changedParams`, `warnings`, `sweepStats`, `searchUsed`, `topCandidates`, `diffFromStart`, `explanation`, and PNG).
+   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"minSafetyFactor":2.5,"minBucklingSF":2.0,"tongueWeightRange":[11,13]},"lock":["deckLength"],"objective":"mass"}' --title "v2" --packet` (infeasible `--optimize` exits `1` with `ok:false` and skips writing deliverables; run `design --help` for all goal keys).
 5. **Inspect specific sections, headless 3D views & 2.5D slice layers without bloat:**
    - **MCP:** `inspect_build({ buildId, section })` where `section` is `'summary' | 'part' | 'fea' | 'cutlist' | 'sheetnest' | 'bom' | 'codemode' | 'shopMarkdown' | 'view' | 'slice' | 'layer'`.
    - `fea` returns `{ ok, summary, hotspots, buckling, joints, envelopes, warnings, diagnostic }`.

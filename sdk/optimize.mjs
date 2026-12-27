@@ -49,6 +49,134 @@ function _opExtractMetric(report, objective) {
   return Number(m.volumeCm3 ?? 0);
 }
 
+const _opValidGoalTopKeys = new Set([
+  'constraints', 'goals', 'objective', 'direction', 'search', 'lock', 'title', 'maxEvaluations', 'useWasmSweep',
+]);
+const _opValidConstraintKeys = new Set([
+  'ok', 'minSafetyFactor', 'minBucklingSF', 'minJointSF', 'maxDeflectionMm', 'tongueWeightRange',
+  'maxSheets', 'maxSticks', 'maxWeightKg', 'maxMassG', 'zeroInterference', 'zeroUndercuts',
+  'zeroShallowDraft', 'minDraftDeg', 'fitsSinglePrintPlate', 'bedW', 'bedD',
+]);
+const _opConstraintAliases = {
+  maxCuredWeightKg: 'maxWeightKg',
+  maxCuredKg: 'maxWeightKg',
+  maxFrameMassKg: 'maxWeightKg',
+  maxMassKg: 'maxWeightKg',
+  minSF: 'minSafetyFactor',
+  minYieldSF: 'minSafetyFactor',
+  minDraft: 'minDraftDeg',
+  draftDeg: 'minDraftDeg',
+  maxDispMm: 'maxDeflectionMm',
+  maxDisp: 'maxDeflectionMm',
+  tongueWeightPct: 'tongueWeightRange',
+  maxPlates: 'fitsSinglePrintPlate',
+  zeroShallowDraftTris: 'zeroShallowDraft',
+};
+const _opEnvelopeDimKeys = new Set([
+  'length', 'width', 'depth', 'height', 'deckLength', 'deckWidth', 'tongueLength',
+  'basinRadius', 'basinHeight', 'wallThick',
+]);
+
+function _opLevenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = new Array(n + 1);
+  for (let j = 0; j <= n; j++) dp[j] = j;
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function _opSuggestKey(key, validSet, aliases = {}) {
+  if (aliases[key]) return aliases[key];
+  const lk = String(key).toLowerCase();
+  for (const [ak, target] of Object.entries(aliases)) {
+    if (ak.toLowerCase() === lk) return target;
+  }
+  let best = null;
+  let bestDist = Infinity;
+  for (const vk of validSet) {
+    const lvk = vk.toLowerCase();
+    if (lvk.includes(lk) || lk.includes(lvk)) {
+      const d = Math.abs(lvk.length - lk.length) * 0.5;
+      if (d < bestDist) { bestDist = d; best = vk; }
+    } else {
+      const d = _opLevenshtein(lk, lvk);
+      if (d <= 4 && d < bestDist) { bestDist = d; best = vk; }
+    }
+  }
+  return best;
+}
+
+function _opNormalizeLock(lock) {
+  if (lock === undefined || lock === null) return [];
+  if (typeof lock === 'string') {
+    const t = lock.trim();
+    if (!t) throw new Error('Optimize option "lock" must be a parameter name string or array of parameter name strings.');
+    return [t];
+  }
+  if (!Array.isArray(lock)) {
+    throw new Error('Optimize option "lock" must be a parameter name string or array of parameter name strings.');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of lock) {
+    if (typeof item !== 'string' || !item.trim()) {
+      throw new Error('Optimize option "lock" must be a parameter name string or array of parameter name strings.');
+    }
+    const t = item.trim();
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function _opValidateGoalSpec(goalSpec) {
+  const gs = goalSpec && typeof goalSpec === 'object' ? goalSpec : {};
+  for (const k of Object.keys(gs)) {
+    if (_opValidGoalTopKeys.has(k)) continue;
+    if (_opValidConstraintKeys.has(k) || _opConstraintAliases[k]) {
+      const target = _opConstraintAliases[k] || k;
+      throw new Error(`Unknown optimize option "${k}". Put constraint keys inside "goals" or "constraints": { goals: { ${target}: ... } }.`);
+    }
+    const sug = _opSuggestKey(k, _opValidGoalTopKeys);
+    throw new Error(`Unknown optimize option "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid options: ${[..._opValidGoalTopKeys].join(', ')}.`);
+  }
+  if (gs.constraints !== undefined && (typeof gs.constraints !== 'object' || Array.isArray(gs.constraints) || !gs.constraints)) {
+    throw new Error('Optimize option "constraints" must be a plain object.');
+  }
+  if (gs.goals !== undefined && (typeof gs.goals !== 'object' || Array.isArray(gs.goals) || !gs.goals)) {
+    throw new Error('Optimize option "goals" must be a plain object.');
+  }
+  const constraints = gs.constraints || gs.goals || {};
+  for (const k of Object.keys(constraints)) {
+    if (_opValidConstraintKeys.has(k)) continue;
+    const sug = _opSuggestKey(k, _opValidConstraintKeys, _opConstraintAliases);
+    throw new Error(`Unknown optimize constraint "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid constraints: ${[..._opValidConstraintKeys].join(', ')}.`);
+  }
+  if (gs.direction !== undefined && gs.direction !== 'min' && gs.direction !== 'max') {
+    throw new Error(`Invalid optimize direction "${gs.direction}". Valid: min, max.`);
+  }
+  const lockList = _opNormalizeLock(gs.lock);
+  if (gs.search && typeof gs.search === 'object') {
+    for (const k of lockList) {
+      if (Object.prototype.hasOwnProperty.call(gs.search, k)) {
+        throw new Error(`Optimize parameter "${k}" cannot appear in both "lock" and "search".`);
+      }
+    }
+  }
+  return { constraints, lockList, lockedSet: new Set(lockList) };
+}
+
 function _opCheckConstraints(report, constraints = {}) {
   const checks = [];
   const add = (name, pass, actual, target) => checks.push({ name, pass: Boolean(pass), actual, target });
@@ -101,6 +229,14 @@ function _opCheckConstraints(report, constraints = {}) {
     const uc = Number(report?.dfm?.undercutTris ?? 0);
     add('zeroUndercuts', uc === 0, uc, 0);
   }
+  if (constraints.zeroShallowDraft) {
+    const sd = Number(report?.dfm?.shallowDraftTris ?? 0);
+    add('zeroShallowDraft', sd === 0, sd, 0);
+  }
+  if (constraints.minDraftDeg !== undefined) {
+    const deg = Number(report?.dfm?.minFoundDeg ?? report?.metrics?.appliedDraftDeg ?? 0);
+    add('minDraftDeg', Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01, Number.isFinite(deg) ? Number(deg.toFixed(2)) : null, `>= ${constraints.minDraftDeg}`);
+  }
   if (constraints.fitsSinglePrintPlate) {
     const fits = Boolean(report?.metrics?.fitsSinglePrintPlate);
     add('fitsSinglePrintPlate', fits, fits, true);
@@ -108,7 +244,7 @@ function _opCheckConstraints(report, constraints = {}) {
   return checks;
 }
 
-function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
+function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet = new Set()) {
   const kind = String(baseSpec.kind || '').toLowerCase();
   const cands = [];
   if (kind === 'trailer') {
@@ -136,29 +272,66 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
   if (kind === 'workbench') {
     const curL = parseLengthMm(baseSpec.length, 1524);
     const curD = parseLengthMm(baseSpec.depth, 610);
+    const curPlies = Math.max(1, Math.round(Number(baseSpec.topPlies ?? 2)));
+    const curLowerShelf = baseSpec.lowerShelf !== false;
     const aprons = ['lumber_2x4', 'lumber_2x6'];
     const legs = ['lumber_4x4', 'lumber_2x4'];
     if ((constraints.maxSheets !== undefined && constraints.maxSheets <= 1) || objective === 'sheets') {
-      const sheetW = parseLengthMm(baseSpec.sheetW, 2440);
       const sheetH = parseLengthMm(baseSpec.sheetH, 1220);
-      const depths = [];
-      // Generate depths descending from current down toward half-sheet width minus kerf/margin
-      for (let d = curD; d >= Math.max(480, curD - 60); d -= 5) depths.push(Math.round(d));
-      // Ensure exact single-sheet rip candidates around (sheetH - 2*margin - kerf) / 2 are included
-      const maxRip = Math.floor((sheetH - 2 * parseLengthMm(baseSpec.sheetMargin, 6) - parseLengthMm(baseSpec.kerf, 3.2)) / 2);
-      if (maxRip >= 480 && !depths.includes(maxRip)) depths.push(maxRip);
-      if (maxRip - 4 >= 480 && !depths.includes(maxRip - 4)) depths.push(maxRip - 4);
-      const lengths = [];
-      for (let l = curL; l >= Math.max(1100, curL - 180); l -= 40) lengths.push(Math.round(l));
+      let depths;
+      if (lockedSet.has('depth')) {
+        depths = [curD];
+      } else {
+        depths = [];
+        // Generate depths descending from current down toward half-sheet width minus kerf/margin
+        for (let d = curD; d >= Math.max(480, curD - 60); d -= 5) depths.push(Math.round(d));
+        // Ensure exact single-sheet rip candidates around (sheetH - 2*margin - kerf) / 2 are included
+        const maxRip = Math.floor((sheetH - 2 * parseLengthMm(baseSpec.sheetMargin, 6) - parseLengthMm(baseSpec.kerf, 3.2)) / 2);
+        if (maxRip >= 480 && !depths.includes(maxRip)) depths.push(maxRip);
+        if (maxRip - 4 >= 480 && !depths.includes(maxRip - 4)) depths.push(maxRip - 4);
+      }
+      let lengths;
+      if (lockedSet.has('length')) {
+        lengths = [curL];
+      } else {
+        lengths = [];
+        for (let l = curL; l >= Math.max(1100, curL - 180); l -= 40) lengths.push(Math.round(l));
+      }
+      const pliesList = (lockedSet.has('length') || lockedSet.has('depth')) && !lockedSet.has('topPlies')
+        ? [...new Set([curPlies, 1])]
+        : [curPlies];
+      const shelfList = (lockedSet.has('length') || lockedSet.has('depth')) && !lockedSet.has('lowerShelf')
+        ? [...new Set([curLowerShelf, false])]
+        : [curLowerShelf];
       for (const d of depths) {
         for (const l of lengths) {
-          for (const a of aprons) {
-            cands.push({ length: l, depth: d, apronSection: a, legSection: 'lumber_4x4', ...(constraints.minSafetyFactor !== undefined ? { minSafetyFactor: constraints.minSafetyFactor } : {}) });
+          for (const tp of pliesList) {
+            for (const ls of shelfList) {
+              for (const a of aprons) {
+                const cand = {
+                  length: l,
+                  depth: d,
+                  apronSection: a,
+                  legSection: 'lumber_4x4',
+                  ...(tp !== curPlies || pliesList.length > 1 ? { topPlies: tp } : {}),
+                  ...(ls !== curLowerShelf || shelfList.length > 1 ? { lowerShelf: ls } : {}),
+                  ...(constraints.minSafetyFactor !== undefined ? { minSafetyFactor: constraints.minSafetyFactor } : {}),
+                };
+                cands.push(cand);
+              }
+            }
           }
         }
       }
-      // Keep sheet-aware candidates compact by checking largest lengths/depths first
-      cands.sort((a, b) => (Math.abs(a.length - curL) + Math.abs(a.depth - curD) * 2) - (Math.abs(b.length - curL) + Math.abs(b.depth - curD) * 2));
+      // Keep sheet-aware candidates compact by checking largest lengths/depths first and preserving current plies/shelf
+      cands.sort((a, b) => {
+        const dA = Math.abs(a.length - curL) + Math.abs(a.depth - curD) * 2;
+        const dB = Math.abs(b.length - curL) + Math.abs(b.depth - curD) * 2;
+        if (dA !== dB) return dA - dB;
+        const pA = ((a.topPlies ?? curPlies) === curPlies ? 0 : 1) + ((a.lowerShelf ?? curLowerShelf) === curLowerShelf ? 0 : 1);
+        const pB = ((b.topPlies ?? curPlies) === curPlies ? 0 : 1) + ((b.lowerShelf ?? curLowerShelf) === curLowerShelf ? 0 : 1);
+        return pA - pB;
+      });
       return cands;
     }
     for (const l of legs) {
@@ -169,17 +342,50 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
     return cands;
   }
   if (kind === 'fountain') {
-    const drafts = [3, 5, 6, 8, 10];
+    let drafts = [3, 5, 6, 8, 10];
+    if (constraints.minDraftDeg !== undefined) {
+      const minD = Number(constraints.minDraftDeg);
+      drafts = drafts.filter((d) => d >= minD);
+      if (Number.isFinite(minD) && !drafts.some((d) => Math.abs(d - minD) < 1e-6)) {
+        drafts.push(minD);
+        drafts.sort((a, b) => a - b);
+      }
+    }
     const curR = parseLengthMm(baseSpec.basinRadius, 210);
+    const curH = parseLengthMm(baseSpec.basinHeight, 175);
     const curW = parseLengthMm(baseSpec.wallThick, 28);
-    const radii = constraints.maxWeightKg !== undefined
-      ? [...new Set([curR, 190, 170, 150, 130].map((v) => Math.round(v * 10) / 10))]
-      : [curR];
-    const walls = constraints.maxWeightKg !== undefined ? [28, 24, 20] : [curW];
+    const curPed = baseSpec.includePedestal !== false;
+    const radii = (lockedSet.has('basinRadius') || constraints.maxWeightKg === undefined)
+      ? [curR]
+      : [...new Set([curR, 190, 170, 150, 130].map((v) => Math.round(v * 10) / 10))];
+    const walls = (lockedSet.has('wallThick') || constraints.maxWeightKg === undefined)
+      ? [curW]
+      : [28, 24, 20];
+    const hasLockedDim = constraints.maxWeightKg !== undefined && (lockedSet.has('basinRadius') || lockedSet.has('wallThick'));
+    let heights = [curH];
+    let pedestals = [curPed];
+    if (hasLockedDim) {
+      const minSafeH = Math.max(60, Math.ceil(curW + 42));
+      heights = !lockedSet.has('basinHeight')
+        ? [...new Set([curH, 150, 125, 105, 85, 70, minSafeH].filter((h) => h >= minSafeH && h <= curH + 1).map((v) => Math.round(v * 10) / 10))]
+        : [curH];
+      if (heights.length === 0) heights = [curH];
+      pedestals = (!lockedSet.has('includePedestal') && curPed) ? [true, false] : [curPed];
+    }
     for (const d of drafts) {
       for (const r of radii) {
         for (const w of walls) {
-          cands.push({ draftDeg: d, basinRadius: r, wallThick: w });
+          for (const h of heights) {
+            for (const ped of pedestals) {
+              cands.push({
+                draftDeg: d,
+                basinRadius: r,
+                wallThick: w,
+                ...(h !== curH ? { basinHeight: h } : {}),
+                ...(ped !== curPed ? { includePedestal: ped } : {}),
+              });
+            }
+          }
         }
       }
     }
@@ -189,7 +395,9 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective) {
     const slats = ['lumber_1x4', 'lumber_1x6'];
     const caps = ['lumber_2x4', 'lumber_2x6'];
     const curL = parseLengthMm(baseSpec.length, 1200);
-    const lengths = constraints.maxSticks !== undefined ? [curL, curL - 80, curL - 160, curL - 240].filter((x) => x >= 700) : [curL];
+    const lengths = (constraints.maxSticks !== undefined && !lockedSet.has('length'))
+      ? [curL, curL - 80, curL - 160, curL - 240].filter((x) => x >= 700)
+      : [curL];
     for (const l of lengths) {
       for (const sl of slats) {
         for (const c of caps) {
@@ -590,7 +798,8 @@ function _opScoreWasmFrame(forge, baseSpec, candidates, constraints, objective, 
 
 export async function optimizeDesign(forge, target, goalSpec = {}) {
   const t0 = performance.now();
-  const constraints = goalSpec.constraints || goalSpec.goals || {};
+  const { constraints, lockList, lockedSet } = _opValidateGoalSpec(goalSpec);
+  const overrideTitle = (typeof goalSpec.title === 'string' && goalSpec.title.trim().length > 0) ? goalSpec.title.trim() : null;
   const objective = goalSpec.objective || 'mass';
   const direction = goalSpec.direction || (objective === 'safetyFactor' ? 'max' : 'min');
   const maxEval = Math.max(1, Math.min(600, Math.round(Number(goalSpec.maxEvaluations ?? 80))));
@@ -618,7 +827,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     };
   } else if (target && typeof target === 'object' && target.kind) {
     mode = 'spec';
-    baseSpec = target;
+    baseSpec = overrideTitle ? { ...target, title: overrideTitle } : target;
     evalFn = async (patch) => {
       const sp = patchSpec(baseSpec, patch);
       return { report: buildDesign(forge, sp), spec: sp, params: patch };
@@ -634,9 +843,25 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   const startMet = startChecks.every((c) => c.pass);
 
   const hasCustomSearch = Boolean(goalSpec.search && Object.keys(goalSpec.search).length > 0);
-  const rawCandidates = hasCustomSearch
+  let rawCandidates = hasCustomSearch
     ? _opCartesian(goalSpec.search)
-    : (mode === 'spec' ? _opDefaultCandidatesForSpec(baseSpec, constraints, objective) : [{}]);
+    : (mode === 'spec' ? _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet) : [{}]);
+  if (lockedSet.size > 0) {
+    const seenPatches = new Set();
+    const filtered = [];
+    for (const patch of rawCandidates) {
+      const clean = {};
+      for (const [k, v] of Object.entries(patch || {})) {
+        if (!lockedSet.has(k)) clean[k] = v;
+      }
+      const sig = JSON.stringify(clean);
+      if (!seenPatches.has(sig)) {
+        seenPatches.add(sig);
+        filtered.push(clean);
+      }
+    }
+    rawCandidates = filtered.length > 0 ? filtered : [{}];
+  }
 
   const specKind = mode === 'spec' ? String(baseSpec.kind || '').toLowerCase() : '';
   const canUseSweep = (
@@ -647,6 +872,8 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     !baseSpec.combos &&
     !baseSpec.joints &&
     constraints.zeroUndercuts === undefined &&
+    constraints.zeroShallowDraft === undefined &&
+    constraints.minDraftDeg === undefined &&
     constraints.fitsSinglePrintPlate === undefined &&
     (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
     (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
@@ -809,6 +1036,23 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   }
 
   const best = scored[0];
+  if (overrideTitle && best?.report && typeof best.report === 'object' && mode !== 'spec') {
+    best.report.title = overrideTitle;
+  }
+  const changedParams = {};
+  for (const [k, v] of Object.entries(best.patch || {})) {
+    const fromVal = mode === 'spec' ? (startReport?.spec?.[k] ?? baseSpec?.[k]) : baseParams?.[k];
+    const toVal = mode === 'spec' ? (best.report?.spec?.[k] ?? best.spec?.[k] ?? v) : (best.params?.[k] ?? v);
+    if (JSON.stringify(fromVal) !== JSON.stringify(toVal)) {
+      changedParams[k] = { from: fromVal, to: toVal };
+    }
+  }
+  const warnings = [];
+  const dimChanges = Object.keys(changedParams).filter((k) => _opEnvelopeDimKeys.has(k) && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)));
+  if (dimChanges.length > 0) {
+    const desc = dimChanges.map((k) => `${k}: ${changedParams[k].from} -> ${changedParams[k].to}`).join(', ');
+    warnings.push(`Optimizer adjusted envelope dimension(s) via default search grid (${desc}). Pass lock: ${JSON.stringify(dimChanges)} to keep them fixed.`);
+  }
   const elapsedMs = Number((performance.now() - t0).toFixed(1));
   const diffFromStart = diffReports(startReport, best.report);
   const topCandidates = scored.slice(0, 5).map((c) => ({
@@ -824,6 +1068,14 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     ? `Found feasible design in ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote} with ${objective}=${Number.isFinite(best.score) ? best.score.toFixed(2) : best.score} (${direction}).`
     : `No candidate satisfied all constraints within ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote}. Closest candidate failed: ${best.checks.filter((c) => !c.pass).map((c) => `${c.name} (${c.actual} vs ${c.target})`).join(', ')}.`;
 
+  const searchUsed = hasCustomSearch
+    ? goalSpec.search
+    : {
+        domainDefault: mode === 'spec' ? baseSpec.kind : 'none',
+        candidateCount: rawCandidates.length,
+        ...(lockList.length > 0 ? { lockedParams: lockList } : {}),
+      };
+
   return {
     ok: best.metAll,
     metAllConstraints: best.metAll,
@@ -833,9 +1085,11 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     objective,
     direction,
     score: Number.isFinite(best.score) ? Number(best.score.toFixed(3)) : null,
-    searchUsed: hasCustomSearch ? goalSpec.search : { domainDefault: mode === 'spec' ? baseSpec.kind : 'none', candidateCount: rawCandidates.length },
+    searchUsed,
     bestSpec: best.spec,
     bestParams: best.params,
+    changedParams,
+    warnings,
     bestReport: best.report,
     startReport,
     diffFromStart,

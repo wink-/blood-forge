@@ -111,13 +111,13 @@ export const BUILDER_SCHEMAS = {
       description: 'Raised lumber planter box with non-overlapping slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, and per-section 1D stock cut-lists.',
       params: {
         title: { type: 'string', default: 'Cedar Planter Box' },
-        length: { type: 'length', default: 1200 },
-        width: { type: 'length', default: 500 },
+        length: { type: 'length', default: 1200, note: 'Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall).' },
+        width: { type: 'length', default: 500, note: 'Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall).' },
         height: { type: 'length', default: 480 },
         material: { type: 'MaterialId', default: 'cedar_western_red' },
         postSection: { type: 'SectionId', default: 'lumber_4x4' },
-        slatSection: { type: 'SectionId', default: 'lumber_1x6' },
-        capSection: { type: 'SectionId', default: 'lumber_2x4' },
+        slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
+        capSection: { type: 'SectionId', default: 'lumber_2x4', note: 'Mitered 45° top cap overhangs +14 mm/side (+28 mm overall).' },
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
         minSafetyFactor: { type: 'number', default: 1.5 },
@@ -1352,12 +1352,19 @@ function _bdBuildPlanter(forge, raw) {
   report.metrics.soilVolumeLiters = _bdRound(soilVolLiters, 1);
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
   report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
+  const slatRipped = sh < slatH - 0.5;
+  if (slatRipped) report.metrics.slatRipHeightMm = _bdRound(sh, 1);
   const screwLenIn = slatT >= 30 ? '3"' : '2.5"';
-  const plLumberBom = Object.entries(plCuts.cutListsBySection).map(([secId, cl]) => ({
-    item: `${cedar.name} — ${secId} (${Math.round(stockLen)} mm stock)`,
-    qty: `${cl.sticksUsed} board(s)`,
-    note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
-  }));
+  const plLumberBom = Object.entries(plCuts.cutListsBySection).map(([secId, cl]) => {
+    const ripNote = (secId === slatSecId && slatRipped)
+      ? `; rip slats from ${slatH.toFixed(1)} to ${sh.toFixed(1)} mm`
+      : '';
+    return {
+      item: `${cedar.name} — ${secId} (${Math.round(stockLen)} mm stock)`,
+      qty: `${cl.sticksUsed} board(s)`,
+      note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf${ripNote}`,
+    };
+  });
   report.bom = [
     ...plLumberBom,
     { item: `#10 × ${screwLenIn} Stainless Deck Screws`, qty: `${slatRows * 16 + nDeck * 4}`, note: 'Cedar-safe 304/316 SS' },
@@ -1483,7 +1490,7 @@ function _bdBuildFountain(forge, raw) {
   const bags60lb = Math.ceil(curedKg / 27.2);
   asm.withBom([
     { item: '4000 psi Concrete Mix (60 lb bags)', qty: `${bags60lb}`, note: `${concreteLiters.toFixed(1)} L / ${curedKg.toFixed(1)} kg cured` },
-    ...(includeMold ? [{ item: moldMode === 'boolean' ? 'Mold Shell (2 halves, 3D boolean cavity)' : 'Mold Shell (2 halves, 174° split)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
+    ...(includeMold ? [{ item: moldMode === 'boolean' ? 'Mold Shell (2 halves, 3D boolean cavity)' : 'Mold Shell (2 halves, 174° each / 6° parting gap)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
     { item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' },
     { item: 'Silicone Mold Release Spray', qty: '1 can', note: 'Apply 2 coats before pour' },
   ]);
@@ -1494,6 +1501,9 @@ function _bdBuildFountain(forge, raw) {
     report.hints.push('Increase draftDeg to >= 3° (typically 5–8° for sand/concrete casting).');
     report.ok = false;
   }
+  report.metrics.basinRadiusMm = _bdRound(R, 1);
+  report.metrics.basinHeightMm = _bdRound(H, 1);
+  report.metrics.wallThickMm = _bdRound(tw, 1);
   report.metrics.basinDiameterMm = _bdRound(R * 2, 0);
   report.metrics.totalHeightMm = _bdRound(includePedestal ? H * 1.46 : H, 0);
   report.metrics.concreteLiters = _bdRound(concreteLiters, 2);

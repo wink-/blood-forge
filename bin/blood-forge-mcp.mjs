@@ -137,7 +137,7 @@ const TOOLS = [
   },
   {
     name: 'optimize_design',
-    description: 'Run the goal-driven WASM constraint auto-solver against a cached build, inline spec, or codemode script to meet safety factor, deflection, tongue weight, sheet/stick, mass, and interference constraints.',
+    description: 'Run the goal-driven WASM constraint auto-solver against a cached build, inline spec, or codemode script to meet safety factor, deflection, tongue weight, sheet/stick, mass, draft, and interference constraints.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,10 +146,12 @@ const TOOLS = [
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
-        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, zeroInterference).', additionalProperties: true },
+        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate).', additionalProperties: true },
         objective: { type: 'string', default: 'mass' },
         direction: { type: 'string', enum: ['min', 'max'] },
         search: { type: 'object', additionalProperties: true },
+        lock: { type: 'array', items: { type: 'string' }, description: 'Parameter names to hold fixed during default optimization search.' },
+        title: { type: 'string', description: 'Optional title override for the optimized design.' },
         maxEvaluations: { type: 'number', default: 80 },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -548,6 +550,8 @@ async function callTool(name, rawArgs) {
       objective: args.objective || 'mass',
       direction: args.direction,
       search: args.search,
+      lock: args.lock,
+      title: args.title,
       maxEvaluations: args.maxEvaluations,
     });
     const report = opt.bestReport;
@@ -568,6 +572,8 @@ async function callTool(name, rawArgs) {
       constraintChecks: opt.constraintChecks,
       searchUsed: opt.searchUsed,
       bestParams: opt.bestParams,
+      changedParams: opt.changedParams,
+      warnings: opt.warnings,
       bestSpec: opt.bestSpec,
       diffFromStart: opt.diffFromStart,
       topCandidates: opt.topCandidates,
