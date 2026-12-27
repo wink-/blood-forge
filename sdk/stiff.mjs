@@ -633,7 +633,6 @@ export function createStiffApi(ex) {
             utilization: rj[b + 2],
             safetyFactor: rj[b + 3],
             mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
-            auxStressMpa: rj[b + 5],
           };
           if (isWeld) {
             return {
@@ -647,6 +646,7 @@ export function createStiffApi(ex) {
           }
           return {
             ...base,
+            auxStressMpa: rj[b + 5],
             bearingStressMpa: Number(rj[b + 5].toFixed(2)),
             diaMm: jMeta[i].diaMm,
             count: jMeta[i].count,

@@ -150,7 +150,7 @@ export const BUILDER_SCHEMAS = {
         section: { type: 'SectionId', default: 'rhs_2x3x0120' },
         members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines.' },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
-        addSelfWeight: { type: 'boolean', default: false },
+        addSelfWeight: { type: 'boolean', default: false, note: 'Applies member gravity distributed loads under caseName "Dead" (or per-member caseName). Include "Dead" in combo/combos factors to activate.' },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
         joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo.' },
@@ -932,18 +932,19 @@ function _bdBuildWorkbench(forge, raw) {
   fm.defSupport('BR0', true, true, true, false, false, false);
   fm.defSupport('FR0', true, true, true, false, false, false);
   fm.defSupport('FL0', true, true, true, false, false, false);
-  fm.addMaterial('Fir', 'douglas_fir');
-  fm.addSection('S_LEG', legSecId).addSection('S_APR', apronSecId);
-  fm.addMember('L1a', 'BL0', 'BL1', 'Fir', 'S_LEG').addMember('L1b', 'BL1', 'BL2', 'Fir', 'S_LEG');
-  fm.addMember('L2a', 'BR0', 'BR1', 'Fir', 'S_LEG').addMember('L2b', 'BR1', 'BR2', 'Fir', 'S_LEG');
-  fm.addMember('L3a', 'FR0', 'FR1', 'Fir', 'S_LEG').addMember('L3b', 'FR1', 'FR2', 'Fir', 'S_LEG');
-  fm.addMember('L4a', 'FL0', 'FL1', 'Fir', 'S_LEG').addMember('L4b', 'FL1', 'FL2', 'Fir', 'S_LEG');
-  fm.addMember('SB', 'BL1', 'BR1', 'Fir', 'S_APR').addMember('SF', 'FL1', 'FR1', 'Fir', 'S_APR');
-  fm.addMember('SL', 'BL1', 'FL1', 'Fir', 'S_APR').addMember('SR', 'BR1', 'FR1', 'Fir', 'S_APR');
-  fm.addMember('AB1', 'BL2', 'MB2', 'Fir', 'S_APR').addMember('AB2', 'MB2', 'BR2', 'Fir', 'S_APR');
-  fm.addMember('AF1', 'FL2', 'MF2', 'Fir', 'S_APR').addMember('AF2', 'MF2', 'FR2', 'Fir', 'S_APR');
-  fm.addMember('AL', 'BL2', 'FL2', 'Fir', 'S_APR').addMember('AR', 'BR2', 'FR2', 'Fir', 'S_APR');
-  fm.addMember('CM', 'MB2', 'MF2', 'Fir', 'S_APR');
+  fm.addMaterial('douglas_fir', 'douglas_fir');
+  fm.addSection(legSecId, legSecId);
+  if (apronSecId !== legSecId) fm.addSection(apronSecId, apronSecId);
+  fm.addMember('L1a', 'BL0', 'BL1', 'douglas_fir', legSecId).addMember('L1b', 'BL1', 'BL2', 'douglas_fir', legSecId);
+  fm.addMember('L2a', 'BR0', 'BR1', 'douglas_fir', legSecId).addMember('L2b', 'BR1', 'BR2', 'douglas_fir', legSecId);
+  fm.addMember('L3a', 'FR0', 'FR1', 'douglas_fir', legSecId).addMember('L3b', 'FR1', 'FR2', 'douglas_fir', legSecId);
+  fm.addMember('L4a', 'FL0', 'FL1', 'douglas_fir', legSecId).addMember('L4b', 'FL1', 'FL2', 'douglas_fir', legSecId);
+  fm.addMember('SB', 'BL1', 'BR1', 'douglas_fir', apronSecId).addMember('SF', 'FL1', 'FR1', 'douglas_fir', apronSecId);
+  fm.addMember('SL', 'BL1', 'FL1', 'douglas_fir', apronSecId).addMember('SR', 'BR1', 'FR1', 'douglas_fir', apronSecId);
+  fm.addMember('AB1', 'BL2', 'MB2', 'douglas_fir', apronSecId).addMember('AB2', 'MB2', 'BR2', 'douglas_fir', apronSecId);
+  fm.addMember('AF1', 'FL2', 'MF2', 'douglas_fir', apronSecId).addMember('AF2', 'MF2', 'FR2', 'douglas_fir', apronSecId);
+  fm.addMember('AL', 'BL2', 'FL2', 'douglas_fir', apronSecId).addMember('AR', 'BR2', 'FR2', 'douglas_fir', apronSecId);
+  fm.addMember('CM', 'MB2', 'MF2', 'douglas_fir', apronSecId);
   const wTop = -(loadN * 0.45) / (fx * 2);
   fm.addMemberDistLoad('AB1', 'FY', wTop, wTop, 0, null, 'Live');
   fm.addMemberDistLoad('AB2', 'FY', wTop, wTop, 0, null, 'Live');
@@ -1454,19 +1455,23 @@ function _bdBuildFountain(forge, raw) {
     if (moldMode === 'boolean') {
       const flaskR = rBase + 24;
       const flask = Solid.cylinder(H, flaskR, flaskR, 48, false);
-      // Subtract the filled exterior basin contour to form a pure 2-part outer pour mold (no inner core).
+      // Extend outerHull past Y=0/H to eliminate coplanar cap slivers when subtracting from flask.
+      const extY = 2.0;
+      const slope = H > 1e-6 ? (rBase - rTop) / H : 0;
+      const rBotExt = rBase + slope * extY;
+      const rTopExt = Math.max(4, rTop - slope * extY);
       const outerHull = CrossSection.from([
-        [0, 0], [rBase, 0], [rTop, H], [0, H],
+        [0, -extY], [rBotExt, -extY], [rTopExt, H + extY], [0, H + extY],
       ]).revolve(48, 360);
       const cavityShell = flask.subtract(outerHull);
       const halfSpan = flaskR * 2.6;
       const halfDepth = flaskR * 1.3;
-      const leftBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, -halfDepth * 0.5 - 0.5);
-      const rightBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, halfDepth * 0.5 + 0.5);
-      moldLeft = cavityShell.intersect(leftBox).translate(0, 0, -moldGap).withMeta({
+      const leftBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(-halfDepth * 0.5 - 0.5, H * 0.5, 0);
+      const rightBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(halfDepth * 0.5 + 0.5, H * 0.5, 0);
+      moldLeft = cavityShell.intersect(leftBox).translate(-moldGap, 0, 0).withMeta({
         name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
       });
-      moldRight = cavityShell.intersect(rightBox).translate(0, 0, moldGap).withMeta({
+      moldRight = cavityShell.intersect(rightBox).translate(moldGap, 0, 0).withMeta({
         name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
       });
     } else {
@@ -1482,7 +1487,7 @@ function _bdBuildFountain(forge, raw) {
       });
     }
     moldHalfLiters = moldLeft.validate().volumeLiters;
-    // Lateral split-mold halves release along +-Z rather than vertical +Y pull axis.
+    // Lateral split-mold halves release along ±X (boolean) or ±Z (revolve) rather than vertical +Y pull axis.
     asm.add(moldLeft, { allowFloating: moldGap > 0, dfm: false });
     asm.add(moldRight, { allowFloating: moldGap > 0, dfm: false });
   }

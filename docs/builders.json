@@ -497,7 +497,8 @@
         },
         "addSelfWeight": {
           "type": "boolean",
-          "default": false
+          "default": false,
+          "note": "Applies member gravity distributed loads under caseName \"Dead\" (or per-member caseName). Include \"Dead\" in combo/combos factors to activate."
         },
         "combo": {
           "type": "Record<string, number>",

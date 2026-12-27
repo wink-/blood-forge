@@ -244,11 +244,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               }
               if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
                 const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
+                const govStressComboObj = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingStressCombo);
+                const govStressMemName = govStressComboObj?.governingStressMember ?? null;
                 fea.hotspots = [...feaEnvelopes.members]
                   .map((em) => {
                     const bm = memByName.get(em.name);
                     const util = bm?.fy > 0 ? em.peakVmStress / bm.fy : 0;
-                    return {
+                    const entry = {
                       name: em.name,
                       section: bm?.section || '',
                       material: bm?.material || '',
@@ -257,10 +259,23 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                       peakUtilization: Number(util.toFixed(3)),
                       peakDisp: Number(em.maxDisp.toFixed(2)),
                       governingCombo: em.governingStressCombo,
+                      governingStressCombo: em.governingStressCombo,
                     };
+                    if (em.governingStressCombo === feaEnvelopes.governingStressCombo && bm?.peakDisp !== undefined) {
+                      entry.governingStressDisp = Number(bm.peakDisp.toFixed(2));
+                    }
+                    return { entry, rawUtil: util, rawMinSF: em.minSafetyFactor };
                   })
-                  .sort((a, b) => b.peakUtilization - a.peakUtilization)
-                  .slice(0, 3);
+                  .sort((a, b) => {
+                    if (Math.abs(b.rawUtil - a.rawUtil) > 1e-9) return b.rawUtil - a.rawUtil;
+                    if (Math.abs(a.rawMinSF - b.rawMinSF) > 1e-9) return a.rawMinSF - b.rawMinSF;
+                    const aGov = a.entry.name === govStressMemName ? 1 : 0;
+                    const bGov = b.entry.name === govStressMemName ? 1 : 0;
+                    if (bGov !== aGov) return bGov - aGov;
+                    return a.entry.name.localeCompare(b.entry.name);
+                  })
+                  .slice(0, 3)
+                  .map((x) => x.entry);
                 if (fea.buckling) {
                   const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
                   fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;

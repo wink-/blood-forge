@@ -121,13 +121,14 @@ fn fsMain(fi: VertOut, @builtin(front_facing) isFront: bool) -> @location(0) vec
   let hB = normalize(lB + vVec);
   let specB = pow(max(dot(nVec, hB), 0.0), shininess * 0.6) * 0.18 * (1.0 - rough * 0.5);
 
-  let rimPow = pow(1.0 - max(dot(nVec, vVec), 0.0), 3.0) * 0.22;
-  let amb = mix(vec3<f32>(0.09, 0.11, 0.15), vec3<f32>(0.22, 0.26, 0.32), hemi);
+  let linAlbedo = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(2.2));
+  let rimPow = pow(1.0 - max(dot(nVec, vVec), 0.0), 3.0) * 0.14;
+  let amb = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.24, 0.28, 0.35), hemi);
 
-  let diffCol = albedo * (1.0 - metal * 0.55);
-  let specCol = mix(vec3<f32>(1.0, 0.99, 0.96), albedo, metal);
+  let diffCol = linAlbedo * (1.0 - metal * 0.55);
+  let specCol = mix(vec3<f32>(1.0, 0.99, 0.96), linAlbedo, metal);
 
-  var lit = diffCol * (amb + ndlA * vec3<f32>(0.96, 0.93, 0.88) * 1.12 + ndlB * vec3<f32>(0.44, 0.58, 0.80) * 0.62)
+  var lit = diffCol * (amb + ndlA * vec3<f32>(0.98, 0.95, 0.90) * 1.55 + ndlB * vec3<f32>(0.48, 0.62, 0.84) * 0.72)
           + specCol * (specA + specB)
           + vec3<f32>(0.36, 0.62, 0.92) * rimPow;
 
@@ -137,7 +138,7 @@ fn fsMain(fi: VertOut, @builtin(front_facing) isFront: bool) -> @location(0) vec
   }
 
   // ACES-like filmic tone map + gamma
-  let mapped = lit / (lit + vec3<f32>(0.85));
+  let mapped = lit / (lit + vec3<f32>(0.65));
   let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   return vec4<f32>(srgb, 1.0);
 }
@@ -472,8 +473,8 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     .mbtn { background:transparent; border:1px solid transparent; color:var(--muted); padding:4px 7px; border-radius:4px; cursor:pointer; font-size:10px; font-weight:600; white-space:nowrap; }
     .mbtn:hover { color:var(--ink); }
     .mbtn.active { background:rgba(249,115,22,0.18); border-color:var(--amber); color:#fff; }
-    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; }
-    .hud-title b { font-size:12px; display:block; }
+    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; max-width:310px; }
+    .hud-title b { font-size:12px; display:block; text-wrap:balance; }
     .hud-title small { color:var(--muted); font-size:10px; }
     .hud-bot { position:absolute; bottom:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-end; pointer-events:none; gap:8px; }
     .hud-ctl { background:rgba(13,18,27,0.88); border:1px solid var(--line); border-radius:6px; padding:6px 10px; pointer-events:auto; display:flex; align-items:center; gap:8px; font-size:10.5px; }
@@ -882,7 +883,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
           if (overrideParams && typeof overrideParams === 'object') {
             state.params = { ...parsedMeta.defaults, ...overrideParams };
           } else if (!state.lastMetaDefaults) {
-            state.params = { ...parsedMeta.defaults, ...state.params };
+            state.params = { ...parsedMeta.defaults };
           } else {
             const nextParams = { ...state.params };
             for (const [k, v] of Object.entries(parsedMeta.defaults)) {
@@ -1072,6 +1073,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       if (opts.resetMeta !== false) {
         state.lastMetaDefaults = null;
         state.lastMetaSlidersJson = '';
+        state.params = opts.params && typeof opts.params === 'object' ? { ...opts.params } : {};
       }
       if (opts.mode) state.activeMode = opts.mode;
       return await runActiveCode(opts.resetCam !== false, opts.params || null, !opts.mode && opts.resetMeta !== false);

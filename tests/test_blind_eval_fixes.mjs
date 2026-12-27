@@ -875,4 +875,118 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  12. Ship-readiness & lockstep: pkg/VERSION/forge/schemas/CLI/MCP/.3MF (${VERSION}), mcp --help, and \`blood-forge mcp\` stdio JSON-RPC (3 clean lines, 10 tools)`);
 }
 
-console.log('\nALL 12 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 13. Dogfood 3-build fixes: hotspot tie-break + governingStressDisp, weld auxStressMpa omission,
+//     fountain boolean mold ±X split, workbench catalog IDs, DXF zero-dogbone header, feature-drop warning
+{
+  // 13a. Symmetric multi-combo gantry: hotspot matches LC1 governingStressMember, governingStressDisp set, weld omits auxStressMpa
+  const gantry = forge.design({
+    kind: 'frame',
+    title: 'Dogfood Tie-Break Gantry',
+    material: 'steel_a500b',
+    section: 'rhs_2x4x0120',
+    addSelfWeight: true,
+    minSafetyFactor: 2.0,
+    minBucklingSF: 2.0,
+    minJointSF: 2.0,
+    nodes: {
+      FL: [0, 0, 500], BL: [0, 0, -500], CL: [0, 0, 0],
+      FR: [2400, 0, 500], BR: [2400, 0, -500], CR: [2400, 0, 0],
+      KLL: [0, 650, 0], KLR: [2400, 650, 0],
+      KL: [0, 1650, 0], KR: [2400, 1650, 0],
+      TL: [0, 2200, 0], TR: [2400, 2200, 0],
+      BLT: [550, 2200, 0], BRT: [1850, 2200, 0],
+      MID: [1200, 2200, 0],
+    },
+    supports: { FL: 'pinned', BL: 'pinned', FR: 'pinned', BR: 'pinned' },
+    members: [
+      { name: 'skid_LF', ni: 'FL', nj: 'CL', section: 'rhs_2x3x0120' },
+      { name: 'skid_LB', ni: 'CL', nj: 'BL', section: 'rhs_2x3x0120' },
+      { name: 'skid_RF', ni: 'FR', nj: 'CR', section: 'rhs_2x3x0120' },
+      { name: 'skid_RB', ni: 'CR', nj: 'BR', section: 'rhs_2x3x0120' },
+      { name: 'kick_LF', ni: 'FL', nj: 'KLL', section: 'shs_2x2x0120' },
+      { name: 'kick_LB', ni: 'BL', nj: 'KLL', section: 'shs_2x2x0120' },
+      { name: 'kick_RF', ni: 'FR', nj: 'KLR', section: 'shs_2x2x0120' },
+      { name: 'kick_RB', ni: 'BR', nj: 'KLR', section: 'shs_2x2x0120' },
+      { name: 'col_L1', ni: 'CL', nj: 'KLL', section: 'rhs_2x4x0120' },
+      { name: 'col_L2', ni: 'KLL', nj: 'KL', section: 'rhs_2x4x0120' },
+      { name: 'col_L3', ni: 'KL', nj: 'TL', section: 'rhs_2x4x0120' },
+      { name: 'col_R1', ni: 'CR', nj: 'KLR', section: 'rhs_2x4x0120' },
+      { name: 'col_R2', ni: 'KLR', nj: 'KR', section: 'rhs_2x4x0120' },
+      { name: 'col_R3', ni: 'KR', nj: 'TR', section: 'rhs_2x4x0120' },
+      { name: 'knee_L', ni: 'KL', nj: 'BLT', section: 'shs_2x2x0120' },
+      { name: 'knee_R', ni: 'KR', nj: 'BRT', section: 'shs_2x2x0120' },
+      { name: 'beam_L', ni: 'TL', nj: 'BLT', section: 'rhs_2x4x0120' },
+      { name: 'beam_ML', ni: 'BLT', nj: 'MID', section: 'rhs_2x4x0120' },
+      { name: 'beam_MR', ni: 'MID', nj: 'BRT', section: 'rhs_2x4x0120' },
+      { name: 'beam_R', ni: 'BRT', nj: 'TR', section: 'rhs_2x4x0120' },
+    ],
+    loads: [
+      { kind: 'nodal', target: 'MID', dir: 'FY', mag: -15000, caseName: 'Lift' },
+      { kind: 'nodal', target: 'MID', dir: 'FX', mag: 3000, caseName: 'Sway' },
+      { kind: 'nodal', target: 'MID', dir: 'FZ', mag: 1500, caseName: 'SidePull' },
+    ],
+    combos: [
+      { name: 'LC1_Dead_Lift', factors: { Dead: 1.2, Lift: 1.6 } },
+      { name: 'LC2_Lift_Sway', factors: { Dead: 1.2, Lift: 1.2, Sway: 1.3 } },
+      { name: 'LC3_3D_Pull', factors: { Dead: 1.2, Lift: 1.2, Sway: 1.0, SidePull: 1.3 } },
+    ],
+    joints: [
+      { label: 'Left_Knee_Weld', type: 'weld', member: 'beam_L', end: 'i', legMm: 6, weldGrade: 'er70s6', pattern: 'all_around' },
+      { label: 'Base_Anchor_Bolts', type: 'bolt', member: 'col_L1', end: 'i', diaMm: 12.7, count: 4, grade: 'a325', plateThickMm: 9.5 },
+    ],
+  });
+  const lc1 = gantry.fea.envelopes.combos.find((c) => c.name === 'LC1_Dead_Lift');
+  assert.equal(gantry.fea.hotspots[0].name, lc1.governingStressMember, `Expected hotspot[0]=${lc1.governingStressMember}, got ${gantry.fea.hotspots[0].name}`);
+  assert.equal(gantry.fea.hotspots[0].governingStressCombo, 'LC1_Dead_Lift');
+  assert.ok(Number.isFinite(gantry.fea.hotspots[0].governingStressDisp), 'Expected governingStressDisp on hotspot[0]');
+  const weldJ = gantry.fea.joints.joints.find((j) => j.type === 'weld');
+  assert.ok(weldJ && weldJ.throatMm > 0, 'Expected weld throatMm');
+  assert.equal(weldJ.auxStressMpa, undefined, 'Weld joint must not expose misleading auxStressMpa');
+
+  // 13b. Fountain boolean mold splits on ±X (both manifold, 0 interference at moldGap=0)
+  const fntBool = forge.design({ kind: 'fountain', basinRadius: '9 in', basinHeight: '8 in', wallThick: '1.25 in', draftDeg: 4, includePedestal: false, moldMode: 'boolean', moldGap: 60 });
+  const mL = fntBool.parts.find((p) => p.solid.name === 'mold_half_left').solid;
+  const mR = fntBool.parts.find((p) => p.solid.name === 'mold_half_right').solid;
+  assert.ok(mL.validate().isManifold && mL.validate().components === 1, 'mold_half_left must be 1-component manifold');
+  assert.ok(mR.validate().isManifold && mR.validate().components === 1, 'mold_half_right must be 1-component manifold');
+  assert.ok(mL.bbox().max[0] < 0, `Expected mold_half_left on -X, got maxX=${mL.bbox().max[0]}`);
+  assert.ok(mR.bbox().min[0] > 0, `Expected mold_half_right on +X, got minX=${mR.bbox().min[0]}`);
+  const fntGap0 = forge.design({ kind: 'fountain', basinRadius: '9 in', basinHeight: '8 in', wallThick: '1.25 in', draftDeg: 4, includePedestal: false, moldMode: 'boolean', moldGap: 0 });
+  const basin0 = fntGap0.parts.find((p) => p.solid.name === 'cast_concrete_basin').solid;
+  assert.equal(basin0.intersects(fntGap0.parts.find((p) => p.solid.name === 'mold_half_left').solid, 0.15).collides, false, 'gap0 left mold must not hit basin');
+  assert.equal(basin0.intersects(fntGap0.parts.find((p) => p.solid.name === 'mold_half_right').solid, 0.15).collides, false, 'gap0 right mold must not hit basin');
+
+  // 13c. Workbench FEA hotspots report real catalog IDs (no S_APR / Fir aliases)
+  const wb = forge.design({ kind: 'workbench', length: '5 ft', depth: '26 in', height: '35 in', load: '500 lbf', racking: '125 lbf', topPlies: 1, plyThickness: '3/4 in' });
+  assert.ok(wb.fea.hotspots.length > 0);
+  for (const h of wb.fea.hotspots) {
+    assert.ok(h.section !== 'S_APR' && h.section !== 'S_LEG', `Expected catalog section ID, got ${h.section}`);
+    assert.equal(h.material, 'douglas_fir', `Expected douglas_fir, got ${h.material}`);
+  }
+  assert.equal(wb.fea.hotspots[0].section, 'lumber_2x4');
+
+  // 13d. DXF dogbone=dogbone header notes 0 reliefs on convex rectangles, omits note on concave L-bracket
+  const wbDxf = wb.toDXF({ kerf: 3.2, toolRadius: 3.175, dogbone: 'dogbone' });
+  const wbHdrLine = wbDxf.split('\n')[1] || '';
+  assert.ok(wbHdrLine.includes('(0 concave corners relieved)'), `Expected honest zero-relief note, got: ${wbHdrLine}`);
+  const lBracket = forge.CrossSection.from([[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]]);
+  const lRawDxf = forge.exportDXF(lBracket, {});
+  const lDogDxf = forge.exportDXF(lBracket, { kerf: 0.4, toolRadius: 3.175, dogbone: 'dogbone' });
+  const lHdrLine = lDogDxf.split('\n')[1] || '';
+  assert.ok(!lHdrLine.includes('(0 concave corners relieved)'), `Concave L-bracket should relieve corner: ${lHdrLine}`);
+  const countVerts = (s) => (s.match(/^VERTEX$/gm) || []).length;
+  assert.ok(countVerts(lDogDxf) > countVerts(lRawDxf), `Expected L-bracket dogbone vertex growth (${countVerts(lDogDxf)} vs ${countVerts(lRawDxf)})`);
+
+  // 13e. Fountain default optimize emits feature-drop warning when disabling includePedestal
+  const optPedDrop = await forge.optimize(
+    { kind: 'fountain', basinRadius: '9 in', basinHeight: '8 in', wallThick: '1.25 in', draftDeg: 1.5, includePedestal: true, moldMode: 'boolean', moldGap: 60 },
+    { goals: { minDraftDeg: 4, zeroShallowDraft: true, zeroUndercuts: true, maxWeightKg: 38 }, lock: ['basinRadius', 'wallThick', 'basinHeight'], objective: 'mass' },
+  );
+  assert.equal(optPedDrop.metAllConstraints, true, `optPedDrop failed: ${optPedDrop.explanation}`);
+  assert.equal(optPedDrop.changedParams.includePedestal?.to, false);
+  assert.ok(optPedDrop.warnings.some((w) => w.includes('Optimizer disabled feature(s)') && w.includes('includePedestal')), `Expected feature-drop warning, got: ${JSON.stringify(optPedDrop.warnings)}`);
+
+  console.log(`  PASS  13. Dogfood 3-build fixes (tie-break=${gantry.fea.hotspots[0].name}, weld clean, fnt ±X mold, wb catalog IDs, DXF dogbone header, feature-drop warn)`);
+}
+
+console.log('\nALL 13 BLIND-EVAL REGRESSION TESTS PASSED!');

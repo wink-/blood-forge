@@ -395,6 +395,28 @@ export async function build(forge, params = {}) {
         assert len(ms_xml.findall("plate")) == 2
     print("  v0.10.0 modifiers & slicer .3MF (poly v104, render v102, chamfer+shell+fillet, 6 XMLs, colorgroup, 2 plates) verified!")
 
+    # Verify api.design() never leaks stale state.params across different builder kinds
+    leak_res = await page.evaluate("""async () => {
+        const api = window.__BLOOD_FORGE_API__;
+        const f = await api.design({ kind: 'fountain', basinRadius: '9 in', basinHeight: '8 in', wallThick: '1.25 in', draftDeg: 4, includePedestal: false, includeMold: true, moldMode: 'boolean', moldGap: 60 });
+        const fRep = api.getReport();
+        const w = await api.design({ kind: 'workbench', length: '5 ft', depth: '26 in', height: '35 in', load: '500 lbf', racking: '125 lbf', topPlies: 1, plyThickness: '3/4 in' });
+        const wRep = api.getReport();
+        const e = await api.design({ kind: 'enclosure', length: 112, width: 78, height: 34, wall: 2.8, lidGap: 0 });
+        const eRep = api.getReport();
+        return {
+            f: { ok: f.ok, dims: fRep?.metrics?.dimensionsMm, warns: fRep?.warnings || [] },
+            w: { ok: w.ok, dims: wRep?.metrics?.dimensionsMm, warns: wRep?.warnings || [] },
+            e: { ok: e.ok, dims: eRep?.metrics?.dimensionsMm, warns: eRep?.warnings || [] },
+        };
+    }""")
+    for lbl, expected_dims in [("f", "625 × 203 × 505"), ("w", "1524 × 889 × 660"), ("e", "112 × 37 × 78")]:
+        assert leak_res[lbl]["ok"] is True, f"Sequential design({lbl}) failed: {leak_res[lbl]}"
+        assert leak_res[lbl]["dims"] == expected_dims, f"Sequential design({lbl}) dims={leak_res[lbl]['dims']} != {expected_dims}"
+        unk = [w for w in leak_res[lbl]["warns"] if 'Unknown "' in w and "parameter" in w]
+        assert len(unk) == 0, f"Sequential design({lbl}) leaked params: {unk}"
+    print("  sequential api.design() state.params isolation (fountain -> workbench -> enclosure, 0 leaked params) verified!")
+
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"
     assert len(page_errors) == 0, f"Page errors: {page_errors}"

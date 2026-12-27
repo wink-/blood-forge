@@ -2013,6 +2013,26 @@ function _dxfTextHeight(w, h, text, override) {
   return Math.max(1.5, Math.min(12, byBox, byWidth));
 }
 
+function _dxfCountConcaveCorners(rings) {
+  let count = 0;
+  for (let r = 0; r < rings.length; r++) {
+    const pts = rings[r].pts;
+    const n = pts.length;
+    if (n < 3) continue;
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i + n - 1) % n];
+      const cur = pts[i];
+      const next = pts[(i + 1) % n];
+      const ax = cur[0] - prev[0];
+      const ay = cur[1] - prev[1];
+      const bx = next[0] - cur[0];
+      const by = next[1] - cur[1];
+      if (ax * by - ay * bx < -1e-6) count++;
+    }
+  }
+  return count;
+}
+
 function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const polylines = [];
   const texts = [];
@@ -2022,7 +2042,9 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const kerf = Number.isFinite(opts.kerf) ? opts.kerf : 0;
   const toolRadius = Number.isFinite(opts.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts.dogbone || 'none';
-  const needComp = Boolean(api && (kerf > 1e-9 || (dogbone && dogbone !== 'none' && toolRadius > 1e-6)));
+  const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
+  const needComp = Boolean(api && (kerf > 1e-9 || hasDogbone));
+  let dogboneRelieved = 0;
 
   const maybeCompensate = (cs) => {
     if (!needComp) return cs;
@@ -2037,9 +2059,16 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   };
 
   const pushCrossSection = (rawCs, offsetX, offsetY, outerLayer, labelName) => {
+    const rawRings = hasDogbone ? _dxfExtractCrossSectionRings(rawCs) : null;
+    const rawVertCount = rawRings ? rawRings.reduce((acc, r) => acc + r.pts.length, 0) : 0;
+    const rawConcave = rawRings ? _dxfCountConcaveCorners(rawRings) : 0;
     const cs = maybeCompensate(rawCs);
     const rings = _dxfExtractCrossSectionRings(cs);
     if (rings.length === 0) return null;
+    if (hasDogbone && rawConcave > 0) {
+      const newVertCount = rings.reduce((acc, r) => acc + r.pts.length, 0);
+      if (newVertCount > rawVertCount) dogboneRelieved += rawConcave;
+    }
     const shifted = rings.map((r) => ({
       area: r.area,
       pts: r.pts.map(([x, y]) => [x + offsetX, y + offsetY]),
@@ -2169,7 +2198,7 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
     ? { minX, minY, maxX, maxY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
     : { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10 };
 
-  return { polylines, texts, sheetRects, bbox };
+  return { polylines, texts, sheetRects, bbox, dogboneRelieved };
 }
 
 function _dxfCollectLayers(scene) {
@@ -2197,7 +2226,7 @@ function _dxfCollectLayers(scene) {
   return layers;
 }
 
-function _dxfCompComment(opts) {
+function _dxfCompComment(opts, dogboneRelieved = null) {
   const kerf = Number.isFinite(opts?.kerf) ? opts.kerf : 0;
   const toolRadius = Number.isFinite(opts?.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts?.dogbone || 'none';
@@ -2205,7 +2234,10 @@ function _dxfCompComment(opts) {
   const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
   if (!hasKerf && !hasDogbone) return '';
   let msg = `blood-forge kerf=${_dxfFmt(kerf)} mm`;
-  if (hasDogbone) msg += `, toolRadius=${_dxfFmt(toolRadius)} mm, dogbone=${dogbone}`;
+  if (hasDogbone) {
+    msg += `, toolRadius=${_dxfFmt(toolRadius)} mm, dogbone=${dogbone}`;
+    if (dogboneRelieved === 0) msg += ' (0 concave corners relieved)';
+  }
   return msg;
 }
 
@@ -2214,7 +2246,7 @@ function exportDXF(source, opts = {}, polyApi = null) {
   const scene = _dxfCollectScene(source, opts, api);
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
-  const compComment = _dxfCompComment(opts);
+  const compComment = _dxfCompComment(opts, scene.dogboneRelieved);
 
   // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
   const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
@@ -4234,7 +4266,7 @@ const BUILDER_SCHEMAS = {
         section: { type: 'SectionId', default: 'rhs_2x3x0120' },
         members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines.' },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
-        addSelfWeight: { type: 'boolean', default: false },
+        addSelfWeight: { type: 'boolean', default: false, note: 'Applies member gravity distributed loads under caseName "Dead" (or per-member caseName). Include "Dead" in combo/combos factors to activate.' },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
         joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo.' },
@@ -5016,18 +5048,19 @@ function _bdBuildWorkbench(forge, raw) {
   fm.defSupport('BR0', true, true, true, false, false, false);
   fm.defSupport('FR0', true, true, true, false, false, false);
   fm.defSupport('FL0', true, true, true, false, false, false);
-  fm.addMaterial('Fir', 'douglas_fir');
-  fm.addSection('S_LEG', legSecId).addSection('S_APR', apronSecId);
-  fm.addMember('L1a', 'BL0', 'BL1', 'Fir', 'S_LEG').addMember('L1b', 'BL1', 'BL2', 'Fir', 'S_LEG');
-  fm.addMember('L2a', 'BR0', 'BR1', 'Fir', 'S_LEG').addMember('L2b', 'BR1', 'BR2', 'Fir', 'S_LEG');
-  fm.addMember('L3a', 'FR0', 'FR1', 'Fir', 'S_LEG').addMember('L3b', 'FR1', 'FR2', 'Fir', 'S_LEG');
-  fm.addMember('L4a', 'FL0', 'FL1', 'Fir', 'S_LEG').addMember('L4b', 'FL1', 'FL2', 'Fir', 'S_LEG');
-  fm.addMember('SB', 'BL1', 'BR1', 'Fir', 'S_APR').addMember('SF', 'FL1', 'FR1', 'Fir', 'S_APR');
-  fm.addMember('SL', 'BL1', 'FL1', 'Fir', 'S_APR').addMember('SR', 'BR1', 'FR1', 'Fir', 'S_APR');
-  fm.addMember('AB1', 'BL2', 'MB2', 'Fir', 'S_APR').addMember('AB2', 'MB2', 'BR2', 'Fir', 'S_APR');
-  fm.addMember('AF1', 'FL2', 'MF2', 'Fir', 'S_APR').addMember('AF2', 'MF2', 'FR2', 'Fir', 'S_APR');
-  fm.addMember('AL', 'BL2', 'FL2', 'Fir', 'S_APR').addMember('AR', 'BR2', 'FR2', 'Fir', 'S_APR');
-  fm.addMember('CM', 'MB2', 'MF2', 'Fir', 'S_APR');
+  fm.addMaterial('douglas_fir', 'douglas_fir');
+  fm.addSection(legSecId, legSecId);
+  if (apronSecId !== legSecId) fm.addSection(apronSecId, apronSecId);
+  fm.addMember('L1a', 'BL0', 'BL1', 'douglas_fir', legSecId).addMember('L1b', 'BL1', 'BL2', 'douglas_fir', legSecId);
+  fm.addMember('L2a', 'BR0', 'BR1', 'douglas_fir', legSecId).addMember('L2b', 'BR1', 'BR2', 'douglas_fir', legSecId);
+  fm.addMember('L3a', 'FR0', 'FR1', 'douglas_fir', legSecId).addMember('L3b', 'FR1', 'FR2', 'douglas_fir', legSecId);
+  fm.addMember('L4a', 'FL0', 'FL1', 'douglas_fir', legSecId).addMember('L4b', 'FL1', 'FL2', 'douglas_fir', legSecId);
+  fm.addMember('SB', 'BL1', 'BR1', 'douglas_fir', apronSecId).addMember('SF', 'FL1', 'FR1', 'douglas_fir', apronSecId);
+  fm.addMember('SL', 'BL1', 'FL1', 'douglas_fir', apronSecId).addMember('SR', 'BR1', 'FR1', 'douglas_fir', apronSecId);
+  fm.addMember('AB1', 'BL2', 'MB2', 'douglas_fir', apronSecId).addMember('AB2', 'MB2', 'BR2', 'douglas_fir', apronSecId);
+  fm.addMember('AF1', 'FL2', 'MF2', 'douglas_fir', apronSecId).addMember('AF2', 'MF2', 'FR2', 'douglas_fir', apronSecId);
+  fm.addMember('AL', 'BL2', 'FL2', 'douglas_fir', apronSecId).addMember('AR', 'BR2', 'FR2', 'douglas_fir', apronSecId);
+  fm.addMember('CM', 'MB2', 'MF2', 'douglas_fir', apronSecId);
   const wTop = -(loadN * 0.45) / (fx * 2);
   fm.addMemberDistLoad('AB1', 'FY', wTop, wTop, 0, null, 'Live');
   fm.addMemberDistLoad('AB2', 'FY', wTop, wTop, 0, null, 'Live');
@@ -5538,19 +5571,23 @@ function _bdBuildFountain(forge, raw) {
     if (moldMode === 'boolean') {
       const flaskR = rBase + 24;
       const flask = Solid.cylinder(H, flaskR, flaskR, 48, false);
-      // Subtract the filled exterior basin contour to form a pure 2-part outer pour mold (no inner core).
+      // Extend outerHull past Y=0/H to eliminate coplanar cap slivers when subtracting from flask.
+      const extY = 2.0;
+      const slope = H > 1e-6 ? (rBase - rTop) / H : 0;
+      const rBotExt = rBase + slope * extY;
+      const rTopExt = Math.max(4, rTop - slope * extY);
       const outerHull = CrossSection.from([
-        [0, 0], [rBase, 0], [rTop, H], [0, H],
+        [0, -extY], [rBotExt, -extY], [rTopExt, H + extY], [0, H + extY],
       ]).revolve(48, 360);
       const cavityShell = flask.subtract(outerHull);
       const halfSpan = flaskR * 2.6;
       const halfDepth = flaskR * 1.3;
-      const leftBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, -halfDepth * 0.5 - 0.5);
-      const rightBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, halfDepth * 0.5 + 0.5);
-      moldLeft = cavityShell.intersect(leftBox).translate(0, 0, -moldGap).withMeta({
+      const leftBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(-halfDepth * 0.5 - 0.5, H * 0.5, 0);
+      const rightBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(halfDepth * 0.5 + 0.5, H * 0.5, 0);
+      moldLeft = cavityShell.intersect(leftBox).translate(-moldGap, 0, 0).withMeta({
         name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
       });
-      moldRight = cavityShell.intersect(rightBox).translate(0, 0, moldGap).withMeta({
+      moldRight = cavityShell.intersect(rightBox).translate(moldGap, 0, 0).withMeta({
         name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
       });
     } else {
@@ -5566,7 +5603,7 @@ function _bdBuildFountain(forge, raw) {
       });
     }
     moldHalfLiters = moldLeft.validate().volumeLiters;
-    // Lateral split-mold halves release along +-Z rather than vertical +Y pull axis.
+    // Lateral split-mold halves release along ±X (boolean) or ±Z (revolve) rather than vertical +Y pull axis.
     asm.add(moldLeft, { allowFloating: moldGap > 0, dfm: false });
     asm.add(moldRight, { allowFloating: moldGap > 0, dfm: false });
   }
@@ -7024,6 +7061,13 @@ async function optimizeDesign(forge, target, goalSpec = {}) {
     const desc = dimChanges.map((k) => `${k}: ${changedParams[k].from} -> ${changedParams[k].to}`).join(', ');
     warnings.push(`Optimizer adjusted envelope dimension(s) via default search grid (${desc}). Pass lock: ${JSON.stringify(dimChanges)} to keep them fixed.`);
   }
+  const featureDrops = ['includePedestal', 'lowerShelf'].filter(
+    (k) => changedParams[k] && changedParams[k].from === true && changedParams[k].to === false && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)),
+  );
+  if (featureDrops.length > 0) {
+    const desc = featureDrops.map((k) => `${k}: true -> false`).join(', ');
+    warnings.push(`Optimizer disabled feature(s) via default search grid (${desc}). Pass lock: ${JSON.stringify(featureDrops)} to keep them enabled.`);
+  }
   const elapsedMs = Number((performance.now() - t0).toFixed(1));
   const diffFromStart = diffReports(startReport, best.report);
   const topCandidates = scored.slice(0, 5).map((c) => ({
@@ -7316,11 +7360,13 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
               }
               if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
                 const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
+                const govStressComboObj = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingStressCombo);
+                const govStressMemName = govStressComboObj?.governingStressMember ?? null;
                 fea.hotspots = [...feaEnvelopes.members]
                   .map((em) => {
                     const bm = memByName.get(em.name);
                     const util = bm?.fy > 0 ? em.peakVmStress / bm.fy : 0;
-                    return {
+                    const entry = {
                       name: em.name,
                       section: bm?.section || '',
                       material: bm?.material || '',
@@ -7329,10 +7375,23 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                       peakUtilization: Number(util.toFixed(3)),
                       peakDisp: Number(em.maxDisp.toFixed(2)),
                       governingCombo: em.governingStressCombo,
+                      governingStressCombo: em.governingStressCombo,
                     };
+                    if (em.governingStressCombo === feaEnvelopes.governingStressCombo && bm?.peakDisp !== undefined) {
+                      entry.governingStressDisp = Number(bm.peakDisp.toFixed(2));
+                    }
+                    return { entry, rawUtil: util, rawMinSF: em.minSafetyFactor };
                   })
-                  .sort((a, b) => b.peakUtilization - a.peakUtilization)
-                  .slice(0, 3);
+                  .sort((a, b) => {
+                    if (Math.abs(b.rawUtil - a.rawUtil) > 1e-9) return b.rawUtil - a.rawUtil;
+                    if (Math.abs(a.rawMinSF - b.rawMinSF) > 1e-9) return a.rawMinSF - b.rawMinSF;
+                    const aGov = a.entry.name === govStressMemName ? 1 : 0;
+                    const bGov = b.entry.name === govStressMemName ? 1 : 0;
+                    if (bGov !== aGov) return bGov - aGov;
+                    return a.entry.name.localeCompare(b.entry.name);
+                  })
+                  .slice(0, 3)
+                  .map((x) => x.entry);
                 if (fea.buckling) {
                   const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
                   fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
@@ -9730,7 +9789,6 @@ function createStiffApi(ex) {
             utilization: rj[b + 2],
             safetyFactor: rj[b + 3],
             mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
-            auxStressMpa: rj[b + 5],
           };
           if (isWeld) {
             return {
@@ -9744,6 +9802,7 @@ function createStiffApi(ex) {
           }
           return {
             ...base,
+            auxStressMpa: rj[b + 5],
             bearingStressMpa: Number(rj[b + 5].toFixed(2)),
             diaMm: jMeta[i].diaMm,
             count: jMeta[i].count,
@@ -10429,13 +10488,14 @@ fn fsMain(fi: VertOut, @builtin(front_facing) isFront: bool) -> @location(0) vec
   let hB = normalize(lB + vVec);
   let specB = pow(max(dot(nVec, hB), 0.0), shininess * 0.6) * 0.18 * (1.0 - rough * 0.5);
 
-  let rimPow = pow(1.0 - max(dot(nVec, vVec), 0.0), 3.0) * 0.22;
-  let amb = mix(vec3<f32>(0.09, 0.11, 0.15), vec3<f32>(0.22, 0.26, 0.32), hemi);
+  let linAlbedo = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(2.2));
+  let rimPow = pow(1.0 - max(dot(nVec, vVec), 0.0), 3.0) * 0.14;
+  let amb = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.24, 0.28, 0.35), hemi);
 
-  let diffCol = albedo * (1.0 - metal * 0.55);
-  let specCol = mix(vec3<f32>(1.0, 0.99, 0.96), albedo, metal);
+  let diffCol = linAlbedo * (1.0 - metal * 0.55);
+  let specCol = mix(vec3<f32>(1.0, 0.99, 0.96), linAlbedo, metal);
 
-  var lit = diffCol * (amb + ndlA * vec3<f32>(0.96, 0.93, 0.88) * 1.12 + ndlB * vec3<f32>(0.44, 0.58, 0.80) * 0.62)
+  var lit = diffCol * (amb + ndlA * vec3<f32>(0.98, 0.95, 0.90) * 1.55 + ndlB * vec3<f32>(0.48, 0.62, 0.84) * 0.72)
           + specCol * (specA + specB)
           + vec3<f32>(0.36, 0.62, 0.92) * rimPow;
 
@@ -10445,7 +10505,7 @@ fn fsMain(fi: VertOut, @builtin(front_facing) isFront: bool) -> @location(0) vec
   }
 
   // ACES-like filmic tone map + gamma
-  let mapped = lit / (lit + vec3<f32>(0.85));
+  let mapped = lit / (lit + vec3<f32>(0.65));
   let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   return vec4<f32>(srgb, 1.0);
 }
@@ -10780,8 +10840,8 @@ async function mountStudio({ forge, recipes, wasmInfo }) {
     .mbtn { background:transparent; border:1px solid transparent; color:var(--muted); padding:4px 7px; border-radius:4px; cursor:pointer; font-size:10px; font-weight:600; white-space:nowrap; }
     .mbtn:hover { color:var(--ink); }
     .mbtn.active { background:rgba(249,115,22,0.18); border-color:var(--amber); color:#fff; }
-    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; }
-    .hud-title b { font-size:12px; display:block; }
+    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; max-width:310px; }
+    .hud-title b { font-size:12px; display:block; text-wrap:balance; }
     .hud-title small { color:var(--muted); font-size:10px; }
     .hud-bot { position:absolute; bottom:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-end; pointer-events:none; gap:8px; }
     .hud-ctl { background:rgba(13,18,27,0.88); border:1px solid var(--line); border-radius:6px; padding:6px 10px; pointer-events:auto; display:flex; align-items:center; gap:8px; font-size:10.5px; }
@@ -11190,7 +11250,7 @@ async function mountStudio({ forge, recipes, wasmInfo }) {
           if (overrideParams && typeof overrideParams === 'object') {
             state.params = { ...parsedMeta.defaults, ...overrideParams };
           } else if (!state.lastMetaDefaults) {
-            state.params = { ...parsedMeta.defaults, ...state.params };
+            state.params = { ...parsedMeta.defaults };
           } else {
             const nextParams = { ...state.params };
             for (const [k, v] of Object.entries(parsedMeta.defaults)) {
@@ -11380,6 +11440,7 @@ async function mountStudio({ forge, recipes, wasmInfo }) {
       if (opts.resetMeta !== false) {
         state.lastMetaDefaults = null;
         state.lastMetaSlidersJson = '';
+        state.params = opts.params && typeof opts.params === 'object' ? { ...opts.params } : {};
       }
       if (opts.mode) state.activeMode = opts.mode;
       return await runActiveCode(opts.resetCam !== false, opts.params || null, !opts.mode && opts.resetMeta !== false);

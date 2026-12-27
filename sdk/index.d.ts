@@ -690,7 +690,7 @@ export interface JointCheckItem {
   utilization: number;
   safetyFactor: number;
   mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | string;
-  auxStressMpa: number;
+  auxStressMpa?: number;
   throatMm?: number;
   legMm?: number;
   pattern?: string;

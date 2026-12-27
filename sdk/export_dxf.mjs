@@ -124,6 +124,26 @@ function _dxfTextHeight(w, h, text, override) {
   return Math.max(1.5, Math.min(12, byBox, byWidth));
 }
 
+function _dxfCountConcaveCorners(rings) {
+  let count = 0;
+  for (let r = 0; r < rings.length; r++) {
+    const pts = rings[r].pts;
+    const n = pts.length;
+    if (n < 3) continue;
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i + n - 1) % n];
+      const cur = pts[i];
+      const next = pts[(i + 1) % n];
+      const ax = cur[0] - prev[0];
+      const ay = cur[1] - prev[1];
+      const bx = next[0] - cur[0];
+      const by = next[1] - cur[1];
+      if (ax * by - ay * bx < -1e-6) count++;
+    }
+  }
+  return count;
+}
+
 function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const polylines = [];
   const texts = [];
@@ -133,7 +153,9 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const kerf = Number.isFinite(opts.kerf) ? opts.kerf : 0;
   const toolRadius = Number.isFinite(opts.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts.dogbone || 'none';
-  const needComp = Boolean(api && (kerf > 1e-9 || (dogbone && dogbone !== 'none' && toolRadius > 1e-6)));
+  const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
+  const needComp = Boolean(api && (kerf > 1e-9 || hasDogbone));
+  let dogboneRelieved = 0;
 
   const maybeCompensate = (cs) => {
     if (!needComp) return cs;
@@ -148,9 +170,16 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   };
 
   const pushCrossSection = (rawCs, offsetX, offsetY, outerLayer, labelName) => {
+    const rawRings = hasDogbone ? _dxfExtractCrossSectionRings(rawCs) : null;
+    const rawVertCount = rawRings ? rawRings.reduce((acc, r) => acc + r.pts.length, 0) : 0;
+    const rawConcave = rawRings ? _dxfCountConcaveCorners(rawRings) : 0;
     const cs = maybeCompensate(rawCs);
     const rings = _dxfExtractCrossSectionRings(cs);
     if (rings.length === 0) return null;
+    if (hasDogbone && rawConcave > 0) {
+      const newVertCount = rings.reduce((acc, r) => acc + r.pts.length, 0);
+      if (newVertCount > rawVertCount) dogboneRelieved += rawConcave;
+    }
     const shifted = rings.map((r) => ({
       area: r.area,
       pts: r.pts.map(([x, y]) => [x + offsetX, y + offsetY]),
@@ -280,7 +309,7 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
     ? { minX, minY, maxX, maxY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
     : { minX: 0, minY: 0, maxX: 10, maxY: 10, width: 10, height: 10 };
 
-  return { polylines, texts, sheetRects, bbox };
+  return { polylines, texts, sheetRects, bbox, dogboneRelieved };
 }
 
 function _dxfCollectLayers(scene) {
@@ -308,7 +337,7 @@ function _dxfCollectLayers(scene) {
   return layers;
 }
 
-function _dxfCompComment(opts) {
+function _dxfCompComment(opts, dogboneRelieved = null) {
   const kerf = Number.isFinite(opts?.kerf) ? opts.kerf : 0;
   const toolRadius = Number.isFinite(opts?.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts?.dogbone || 'none';
@@ -316,7 +345,10 @@ function _dxfCompComment(opts) {
   const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
   if (!hasKerf && !hasDogbone) return '';
   let msg = `blood-forge kerf=${_dxfFmt(kerf)} mm`;
-  if (hasDogbone) msg += `, toolRadius=${_dxfFmt(toolRadius)} mm, dogbone=${dogbone}`;
+  if (hasDogbone) {
+    msg += `, toolRadius=${_dxfFmt(toolRadius)} mm, dogbone=${dogbone}`;
+    if (dogboneRelieved === 0) msg += ' (0 concave corners relieved)';
+  }
   return msg;
 }
 
@@ -325,7 +357,7 @@ export function exportDXF(source, opts = {}, polyApi = null) {
   const scene = _dxfCollectScene(source, opts, api);
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
-  const compComment = _dxfCompComment(opts);
+  const compComment = _dxfCompComment(opts, scene.dogboneRelieved);
 
   // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
   const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);

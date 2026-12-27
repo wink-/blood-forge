@@ -1053,6 +1053,13 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     const desc = dimChanges.map((k) => `${k}: ${changedParams[k].from} -> ${changedParams[k].to}`).join(', ');
     warnings.push(`Optimizer adjusted envelope dimension(s) via default search grid (${desc}). Pass lock: ${JSON.stringify(dimChanges)} to keep them fixed.`);
   }
+  const featureDrops = ['includePedestal', 'lowerShelf'].filter(
+    (k) => changedParams[k] && changedParams[k].from === true && changedParams[k].to === false && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)),
+  );
+  if (featureDrops.length > 0) {
+    const desc = featureDrops.map((k) => `${k}: true -> false`).join(', ');
+    warnings.push(`Optimizer disabled feature(s) via default search grid (${desc}). Pass lock: ${JSON.stringify(featureDrops)} to keep them enabled.`);
+  }
   const elapsedMs = Number((performance.now() - t0).toFixed(1));
   const diffFromStart = diffReports(startReport, best.report);
   const topCandidates = scored.slice(0, 5).map((c) => ({
