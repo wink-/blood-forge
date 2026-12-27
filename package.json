@@ -71,9 +71,11 @@
     "test:dogfood": "node tests/test_dogfood_agent_loops.mjs",
     "test:v04": "node tests/test_v04_features.mjs",
     "test:mcp": "node tests/test_mcp_server.mjs",
+    "bench:mcp": "node scripts/benchmark_mcp.mjs",
+    "test:mcp-bench": "node tests/test_mcp_benchmark.mjs",
     "test:v05": "node tests/test_v05_agent_platform.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_boolean_3d.mjs && node tests/test_dogfood_item2_boolean3d.mjs && node tests/test_boolean_3d_torture.mjs && node tests/test_slicer_quickhull.mjs && node tests/test_dogfood_item3_slicer.mjs && node tests/test_slicer_quickhull_torture.mjs && node tests/test_fab_struct.mjs && node tests/test_dogfood_item4_fab_struct.mjs && node tests/test_fab_struct_torture.mjs && node tests/test_modifiers_3mf.mjs && node tests/test_dogfood_item5_modifiers_3mf.mjs && node tests/test_modifiers_3mf_torture.mjs && node tests/test_blood_render.mjs && node tests/test_dogfood_item1_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_boolean_3d.mjs && node tests/test_dogfood_item2_boolean3d.mjs && node tests/test_boolean_3d_torture.mjs && node tests/test_slicer_quickhull.mjs && node tests/test_dogfood_item3_slicer.mjs && node tests/test_slicer_quickhull_torture.mjs && node tests/test_fab_struct.mjs && node tests/test_dogfood_item4_fab_struct.mjs && node tests/test_fab_struct_torture.mjs && node tests/test_modifiers_3mf.mjs && node tests/test_dogfood_item5_modifiers_3mf.mjs && node tests/test_modifiers_3mf_torture.mjs && node tests/test_blood_render.mjs && node tests/test_dogfood_item1_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_mcp_benchmark.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
     "verify": "npm run test && npm run pack"
   },

@@ -49,7 +49,7 @@ const RESOURCES = [
     name: 'builders.json',
     description: 'Machine-readable JSON schema catalog of all 7 declarative builders',
     mimeType: 'application/json',
-    dynamic: () => JSON.stringify(BUILDER_SCHEMAS, null, 2),
+    dynamic: () => JSON.stringify(BUILDER_SCHEMAS),
   },
 ];
 
@@ -469,7 +469,7 @@ function textResult(text) {
 }
 
 function jsonResult(value) {
-  return textResult(JSON.stringify(value, null, 2));
+  return textResult(JSON.stringify(value));
 }
 
 function buildPngOpts(args, defaultView = undefined) {
@@ -516,7 +516,7 @@ async function callTool(name, rawArgs) {
     const json = serializeReport(report);
     const code = report.toCodemode();
     const buildId = cacheEntry({ report, json, code, spec: report.spec }, args.buildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }, null, 2) }];
+    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }) }];
     return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
@@ -530,7 +530,7 @@ async function callTool(name, rawArgs) {
     const code = report.toCodemode();
     const diff = diffReports(prev.json, json);
     const newBuildId = cacheEntry({ report, json, code, spec: report.spec }, args.newBuildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }, null, 2) }];
+    const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }) }];
     return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
@@ -573,7 +573,7 @@ async function callTool(name, rawArgs) {
       topCandidates: opt.topCandidates,
       report: json,
     };
-    const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+    const content = [{ type: 'text', text: JSON.stringify(payload) }];
     return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
@@ -611,7 +611,7 @@ async function callTool(name, rawArgs) {
       const sliceRes = typeof entry.report.slice === 'function' ? entry.report.slice(sOpts) : forge.slice(entry.report, sOpts);
       if (sec === 'slice') {
         const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
-        const content = [{ type: 'text', text: JSON.stringify(sliceJson, null, 2) }];
+        const content = [{ type: 'text', text: JSON.stringify(sliceJson) }];
         if (args.format !== 'json') {
           const previewOpts = { ...sOpts };
           if (previewOpts.layerIndex === undefined && previewOpts.layerY === undefined && previewOpts.layerZ === undefined && previewOpts.layerPct === undefined && sliceRes.thinWallLayers?.length > 0) {
@@ -631,7 +631,7 @@ async function callTool(name, rawArgs) {
       if (args.format === 'svg') {
         return { content: [{ type: 'text', text: ld.toSVG(sOpts) }] };
       }
-      const content = [{ type: 'text', text: JSON.stringify(layerStats, null, 2) }];
+      const content = [{ type: 'text', text: JSON.stringify(layerStats) }];
       if (args.format !== 'json') {
         const png = ld.toPNG(sOpts);
         if (png && png.byteLength > 0) {
@@ -647,7 +647,7 @@ async function callTool(name, rawArgs) {
     const forge = await getForge();
     const entry = await executeBuild(forge, args);
     const buildId = cacheEntry(entry, args.buildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...entry.json }, null, 2) }];
+    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...entry.json }) }];
     return { content: maybeAppendPng(content, forge, entry.report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 

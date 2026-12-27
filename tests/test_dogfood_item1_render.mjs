@@ -308,11 +308,77 @@ console.log('Running 5 Item #1 (blood_render.wasm v0.6.1) dogfood tests...');
   savePng('df3_trailer_underside.png', underPng);
 
   // Extreme canvas sizes (320x240, 600x1000 > 30 bands, 1600x480)
+  const decodedExtreme = new Map();
   for (const [cw, ch, saveName] of [[320, 240, null], [600, 1000, 'df3_portrait_600x1000.png'], [1600, 480, null]]) {
     const b = forge.renderBlueprintPNG(trailer, { view: 'iso', width: cw, height: ch });
     const d = decodeAndVerifyPng(b, cw, ch);
     assert.ok(countUniqueColors(d.rgb) >= 15, `Extreme canvas ${cw}x${ch} must render shaded pixels`);
+    decodedExtreme.set(`${cw}x${ch}`, d);
     if (saveName) savePng(saveName, b);
+  }
+
+  // Pixel-level regression check for uniform footer font scaling & divider safety
+  const measureFooterValueCols = (dec, numCols) => {
+    const footerH = 74;
+    const y0 = dec.h - footerH + 30;
+    const y1 = dec.h - 8 - 4;
+    const colW = (dec.w - 24) / numCols;
+    const stats = [];
+    for (let i = 0; i < numCols; i++) {
+      const cx = Math.round(14 + i * colW);
+      const x0 = i === 0 ? 9 : cx - 1;
+      const x1 = i === numCols - 1 ? dec.w - 10 : Math.round(14 + (i + 1) * colW) - 3;
+      let count = 0;
+      let minY = Infinity;
+      let maxY = -1;
+      for (let y = y0; y <= y1; y++) {
+        const rowOff = y * dec.w * 3;
+        for (let x = x0; x <= x1; x++) {
+          const idx = rowOff + x * 3;
+          if (dec.rgb[idx] === 226 && dec.rgb[idx + 1] === 232 && dec.rgb[idx + 2] === 240) {
+            count++;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      stats.push({ col: i, count, minY, maxY, span: count ? maxY - minY + 1 : 0 });
+    }
+    return stats;
+  };
+
+  const portraitCols = measureFooterValueCols(decodedExtreme.get('600x1000'), 5);
+  const expectedPortraitMinY = 1000 - 74 + 38;
+  for (const s of portraitCols) {
+    assert.ok(s.count > 0, `600x1000 trailer footer col ${s.col} must have value pixels`);
+    assert.ok(s.span <= 8, `600x1000 trailer footer col ${s.col} value height span must be <= 8 px (uniform scale=1), got ${s.span}`);
+    assert.equal(s.minY, expectedPortraitMinY, `600x1000 trailer footer col ${s.col} minY must equal ${expectedPortraitMinY}, got ${s.minY}`);
+  }
+
+  // Ultra-narrow 320x240 trailer footer labels/values must not overwrite column dividers
+  const tinyDec = decodedExtreme.get('320x240');
+  const tinyColW = (320 - 24) / 5;
+  for (let i = 1; i < 5; i++) {
+    const dx = Math.round(14 + i * tinyColW) - 2;
+    for (let y = 240 - 74 + 8; y < 240 - 14; y++) {
+      const idx = (y * 320 + dx) * 3;
+      assert.deepEqual(
+        [tinyDec.rgb[idx], tinyDec.rgb[idx + 1], tinyDec.rgb[idx + 2]],
+        [35, 47, 66],
+        `320x240 trailer footer divider ${i} overwritten at (${dx}, ${y})`,
+      );
+    }
+  }
+
+  // Wide 1200x800 enclosure PNG (short values) must render uniformly at scale=2 (14 px glyph height)
+  const enc = await r1.build(forge);
+  const encWideDec = decodeAndVerifyPng(forge.renderBlueprintPNG(enc, { view: 'iso', width: 1200, height: 800 }), 1200, 800);
+  const encWideCols = measureFooterValueCols(encWideDec, 3);
+  const expectedWideMinY = 800 - 74 + 34;
+  for (const s of encWideCols) {
+    assert.ok(s.count > 0, `1200x800 enclosure footer col ${s.col} must have value pixels`);
+    assert.equal(s.span, 14, `1200x800 enclosure footer col ${s.col} value height span must be 14 px (uniform scale=2), got ${s.span}`);
+    assert.equal(s.minY, expectedWideMinY, `1200x800 enclosure footer col ${s.col} minY must equal ${expectedWideMinY}, got ${s.minY}`);
   }
 
   // Clipping edge cases (1%, 99%, 100% empty clipped, 0% unclipped)
@@ -326,7 +392,7 @@ console.log('Running 5 Item #1 (blood_render.wasm v0.6.1) dogfood tests...');
     assert.equal(d.w, 960);
     assert.equal(d.h, 640);
   }
-  console.log('  PASS  3. 360° orbit (8 yaws + pole + underside), extreme sizes (320x240, 600x1000, 1600x480) & clip edge cases');
+  console.log(`  PASS  3. 360° orbit (8 yaws + pole + underside), extreme sizes (320x240, 600x1000, 1600x480), uniform footer (600x1000 spans=[${portraitCols.map((s) => s.span).join(',')}] @ y=${expectedPortraitMinY}, 1200x800 spans=[${encWideCols.map((s) => s.span).join(',')}] @ y=${expectedWideMinY}) & clip edge cases`);
 }
 
 // ---------------------------------------------------------------------------

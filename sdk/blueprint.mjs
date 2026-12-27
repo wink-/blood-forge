@@ -329,6 +329,13 @@ function _bpTextWidth(text, scale = 1) {
   return s.length ? s.length * 6 * scale - scale : 0;
 }
 
+function _bpFitText(str, scale, maxW) {
+  const s = _bpNormFontText(str);
+  if (_bpTextWidth(s, scale) <= maxW) return str;
+  const maxChars = Math.max(1, Math.floor((maxW + scale) / (6 * scale)));
+  return s.slice(0, maxChars);
+}
+
 function _bpStatPairs(input, parts, b, totalTris) {
   const statPairs = [
     ['ENVELOPE (MM)', `${Math.round(b.sx)}X${Math.round(b.sy)}X${Math.round(b.sz)}`],
@@ -482,15 +489,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
     strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
     const cols = _bpStatPairs(input, parts, b, totalTris);
     const colW = (W - 24) / Math.max(1, cols.length);
+    const maxW = colW - 20;
+    const valScale = cols.every(([, v]) => _bpTextWidth(v, 2) <= maxW) ? 2 : 1;
+    const vy = valScale === 2 ? H - footerH + 34 : H - footerH + 38;
     for (let i = 0; i < cols.length; i++) {
       const [k, v] = cols[i];
       const cx = Math.round(14 + i * colW);
       if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, [35, 47, 66]);
-      drawText(cx + 10, H - footerH + 16, k, [127, 145, 170], 1, 0);
-      const maxW = colW - 20;
-      const sc = _bpTextWidth(v, 2) <= maxW ? 2 : 1;
-      const vy = sc === 2 ? H - footerH + 34 : H - footerH + 38;
-      drawText(cx + 10, vy, v, [226, 232, 240], sc, 0);
+      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), [127, 145, 170], 1, 0);
+      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), [226, 232, 240], valScale, 0);
     }
     return { ops, text };
   };

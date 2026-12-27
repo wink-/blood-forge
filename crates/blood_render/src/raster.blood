@@ -31,46 +31,6 @@ priv fn max_u64(a: u64, b: u64) -> u64 {
     if a > b { a } else { b }
 }
 
-@derive(Copy)
-priv struct TriPrep {
-    x0: f64,
-    y0: f64,
-    z0: f64,
-    x1: f64,
-    y1: f64,
-    z1: f64,
-    x2: f64,
-    y2: f64,
-    z2: f64,
-    wy0: f64,
-    wy1: f64,
-    wy2: f64,
-    dw0_dx: f64,
-    dw0_dy: f64,
-    dw1_dx: f64,
-    dw1_dy: f64,
-    dw2_dx: f64,
-    dw2_dy: f64,
-    abs_inv_area: f64,
-    sign: f64,
-    r0: f32,
-    r1: f32,
-    r2: f32,
-    cr: f64,
-    cg: f64,
-    cb: f64,
-    lum: f64,
-    min_px: u64,
-    max_px: u64,
-    min_py: u64,
-    max_py: u64,
-    qnx: i8,
-    qny: i8,
-    qnz: i8,
-    pid: u16,
-    flags: u8,
-}
-
 // flags bitmask: 1 = flat_df (no depth attenuation: FEA or DFM risk), 2 = interp_risk
 // part_meta: 9 f64s per part:
 //   [vert_off, vert_count, tri_off, tri_count, r, g, b, fea_val, part_id]
@@ -222,7 +182,16 @@ pub fn raster_panel(
     let fl: f64 = std.f64.sqrt(0.55 * 0.55 + 0.25 * 0.25 + 0.45 * 0.45)
 
     // Pass 2: Cull and prepare triangles ONCE with incremental edge-function gradients.
-    let prepped: Vec<TriPrep> = Vec.with_capacity<TriPrep>(tris.len() / 6 + 16)
+    let est_tris: u64 = tris.len() / 6 + 16
+    let tp_min_py: Vec<u64> = Vec.with_capacity<u64>(est_tris)
+    let tp_max_py: Vec<u64> = Vec.with_capacity<u64>(est_tris)
+    let tp_min_px: Vec<u64> = Vec.with_capacity<u64>(est_tris)
+    let tp_max_px: Vec<u64> = Vec.with_capacity<u64>(est_tris)
+    let tp_f64: Vec<f64> = Vec.with_capacity<f64>(est_tris * 24)
+    let tp_risk: Vec<f32> = Vec.with_capacity<f32>(est_tris * 3)
+    let tp_qn: Vec<i8> = Vec.with_capacity<i8>(est_tris * 3)
+    let tp_pid: Vec<u16> = Vec.with_capacity<u16>(est_tris)
+    let tp_flags: Vec<u8> = Vec.with_capacity<u8>(est_tris)
     let risk_len: u64 = vert_risks.len()
 
     for pi in 0..np {
@@ -359,44 +328,42 @@ pub fn raster_panel(
                 }
             }
 
-            prepped.push(TriPrep {
-                x0: x0,
-                y0: y0,
-                z0: z0,
-                x1: x1,
-                y1: y1,
-                z1: z1,
-                x2: x2,
-                y2: y2,
-                z2: z2,
-                wy0: ay,
-                wy1: by,
-                wy2: cy,
-                dw0_dx: (y1 - y2) * sign,
-                dw0_dy: (x2 - x1) * sign,
-                dw1_dx: (y2 - y0) * sign,
-                dw1_dy: (x0 - x2) * sign,
-                dw2_dx: (y0 - y1) * sign,
-                dw2_dy: (x1 - x0) * sign,
-                abs_inv_area: abs_inv_area,
-                sign: sign,
-                r0: r0,
-                r1: r1,
-                r2: r2,
-                cr: std.f64.clamp(br * 255.0 * lum, 0.0, 255.0),
-                cg: std.f64.clamp(bgc * 255.0 * lum, 0.0, 255.0),
-                cb: std.f64.clamp(bb * 255.0 * lum, 0.0, 255.0),
-                lum: lum,
-                min_px: min_px_i.to_u64(),
-                max_px: max_px_i.to_u64(),
-                min_py: min_py_i.to_u64(),
-                max_py: max_py_i.to_u64(),
-                qnx: clamp_i8(nx * 127.0),
-                qny: clamp_i8(ny * 127.0),
-                qnz: clamp_i8(nz * 127.0),
-                pid: pid_out,
-                flags: flags,
-            })
+            tp_min_py.push(min_py_i.to_u64())
+            tp_max_py.push(max_py_i.to_u64())
+            tp_min_px.push(min_px_i.to_u64())
+            tp_max_px.push(max_px_i.to_u64())
+            tp_f64.push(x0)
+            tp_f64.push(y0)
+            tp_f64.push(z0)
+            tp_f64.push(x1)
+            tp_f64.push(y1)
+            tp_f64.push(z1)
+            tp_f64.push(x2)
+            tp_f64.push(y2)
+            tp_f64.push(z2)
+            tp_f64.push(ay)
+            tp_f64.push(by)
+            tp_f64.push(cy)
+            tp_f64.push((y1 - y2) * sign)
+            tp_f64.push((x2 - x1) * sign)
+            tp_f64.push((y2 - y0) * sign)
+            tp_f64.push((x0 - x2) * sign)
+            tp_f64.push((y0 - y1) * sign)
+            tp_f64.push((x1 - x0) * sign)
+            tp_f64.push(abs_inv_area)
+            tp_f64.push(sign)
+            tp_f64.push(std.f64.clamp(br * 255.0 * lum, 0.0, 255.0))
+            tp_f64.push(std.f64.clamp(bgc * 255.0 * lum, 0.0, 255.0))
+            tp_f64.push(std.f64.clamp(bb * 255.0 * lum, 0.0, 255.0))
+            tp_f64.push(lum)
+            tp_risk.push(r0)
+            tp_risk.push(r1)
+            tp_risk.push(r2)
+            tp_qn.push(clamp_i8(nx * 127.0))
+            tp_qn.push(clamp_i8(ny * 127.0))
+            tp_qn.push(clamp_i8(nz * 127.0))
+            tp_pid.push(pid_out)
+            tp_flags.push(flags)
         }
     }
 
@@ -432,7 +399,7 @@ pub fn raster_panel(
         row_xmax.push(0)
     }
 
-    let n_tris: u64 = prepped.len()
+    let n_tris: u64 = tp_min_py.len()
     let depth_jump: f32 = (span_z * 0.035).to_f32()
     let dst_row_bytes: u64 = dst_stride * 3
     let src_row_bytes: u64 = rw * 3
@@ -470,19 +437,57 @@ pub fn raster_panel(
 
         // Rasterize all triangles overlapping [band_y0, band_y1)
         for ti in 0..n_tris {
-            let .Some(t) = prepped.get_view(ti) else { continue }
-            if t.max_py < band_y0 || t.min_py >= band_y1 { continue }
+            let max_py: u64 = tp_max_py[ti]
+            let min_py: u64 = tp_min_py[ti]
+            if max_py < band_y0 || min_py >= band_y1 { continue }
 
-            let py_s: u64 = max_u64(t.min_py, band_y0)
-            let py_e: u64 = min_u64(t.max_py + 1, band_y1)
-            let sx0: f64 = t.min_px.to_f64() + 0.5
+            let min_px: u64 = tp_min_px[ti]
+            let max_px: u64 = tp_max_px[ti]
+            let f_off: u64 = ti * 24
+            let x0: f64 = tp_f64[f_off]
+            let y0: f64 = tp_f64[f_off + 1]
+            let z0: f64 = tp_f64[f_off + 2]
+            let x1: f64 = tp_f64[f_off + 3]
+            let y1: f64 = tp_f64[f_off + 4]
+            let z1: f64 = tp_f64[f_off + 5]
+            let x2: f64 = tp_f64[f_off + 6]
+            let y2: f64 = tp_f64[f_off + 7]
+            let z2: f64 = tp_f64[f_off + 8]
+            let wy0: f64 = if section_enabled { tp_f64[f_off + 9] } else { 0.0 }
+            let wy1: f64 = if section_enabled { tp_f64[f_off + 10] } else { 0.0 }
+            let wy2: f64 = if section_enabled { tp_f64[f_off + 11] } else { 0.0 }
+            let dw0_dx: f64 = tp_f64[f_off + 12]
+            let dw0_dy: f64 = tp_f64[f_off + 13]
+            let dw1_dx: f64 = tp_f64[f_off + 14]
+            let dw1_dy: f64 = tp_f64[f_off + 15]
+            let dw2_dx: f64 = tp_f64[f_off + 16]
+            let dw2_dy: f64 = tp_f64[f_off + 17]
+            let abs_inv_area: f64 = tp_f64[f_off + 18]
+            let sign: f64 = tp_f64[f_off + 19]
+            let cr: f64 = tp_f64[f_off + 20]
+            let cg: f64 = tp_f64[f_off + 21]
+            let cb: f64 = tp_f64[f_off + 22]
+            let flags: u8 = tp_flags[ti]
+            let flat_df: bool = (flags & 1u8) != 0u8
+            let interp_risk: bool = (flags & 2u8) != 0u8
+            let lum: f64 = if interp_risk { tp_f64[f_off + 23] } else { 0.0 }
+            let t_off3: u64 = ti * 3
+            let r0: f32 = if interp_risk { tp_risk[t_off3] } else { 0.0f32 }
+            let r1: f32 = if interp_risk { tp_risk[t_off3 + 1] } else { 0.0f32 }
+            let r2: f32 = if interp_risk { tp_risk[t_off3 + 2] } else { 0.0f32 }
+            let pid: u16 = if use_edges { tp_pid[ti] } else { zero_u16 }
+            let qnx: i8 = if use_edges { tp_qn[t_off3] } else { zero_i8 }
+            let qny: i8 = if use_edges { tp_qn[t_off3 + 1] } else { zero_i8 }
+            let qnz: i8 = if use_edges { tp_qn[t_off3 + 2] } else { zero_i8 }
+
+            let py_s: u64 = max_u64(min_py, band_y0)
+            let py_e: u64 = min_u64(max_py + 1, band_y1)
+            let sx0: f64 = min_px.to_f64() + 0.5
             let sy0: f64 = py_s.to_f64() + 0.5
-            let w0_row: f64 = ((t.x1 - sx0) * (t.y2 - sy0) - (t.y1 - sy0) * (t.x2 - sx0)) * t.sign
-            let w1_row: f64 = ((t.x2 - sx0) * (t.y0 - sy0) - (t.y2 - sy0) * (t.x0 - sx0)) * t.sign
-            let w2_row: f64 = ((t.x0 - sx0) * (t.y1 - sy0) - (t.y0 - sy0) * (t.x1 - sx0)) * t.sign
-            let flat_df: bool = (t.flags & 1u8) != 0u8
-            let interp_risk: bool = (t.flags & 2u8) != 0u8
-            let px_e: u64 = t.max_px + 1
+            let w0_row: f64 = ((x1 - sx0) * (y2 - sy0) - (y1 - sy0) * (x2 - sx0)) * sign
+            let w1_row: f64 = ((x2 - sx0) * (y0 - sy0) - (y2 - sy0) * (x0 - sx0)) * sign
+            let w2_row: f64 = ((x0 - sx0) * (y1 - sy0) - (y0 - sy0) * (x1 - sx0)) * sign
+            let px_e: u64 = max_px + 1
 
             for py in py_s..py_e {
                 let local_py: u64 = py - band_y0
@@ -491,20 +496,20 @@ pub fn raster_panel(
                 let w1: f64 = w1_row
                 let w2: f64 = w2_row
                 let hit: bool = false
-                for px in t.min_px..px_e {
+                for px in min_px..px_e {
                     if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
                         hit = true
-                        let b0: f64 = w0 * t.abs_inv_area
-                        let b1: f64 = w1 * t.abs_inv_area
-                        let b2: f64 = w2 * t.abs_inv_area
+                        let b0: f64 = w0 * abs_inv_area
+                        let b1: f64 = w1 * abs_inv_area
+                        let b2: f64 = w2 * abs_inv_area
                         let wy: f64 = 0.0
                         let skip_px: bool = false
                         if section_enabled {
-                            wy = b0 * t.wy0 + b1 * t.wy1 + b2 * t.wy2
+                            wy = b0 * wy0 + b1 * wy1 + b2 * wy2
                             if wy > section_y { skip_px = true }
                         }
                         if !skip_px {
-                            let z: f64 = b0 * t.z0 + b1 * t.z1 + b2 * t.z2
+                            let z: f64 = b0 * z0 + b1 * z1 + b2 * z2
                             let zf: f32 = z.to_f32()
                             let idx: u64 = row_off + px
                             if zf > zbuf[idx] {
@@ -513,21 +518,21 @@ pub fn raster_panel(
                                 if px > row_xmax[local_py] { row_xmax[local_py] = px }
                                 let noff: u64 = idx * 3
                                 if use_edges {
-                                    idbuf[idx] = t.pid
-                                    nbuf[noff] = t.qnx
-                                    nbuf[noff + 1] = t.qny
-                                    nbuf[noff + 2] = t.qnz
+                                    idbuf[idx] = pid
+                                    nbuf[noff] = qnx
+                                    nbuf[noff + 1] = qny
+                                    nbuf[noff + 2] = qnz
                                 }
                                 let df: f64 = if flat_df { 1.0 } else { 0.62 + 0.38 * std.f64.clamp((z - p_min_z) / span_z, 0.0, 1.0) }
-                                let cr_px: f64 = t.cr
-                                let cg_px: f64 = t.cg
-                                let cb_px: f64 = t.cb
+                                let cr_px: f64 = cr
+                                let cg_px: f64 = cg
+                                let cb_px: f64 = cb
                                 if interp_risk {
-                                    let rv: f64 = b0 * t.r0.to_f64() + b1 * t.r1.to_f64() + b2 * t.r2.to_f64()
+                                    let rv: f64 = b0 * r0.to_f64() + b1 * r1.to_f64() + b2 * r2.to_f64()
                                     let (rr, rg, rb) = risk_color_rgb(rv, is_draft_mode)
-                                    cr_px = std.f64.clamp(rr * 255.0 * t.lum, 0.0, 255.0)
-                                    cg_px = std.f64.clamp(rg * 255.0 * t.lum, 0.0, 255.0)
-                                    cb_px = std.f64.clamp(rb * 255.0 * t.lum, 0.0, 255.0)
+                                    cr_px = std.f64.clamp(rr * 255.0 * lum, 0.0, 255.0)
+                                    cg_px = std.f64.clamp(rg * 255.0 * lum, 0.0, 255.0)
+                                    cb_px = std.f64.clamp(rb * 255.0 * lum, 0.0, 255.0)
                                 }
                                 let fr: f64 = cr_px * df
                                 let fg: f64 = cg_px * df
@@ -545,13 +550,13 @@ pub fn raster_panel(
                     } else if hit {
                         break
                     }
-                    w0 += t.dw0_dx
-                    w1 += t.dw1_dx
-                    w2 += t.dw2_dx
+                    w0 += dw0_dx
+                    w1 += dw1_dx
+                    w2 += dw2_dx
                 }
-                w0_row += t.dw0_dy
-                w1_row += t.dw1_dy
-                w2_row += t.dw2_dy
+                w0_row += dw0_dy
+                w1_row += dw1_dy
+                w2_row += dw2_dy
             }
         }
 
