@@ -30,11 +30,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/wink-/blood-forge.git"
+    "url": "git+https://github.com/wink-/blood-forge.git"
   },
   "bin": {
-    "blood-forge": "./bin/blood-forge.mjs",
-    "blood-forge-mcp": "./bin/blood-forge-mcp.mjs"
+    "blood-forge": "bin/blood-forge.mjs",
+    "blood-forge-mcp": "bin/blood-forge-mcp.mjs"
   },
   "exports": {
     ".": "./sdk/index.mjs",
