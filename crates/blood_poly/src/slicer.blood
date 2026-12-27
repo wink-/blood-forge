@@ -278,10 +278,13 @@ priv fn sl_measure_thin_walls(
     if nr == 0 { return (-1.0, 0u32, 0.0, 0.0) }
 
     let edges: Vec<SlEdge> = []
+    let ring_first: Vec<u64> = Vec.filled(nr, 0)
+    let ring_last: Vec<u64> = Vec.filled(nr, 0)
     for r in 0..nr {
         let (s, e) = cs_ring_bounds(cs, r)
         let n: u64 = e - s
         if n < 3 { continue }
+        ring_first[r] = edges.len()
         for k in 0..n {
             let i0: u64 = s + k
             let i1: u64 = s + ((k + 1) % n)
@@ -301,12 +304,15 @@ priv fn sl_measure_thin_walls(
                 v1: ((k + 1) % n).to_u32(),
             })
         }
+        if edges.len() > ring_first[r] {
+            ring_last[r] = edges.len() - 1
+        }
     }
 
     let ne: u64 = edges.len()
     if ne < 2 { return (-1.0, 0u32, 0.0, 0.0) }
 
-    let step: u64 = if ne > 256 { (ne + 255) / 256 } else { 1 }
+    let step: u64 = if ne > 512 { (ne + 511) / 512 } else { 1 }
     let min_thick: f64 = std.f64.INFINITY
     let thin_hits: u32 = 0u32
     let sample_x: f64 = 0.0
@@ -322,26 +328,88 @@ priv fn sl_measure_thin_walls(
         let best_hx: f64 = 0.0
         let best_hy: f64 = 0.0
 
+        let ri: u64 = e.ring.to_u64()
+        let prev_idx: u64 = if ei > ring_first[ri] { ei - 1 } else { ring_last[ri] }
+        let prev_e: SlEdge = edges[prev_idx]
+        let do_bisect: bool = false
+        let bnx: f64 = 0.0
+        let bny: f64 = 0.0
+        let bt_best: f64 = std.f64.INFINITY
+        let b_dot: f64 = 1.0
+        let bhx: f64 = 0.0
+        let bhy: f64 = 0.0
+        let turn_cw: f64 = prev_e.nx * e.ny - prev_e.ny * e.nx
+        if prev_idx != ei && prev_e.nx * e.nx + prev_e.ny * e.ny > 0.5 && turn_cw < -1e-6 {
+            let bx_raw: f64 = prev_e.nx + e.nx
+            let by_raw: f64 = prev_e.ny + e.ny
+            let blen: f64 = std.f64.hypot(bx_raw, by_raw)
+            if blen > 1e-9 {
+                do_bisect = true
+                bnx = bx_raw / blen
+                bny = by_raw / blen
+            }
+        }
+
         for ej in 0..ne {
             if ej == ei { continue }
             let o: SlEdge = edges[ej]
-            if o.ring == e.ring && (o.v0 == e.v0 || o.v0 == e.v1 || o.v1 == e.v0 || o.v1 == e.v1) {
-                continue
+            let same_ring: bool = o.ring == e.ring
+
+            if !(same_ring && (o.v0 == e.v0 || o.v0 == e.v1 || o.v1 == e.v0 || o.v1 == e.v1)) {
+                let ax: f64 = o.x0 - emx
+                let ay: f64 = o.y0 - emy
+                let bx: f64 = o.x1 - emx
+                let by: f64 = o.y1 - emy
+                let da: f64 = ax * e.ny - ay * e.nx
+                let db: f64 = bx * e.ny - by * e.nx
+                if !((da > 1e-5 && db > 1e-5) || (da < -1e-5 && db < -1e-5)) {
+                    let pa: f64 = ax * e.nx + ay * e.ny
+                    let pb: f64 = bx * e.nx + by * e.ny
+                    if !((pa <= 1e-5 && pb <= 1e-5) || (pa >= t_best && pb >= t_best)) {
+                        let denom: f64 = da - db
+                        if std.f64.abs(denom) > 1e-12 {
+                            let s: f64 = da / denom
+                            if s >= -1e-6 && s <= 1.0 + 1e-6 {
+                                let t: f64 = pa + s * (pb - pa)
+                                if t > 1e-5 && t < t_best {
+                                    t_best = t
+                                    best_dot = e.nx * o.nx + e.ny * o.ny
+                                    best_hx = emx + t * e.nx
+                                    best_hy = emy + t * e.ny
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let sx: f64 = o.x1 - o.x0
-            let sy: f64 = o.y1 - o.y0
-            let denom: f64 = e.nx * sy - e.ny * sx
-            if std.f64.abs(denom) <= 1e-12 { continue }
-            let wx: f64 = o.x0 - emx
-            let wy: f64 = o.y0 - emy
-            let t: f64 = (wx * sy - wy * sx) / denom
-            if t <= 1e-5 || t >= t_best { continue }
-            let s: f64 = (wx * e.ny - wy * e.nx) / denom
-            if s < -1e-6 || s > 1.0 + 1e-6 { continue }
-            t_best = t
-            best_dot = e.nx * o.nx + e.ny * o.ny
-            best_hx = emx + t * e.nx
-            best_hy = emy + t * e.ny
+
+            if do_bisect && !(same_ring && (o.v0 == e.v0 || o.v1 == e.v0)) {
+                let bax: f64 = o.x0 - e.x0
+                let bay: f64 = o.y0 - e.y0
+                let bbx: f64 = o.x1 - e.x0
+                let bby: f64 = o.y1 - e.y0
+                let bda: f64 = bax * bny - bay * bnx
+                let bdb: f64 = bbx * bny - bby * bnx
+                if !((bda > 1e-5 && bdb > 1e-5) || (bda < -1e-5 && bdb < -1e-5)) {
+                    let bpa: f64 = bax * bnx + bay * bny
+                    let bpb: f64 = bbx * bnx + bby * bny
+                    if !((bpa <= 1e-5 && bpb <= 1e-5) || (bpa >= bt_best && bpb >= bt_best)) {
+                        let bdenom: f64 = bda - bdb
+                        if std.f64.abs(bdenom) > 1e-12 {
+                            let bs: f64 = bda / bdenom
+                            if bs >= -1e-6 && bs <= 1.0 + 1e-6 {
+                                let bt: f64 = bpa + bs * (bpb - bpa)
+                                if bt > 1e-5 && bt < bt_best {
+                                    bt_best = bt
+                                    b_dot = bnx * o.nx + bny * o.ny
+                                    bhx = e.x0 + bt * bnx
+                                    bhy = e.y0 + bt * bny
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if t_best < std.f64.INFINITY && best_dot < -0.35 {
@@ -357,6 +425,24 @@ priv fn sl_measure_thin_walls(
                     out_segs.push(-emy)
                     out_segs.push(best_hx)
                     out_segs.push(-best_hy)
+                    out_segs.push(2.0)
+                }
+            }
+        }
+
+        if do_bisect && bt_best < std.f64.INFINITY && b_dot < -0.35 {
+            if bt_best < min_thick {
+                min_thick = bt_best
+                sample_x = e.x0
+                sample_z = -e.y0
+            }
+            if bt_best < nozzle_w - 1e-4 {
+                thin_hits += 1u32
+                if record_segs {
+                    out_segs.push(e.x0)
+                    out_segs.push(-e.y0)
+                    out_segs.push(bhx)
+                    out_segs.push(-bhy)
                     out_segs.push(2.0)
                 }
             }

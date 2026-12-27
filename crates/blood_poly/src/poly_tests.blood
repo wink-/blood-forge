@@ -773,4 +773,65 @@ test "slice_layer_toolpaths clips hatch cleanly outside hollow cavity" {
     }
 }
 
+test "auto_orient_3d recovers 0.8 deg and 1.2 deg small tilts without dead zone" {
+    let tray: Mesh = test_make_tray()
+    let angles: [f64; 2] = [0.8, 1.2]
+    let res: [f64; 24] = [0.0; 24]
+    for a in angles {
+        let tv: Vec<f64> = test_rot_x_verts(tray.verts.view_of(), a)
+        let ok: u32 = auto_orient_3d(tv.view_of(), tray.tris.view_of(), 45.0, 0.35, mut res)
+        assert ok == 1u32
+        assert res[14] < 1.0
+        assert res[13] > 2300.0
+    }
+}
+
+test "cs_ensure_winding preserves equal and unequal kissing lobes as two CCW outer rings" {
+    // 1. Equal 20x20 bow-tie sharing (0, 0)
+    let eq_xy: [f64] = [
+        0.0, 0.0, 20.0, 0.0, 20.0, 20.0, 0.0, 20.0,
+        0.0, 0.0, -20.0, 0.0, -20.0, -20.0, 0.0, -20.0,
+    ]
+    let eq_cs: CrossSection = cs_ensure_winding(cs_from_flat(eq_xy, [0u32, 4u32]))
+    assert eq_cs.offsets.len() == 2
+    assert std.f64.abs(cs_total_area(eq_cs) - 800.0) < 0.01
+
+    // 2. Unequal 40x40 and 10x10 sharing (0, 0)
+    let uq_xy: [f64] = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        0.0, 0.0, -40.0, 0.0, -40.0, -40.0, 0.0, -40.0,
+    ]
+    let uq_cs: CrossSection = cs_ensure_winding(cs_from_flat(uq_xy, [0u32, 4u32]))
+    assert uq_cs.offsets.len() == 2
+    assert std.f64.abs(cs_total_area(uq_cs) - 1700.0) < 0.01
+}
+
+test "slice_mesh_full catches 0.30 mm convex-to-convex curved hole bridge thin wall" {
+    let plate: CrossSection = cs_rect(40.0, 40.0, true)
+    let c0: CrossSection = cs_circle(6.0, 32u32)
+    let h1_xy: Vec<f64> = []
+    let h2_xy: Vec<f64> = []
+    for i in 0..(c0.xy.len() / 2) {
+        h1_xy.push(c0.xy[i * 2] - 6.15)
+        h1_xy.push(c0.xy[i * 2 + 1])
+        h2_xy.push(c0.xy[i * 2] + 6.15)
+        h2_xy.push(c0.xy[i * 2 + 1])
+    }
+    let h1: CrossSection = cs_from_flat(h1_xy.view_of(), [0u32])
+    let h2: CrossSection = cs_from_flat(h2_xy.view_of(), [0u32])
+    let cs_br: CrossSection = cs_boolean(1u32, cs_boolean(1u32, plate, h1), h2)
+    let mesh: Mesh = solid_extrude(cs_br, 8.0, 1u32, 0.0, 1.0, 1.0)
+    let p_bad: [f64; 13] = [0.8, 0.40, 0.40, 2.0, 2.0, 2.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let p_ok: [f64; 13] = [0.8, 0.25, 0.25, 2.0, 2.0, 2.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let s_bad: [f64; 26] = [0.0; 26]
+    let s_ok: [f64; 26] = [0.0; 26]
+    let recs: [f64; 384] = [0.0; 384]
+    let cnt: [u32; 1] = [0u32; 1]
+    assert slice_mesh_full(mesh.verts.view_of(), mesh.tris.view_of(), p_bad, mut s_bad, mut recs, mut cnt) == 1u32
+    assert s_bad[23] > 0.0
+    assert s_bad[22] > 0.25 && s_bad[22] < 0.35
+    assert slice_mesh_full(mesh.verts.view_of(), mesh.tris.view_of(), p_ok, mut s_ok, mut recs, mut cnt) == 1u32
+    assert s_ok[23] == 0.0
+}
+
 

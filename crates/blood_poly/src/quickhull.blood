@@ -169,13 +169,13 @@ priv fn qh_assign_pt(
 pub fn quickhull_3d(verts: [f64]) -> Mesh {
     if verts.len() < 12 || verts.len() % 3 != 0 { return mesh_empty() }
     let nv: u64 = verts.len() / 3
-    let min_x: f64 = verts[0]
-    let max_x: f64 = verts[0]
-    let min_y: f64 = verts[1]
-    let max_y: f64 = verts[1]
-    let min_z: f64 = verts[2]
-    let max_z: f64 = verts[2]
-    for i in 1..nv {
+    let min_x: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY
+    let min_y: f64 = std.f64.INFINITY
+    let max_y: f64 = std.f64.NEG_INFINITY
+    let min_z: f64 = std.f64.INFINITY
+    let max_z: f64 = std.f64.NEG_INFINITY
+    for i in 0..nv {
         let x: f64 = verts[i * 3]
         let y: f64 = verts[i * 3 + 1]
         let z: f64 = verts[i * 3 + 2]
@@ -187,6 +187,7 @@ pub fn quickhull_3d(verts: [f64]) -> Mesh {
         if z < min_z { min_z = z }
         if z > max_z { max_z = z }
     }
+    if min_x > max_x { return mesh_empty() }
     let dx_bb: f64 = max_x - min_x
     let dy_bb: f64 = max_y - min_y
     let dz_bb: f64 = max_z - min_z
@@ -628,7 +629,7 @@ priv fn qh_add_unique_dir(mut dx: Vec<f64>, mut dy: Vec<f64>, mut dz: Vec<f64>, 
     let uy: f64 = ny / len
     let uz: f64 = nz / len
     for i in 0..dx.len() {
-        if dx[i] * ux + dy[i] * uy + dz[i] * uz >= 0.99966 { return }
+        if dx[i] * ux + dy[i] * uy + dz[i] * uz >= 0.9999995 { return }
     }
     dx.push(ux)
     dy.push(uy)
@@ -669,16 +670,17 @@ pub fn auto_orient_3d(
     let sin_ov: f64 = std.f64.sin(max_ov * deg_to_rad)
     let sin_sev: f64 = std.f64.sin(std.f64.min(89.0, max_ov + 10.0) * deg_to_rad)
 
-    let min_x: f64 = verts[0]
-    let max_x: f64 = verts[0]
-    let min_y: f64 = verts[1]
-    let max_y: f64 = verts[1]
-    let min_z: f64 = verts[2]
-    let max_z: f64 = verts[2]
-    for i in 1..nv {
+    let min_x: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY
+    let min_y: f64 = std.f64.INFINITY
+    let max_y: f64 = std.f64.NEG_INFINITY
+    let min_z: f64 = std.f64.INFINITY
+    let max_z: f64 = std.f64.NEG_INFINITY
+    for i in 0..nv {
         let x: f64 = verts[i * 3]
         let y: f64 = verts[i * 3 + 1]
         let z: f64 = verts[i * 3 + 2]
+        if !(std.f64.is_finite(x) && std.f64.is_finite(y) && std.f64.is_finite(z)) { continue }
         if x < min_x { min_x = x }
         if x > max_x { max_x = x }
         if y < min_y { min_y = y }
@@ -686,6 +688,7 @@ pub fn auto_orient_3d(
         if z < min_z { min_z = z }
         if z > max_z { max_z = z }
     }
+    if min_x > max_x { return 0u32 }
     let dx_bb: f64 = max_x - min_x
     let dy_bb: f64 = max_y - min_y
     let dz_bb: f64 = max_z - min_z
@@ -781,7 +784,7 @@ pub fn auto_orient_3d(
             let cl: QhCluster = clusters[ci]
             let clen: f64 = std.f64.sqrt(cl.nx * cl.nx + cl.ny * cl.ny + cl.nz * cl.nz)
             let dot: f64 = (cl.nx * unx + cl.ny * uny + cl.nz * unz) / std.f64.max(1e-12, clen)
-            if dot >= 0.99966 && std.f64.abs(cl.d - d) <= plane_tol {
+            if dot >= 0.99996 && std.f64.abs(cl.d - d) <= plane_tol {
                 let w_sum: f64 = cl.area + area
                 clusters[ci] = QhCluster {
                     nx: cl.nx + unx * area,
@@ -852,7 +855,14 @@ pub fn auto_orient_3d(
         let min_h: f64 = std.f64.INFINITY
         let max_h: f64 = std.f64.NEG_INFINITY
         for i in 0..nv {
-            let h: f64 = -(verts[i * 3] * ddx + verts[i * 3 + 1] * ddy + verts[i * 3 + 2] * ddz)
+            let x: f64 = verts[i * 3]
+            let y: f64 = verts[i * 3 + 1]
+            let z: f64 = verts[i * 3 + 2]
+            if !(std.f64.is_finite(x) && std.f64.is_finite(y) && std.f64.is_finite(z)) {
+                vh[i] = 0.0
+                continue
+            }
+            let h: f64 = -(x * ddx + y * ddy + z * ddz)
             vh[i] = h
             if h < min_h { min_h = h }
             if h > max_h { max_h = h }

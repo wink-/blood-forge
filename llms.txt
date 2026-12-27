@@ -1,6 +1,6 @@
 # blood-forge v0.8.0 — Agent-Native Physical Engineering Reference
 
-Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **2.5D Mesh Slicer & Quickhull 3D Auto-Orientation** + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `120.8 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.poly === 102`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **2.5D Mesh Slicer & Quickhull 3D Auto-Orientation** + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `122.4 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.poly === 102`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
 
 ## Fast Path: Declarative Human-Unit Specs (v0.8.0)
 
