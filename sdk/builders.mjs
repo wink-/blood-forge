@@ -1197,11 +1197,11 @@ function _bdBuildFountain(forge, raw) {
     let moldRight;
     if (moldMode === 'boolean') {
       const flaskR = R + 24;
-      const flask = Solid.cylinder(H, flaskR, flaskR, 32, false);
+      const flask = Solid.cylinder(H, flaskR, flaskR, 48, false);
       // Subtract the filled exterior basin contour to form a pure 2-part outer pour mold (no inner core).
       const outerHull = CrossSection.from([
         [0, 0], [rFoot, 0], [rFoot + 10, 18], [R - 10, H - 24], [R, H - 10], [R, H], [0, H],
-      ]).revolve(32, 360);
+      ]).revolve(48, 360);
       const cavityShell = flask.subtract(outerHull);
       const halfSpan = flaskR * 2.6;
       const halfDepth = flaskR * 1.3;

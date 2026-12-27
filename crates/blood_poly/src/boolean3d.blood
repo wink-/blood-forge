@@ -335,7 +335,7 @@ priv fn b3d_clip_edge_to_tri(
         if dd > 1e-18 { s1 = std.f64.min(s1, d0 / dd) }
     }
 
-    if s1 < s0 - 1e-9 { return (false, 0.0, 0.0) }
+    if s1 < s0 - 1e-12 { return (false, 0.0, 0.0) }
     if s1 < s0 {
         let sm: f64 = 0.5 * (s0 + s1)
         return (true, std.f64.clamp(sm, 0.0, 1.0), std.f64.clamp(sm, 0.0, 1.0))
@@ -543,7 +543,7 @@ priv fn b3d_seg2_proper_hit(
     let denom: f64 = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
     if std.f64.abs(denom) <= 1e-30 { return (false, 0.0) }
     let s: f64 = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom
-    if s <= 1e-9 || s >= 1.0 - 1e-9 { return (false, 0.0) }
+    if s <= 1e-13 || s >= 1.0 - 1e-13 { return (false, 0.0) }
     (true, s)
 }
 
@@ -602,7 +602,7 @@ priv fn b3d_pass1_tri(
     let e12_2: f64 = (q2x - q1x) * (q2x - q1x) + (q2y - q1y) * (q2y - q1y)
     let e20_2: f64 = (q0x - q2x) * (q0x - q2x) + (q0y - q2y) * (q0y - q2y)
     let max_e2: f64 = std.f64.max(e01_2, std.f64.max(e12_2, e20_2))
-    let o_eps: f64 = std.f64.max(1e-18, std.f64.max(area2, max_e2) * 1e-12)
+    let o_eps: f64 = std.f64.max(1e-22, std.f64.max(area2 * 1e-14, std.f64.sqrt(max_e2) * pool.weld_eps * 0.01))
 
     let gverts: Vec<u32> = [v0, v1, v2]
     let pcur: u32 = cons.pt_head[ti]
@@ -929,7 +929,7 @@ priv fn b3d_lt_enforce_seg(mut lt: B3dLocalTri, u_in: u32, v_in: u32) {
         let dx: f64 = vx - ux
         let dy: f64 = vy - uy
         let len2: f64 = dx * dx + dy * dy
-        if len2 <= 1e-24 { continue }
+        if len2 <= 1e-28 { continue }
 
         // If segment passes collinearly through any local vertex w, split into (u, w) and (w, v).
         let split_w: u32 = B3D_NIL
@@ -940,7 +940,7 @@ priv fn b3d_lt_enforce_seg(mut lt: B3dLocalTri, u_in: u32, v_in: u32) {
             let wx: f64 = lt.px[wi]
             let wy: f64 = lt.py[wi]
             let s: f64 = ((wx - ux) * dx + (wy - uy) * dy) / len2
-            if s <= 1e-9 || s >= 1.0 - 1e-9 { continue }
+            if s <= 1e-13 || s >= 1.0 - 1e-13 { continue }
             if std.f64.abs(b3d_orient2d(ux, uy, vx, vy, wx, wy)) <= eps {
                 if s < best_s {
                     best_s = s
@@ -1090,7 +1090,7 @@ priv fn b3d_pass2_mesh(
         let e12_2: f64 = (q2x - q1x) * (q2x - q1x) + (q2y - q1y) * (q2y - q1y)
         let e20_2: f64 = (q0x - q2x) * (q0x - q2x) + (q0y - q2y) * (q0y - q2y)
         let max_e2: f64 = std.f64.max(e01_2, std.f64.max(e12_2, e20_2))
-        let o_eps: f64 = std.f64.max(1e-18, std.f64.max(area2, max_e2) * 1e-12)
+        let o_eps: f64 = std.f64.max(1e-22, std.f64.max(area2 * 1e-14, std.f64.sqrt(max_e2) * pool.weld_eps * 0.01))
 
         let lt: B3dLocalTri = B3dLocalTri {
             gids: [v0, v1, v2],
@@ -1109,7 +1109,7 @@ priv fn b3d_pass2_mesh(
             let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
             if existing != B3D_NIL { continue }
             let (_, s) = b3d_pt_on_seg3(pool, gid, v0, v1, edge_eps * 2.0)
-            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let ss: f64 = std.f64.clamp(s, 1e-14, 1.0 - 1e-14)
             let lid: u32 = lt.gids.len().to_u32()
             lt.gids.push(gid)
             lt.px.push(q0x + ss * (q1x - q0x))
@@ -1123,7 +1123,7 @@ priv fn b3d_pass2_mesh(
             let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
             if existing != B3D_NIL { continue }
             let (_, s) = b3d_pt_on_seg3(pool, gid, v1, v2, edge_eps * 2.0)
-            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let ss: f64 = std.f64.clamp(s, 1e-14, 1.0 - 1e-14)
             let lid: u32 = lt.gids.len().to_u32()
             lt.gids.push(gid)
             lt.px.push(q1x + ss * (q2x - q1x))
@@ -1137,7 +1137,7 @@ priv fn b3d_pass2_mesh(
             let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
             if existing != B3D_NIL { continue }
             let (_, s) = b3d_pt_on_seg3(pool, gid, v2, v0, edge_eps * 2.0)
-            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let ss: f64 = std.f64.clamp(s, 1e-14, 1.0 - 1e-14)
             let lid: u32 = lt.gids.len().to_u32()
             lt.gids.push(gid)
             lt.px.push(q2x + ss * (q0x - q2x))
@@ -1254,7 +1254,7 @@ priv fn b3d_classify_tri(
                 let nby: f64 = bvh.t_ny[tb]
                 let nbz: f64 = bvh.t_nz[tb]
                 let nd: f64 = nx * nbx + ny * nby + nz * nbz
-                if std.f64.abs(nd) <= 0.999 { continue }
+                if std.f64.abs(nd) <= 0.999999 { continue }
                 let pd: f64 = nbx * cx + nby * cy + nbz * cz - bvh.t_pd[tb]
                 if std.f64.abs(pd) > plane_eps { continue }
 
@@ -1270,9 +1270,10 @@ priv fn b3d_classify_tri(
                 let a2y: f64 = b3d_proj_v(mode, verts_orig[bi2 * 3], verts_orig[bi2 * 3 + 1], verts_orig[bi2 * 3 + 2])
                 let cu: f64 = b3d_proj_u(mode, cx, cy, cz)
                 let cv: f64 = b3d_proj_v(mode, cx, cy, cz)
-                if b3d_line_dist(a0x, a0y, a1x, a1y, cu, cv) >= -edge_eps &&
-                   b3d_line_dist(a1x, a1y, a2x, a2y, cu, cv) >= -edge_eps &&
-                   b3d_line_dist(a2x, a2y, a0x, a0y, cu, cv) >= -edge_eps {
+                let cop_edge_eps: f64 = 0.001 * edge_eps
+                if b3d_line_dist(a0x, a0y, a1x, a1y, cu, cv) >= -cop_edge_eps &&
+                   b3d_line_dist(a1x, a1y, a2x, a2y, cu, cv) >= -cop_edge_eps &&
+                   b3d_line_dist(a2x, a2y, a0x, a0y, cu, cv) >= -cop_edge_eps {
                     return if nd > 0.0 { B3D_CLASS_COP_SAME } else { B3D_CLASS_COP_OPP }
                 }
             }
@@ -1486,9 +1487,17 @@ pub fn solid_boolean_3d(
     let dz_bb: f64 = maxz - minz
     let diag: f64 = std.f64.max(1.0, std.f64.sqrt(dx_bb * dx_bb + dy_bb * dy_bb + dz_bb * dz_bb))
     let diag2: f64 = diag * diag
-    let weld_eps: f64 = std.f64.max(1e-6, diag * 1e-8)
-    let plane_eps: f64 = 4.0 * weld_eps
-    let edge_eps: f64 = 4.0 * weld_eps
+    let max_coord: f64 = std.f64.max(
+        std.f64.max(std.f64.abs(minx), std.f64.abs(maxx)),
+        std.f64.max(
+            std.f64.max(std.f64.abs(miny), std.f64.abs(maxy)),
+            std.f64.max(std.f64.abs(minz), std.f64.abs(maxz)),
+        ),
+    )
+    let coord_scale: f64 = std.f64.max(diag, max_coord)
+    let weld_eps: f64 = std.f64.max(1e-11, coord_scale * 1e-12)
+    let plane_eps: f64 = 0.5 * weld_eps
+    let edge_eps: f64 = 2.0 * weld_eps
 
     // Fast disjoint-AABB reject.
     if amaxx < bminx - plane_eps || bmaxx < aminx - plane_eps ||

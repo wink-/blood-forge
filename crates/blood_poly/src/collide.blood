@@ -582,15 +582,16 @@ pub fn col_bvh_ray_parity(
                 let sy: f64 = oy - v0y
                 let sz: f64 = oz - v0z
                 let u: f64 = f * (sx * hx + sy * hy + sz * hz)
-                if u < -1e-9 || u > 1.0 + 1e-9 { continue }
+                if u < -1e-12 || u > 1.0 + 1e-12 { continue }
                 let qx: f64 = sy * e1z - sz * e1y
                 let qy: f64 = sz * e1x - sx * e1z
                 let qz: f64 = sx * e1y - sy * e1x
                 let v: f64 = f * (dx * qx + dy * qy + dz * qz)
-                if v < -1e-9 || u + v > 1.0 + 1e-9 { continue }
+                if v < -1e-12 || u + v > 1.0 + 1e-12 { continue }
                 let dist: f64 = f * (e2x * qx + e2y * qy + e2z * qz)
-                if dist <= 1e-9 { continue }
-                if u < 1e-9 || u > 1.0 - 1e-9 || v < 1e-9 || u + v > 1.0 - 1e-9 {
+                if dist < -1e-12 { continue }
+                if dist <= 1e-12 { return -1i32 }
+                if u < 1e-12 || u > 1.0 - 1e-12 || v < 1e-12 || u + v > 1.0 - 1e-12 {
                     return -1i32
                 }
                 hits = hits ^ 1i32

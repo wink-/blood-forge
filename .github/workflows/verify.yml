@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: "Run Earcut (61), Pynite (10), 3D Boolean CSG (5), Item #2 Dogfood (5), blood_render (7), Item #1 Dogfood (5), Recipes (5), Agent DX, Dogfood, v0.4, MCP, v0.5, and WGSL tests"
+      - name: "Run Earcut (61), Pynite (10), 3D Boolean CSG (5), Item #2 Dogfood (5), 3D Boolean Torture (5), blood_render (7), Item #1 Dogfood (5), Recipes (5), Agent DX, Dogfood, v0.4, MCP, v0.5, and WGSL tests"
         run: npm test
       - name: Verify single-file WebGPU Studio pack
         run: npm run pack

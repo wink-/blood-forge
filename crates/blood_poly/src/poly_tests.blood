@@ -502,3 +502,54 @@ test "solid_boolean_3d rounded enclosure floor-wall and lid-lip coplanar union" 
     assert ru_b.components == 1u32
     assert std.f64.abs(ru_b.volume - (rlid.volume + rlip.volume)) < 1.0
 }
+
+test "solid_boolean_3d micro-offset and micro-step tolerance invariance" {
+    let a: Mesh = solid_box(20.0, 20.0, 20.0, true)
+    let b_raw: Mesh = solid_box(20.0, 20.0, 20.0, true)
+    let step_raw: Mesh = solid_box(10.0, 20.0, 10.0, true)
+
+    // Micro-overlaps d = -5e-6, -1e-6 (union, subtract, intersect) and micro-gap d = +1e-6 (union)
+    let ds: [f64; 3] = [-5e-6, -1e-6, 1e-6]
+    for di in 0..3 {
+        let d: f64 = ds[di]
+        let bv: Vec<f64> = test_translate_verts(b_raw.verts.view_of(), 20.0 + d, 0.0, 0.0)
+        let mu: Mesh = solid_boolean_3d(0u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), b_raw.tris.view_of())
+        let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+        assert ru.is_manifold
+        assert ru.open_edges == 0u32
+        assert ru.non_manifold_edges == 0u32
+
+        if d < 0.0 {
+            let ms: Mesh = solid_boolean_3d(1u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), b_raw.tris.view_of())
+            let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+            assert rs.is_manifold
+            assert rs.open_edges == 0u32
+            assert rs.non_manifold_edges == 0u32
+
+            let mi: Mesh = solid_boolean_3d(2u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), b_raw.tris.view_of())
+            let ri: MeshReport = validate_mesh(mi.verts.view_of(), mi.tris.view_of())
+            assert ri.is_manifold
+            assert ri.open_edges == 0u32
+            assert ri.non_manifold_edges == 0u32
+        }
+    }
+
+    // Coplanar micro-steps dy = 5e-9, 1.5e-8, 1e-6, 3e-6, 1e-5 (union and subtract)
+    let dys: [f64; 5] = [5e-9, 1.5e-8, 1e-6, 3e-6, 1e-5]
+    for yi in 0..5 {
+        let dy: f64 = dys[yi]
+        let sv: Vec<f64> = test_translate_verts(step_raw.verts.view_of(), 5.0, dy, 0.0)
+        let mu: Mesh = solid_boolean_3d(0u32, a.verts.view_of(), a.tris.view_of(), sv.view_of(), step_raw.tris.view_of())
+        let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+        assert ru.is_manifold
+        assert ru.open_edges == 0u32
+        assert ru.non_manifold_edges == 0u32
+
+        let ms: Mesh = solid_boolean_3d(1u32, a.verts.view_of(), a.tris.view_of(), sv.view_of(), step_raw.tris.view_of())
+        let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+        assert rs.is_manifold
+        assert rs.open_edges == 0u32
+        assert rs.non_manifold_edges == 0u32
+    }
+}
+
