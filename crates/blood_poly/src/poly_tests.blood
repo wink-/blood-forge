@@ -936,3 +936,101 @@ test "fab_write_dxf_2d emits valid AC1009 header layers and closed polylines" {
     assert fab_write_dxf_2d(xy, roff, lids, srect, mut tiny, mut need_len) == 0u32
     assert need_len[0] == out_len[0]
 }
+
+test "solid_chamfer_3d cube chamfer exact volume, fillet, cylinder rim, and clamping" {
+    let cube: Mesh = solid_box(20.0, 20.0, 20.0, true)
+    // All 12 edges chamfered by d=2:
+    // V = 20^3 - 2*(2^2)*(20+20+20) + (16/3)*(2^3) = 8000 - 480 + 42.6666667 = 7562.6666667
+    let (ch, edges, clamped, applied) = solid_chamfer_3d(cube.verts.view_of(), cube.tris.view_of(), 2.0, 1u32, 30.0, 0u32, 1u32)
+    assert edges == 12u32
+    assert clamped == 0u32
+    assert std.f64.abs(applied - 2.0) < 1e-9
+    let r_ch: MeshReport = validate_mesh(ch.verts.view_of(), ch.tris.view_of())
+    assert r_ch.is_manifold && r_ch.open_edges == 0u32 && r_ch.non_manifold_edges == 0u32
+    assert std.f64.abs(r_ch.volume - 7562.6666667) < 0.01
+
+    // Smooth circular fillet (segments=4): larger volume than chamfer, still watertight.
+    let (fl, f_edges, f_clamped, _f_app) = solid_chamfer_3d(cube.verts.view_of(), cube.tris.view_of(), 2.0, 4u32, 30.0, 0u32, 1u32)
+    assert f_edges == 12u32 && f_clamped == 0u32
+    let r_fl: MeshReport = validate_mesh(fl.verts.view_of(), fl.tris.view_of())
+    assert r_fl.is_manifold && r_fl.open_edges == 0u32 && r_fl.non_manifold_edges == 0u32
+    assert r_fl.volume > r_ch.volume && r_fl.volume < 8000.0
+
+    // Top-only chamfer on box (4 edges).
+    let (tp, tp_edges, tp_clamped, _tp_app) = solid_chamfer_3d(cube.verts.view_of(), cube.tris.view_of(), 2.0, 1u32, 30.0, 3u32, 1u32)
+    assert tp_edges == 4u32 && tp_clamped == 0u32
+    let r_tp: MeshReport = validate_mesh(tp.verts.view_of(), tp.tris.view_of())
+    assert r_tp.is_manifold && r_tp.open_edges == 0u32 && r_tp.non_manifold_edges == 0u32
+    assert r_tp.volume < 8000.0 && r_tp.volume > 7562.0
+
+    // Cylinder rim chamfer (32 segs): 64 rim edges, barrel seams (11.25 deg) skipped.
+    let circ_xy: Vec<f64> = []
+    let circ_off: [u32; 1] = [0u32]
+    for i in 0..32 {
+        let a: f64 = std.f64.TAU * i.to_f64() / 32.0
+        circ_xy.push(20.0 * std.f64.cos(a))
+        circ_xy.push(20.0 * std.f64.sin(a))
+    }
+    let cyl: Mesh = solid_extrude(cs_from_flat(circ_xy.view_of(), circ_off), 30.0, 1u32, 0.0, 1.0, 1.0)
+    let (c_ch, c_edges, c_clamped, c_app) = solid_chamfer_3d(cyl.verts.view_of(), cyl.tris.view_of(), 3.0, 1u32, 30.0, 0u32, 1u32)
+    assert c_edges == 64u32 && c_clamped == 0u32 && std.f64.abs(c_app - 3.0) < 1e-6
+    let r_c: MeshReport = validate_mesh(c_ch.verts.view_of(), c_ch.tris.view_of())
+    assert r_c.is_manifold && r_c.open_edges == 0u32 && r_c.non_manifold_edges == 0u32
+
+    // Over-limit clamping on small cube.
+    let small: Mesh = solid_box(10.0, 10.0, 10.0, true)
+    let (sm_ch, _sm_e, sm_clamped, sm_app) = solid_chamfer_3d(small.verts.view_of(), small.tris.view_of(), 50.0, 1u32, 30.0, 0u32, 1u32)
+    assert sm_clamped == 1u32 && sm_app > 0.0 && sm_app < 5.0
+    let r_sm: MeshReport = validate_mesh(sm_ch.verts.view_of(), sm_ch.tris.view_of())
+    assert r_sm.is_manifold && r_sm.volume > 0.0
+
+    // Concave L-bracket fillet (edge_filter = 2 => concave only).
+    let l_xy: [f64] = [0.0, 0.0, 30.0, 0.0, 30.0, 10.0, 10.0, 10.0, 10.0, 30.0, 0.0, 30.0]
+    let l_off: [u32; 1] = [0u32]
+    let lb: Mesh = solid_extrude(cs_from_flat(l_xy, l_off), 20.0, 1u32, 0.0, 1.0, 1.0)
+    let r_lb0: MeshReport = validate_mesh(lb.verts.view_of(), lb.tris.view_of())
+    let (lb_f, lb_e, lb_c, _lb_a) = solid_chamfer_3d(lb.verts.view_of(), lb.tris.view_of(), 3.0, 4u32, 30.0, 2u32, 1u32)
+    assert lb_e == 1u32 && lb_c == 0u32
+    let r_lbf: MeshReport = validate_mesh(lb_f.verts.view_of(), lb_f.tris.view_of())
+    assert r_lbf.is_manifold && r_lbf.open_edges == 0u32 && r_lbf.non_manifold_edges == 0u32
+    assert r_lbf.volume > r_lb0.volume
+}
+
+test "solid_shell_3d open-top, closed, pipe genus=1, chained chamfer+shell, and clamping" {
+    let b: Mesh = solid_box(60.0, 30.0, 40.0, false)
+    // Open top, t=3: 72000 - 54*27*34 = 72000 - 49572 = 22428? Wait: 60*30*40=72000; inner=(60-6)*(30-3)*(40-6)=54*27*34=49572 -> 22428!
+    let (sh_top, op_top, cl_top, app_top) = solid_shell_3d(b.verts.view_of(), b.tris.view_of(), 3.0, 1u32, [], 3.0, 1u32)
+    assert op_top == 1u32 && cl_top == 0u32 && std.f64.abs(app_top - 3.0) < 1e-9
+    let r_top: MeshReport = validate_mesh(sh_top.verts.view_of(), sh_top.tris.view_of())
+    assert r_top.is_manifold && r_top.open_edges == 0u32 && r_top.non_manifold_edges == 0u32
+    assert std.f64.abs(r_top.volume - 22428.0) < 1e-3
+
+    // Closed shell, t=3: 72000 - 54*24*34 = 72000 - 44064 = 27936
+    let (sh_cl, op_cl, cl_cl, _app_cl) = solid_shell_3d(b.verts.view_of(), b.tris.view_of(), 3.0, 0u32, [], 3.0, 1u32)
+    assert op_cl == 0u32 && cl_cl == 0u32
+    let r_cl: MeshReport = validate_mesh(sh_cl.verts.view_of(), sh_cl.tris.view_of())
+    assert r_cl.is_manifold && r_cl.open_edges == 0u32 && r_cl.components == 2u32
+    assert std.f64.abs(r_cl.volume - 27936.0) < 1e-3
+
+    // Open top + bottom pipe (genus=1): 72000 - 54*30*34 = 72000 - 55080 = 16920
+    let (sh_pipe, op_p, cl_p, _app_p) = solid_shell_3d(b.verts.view_of(), b.tris.view_of(), 3.0, 3u32, [], 3.0, 1u32)
+    assert op_p == 2u32 && cl_p == 0u32
+    let r_pipe: MeshReport = validate_mesh(sh_pipe.verts.view_of(), sh_pipe.tris.view_of())
+    assert r_pipe.is_manifold && r_pipe.open_edges == 0u32 && r_pipe.genus == 1i32
+    assert std.f64.abs(r_pipe.volume - 16920.0) < 1e-3
+
+    // Chained chamfer -> shell (open top).
+    let (b_ch, _e, _cl, _a) = solid_chamfer_3d(b.verts.view_of(), b.tris.view_of(), 2.0, 1u32, 30.0, 0u32, 1u32)
+    let (b_cs, op_cs, cl_cs, _a2) = solid_shell_3d(b_ch.verts.view_of(), b_ch.tris.view_of(), 2.0, 1u32, [], 3.0, 1u32)
+    assert op_cs == 1u32 && cl_cs == 0u32
+    let r_cs: MeshReport = validate_mesh(b_cs.verts.view_of(), b_cs.tris.view_of())
+    assert r_cs.is_manifold && r_cs.open_edges == 0u32 && r_cs.volume > 0.0
+
+    // Over-thick shell clamping on 20x20x20 cube.
+    let c20: Mesh = solid_box(20.0, 20.0, 20.0, false)
+    let (sh_ov, _op_ov, cl_ov, app_ov) = solid_shell_3d(c20.verts.view_of(), c20.tris.view_of(), 25.0, 0u32, [], 3.0, 1u32)
+    assert cl_ov == 1u32 && app_ov > 0.0 && app_ov < 10.0
+    let r_ov: MeshReport = validate_mesh(sh_ov.verts.view_of(), sh_ov.tris.view_of())
+    assert r_ov.is_manifold && r_ov.volume > 0.0
+}
+

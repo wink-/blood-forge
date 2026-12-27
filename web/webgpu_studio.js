@@ -981,11 +981,14 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     return merged.toBinarySTL();
   }
 
-  function export3MFBytes() {
+  function export3MFBytes(opts) {
     if (!state.res) return new Uint8Array(0);
-    if (typeof state.res.to3MF === 'function') return state.res.to3MF();
+    if (typeof state.res.to3MF === 'function') return state.res.to3MF(opts);
     if (!state.res.exportParts?.length) return new Uint8Array(0);
-    return forge.export3MF(state.res.exportParts, state.res.title || state.activeRecipe);
+    const arg = typeof opts === 'string'
+      ? opts
+      : (opts && typeof opts === 'object' ? { title: state.res.title || state.activeRecipe, ...opts } : (state.res.title || state.activeRecipe));
+    return forge.export3MF(state.res.exportParts, arg);
   }
 
   function getBlueprintSVG(opts = {}) {
@@ -1201,7 +1204,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'exportDXF') data = api.exportDXF(payload || {});
       else if (action === 'nestPolygons') data = api.nestPolygons(payload?.items || [], payload?.sheetW, payload?.sheetH, payload?.opts || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());
-      else if (action === 'export3MF') data = Array.from(api.export3MF());
+      else if (action === 'export3MF') data = Array.from(api.export3MF(payload?.opts || payload));
       else if (action === 'getVersions') data = api.getVersions();
       else if (action === 'getCatalog') data = api.getCatalog();
       else if (action === 'listRecipes') data = api.listRecipes();

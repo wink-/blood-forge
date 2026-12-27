@@ -33,7 +33,7 @@ const { Solid, CrossSection } = forge;
 const rn = forge.render;
 
 assert.ok(forge.versions.poly >= 102, `Expected blood_poly version >= 102, got ${forge.versions.poly}`);
-assert.equal(forge.versions.render, 101, `Expected blood_render version 101, got ${forge.versions.render}`);
+assert.ok(forge.versions.render >= 101, `Expected blood_render version >= 101, got ${forge.versions.render}`);
 
 function decodeAndVerifyPng(pngBytes, expectedW = null, expectedH = null) {
   const buf = Buffer.from(pngBytes);
@@ -279,14 +279,14 @@ console.log('Running 5 Item #3 (blood_poly.wasm v102 2.5D Slicer + Quickhull 3D)
       capabilities: {},
       clientInfo: { name: 'dogfood-item3', version: '1.0' },
     });
-    assert.equal(init.serverInfo.version, '0.9.0', `Expected MCP 0.9.0, got ${init.serverInfo.version}`);
+    assert.equal(init.serverInfo.version, '0.10.0', `Expected MCP 0.10.0, got ${init.serverInfo.version}`);
 
     const promptRes = await mcp.req('prompts/get', {
       name: 'design-physical-object',
       arguments: { goal: '3D-printed electronics enclosure with verified slicing' },
     });
     const promptTxt = promptRes.messages?.[0]?.content?.text || '';
-    assert.ok(promptTxt.includes('v0.9.0'), `Prompt text must reference v0.9.0: ${promptTxt}`);
+    assert.ok(promptTxt.includes('v0.10.0'), `Prompt text must reference v0.10.0: ${promptTxt}`);
     assert.ok(promptTxt.includes('slice'), `Prompt text must mention slice inspection: ${promptTxt}`);
 
     // 1A: Thin-wall detection -> magenta viewport highlight -> patch repair -> 0 magenta

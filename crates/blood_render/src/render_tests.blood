@@ -315,3 +315,38 @@ test "pack_scene_solids and pack_fea_and_grid produce exact WebGPU buffers" {
     assert counts[1] >= 10u32
     assert bounds[6] >= 100.0
 }
+
+test "pack_3mf_vec produces deterministic multi-material multi-plate PKZIP archive" {
+    let verts: [f64; 12] = [
+        0.0, 0.0, 0.0,  10.0, 0.0, 0.0,  0.0, 10.0, 0.0,  0.0, 0.0, 10.0,
+    ]
+    let tris: [u32; 12] = [
+        0u32, 2u32, 1u32,  0u32, 1u32, 3u32,  1u32, 2u32, 3u32,  2u32, 0u32, 3u32,
+    ]
+    let tri_c: [i32; 4] = [0i32, 1i32, 0i32, -1i32]
+    // String pool: "A&B" (0..3), "PLA" (3..6), "PETG" (6..10), "P<1>" (10..14)
+    let str_buf: [u8] = "A&BPLAPETGP<1>"
+    let pmeta: [f64; 17] = [
+        0.0, 4.0, 0.0, 4.0, 0.0,
+        10.0, 0.0, 3.0, 0.0, 1.0, 1.0, 3.0, 20.0, 1.0, 1.0, 3.0, 3.0,
+    ]
+    let xform: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 6.0, 0.0]
+    let pal_rgba: [u32; 8] = [20u32, 120u32, 220u32, 255u32, 240u32, 120u32, 40u32, 255u32]
+    let pal_meta: [u32; 8] = [3u32, 3u32, 3u32, 3u32, 6u32, 4u32, 6u32, 4u32]
+    let pl_meta: [f64; 5] = [1.0, 10.0, 4.0, 250.0, 210.0]
+    let hdr_meta: [u32; 10] = [0u32, 3u32, 0u32, 0u32, 0u32, 0u32, 7u32, 0u32, 0u32, 0u32]
+    let cust_meta: [u32; 0] = []
+    let z1: Vec<u8> = pack_3mf_vec(
+        verts, tris, tri_c, pmeta, xform, pal_rgba, pal_meta, pl_meta, hdr_meta, cust_meta, str_buf,
+    )
+    let z2: Vec<u8> = pack_3mf_vec(
+        verts, tris, tri_c, pmeta, xform, pal_rgba, pal_meta, pl_meta, hdr_meta, cust_meta, str_buf,
+    )
+    assert z1.len() > 400
+    assert z1[0] == 80u8 && z1[1] == 75u8 && z1[2] == 3u8 && z1[3] == 4u8
+    assert z1.len() == z2.len()
+    for i in 0..z1.len() {
+        assert z1[i] == z2[i]
+    }
+}
+

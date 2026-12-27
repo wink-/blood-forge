@@ -448,11 +448,85 @@ export interface PrintBedResult {
   toNestSVG?(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   toDXF?(opts?: DxfExportOptions): string;
   toSTL(plateIdx?: number): Uint8Array;
-  to3MF(plateIdx?: number): Uint8Array;
+  to3MF(plateIdxOrOpts?: number | Export3MFOptions): Uint8Array;
   slice(opts?: SliceOptions & { plateIdx?: number }): SliceReport;
 }
 
 export type SolidBooleanOp = 'union' | 'subtract' | 'difference' | 'intersect' | 'intersection';
+export type EdgeFilterMode = 'all' | 'convex' | 'concave' | 'top' | 'bottom' | 'vertical';
+export type SlicerPreset = 'all' | 'bambu' | 'prusa' | 'orca' | 'core';
+
+export interface SlicerPartMeta {
+  name?: string;
+  color?: string | [number, number, number] | [number, number, number, number];
+  material?: string;
+  filamentType?: string;
+  extruder?: number;
+  plate?: number;
+  wallLoops?: number;
+  infillPct?: number;
+  support?: boolean;
+  printable?: boolean;
+  transform?: number[];
+  triColors?: Array<number | string | [number, number, number] | [number, number, number, number]> | Int32Array | Uint32Array;
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface ModifierInfo {
+  kind: 'chamfer' | 'fillet' | 'shell';
+  requestedDistance?: number;
+  appliedDistance?: number;
+  segments?: number;
+  edgeFilter?: EdgeFilterMode | string;
+  edgesModified?: number;
+  requestedThickness?: number;
+  appliedThickness?: number;
+  outward?: boolean;
+  openFacesRemoved?: number;
+  clamped: boolean;
+}
+
+export interface ChamferOptions {
+  segments?: number;
+  minAngleDeg?: number;
+  edgeFilter?: EdgeFilterMode;
+  clamp?: boolean;
+  meta?: SolidMeta;
+}
+
+export interface ShellOptions {
+  openFaces?: string | Array<string | [number, number, number]>;
+  openDirs?: Array<[number, number, number]>;
+  outward?: boolean;
+  miterLimit?: number;
+  clamp?: boolean;
+  meta?: SolidMeta;
+}
+
+export interface PlateDefinition {
+  id?: number;
+  name?: string;
+  bedW?: number;
+  bedD?: number;
+}
+
+export interface Export3MFPartDescriptor extends SlicerPartMeta {
+  solid: Solid;
+}
+
+export interface Export3MFOptions {
+  title?: string;
+  designer?: string;
+  description?: string;
+  plates?: PlateDefinition[];
+  bedW?: number;
+  bedD?: number;
+  slicer?: SlicerPreset;
+  defaultWallLoops?: number;
+  defaultInfillPct?: number;
+  metadata?: Record<string, string | number | boolean>;
+  coordsAlreadyZUp?: boolean;
+}
 
 export interface Solid {
   readonly verts: Float64Array;
@@ -462,7 +536,10 @@ export interface Solid {
   readonly roughness: number;
   readonly metalness: number;
   readonly material: string;
-  withMeta(meta: SolidMeta): Solid;
+  readonly slicerMeta?: SlicerPartMeta;
+  readonly modifierInfo?: ModifierInfo;
+  withMeta(meta: SolidMeta & { slicerMeta?: SlicerPartMeta | null }): Solid;
+  withSlicerMeta(slicerMeta: SlicerPartMeta | null): Solid;
   isEmpty(): boolean;
   bbox(): BoundingBox;
   /** Translates vertically so min.y equals `y` (default 0). */
@@ -484,6 +561,12 @@ export interface Solid {
   union(other: Solid, meta?: SolidMeta | null): Solid;
   subtract(other: Solid, meta?: SolidMeta | null): Solid;
   intersect(other: Solid, meta?: SolidMeta | null): Solid;
+  /** Watertight 3D edge chamfer (segments=1) or circular fillet (segments>=2) in blood_poly.wasm v104. */
+  chamfer(distance: number, opts?: ChamferOptions): Solid;
+  /** Smooth rational circular 3D edge fillet (default segments=4) in blood_poly.wasm v104. */
+  fillet(radius: number, opts?: ChamferOptions): Solid;
+  /** Rank-aware QEF mitered hollow shelling (closed, open-face, inward, outward) in blood_poly.wasm v104. */
+  shell(thickness: number, opts?: ShellOptions): Solid;
   /** Closed outward-CCW 3D convex hull via Blood-native Quickhull. */
   convexHull(meta?: SolidMeta | null): Solid;
   /** Projects 3D mesh onto XZ plane as a conservative 2D CrossSection footprint (with holes/concavities). */
@@ -894,7 +977,7 @@ export interface AssemblyReport {
   camera: { yaw: number; pitch: number; dist: number; target: [number, number, number] };
   toJSON(): Record<string, unknown>;
   toSTL(): Uint8Array;
-  to3MF(): Uint8Array;
+  to3MF(titleOrOpts?: string | Export3MFOptions): Uint8Array;
   /** Blood-rasterized 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
   toBlueprintSVG(opts?: BlueprintSvgOptions): string;
   /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
@@ -960,6 +1043,16 @@ export interface AssemblyPartSpec {
   subtract?: string | string[];
   unionWith?: string | string[];
   intersectWith?: string | string[];
+  chamfer?: LengthInput | boolean | (ChamferOptions & { distance?: LengthInput; d?: LengthInput });
+  fillet?: LengthInput | boolean | (ChamferOptions & { radius?: LengthInput; distance?: LengthInput; r?: LengthInput });
+  shell?: LengthInput | boolean | (ShellOptions & { thickness?: LengthInput; t?: LengthInput });
+  extruder?: number;
+  plate?: number;
+  wallLoops?: number;
+  infillPct?: number;
+  support?: boolean;
+  filamentType?: string;
+  slicerMeta?: SlicerPartMeta;
   restOnFloor?: boolean | LengthInput;
   placeOnTopOf?: string;
   gap?: LengthInput;
@@ -1068,6 +1161,7 @@ export interface RenderApi {
   encodePngRgb(rgb: Uint8Array, width: number, height: number): Uint8Array;
   renderCanvasPng(width: number, height: number, ops: number[] | Int32Array, textStr?: string): Uint8Array;
   zipPack(entries: Array<{ name: string; data: Uint8Array | string }>): Uint8Array;
+  pack3MF(payload: Record<string, unknown>): Uint8Array;
   packStudioScene(recipeRes: AssemblyReport, visualMode: string, feaExag?: number, opts?: { copy?: boolean }): {
     verts: Float32Array;
     vertCount: number;
@@ -1147,7 +1241,7 @@ export interface Forge {
   /** Blood-native irregular polygon-with-holes nesting with multi-angle rotation and hole packing. */
   nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
-  export3MF(parts: Solid | Solid[], title?: string): Uint8Array;
+  export3MF(parts: Solid | Export3MFPartDescriptor | Array<Solid | Export3MFPartDescriptor>, titleOrOpts?: string | Export3MFOptions): Uint8Array;
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;

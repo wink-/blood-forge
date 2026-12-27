@@ -1,0 +1,503 @@
+// Zero-import Blood-native slicer `.3MF` archive builder for Bambu Studio, PrusaSlicer, and OrcaSlicer.
+// Emits 3MF Core + Materials/ColorGroup + Production UUID + Bambu/Orca model_settings.config +
+// PrusaSlicer Slic3r_PE_model.config + slice_info.config, compressed via zip_pack_vec (DEFLATE + CRC-32).
+namespace blood_render
+
+priv fn mf_push_str(mut out: Vec<u8>, s: str) {
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for i in 0..bytes.len() { out.push(bytes[i]) }
+}
+
+priv fn mf_push_u32(mut out: Vec<u8>, v_in: u32) {
+    if v_in == 0u32 { out.push(48u8); return }
+    let digits: Vec<u8> = []
+    let v: u32 = v_in
+    while v > 0u32 { digits.push((48u32 + (v % 10u32)).to_u8()); v /= 10u32 }
+    let i: u64 = digits.len()
+    while i > 0 { i -= 1; out.push(digits[i]) }
+}
+
+priv fn mf_push_hex_byte(mut out: Vec<u8>, b: u32, lower: bool) {
+    let hi: u32 = (b >> 4u32) & 0xFu32
+    let lo: u32 = b & 0xFu32
+    let a: u32 = if lower { 87u32 } else { 55u32 }
+    out.push((if hi < 10u32 { 48u32 + hi } else { a + hi }).to_u8())
+    out.push((if lo < 10u32 { 48u32 + lo } else { a + lo }).to_u8())
+}
+
+priv fn mf_push_hex_rgba(mut out: Vec<u8>, r: u32, g: u32, b: u32, a: u32, include_alpha: bool) {
+    out.push(35u8)
+    mf_push_hex_byte(mut out, r, false)
+    mf_push_hex_byte(mut out, g, false)
+    mf_push_hex_byte(mut out, b, false)
+    if include_alpha { mf_push_hex_byte(mut out, a, false) }
+}
+
+priv fn mf_push_f64_4dp(mut out: Vec<u8>, val_in: f64) {
+    if !(val_in == val_in && std.f64.abs(val_in) < std.f64.INFINITY) || std.f64.abs(val_in) < 0.00005 {
+        out.push(48u8); return
+    }
+    let v: f64 = val_in
+    if v < 0.0 { out.push(45u8); v = -v }
+    let scaled: f64 = std.f64.floor(v * 10000.0 + 0.5)
+    let int_part: u64 = std.f64.floor(scaled / 10000.0).to_u64()
+    let frac_part: u64 = (scaled - int_part.to_f64() * 10000.0).to_u64()
+    if int_part == 0 { out.push(48u8) } else {
+        let digits: Vec<u8> = []
+        let n: u64 = int_part
+        while n > 0 { digits.push((48 + (n % 10)).to_u8()); n /= 10 }
+        let i: u64 = digits.len()
+        while i > 0 { i -= 1; out.push(digits[i]) }
+    }
+    if frac_part > 0 {
+        out.push(46u8)
+        let d3: u64 = (frac_part / 1000) % 10
+        let d2: u64 = (frac_part / 100) % 10
+        let d1: u64 = (frac_part / 10) % 10
+        let d0: u64 = frac_part % 10
+        let len_f: u64 = if d0 != 0 { 4 } else if d1 != 0 { 3 } else if d2 != 0 { 2 } else { 1 }
+        out.push((48 + d3).to_u8())
+        if len_f >= 2 { out.push((48 + d2).to_u8()) }
+        if len_f >= 3 { out.push((48 + d1).to_u8()) }
+        if len_f >= 4 { out.push((48 + d0).to_u8()) }
+    }
+}
+
+priv fn mf_push_xml_escaped(mut out: Vec<u8>, buf: [u8], off: u64, len: u64) {
+    if off >= buf.len() { return }
+    let end: u64 = if off + len > buf.len() { buf.len() } else { off + len }
+    for i in off..end {
+        let ch: u8 = buf[i]
+        if ch == 38u8 { mf_push_str(mut out, "&amp;") }
+        else if ch == 60u8 { mf_push_str(mut out, "&lt;") }
+        else if ch == 62u8 { mf_push_str(mut out, "&gt;") }
+        else if ch == 34u8 { mf_push_str(mut out, "&quot;") }
+        else if ch == 39u8 { mf_push_str(mut out, "&apos;") }
+        else { out.push(ch) }
+    }
+}
+
+priv fn mf_push_name_or_id(mut out: Vec<u8>, buf: [u8], off: u64, len: u64, prefix: str, id: u32) {
+    if len > 0 { mf_push_xml_escaped(mut out, buf, off, len) }
+    else { mf_push_str(mut out, prefix); mf_push_u32(mut out, id) }
+}
+
+priv fn mf_push_meta_u32(mut out: Vec<u8>, indent: str, key: str, val: u32) {
+    mf_push_str(mut out, indent)
+    mf_push_str(mut out, key)
+    mf_push_str(mut out, "\">")
+    mf_push_u32(mut out, val)
+    mf_push_str(mut out, "</metadata>\n")
+}
+
+priv fn mf_push_cfg_u32(mut out: Vec<u8>, prefix: str, val: u32) {
+    mf_push_str(mut out, prefix)
+    mf_push_u32(mut out, val)
+    mf_push_str(mut out, "\" />\n")
+}
+
+priv fn mf_push_cfg_pct(mut out: Vec<u8>, prefix: str, val: f64) {
+    mf_push_str(mut out, prefix)
+    mf_push_f64_4dp(mut out, val)
+    mf_push_str(mut out, "%\" />\n")
+}
+
+@overflow(wrap)
+priv fn mf_fnv64(seed: u64, id: u64, buf: [u8], off: u64, len: u64) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64 ^ seed
+    h = (h ^ id) * 0x0000_0100_0000_01B3u64
+    let end: u64 = if off + len > buf.len() { buf.len() } else { off + len }
+    for i in off..end { h = (h ^ buf[i].to_u64()) * 0x0000_0100_0000_01B3u64 }
+    h = (h ^ (h >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    h = (h ^ (h >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    h ^ (h >> 31u64)
+}
+
+priv fn mf_push_det_uuid(mut out: Vec<u8>, salt: u64, id: u64, buf: [u8], off: u64, len: u64) {
+    let h0: u64 = mf_fnv64(salt, id, buf, off, len)
+    let h1: u64 = mf_fnv64(salt ^ 0x9E37_79B9_7F4A_7C15u64, id + 17, buf, off, len)
+    let bytes: [u32; 16] = [0u32; 16]
+    for i in 0..8 {
+        bytes[i] = ((h0 >> (i * 8u64)) & 0xFFu64).to_u32()
+        bytes[8 + i] = ((h1 >> (i * 8u64)) & 0xFFu64).to_u32()
+    }
+    bytes[6] = (bytes[6] & 0x0Fu32) | 0x40u32
+    bytes[8] = (bytes[8] & 0x3Fu32) | 0x80u32
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push(45u8) }
+        mf_push_hex_byte(mut out, bytes[i], true)
+    }
+}
+
+priv fn mf_is_identity_xform(part_xforms: [f64], base: u64) -> bool {
+    if base + 12 > part_xforms.len() { return true }
+    for k in 0..12 {
+        let want: f64 = if k == 0 || k == 4 || k == 8 { 1.0 } else { 0.0 }
+        if std.f64.abs(part_xforms[base + k] - want) >= 1e-6 { break false }
+    } else {
+        true
+    }
+}
+
+priv fn mf_append_entry(move body: Vec<u8>, name: str, mut entry_meta: Vec<u32>, mut names: Vec<u8>, mut data: Vec<u8>) {
+    let noff: u32 = names.len().to_u32()
+    let nb: Vec<u8> = std.bytes.of_str(name)
+    for i in 0..nb.len() { names.push(nb[i]) }
+    let doff: u32 = data.len().to_u32()
+    for i in 0..body.len() { data.push(body[i]) }
+    entry_meta.push(noff)
+    entry_meta.push(nb.len().to_u32())
+    entry_meta.push(doff)
+    entry_meta.push(body.len().to_u32())
+}
+
+pub fn pack_3mf_vec(
+    verts: [f64],
+    tris: [u32],
+    tri_colors: [i32],
+    part_meta: [f64],
+    part_xforms: [f64],
+    palette_rgba: [u32],
+    palette_meta: [u32],
+    plate_meta: [f64],
+    header_meta: [u32],
+    custom_meta: [u32],
+    str_buf: [u8],
+) -> Vec<u8> {
+    let n_parts: u64 = part_meta.len() / 17
+    let n_pal: u64 = palette_rgba.len() / 4
+    let n_plates: u64 = plate_meta.len() / 5
+    let n_custom: u64 = custom_meta.len() / 5
+
+    let title_off: u64 = if header_meta.len() >= 2 { header_meta[0].to_u64() } else { 0 }
+    let title_len: u64 = if header_meta.len() >= 2 { header_meta[1].to_u64() } else { 0 }
+    let des_off: u64 = if header_meta.len() >= 4 { header_meta[2].to_u64() } else { 0 }
+    let des_len: u64 = if header_meta.len() >= 4 { header_meta[3].to_u64() } else { 0 }
+    let desc_off: u64 = if header_meta.len() >= 6 { header_meta[4].to_u64() } else { 0 }
+    let desc_len: u64 = if header_meta.len() >= 6 { header_meta[5].to_u64() } else { 0 }
+    let doc_flags: u32 = if header_meta.len() >= 7 { header_meta[6] } else { 7u32 }
+    let already_z_up: bool = header_meta.len() >= 8 && (header_meta[7] & 1u32) != 0u32
+
+    let entry_meta: Vec<u32> = []
+    let names: Vec<u8> = []
+    let data: Vec<u8> = []
+
+    // 1. [Content_Types].xml
+    let ct: Vec<u8> = []
+    mf_push_str(mut ct, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\" />\n  <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\" />\n  <Default Extension=\"config\" ContentType=\"text/xml\" />\n</Types>\n")
+    mf_append_entry(move ct, "[Content_Types].xml", mut entry_meta, mut names, mut data)
+
+    // 2. _rels/.rels
+    let rels: Vec<u8> = []
+    mf_push_str(mut rels, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n  <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\" />\n</Relationships>\n")
+    mf_append_entry(move rels, "_rels/.rels", mut entry_meta, mut names, mut data)
+
+    // 3. 3D/3dmodel.model
+    let mdl: Vec<u8> = Vec.with_capacity<u8>(verts.len() * 14 + tris.len() * 14 + 1024)
+    mf_push_str(mut mdl, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/material/2015/02\" xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\" xmlns:BambuStudio=\"http://schemas.bambulab.com/package/2021\">\n  <metadata name=\"Title\">")
+    if title_len > 0 { mf_push_xml_escaped(mut mdl, str_buf, title_off, title_len) } else { mf_push_str(mut mdl, "blood-forge model") }
+    mf_push_str(mut mdl, "</metadata>\n  <metadata name=\"Application\">blood-forge v0.10.0</metadata>\n")
+    if des_len > 0 {
+        mf_push_str(mut mdl, "  <metadata name=\"Designer\">")
+        mf_push_xml_escaped(mut mdl, str_buf, des_off, des_len)
+        mf_push_str(mut mdl, "</metadata>\n")
+    }
+    if desc_len > 0 {
+        mf_push_str(mut mdl, "  <metadata name=\"Description\">")
+        mf_push_xml_escaped(mut mdl, str_buf, desc_off, desc_len)
+        mf_push_str(mut mdl, "</metadata>\n")
+    }
+    mf_push_str(mut mdl, "  <metadata name=\"BambuStudio:3mfVersion\">1</metadata>\n")
+    for ci in 0..n_custom {
+        let cb: u64 = ci * 5
+        if custom_meta[cb] == 0xFFFF_FFFFu32 {
+            mf_push_str(mut mdl, "  <metadata name=\"")
+            mf_push_xml_escaped(mut mdl, str_buf, custom_meta[cb + 1].to_u64(), custom_meta[cb + 2].to_u64())
+            mf_push_str(mut mdl, "\">")
+            mf_push_xml_escaped(mut mdl, str_buf, custom_meta[cb + 3].to_u64(), custom_meta[cb + 4].to_u64())
+            mf_push_str(mut mdl, "</metadata>\n")
+        }
+    }
+
+    mf_push_str(mut mdl, "  <resources>\n")
+    let has_pal: bool = n_pal > 0
+    if has_pal {
+        mf_push_str(mut mdl, "    <m:colorgroup id=\"1\">\n")
+        for pi in 0..n_pal {
+            let pb: u64 = pi * 4
+            mf_push_str(mut mdl, "      <m:color color=\"")
+            mf_push_hex_rgba(mut mdl, palette_rgba[pb], palette_rgba[pb + 1], palette_rgba[pb + 2], palette_rgba[pb + 3], true)
+            mf_push_str(mut mdl, "\" />\n")
+        }
+        mf_push_str(mut mdl, "    </m:colorgroup>\n    <basematerials id=\"2\">\n")
+        for pi in 0..n_pal {
+            let pb: u64 = pi * 4
+            mf_push_str(mut mdl, "      <base name=\"")
+            let mln: u64 = if pb + 1 < palette_meta.len() { palette_meta[pb + 1].to_u64() } else { 0 }
+            let mof: u64 = if pb < palette_meta.len() { palette_meta[pb].to_u64() } else { 0 }
+            mf_push_name_or_id(mut mdl, str_buf, mof, mln, "Material_", (pi + 1).to_u32())
+            mf_push_str(mut mdl, "\" displaycolor=\"")
+            mf_push_hex_rgba(mut mdl, palette_rgba[pb], palette_rgba[pb + 1], palette_rgba[pb + 2], palette_rgba[pb + 3], true)
+            mf_push_str(mut mdl, "\" />\n")
+        }
+        mf_push_str(mut mdl, "    </basematerials>\n")
+    }
+
+    for idx in 0..n_parts {
+        let b: u64 = idx * 17
+        let v_off: u64 = part_meta[b].to_u64()
+        let v_cnt: u64 = part_meta[b + 1].to_u64()
+        let t_off: u64 = part_meta[b + 2].to_u64()
+        let t_cnt: u64 = part_meta[b + 3].to_u64()
+        let has_tc: bool = part_meta[b + 4] >= 0.0
+        let tc_off: u64 = if has_tc { part_meta[b + 4].to_u64() } else { 0 }
+        let obj_id: u32 = part_meta[b + 5].to_u32()
+        let nm_off: u64 = part_meta[b + 6].to_u64()
+        let nm_len: u64 = part_meta[b + 7].to_u64()
+        let col_idx: u32 = part_meta[b + 8].to_u32()
+        let ext_id: u32 = if part_meta[b + 9].to_u32() == 0u32 { 1u32 } else { part_meta[b + 9].to_u32() }
+        let plate_id: u32 = if part_meta[b + 10].to_u32() == 0u32 { 1u32 } else { part_meta[b + 10].to_u32() }
+        let wall_loops: u32 = part_meta[b + 11].to_u32()
+        let infill_pct: f64 = part_meta[b + 12]
+        let sup_flag: f64 = part_meta[b + 13]
+        let mat_off: u64 = part_meta[b + 15].to_u64()
+        let mat_len: u64 = part_meta[b + 16].to_u64()
+
+        mf_push_str(mut mdl, "    <object id=\"")
+        mf_push_u32(mut mdl, obj_id)
+        mf_push_str(mut mdl, "\" name=\"")
+        mf_push_name_or_id(mut mdl, str_buf, nm_off, nm_len, "part_", obj_id)
+        mf_push_str(mut mdl, "\" type=\"model\"")
+        if has_pal {
+            mf_push_str(mut mdl, " pid=\"1\" pindex=\"")
+            mf_push_u32(mut mdl, if col_idx.to_u64() < n_pal { col_idx } else { 0u32 })
+            mf_push_str(mut mdl, "\"")
+        }
+        mf_push_str(mut mdl, " p:UUID=\"")
+        mf_push_det_uuid(mut mdl, 0xA5A5_1111_2222_3333u64, obj_id.to_u64(), str_buf, nm_off, nm_len)
+        mf_push_str(mut mdl, "\">\n      <metadatagroup>\n")
+        if mat_len > 0 {
+            mf_push_str(mut mdl, "        <metadata name=\"blood_forge:material\">")
+            mf_push_xml_escaped(mut mdl, str_buf, mat_off, mat_len)
+            mf_push_str(mut mdl, "</metadata>\n")
+        }
+        mf_push_meta_u32(mut mdl, "        <metadata name=\"", "blood_forge:extruder", ext_id)
+        mf_push_meta_u32(mut mdl, "        <metadata name=\"", "blood_forge:plate", plate_id)
+        if wall_loops > 0u32 { mf_push_meta_u32(mut mdl, "        <metadata name=\"", "blood_forge:wall_loops", wall_loops) }
+        if infill_pct >= 0.0 {
+            mf_push_str(mut mdl, "        <metadata name=\"blood_forge:infill_pct\">")
+            mf_push_f64_4dp(mut mdl, infill_pct)
+            mf_push_str(mut mdl, "</metadata>\n")
+        }
+        if sup_flag >= 0.0 {
+            mf_push_meta_u32(mut mdl, "        <metadata name=\"", "blood_forge:support", if sup_flag >= 0.5 { 1u32 } else { 0u32 })
+        }
+        for ci in 0..n_custom {
+            let cb: u64 = ci * 5
+            if custom_meta[cb].to_u64() == idx {
+                mf_push_str(mut mdl, "        <metadata name=\"")
+                mf_push_xml_escaped(mut mdl, str_buf, custom_meta[cb + 1].to_u64(), custom_meta[cb + 2].to_u64())
+                mf_push_str(mut mdl, "\">")
+                mf_push_xml_escaped(mut mdl, str_buf, custom_meta[cb + 3].to_u64(), custom_meta[cb + 4].to_u64())
+                mf_push_str(mut mdl, "</metadata>\n")
+            }
+        }
+        mf_push_str(mut mdl, "      </metadatagroup>\n      <mesh>\n        <vertices>\n")
+        for vi in 0..v_cnt {
+            let vo: u64 = (v_off + vi) * 3
+            if vo + 2 >= verts.len() { break }
+            mf_push_str(mut mdl, "          <vertex x=\"")
+            mf_push_f64_4dp(mut mdl, verts[vo])
+            mf_push_str(mut mdl, "\" y=\"")
+            mf_push_f64_4dp(mut mdl, if already_z_up { verts[vo + 1] } else { -verts[vo + 2] })
+            mf_push_str(mut mdl, "\" z=\"")
+            mf_push_f64_4dp(mut mdl, if already_z_up { verts[vo + 2] } else { verts[vo + 1] })
+            mf_push_str(mut mdl, "\" />\n")
+        }
+        mf_push_str(mut mdl, "        </vertices>\n        <triangles>\n")
+        let obj_ci: i32 = col_idx.to_i32()
+        for ti in 0..t_cnt {
+            let to: u64 = (t_off + ti) * 3
+            if to + 2 >= tris.len() { break }
+            mf_push_str(mut mdl, "          <triangle v1=\"")
+            mf_push_u32(mut mdl, tris[to])
+            mf_push_str(mut mdl, "\" v2=\"")
+            mf_push_u32(mut mdl, tris[to + 1])
+            mf_push_str(mut mdl, "\" v3=\"")
+            mf_push_u32(mut mdl, tris[to + 2])
+            if has_pal && has_tc && (tc_off + ti) < tri_colors.len() {
+                let tc: i32 = tri_colors[tc_off + ti]
+                if tc >= 0i32 && tc.to_u64() < n_pal && tc != obj_ci {
+                    mf_push_str(mut mdl, "\" pid=\"1\" p1=\"")
+                    mf_push_u32(mut mdl, tc.to_u32())
+                }
+            }
+            mf_push_str(mut mdl, "\" />\n")
+        }
+        mf_push_str(mut mdl, "        </triangles>\n      </mesh>\n    </object>\n")
+    }
+    mf_push_str(mut mdl, "  </resources>\n  <build p:UUID=\"")
+    mf_push_det_uuid(mut mdl, 0xB6B6_4444_5555_6666u64, n_parts, str_buf, title_off, title_len)
+    mf_push_str(mut mdl, "\">\n")
+    for idx in 0..n_parts {
+        let b: u64 = idx * 17
+        let obj_id: u32 = part_meta[b + 5].to_u32()
+        let xbase: u64 = idx * 12
+        mf_push_str(mut mdl, "    <item objectid=\"")
+        mf_push_u32(mut mdl, obj_id)
+        mf_push_str(mut mdl, "\"")
+        if !mf_is_identity_xform(part_xforms, xbase) {
+            mf_push_str(mut mdl, " transform=\"")
+            for k in 0..12 {
+                if k > 0 { mdl.push(32u8) }
+                mf_push_f64_4dp(mut mdl, part_xforms[xbase + k])
+            }
+            mf_push_str(mut mdl, "\"")
+        }
+        mf_push_str(mut mdl, " p:UUID=\"")
+        mf_push_det_uuid(mut mdl, 0xC7C7_7777_8888_9999u64, obj_id.to_u64(), str_buf, part_meta[b + 6].to_u64(), part_meta[b + 7].to_u64())
+        mf_push_str(mut mdl, "\" printable=\"")
+        mf_push_u32(mut mdl, if part_meta[b + 14] >= 0.5 { 1u32 } else { 0u32 })
+        mf_push_str(mut mdl, "\" />\n")
+    }
+    mf_push_str(mut mdl, "  </build>\n</model>\n")
+    mf_append_entry(move mdl, "3D/3dmodel.model", mut entry_meta, mut names, mut data)
+
+    let eff_plates: u64 = if n_plates > 0 { n_plates } else { 1 }
+
+    // 4. Metadata/model_settings.config (Bambu Studio & OrcaSlicer)
+    if (doc_flags & 1u32) != 0u32 {
+        let cfg: Vec<u8> = []
+        mf_push_str(mut cfg, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n")
+        for idx in 0..n_parts {
+            let b: u64 = idx * 17
+            let obj_id: u32 = part_meta[b + 5].to_u32()
+            let nm_off: u64 = part_meta[b + 6].to_u64()
+            let nm_len: u64 = part_meta[b + 7].to_u64()
+            let ext_id: u32 = if part_meta[b + 9].to_u32() == 0u32 { 1u32 } else { part_meta[b + 9].to_u32() }
+            let wall_loops: u32 = part_meta[b + 11].to_u32()
+            let infill_pct: f64 = part_meta[b + 12]
+            let sup_flag: f64 = part_meta[b + 13]
+            mf_push_str(mut cfg, "  <object id=\"")
+            mf_push_u32(mut cfg, obj_id)
+            mf_push_str(mut cfg, "\">\n    <metadata key=\"name\" value=\"")
+            mf_push_name_or_id(mut cfg, str_buf, nm_off, nm_len, "part_", obj_id)
+            mf_push_str(mut cfg, "\" />\n")
+            mf_push_cfg_u32(mut cfg, "    <metadata key=\"extruder\" value=\"", ext_id)
+            if wall_loops > 0u32 { mf_push_cfg_u32(mut cfg, "    <metadata key=\"wall_loops\" value=\"", wall_loops) }
+            if infill_pct >= 0.0 { mf_push_cfg_pct(mut cfg, "    <metadata key=\"sparse_infill_density\" value=\"", infill_pct) }
+            if sup_flag >= 0.0 { mf_push_cfg_u32(mut cfg, "    <metadata key=\"support_enable\" value=\"", if sup_flag >= 0.5 { 1u32 } else { 0u32 }) }
+            mf_push_str(mut cfg, "    <part id=\"1\" subtype=\"normal_part\">\n      <metadata key=\"name\" value=\"")
+            mf_push_name_or_id(mut cfg, str_buf, nm_off, nm_len, "part_", obj_id)
+            mf_push_str(mut cfg, "\" />\n")
+            mf_push_cfg_u32(mut cfg, "      <metadata key=\"extruder\" value=\"", ext_id)
+            mf_push_str(mut cfg, "    </part>\n  </object>\n")
+        }
+        for pli in 0..eff_plates {
+            let pid: u32 = if n_plates > 0 { plate_meta[pli * 5].to_u32() } else { 1u32 }
+            let pnm_off: u64 = if n_plates > 0 { plate_meta[pli * 5 + 1].to_u64() } else { 0 }
+            let pnm_len: u64 = if n_plates > 0 { plate_meta[pli * 5 + 2].to_u64() } else { 0 }
+            let bed_w: f64 = if n_plates > 0 { plate_meta[pli * 5 + 3] } else { 250.0 }
+            let bed_d: f64 = if n_plates > 0 { plate_meta[pli * 5 + 4] } else { 210.0 }
+            mf_push_str(mut cfg, "  <plate>\n")
+            mf_push_cfg_u32(mut cfg, "    <metadata key=\"plater_id\" value=\"", pid)
+            mf_push_str(mut cfg, "    <metadata key=\"plater_name\" value=\"")
+            mf_push_name_or_id(mut cfg, str_buf, pnm_off, pnm_len, "Plate ", pid)
+            mf_push_str(mut cfg, "\" />\n    <metadata key=\"locked\" value=\"false\" />\n    <metadata key=\"bed_width\" value=\"")
+            mf_push_f64_4dp(mut cfg, bed_w)
+            mf_push_str(mut cfg, "\" />\n    <metadata key=\"bed_depth\" value=\"")
+            mf_push_f64_4dp(mut cfg, bed_d)
+            mf_push_str(mut cfg, "\" />\n")
+            for idx in 0..n_parts {
+                let b: u64 = idx * 17
+                let obj_id: u32 = part_meta[b + 5].to_u32()
+                let obj_plate: u32 = if part_meta[b + 10].to_u32() == 0u32 { 1u32 } else { part_meta[b + 10].to_u32() }
+                if obj_plate == pid {
+                    mf_push_str(mut cfg, "    <model_instance>\n")
+                    mf_push_cfg_u32(mut cfg, "      <metadata key=\"object_id\" value=\"", obj_id)
+                    mf_push_str(mut cfg, "      <metadata key=\"instance_id\" value=\"0\" />\n")
+                    mf_push_cfg_u32(mut cfg, "      <metadata key=\"identify_id\" value=\"", 100u32 + obj_id)
+                    mf_push_str(mut cfg, "    </model_instance>\n")
+                }
+            }
+            mf_push_str(mut cfg, "  </plate>\n")
+        }
+        mf_push_str(mut cfg, "  <assemble>\n")
+        for idx in 0..n_parts {
+            mf_push_str(mut cfg, "    <assemble_item object_id=\"")
+            mf_push_u32(mut cfg, part_meta[idx * 17 + 5].to_u32())
+            mf_push_str(mut cfg, "\" instance_id=\"0\" offset=\"0 0 0\" />\n")
+        }
+        mf_push_str(mut cfg, "  </assemble>\n</config>\n")
+        mf_append_entry(move cfg, "Metadata/model_settings.config", mut entry_meta, mut names, mut data)
+    }
+
+    // 5. Metadata/Slic3r_PE_model.config (PrusaSlicer)
+    if (doc_flags & 2u32) != 0u32 {
+        let pr: Vec<u8> = []
+        mf_push_str(mut pr, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n")
+        for idx in 0..n_parts {
+            let b: u64 = idx * 17
+            let t_cnt: u64 = part_meta[b + 3].to_u64()
+            let obj_id: u32 = part_meta[b + 5].to_u32()
+            let nm_off: u64 = part_meta[b + 6].to_u64()
+            let nm_len: u64 = part_meta[b + 7].to_u64()
+            let ext_id: u32 = if part_meta[b + 9].to_u32() == 0u32 { 1u32 } else { part_meta[b + 9].to_u32() }
+            let wall_loops: u32 = part_meta[b + 11].to_u32()
+            let infill_pct: f64 = part_meta[b + 12]
+            let sup_flag: f64 = part_meta[b + 13]
+            mf_push_str(mut pr, "  <object id=\"")
+            mf_push_u32(mut pr, obj_id)
+            mf_push_str(mut pr, "\" instances_count=\"1\">\n    <metadata type=\"object\" key=\"name\" value=\"")
+            mf_push_name_or_id(mut pr, str_buf, nm_off, nm_len, "part_", obj_id)
+            mf_push_str(mut pr, "\" />\n")
+            mf_push_cfg_u32(mut pr, "    <metadata type=\"object\" key=\"extruder\" value=\"", ext_id)
+            if wall_loops > 0u32 { mf_push_cfg_u32(mut pr, "    <metadata type=\"object\" key=\"perimeters\" value=\"", wall_loops) }
+            if infill_pct >= 0.0 { mf_push_cfg_pct(mut pr, "    <metadata type=\"object\" key=\"fill_density\" value=\"", infill_pct) }
+            if sup_flag >= 0.0 { mf_push_cfg_u32(mut pr, "    <metadata type=\"object\" key=\"support_material\" value=\"", if sup_flag >= 0.5 { 1u32 } else { 0u32 }) }
+            mf_push_str(mut pr, "    <volume firstid=\"0\" lastid=\"")
+            mf_push_u32(mut pr, if t_cnt > 0 { (t_cnt - 1).to_u32() } else { 0u32 })
+            mf_push_str(mut pr, "\">\n      <metadata type=\"volume\" key=\"name\" value=\"")
+            mf_push_name_or_id(mut pr, str_buf, nm_off, nm_len, "part_", obj_id)
+            mf_push_str(mut pr, "\" />\n")
+            mf_push_cfg_u32(mut pr, "      <metadata type=\"volume\" key=\"extruder\" value=\"", ext_id)
+            mf_push_str(mut pr, "      <metadata type=\"volume\" key=\"matrix\" value=\"1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1\" />\n    </volume>\n  </object>\n")
+        }
+        mf_push_str(mut pr, "</config>\n")
+        mf_append_entry(move pr, "Metadata/Slic3r_PE_model.config", mut entry_meta, mut names, mut data)
+    }
+
+    // 6. Metadata/slice_info.config
+    if (doc_flags & 4u32) != 0u32 {
+        let si: Vec<u8> = []
+        mf_push_str(mut si, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"blood-forge\" />\n    <header_item key=\"X-BBL-Client-Version\" value=\"0.10.0\" />\n  </header>\n")
+        for pli in 0..eff_plates {
+            let pid: u32 = if n_plates > 0 { plate_meta[pli * 5].to_u32() } else { 1u32 }
+            let bed_w: f64 = if n_plates > 0 { plate_meta[pli * 5 + 3] } else { 250.0 }
+            let bed_d: f64 = if n_plates > 0 { plate_meta[pli * 5 + 4] } else { 210.0 }
+            mf_push_str(mut si, "  <plate>\n")
+            mf_push_cfg_u32(mut si, "    <metadata key=\"index\" value=\"", pid)
+            mf_push_str(mut si, "    <metadata key=\"bed_width\" value=\"")
+            mf_push_f64_4dp(mut si, bed_w)
+            mf_push_str(mut si, "\" />\n    <metadata key=\"bed_depth\" value=\"")
+            mf_push_f64_4dp(mut si, bed_d)
+            mf_push_str(mut si, "\" />\n")
+            for pi in 0..n_pal {
+                let pb: u64 = pi * 4
+                mf_push_str(mut si, "    <filament id=\"")
+                mf_push_u32(mut si, (pi + 1).to_u32())
+                mf_push_str(mut si, "\" type=\"")
+                let fln: u64 = if pb + 3 < palette_meta.len() { palette_meta[pb + 3].to_u64() } else { 0 }
+                if fln > 0 { mf_push_xml_escaped(mut si, str_buf, palette_meta[pb + 2].to_u64(), fln) } else { mf_push_str(mut si, "PLA") }
+                mf_push_str(mut si, "\" color=\"")
+                mf_push_hex_rgba(mut si, palette_rgba[pb], palette_rgba[pb + 1], palette_rgba[pb + 2], palette_rgba[pb + 3], false)
+                mf_push_str(mut si, "\" />\n")
+            }
+            mf_push_str(mut si, "  </plate>\n")
+        }
+        mf_push_str(mut si, "</config>\n")
+        mf_append_entry(move si, "Metadata/slice_info.config", mut entry_meta, mut names, mut data)
+    }
+
+    zip_pack_vec(entry_meta.view_of(), names.view_of(), data.view_of())
+}

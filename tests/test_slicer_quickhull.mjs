@@ -305,7 +305,7 @@ function makeLBracket() {
 
     try {
       const init = await send(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test-item3', version: '1.0' } });
-      assert.equal(init.serverInfo.version, '0.9.0');
+      assert.equal(init.serverInfo.version, '0.10.0');
       await send(2, 'tools/call', { name: 'design', arguments: { spec: JSON.parse(specJson), buildId: 's1', includeBlueprintPng: false } });
       const slRes = await send(3, 'tools/call', { name: 'inspect_build', arguments: { buildId: 's1', section: 'slice', infillPct: 20, layerHeightMm: 0.3 } });
       assert.equal(slRes.content.length, 2, 'inspect_build slice returns JSON + PNG');

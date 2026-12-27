@@ -46,7 +46,7 @@ export async function createForge(opts = {}) {
     nestSheets: stiff.nestSheets,
     nestPolygons: poly.nestPolygons,
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
-    export3MF: (parts, title) => export3MF(parts, title, render),
+    export3MF: (parts, titleOrOpts) => export3MF(parts, titleOrOpts, render),
     exportDXF: (input, dxfOpts) => exportDXF(input, dxfOpts, poly),
     exportCutSVG: (input, svgOpts) => exportCutSVG(input, svgOpts, poly),
     renderSheetNestSVG,

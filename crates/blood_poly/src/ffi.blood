@@ -4,7 +4,7 @@ namespace blood_poly
 const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
 
 @export("poly_version")
-pub fn poly_version() -> u32 { 103u32 }
+pub fn poly_version() -> u32 { 104u32 }
 
 @export("poly_earcut_f64")
 pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
@@ -322,6 +322,70 @@ pub fn poly_write_dxf_2d(
     fab_write_dxf_2d(all_xy, ring_off, ring_layer_ids, sheet_rects, mut out_bytes, mut out_len)
 }
 
+@export("poly_chamfer_3d")
+pub fn poly_chamfer_3d(
+    verts: [f64],
+    tris: [u32],
+    distance: f64,
+    segments: u32,
+    min_angle_deg: f64,
+    edge_filter: u32,
+    flags: u32,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+    mut out_applied: [f64],
+) -> u32 {
+    let (m, edges_mod, clamped, applied) = solid_chamfer_3d(
+        verts, tris, distance, segments, min_angle_deg, edge_filter, flags,
+    )
+    if out_counts.len() >= 4 {
+        out_counts[0] = m.verts.len().to_u32()
+        out_counts[1] = m.tris.len().to_u32()
+        out_counts[2] = edges_mod
+        out_counts[3] = clamped
+    }
+    if out_applied.len() >= 1 {
+        out_applied[0] = applied
+    }
+    if out_verts.len() < m.verts.len() || out_tris.len() < m.tris.len() { return 0u32 }
+    for i in 0..m.verts.len() { out_verts[i] = m.verts[i] }
+    for i in 0..m.tris.len() { out_tris[i] = m.tris[i] }
+    1u32
+}
+
+@export("poly_shell_3d")
+pub fn poly_shell_3d(
+    verts: [f64],
+    tris: [u32],
+    thickness: f64,
+    open_mask: u32,
+    open_dirs: [f64],
+    miter_limit: f64,
+    flags: u32,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+    mut out_applied: [f64],
+) -> u32 {
+    let (m, open_removed, clamped, applied) = solid_shell_3d(
+        verts, tris, thickness, open_mask, open_dirs, miter_limit, flags,
+    )
+    if out_counts.len() >= 4 {
+        out_counts[0] = m.verts.len().to_u32()
+        out_counts[1] = m.tris.len().to_u32()
+        out_counts[2] = open_removed
+        out_counts[3] = clamped
+    }
+    if out_applied.len() >= 1 {
+        out_applied[0] = applied
+    }
+    if out_verts.len() < m.verts.len() || out_tris.len() < m.tris.len() { return 0u32 }
+    for i in 0..m.verts.len() { out_verts[i] = m.verts[i] }
+    for i in 0..m.tris.len() { out_tris[i] = m.tris[i] }
+    1u32
+}
+
 @export("poly_root")
 pub fn root(flag: u32) -> u32 {
     if flag == POLY_ROOT_MAGIC {
@@ -336,6 +400,9 @@ pub fn root(flag: u32) -> u32 {
         let out_verts: [f64; 24] = [0.0; 24]
         let counts: [u32; 2] = [0u32; 2]
         let kcounts: [u32; 3] = [0u32; 3]
+        let mcounts: [u32; 4] = [0u32; 4]
+        let applied: [f64; 1] = [0.0; 1]
+        let open_dirs: [f64; 3] = [0.0, 1.0, 0.0]
         let lcounts: [u32; 3] = [0u32; 3]
         let sl_cnt: [u32; 1] = [0u32; 1]
         let dxf_len: [u32; 1] = [0u32; 1]
@@ -380,6 +447,8 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_project_footprint_2d(verts, tris, 32u32, mut out_coords, mut out_holes, mut counts)
         let _ = poly_nest_polygons_2d(coords, holes, part_off, part_rot, 100.0, 100.0, 1.0, 2.0, 1u32, mut n_placed, mut n_sum)
         let _ = poly_write_dxf_2d(coords, holes, ring_lids, s_rects, mut dxf_buf, mut dxf_len)
+        let _ = poly_chamfer_3d(verts, tris, 1.0, 1u32, 30.0, 0u32, 1u32, mut out_verts, mut out_tris, mut mcounts, mut applied)
+        let _ = poly_shell_3d(verts, tris, 1.0, 1u32, open_dirs, 3.0, 1u32, mut out_verts, mut out_tris, mut mcounts, mut applied)
     }
     poly_version()
 }

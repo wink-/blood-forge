@@ -1,51 +1,52 @@
-# blood-forge v0.9.0 — Agent-Native Physical Engineering Reference
+# blood-forge v0.10.0 — Agent-Native Physical Engineering Reference
 
-Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **2.5D Mesh Slicer & Quickhull 3D Auto-Orientation** + **Irregular Polygon Nesting, Kerf/Dogbone DXF** + **3D Structural FEA (Euler Buckling, Weld/Bolt Joints, Multi-Combo LU Envelopes, Batch Sweep)** + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `151.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` v103 + `blood_stiff.wasm` v101 + `blood_render.wasm` v101, `53` exports, `0` imports). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **Parametric 3D Chamfer/Fillet/Shell Modifiers** + 2.5D Mesh Slicer & Quickhull 3D Auto-Orientation + Irregular Polygon Nesting, Kerf/Dogbone DXF + 3D Structural FEA (Euler Buckling, Weld/Bolt Joints, Multi-Combo LU Envelopes, Batch Sweep) + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/**Blood-Native Slicer `.3MF`** Engine powered by `193.5 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` v104 + `blood_stiff.wasm` v101 + `blood_render.wasm` v102, `56` exports, `0` imports). Works identically in Node 20+, browsers, and Workers.
 
-## Fast Path: Declarative Human-Unit Specs (v0.9.0)
+## Fast Path: Declarative Human-Unit Specs (v0.10.0)
 
 Prefer declarative JSON specs over hand-writing codemode scripts for standard builds — agents specify intent in natural units (`"5' 6\""`, `"60 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), iterate via `patchSpec` / `patch_design`, auto-solve constraints via `optimize` / `optimize_design`, and eject to runnable codemode JS anytime with `specToCodemode()` / `report.toCodemode()`.
 
 - **7 Builder Kinds (`BUILDER_SCHEMAS` / `blood-forge://builders.json` / `blood-forge builders [kind]`):**
-  - `enclosure` — 3D-printed shell with wall/top cutouts (`x=0` centered, `y=0` floor top on side faces; `(x,y)->(X,Z)` on `top`), **preserving rounded corners (`cornerR > 0`) WITH side cutouts via 3D boolean subtraction**, internal PCB standoff `bosses`, body-colored `mountingEars`, **single-manifold boolean-unioned `report.printParts`** (`enclosure_body` + `enclosure_lid_assembly`), print-bed fit check, and strict 0-interference verification.
+  - `enclosure` — 3D-printed shell with wall/top cutouts (`x=0` centered, `y=0` floor top on side faces; `(x,y)->(X,Z)` on `top`), preserving rounded corners (`cornerR > 0`) WITH side cutouts via 3D boolean subtraction, optional **`edgeChamfer`/`edgeFillet`**, internal PCB standoff `bosses`, body-colored `mountingEars`, single-manifold boolean-unioned dual-extruder `report.printParts` (`enclosure_body` + `enclosure_lid_assembly`, preferred by `to3MF()`), print-bed fit check, and strict 0-interference verification.
   - `workbench` — flush non-overlapping 4x4/2x4 timber frame, laminated plywood top & shelf, 3D FEA (`L/360` + racking + Euler buckling + default carriage-bolt joint checks), 1D lumber cut-list, and real 2D sheet-goods nesting.
   - `trailer` — welded HSS steel utility frame with true A-frame miter angle (`atan2(hw, tongueL)`), 3D FEA under dynamic road factor (plus optional multi-combo `combos` & default fillet weld checks), CG & tongue-weight % solver, continuous full-length side rails (`rail_L`, `rail_R`), per-section 1D cut-lists (`cutListsBySection`), per-section BOM, and `steelVolumeCm3`.
   - `planter` — raised lumber planter box with mitered 45° top cap rails, wet soil gravity + `K0` lateral pressure FEA, and 1D stock cut-list.
   - `fountain` — cast-concrete revolved basin + optional pedestal tier, 2-part split casting mold (`moldMode: 'revolve' | 'boolean'`), and draft/undercut DFM.
   - `frame` — general declarative 3D structural frame with auto-generated watertight beam solids, `effectiveLengthK`, multi-combo `combos` (LU envelopes), `joints` (weld/bolt checks), `minBucklingSF`, `minJointSF`, and 1D stock cut-list.
-  - `assembly` — general declarative multi-part CAD assembly (`box`, `cylinder`, `sphere`, `extrude`, `revolve`, `wallWithCutouts`, `beam`, `boolean`), `toolOnly`, post-transform `subtract` / `unionWith` / `intersectWith`, placement helpers, optional `cutList` / `sheetNest` / **`polyNest`** / `bom`.
+  - `assembly` — general declarative multi-part CAD assembly (`box`, `cylinder`, `sphere`, `extrude`, `revolve`, `wallWithCutouts`, `beam`, `boolean`), `toolOnly`, post-transform `subtract` / `unionWith` / `intersectWith`, **`chamfer` / `fillet` / `shell`**, **`extruder` / `plate` / `wallLoops` / `infillPct` / `support` / `filamentType` / `slicerMeta`**, placement helpers, optional `cutList` / `sheetNest` / `polyNest` / `bom`.
 
 - **Goal-Driven WASM Constraint Auto-Solver (`forge.optimize(target, goalSpec)`):**
   - Automatically accelerated via `blood_stiff.wasm` batch `sweep()` (`6–9×` faster on `trailer`, `workbench`, and `frame` specs; pass `useWasmSweep: false` to opt out).
-  - Accepts `constraints` (or alias `goals`): `ok`, `minSafetyFactor`, **`minBucklingSF`**, **`minJointSF`**, `maxDeflectionMm`, `tongueWeightRange: [lo, hi]`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, `fitsSinglePrintPlate`.
+  - Accepts `constraints` (or alias `goals`): `ok`, `minSafetyFactor`, `minBucklingSF`, `minJointSF`, `maxDeflectionMm`, `tongueWeightRange: [lo, hi]`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, `fitsSinglePrintPlate`.
   - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`.
 
-## Zero-Dep Stdio MCP Server v0.9.0 (`bin/blood-forge-mcp.mjs`)
+## Zero-Dep Stdio MCP Server v0.10.0 (`bin/blood-forge-mcp.mjs`)
 Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newline-delimited JSON-RPC 2.0 on stdio:
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object`
 - **Tools (10):**
-  - `get_catalog` — materials, sections, **`welds`**, **`bolts`**, and unit conventions
+  - `get_catalog` — materials, sections, `welds`, `bolts`, and unit conventions
   - `get_docs` — `llms | skill | types | builders`
-  - `design` — build from declarative human-unit `spec` (supports `combos`, `joints`, `effectiveLengthK`, `minBucklingSF`, `minJointSF`, `polyNest`; returns JSON + labeled blueprint PNG)
+  - `design` — build from declarative human-unit `spec` (supports `chamfer`/`fillet`/`shell`/`edgeChamfer`/`edgeFillet`/`slicerMeta`, `combos`, `joints`, `effectiveLengthK`, `minBucklingSF`, `minJointSF`, `polyNest`; returns JSON + labeled blueprint PNG)
   - `patch_design` — apply targeted patch to cached `buildId`, returns report + `diff` (incl. `deltaBucklingSF`/`deltaJointSF`) + PNG
   - `optimize_design` — solve `goals` / `constraints` (`blood_stiff.wasm` batch sweep accelerated; returns `sweepStats`, `searchUsed`, `topCandidates`, `diffFromStart`, PNG)
-  - `inspect_build` — query cached build (`summary`, `part`, `fea` incl. **`buckling`**, **`joints`**, **`envelopes`**, `cutlist` incl. `bySection`, `sheetnest`, `bom`, `codemode`, `shopMarkdown`, headless `view`, or 2.5D `slice` / `layer`)
+  - `inspect_build` — query cached build (`summary`, `part`, `fea` incl. `buckling`, `joints`, `envelopes`, `cutlist` incl. `bySection`, `sheetnest`, `bom`, `codemode`, `shopMarkdown`, headless `view`, or 2.5D `slice` / `layer`)
   - `build_and_verify` — execute raw ESM codemode script
   - `diff_builds` — semantic diff across reports or cached IDs
   - `check_interference` — standalone BVH + Möller 1997 3D collision check
-  - `export_artifacts` — write `.stl`, DEFLATE `.3mf`, `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, Blood-native R12 `AC1009` `.dxf` (optional **`kerf`**, **`toolRadius`**, **`dogbone: 'none' | 'dogbone' | 'tbone_x' | 'tbone_y'`**), `.report.json`, `.codemode.mjs`, `README_SHOP.md` (with Load Combination Envelopes & Joint Checks tables), `.slice.json`, `.layer.svg`, `.layer.png`, and polygon-packed `_bed.3mf`/`_bed.stl`. Pass `{ packet: true }` to emit the full shop packet.
+  - `export_artifacts` — write `.stl`, Blood-native slicer `.3mf` (**`slicer: 'all'|'bambu'|'prusa'|'orca'|'core'`**, **`wallLoops`**, **`designer`**, **`description`**), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, Blood-native R12 `AC1009` `.dxf` (optional `kerf`, `toolRadius`, `dogbone`), `.report.json`, `.codemode.mjs`, `README_SHOP.md`, `.slice.json`, `.layer.svg`, `.layer.png`, and multi-plate polygon-packed `_bed.3mf`/`_bed.stl`. Pass `{ packet: true }` to emit the full shop packet.
 
-## CLI v0.9.0 (`bin/blood-forge.mjs`)
+## CLI v0.10.0 (`bin/blood-forge.mjs`)
 ```bash
 node bin/blood-forge.mjs builders [kind]
 node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"maxSheets":1,"minSafetyFactor":2},"objective":"waste"}' --out-dir ./out --out-name bench --packet
+node bin/blood-forge.mjs design --spec enc.json --packet --3mf --print-bed --slicer all --wall-loops 4 --infill 25 --out-dir ./out --out-name enc
 node bin/blood-forge.mjs design --spec bench.json --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --out-dir ./out --out-name bench
 node bin/blood-forge.mjs design --spec enc.json --view back --section-pct 55 --color-by part --detail fast --out-dir ./out --out-name check --png
 node bin/blood-forge.mjs design --spec enc.json --slice --layer-svg --layer-png --layer-pct 40 --nozzle 0.4 --layer-height 0.2 --infill 20 --auto-orient --out-dir ./out --out-name enc
 node bin/blood-forge.mjs design --spec enc.json --json
 node bin/blood-forge.mjs catalog | docs | skill | types
-node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --svg --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --print-bed --slice --layer-svg --layer-png --json
+node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --slicer all --wall-loops 4 --svg --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --print-bed --slice --layer-svg --layer-png --json
 node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 ```
 
@@ -54,17 +55,19 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 2. **Units & Colors:** `mm`, `N`, `N/mm` (dist loads), `MPa` (`N/mm²`), `kg`, `kg/mm³`. `color` is normalized linear RGB `[0..1, 0..1, 0..1]`.
 3. **2D → 3D:** `CrossSection.extrude(h)` maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` on `Y ∈ [0, h]`. `CrossSection.revolve(segs, deg)` lathes `(r >= 0, y)` around `+Y`.
 4. **Placement:** `Solid.box()` defaults to `centered = true`; `Solid.cylinder()` and `extrude()` sit on `Y = 0`. Always use `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, or `.align({ ... })`.
-5. **2D & 3D Booleans:** Both 2D `CrossSection` and watertight coplanar-safe **3D `Solid` Booleans** (`union`, `subtract`, `intersect`, `boolean`, `unionAll`, `subtractAll`) run in zero-import `blood_poly.wasm` (`v103`).
-6. **Quickhull 3D & 2.5D Slicing:** `solid.convexHull()`, `solid.autoOrient()`, `solid.slice()`, `solid.sliceLayer()`, and `forge.slice()` run in zero-import `blood_poly.wasm` (`v103`).
-7. **Kerf, Dogbones, Irregular Polygon Nesting & Blood R12 DXF (`blood_poly.wasm` v103):**
-   - `cs.kerfCompensate(kerf, { toolRadius, dogbone: 'none' | 'dogbone' | 'tbone_x' | 'tbone_y' })` / `cs.addDogbones(toolRadius, mode)` applies `+kerf/2` outer / `-kerf/2` hole offset *before* subtracting 16-seg internal-corner relief disks (skipping smooth curves).
-   - `solid.footprint2D(gridRes=64)` projects 3D meshes conservatively onto XZ with concave bays/holes.
-   - `forge.nestPolygons(items, sheetW, sheetH, { kerf, margin, rotationSteps=4, allowHoles=true })` packs irregular polygons-with-holes across multiple sheets/angles (incl. nesting small parts inside holes), returning `.toSVG()`, `.toDXF()`, `.toCutSVG()`.
-   - `forge.poly.writeDXF2D(polylines, sheetRects)` emits AutoCAD R12 `AC1009` (`$INSUNITS = 4`, closed `POLYLINE`/`VERTEX`/`SEQEND`, `SHEET`/`CUT`/`HOLES`/`LABELS`).
-8. **FEA (`FrameModel`, `blood_stiff.wasm` v101):** Does **not** auto-apply gravity self-weight. `addMember(..., rotationDeg, releases, effectiveLengthK=0)` / `setMemberK(name, k)`. `solve()` auto-runs `checkBuckling()` (Euler weak-axis `Pcr`, auto `K=2.0/0.5/0.7/1.0`, tension `SF=999`). `checkJoints(res, jointSpecs)` runs fillet weld throat (`all_around`, `two_parallel`, `single`) & bolt shear/tension/combined/bearing checks (compression never tensions bolts). `solveEnvelopes(combos, nStations)` factors `K11` once via LU across all load combinations. `sweep(variants, { combos, useSentinelX2 })` evaluates parametric batches at ~`88 µs/variant`.
-9. **1D Cut-List & 2D Sheet Nesting:** `withCutList(items, stockLen, kerf=3.2)` packs 1D outer lengths; `forge.nestSheets(...)` packs 2D rectangles with MaxRects BSSF; `forge.nestPolygons(...)` packs irregular polygons with holes.
-10. **3D Interference Detection:** `solidA.intersects(solidB, tol=0.15)` runs AABB reject, flat BVH, strict-interior Möller 1997 tri–tri checks, and 3-ray containment voting in `blood_poly.wasm`.
-11. **1:1 Exports & Polygon-Aware Print-Bed Layout:** `forge.packForPrintBed(parts, opts)` defaults to `packingMode: 'polygon'` (`footprint2D` + `nestPolygons`, or `'rect'` for MaxRects AABB), exposes `toNestSVG()`, `toDXF()`, `bed.slice()`, and emits multi-plate `.3MF`/`.STL`.
+5. **2D & 3D Booleans:** Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` Booleans (`union`, `subtract`, `intersect`, `boolean`, `unionAll`, `subtractAll`) run in zero-import `blood_poly.wasm` (`v104`).
+6. **Parametric 3D Modifiers (`blood_poly.wasm` v104):**
+   - `solid.chamfer(distance, { segments=1, minAngleDeg=30, edgeFilter='all'|'convex'|'concave'|'top'|'bottom'|'vertical', clamp=true })` / `solid.fillet(radius, { segments=4, ... })` — sets `solid.modifierInfo`.
+   - `solid.shell(thickness, { openFaces, openDirs, outward, miterLimit=3, clamp=true })` — closed (`components=2`), open-face cups/tubes, outward, negative thickness, binary-search clamping; sets `solid.modifierInfo`.
+   - `solid.withSlicerMeta({ extruder, plate, wallLoops, infillPct, support, filamentType, printable, metadata })` — preserved across transforms & modifiers.
+7. **Quickhull 3D & 2.5D Slicing:** `solid.convexHull()`, `solid.autoOrient()`, `solid.slice()`, `solid.sliceLayer()`, and `forge.slice()` run in zero-import `blood_poly.wasm` (`v104`).
+8. **Kerf, Dogbones, Irregular Polygon Nesting & Blood R12 DXF (`blood_poly.wasm` v104):**
+   - `cs.kerfCompensate(kerf, { toolRadius, dogbone: 'none' | 'dogbone' | 'tbone_x' | 'tbone_y' })` / `cs.addDogbones(toolRadius, mode)`.
+   - `solid.footprint2D(gridRes=64)`, `forge.nestPolygons(items, sheetW, sheetH, { kerf, margin, rotationSteps=4, allowHoles=true })`, `forge.poly.writeDXF2D(polylines, sheetRects)`.
+9. **FEA (`FrameModel`, `blood_stiff.wasm` v101):** Does **not** auto-apply gravity self-weight. `addMember(..., rotationDeg, releases, effectiveLengthK=0)` / `setMemberK(name, k)`. `solve()` auto-runs `checkBuckling()`. `checkJoints(res, jointSpecs)`, `solveEnvelopes(combos, nStations)`, `sweep(variants, { combos, useSentinelX2 })`.
+10. **1D Cut-List & 2D Sheet Nesting:** `withCutList(items, stockLen, kerf=3.2)`, `forge.nestSheets(...)`, `forge.nestPolygons(...)`.
+11. **3D Interference Detection:** `solidA.intersects(solidB, tol=0.15)`.
+12. **1:1 Exports & Multi-Plate Print-Bed `.3MF`:** `forge.packForPrintBed(parts, opts)` defaults to `packingMode: 'polygon'`; `bed.to3MF(opts)` exports all plates in plate-local Z-up coords (or pass numeric plate index `0` for single-plate). `export3MF(parts, opts)` delegates 100% of XML + DEFLATE + PKZIP to `blood_render.wasm` (`render_pack_3mf`) supporting `slicer`, `plates`, `defaultWallLoops`, `defaultInfillPct`, `designer`, `description`, `metadata`, `triColors`, `coordsAlreadyZUp`.
 
 ## Catalog Keys
 - **Materials (`MaterialId`):** `steel_a500b`, `steel_a36`, `al_6061_t6`, `cedar_western_red`, `douglas_fir`, `baltic_birch_ply`, `pla`, `petg`, `concrete_4000`, `silicone_mold`
@@ -79,9 +82,9 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 - `report.toBlueprintSVG(opts)` — 4-view SVG wrapping banded 2× SSAA Z-buffered inline PNG panels.
 - `report.toBlueprintPNG({ view, colorBy, edges, detail, yawDeg, pitchDeg, sectionPct, sectionY })` — `blood_render.wasm` RGB PNG (`9.69 MB` peak WASM heap; `36.4 ms` fast `960×640`, `136.3 ms` `1200×800` 4-view).
 - `report.slice(opts)`, `report.toLayerSVG(opts)`, `report.toLayerPNG(opts)` — 2.5D mesh slice estimate + layer previews.
-- `report.toShopMarkdown()` — ready-to-fabricate `README_SHOP.md` packet (incl. Euler buckling SF, `### Load Combination Envelopes`, `### Joint Checks`, `## 3D Print Slice Estimate (2.5D)`).
-- `report.toCodemode()`, `report.toSTL()`, `report.to3MF()` (DEFLATE-compressed, `7.9×` smaller), `report.toDXF({ kerf, toolRadius, dogbone })`, `report.toSheetNestSVG()`, `report.toPrintBed({ packingMode })`.
+- `report.toShopMarkdown()` — ready-to-fabricate `README_SHOP.md` packet.
+- `report.toCodemode()`, `report.toSTL()`, `report.to3MF(opts)` (Blood-native Bambu/Prusa/Orca slicer `.3MF`, prefers `printParts`), `report.toDXF({ kerf, toolRadius, dogbone })`, `report.toSheetNestSVG()`, `report.toPrintBed({ packingMode })`.
 - `forge.packStudioScene(report, visualMode, feaExag, { copy })` — zero-copy `Float32Array` WebGPU buffer packer.
 
-## WebGPU Studio v0.9.0 Agent RPC Bridge
-In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, `exportSTL`, `export3MF`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')`.
+## WebGPU Studio v0.10.0 Agent RPC Bridge
+In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions` -> `{ poly: 104, stiff: 101, render: 102 }`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, `exportSTL`, `export3MF(opts)`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')`.

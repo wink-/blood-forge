@@ -570,6 +570,61 @@ export function createRenderApi(ex) {
     return pngOut.read(written);
   });
 
+  const pack3MF = (payload) => {
+    const verts = payload.verts instanceof Float64Array ? payload.verts : Float64Array.from(payload.verts || []);
+    const tris = payload.tris instanceof Uint32Array ? payload.tris : Uint32Array.from(payload.tris || []);
+    const triColors = payload.triColors instanceof Int32Array ? payload.triColors : Int32Array.from(payload.triColors || []);
+    const partMeta = payload.partMeta instanceof Float64Array ? payload.partMeta : Float64Array.from(payload.partMeta || []);
+    const partXforms = payload.partXforms instanceof Float64Array ? payload.partXforms : Float64Array.from(payload.partXforms || []);
+    const paletteRgba = payload.paletteRgba instanceof Uint32Array ? payload.paletteRgba : Uint32Array.from(payload.paletteRgba || []);
+    const paletteMeta = payload.paletteMeta instanceof Uint32Array ? payload.paletteMeta : Uint32Array.from(payload.paletteMeta || []);
+    const plateMeta = payload.plateMeta instanceof Float64Array ? payload.plateMeta : Float64Array.from(payload.plateMeta || []);
+    const headerMeta = payload.headerMeta instanceof Uint32Array ? payload.headerMeta : Uint32Array.from(payload.headerMeta || []);
+    const customMeta = payload.customMeta instanceof Uint32Array ? payload.customMeta : Uint32Array.from(payload.customMeta || []);
+    const strBuf = payload.strBuf instanceof Uint8Array ? payload.strBuf : new Uint8Array(0);
+
+    let byteCap = Math.max(4096, Math.ceil((verts.length * 4 + tris.length * 4 + strBuf.length * 4 + 4096) / 2));
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = withArena(ex, (a) => {
+        const vIn = a.f64In(verts);
+        const tIn = a.u32In(tris);
+        const tcIn = a.i32In(triColors);
+        const pmIn = a.f64In(partMeta);
+        const xfIn = a.f64In(partXforms);
+        const prIn = a.u32In(paletteRgba);
+        const plmIn = a.u32In(paletteMeta);
+        const pltIn = a.f64In(plateMeta);
+        const hIn = a.u32In(headerMeta);
+        const cmIn = a.u32In(customMeta);
+        const sIn = a.u8In(strBuf);
+        const outB = a.u8Out(byteCap);
+        const outL = a.u32Out(1);
+        const ok = ex.render_pack_3mf(
+          vIn.ptr, vIn.len,
+          tIn.ptr, tIn.len,
+          tcIn.ptr, tcIn.len,
+          pmIn.ptr, pmIn.len,
+          xfIn.ptr, xfIn.len,
+          prIn.ptr, prIn.len,
+          plmIn.ptr, plmIn.len,
+          pltIn.ptr, pltIn.len,
+          hIn.ptr, hIn.len,
+          cmIn.ptr, cmIn.len,
+          sIn.ptr, sIn.len,
+          outB.ptr, outB.len,
+          outL.ptr, outL.len,
+        ) >>> 0;
+        const need = outL.read(1)[0] >>> 0;
+        if (ok === 1) return { ok: true, bytes: outB.read(need) };
+        return { ok: false, need };
+      });
+      if (res.ok) return res.bytes;
+      if (!res.need) throw new Error('render_pack_3mf failed (returned 0 bytes)');
+      byteCap = Math.max(byteCap * 2, res.need + 256);
+    }
+    throw new Error('render_pack_3mf buffer expansion exceeded retries');
+  };
+
   const api = {
     version,
     get memory() { return ex.memory; },
@@ -579,6 +634,7 @@ export function createRenderApi(ex) {
     zlibCompress,
     encodePngRgb,
     zipPack,
+    pack3MF,
     rasterPanelsPng,
     rasterPanelPng,
     renderBlueprintCompositePng,

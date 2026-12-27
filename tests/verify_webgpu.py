@@ -307,12 +307,12 @@ export async function build(forge, params = {}) {
         const fastPng = Array.from(window.__BLOOD_FORGE_API__.getBlueprintPNG({ view: 'back', sectionPct: 50, colorBy: 'part', detail: 'fast' }));
         return { versions, mfBytes, zeroCopy, retainedVertsView, fastPng };
     }""")
-    assert v06_res["versions"]["poly"] == 103, f"Unexpected poly kernel version: {v06_res['versions']}"
+    assert v06_res["versions"]["poly"] == 104, f"Unexpected poly kernel version: {v06_res['versions']}"
     assert v06_res["versions"]["stiff"] == 101, f"Unexpected stiff kernel version: {v06_res['versions']}"
-    assert v06_res["versions"]["render"] == 101, f"Unexpected render kernel version: {v06_res['versions']}"
+    assert v06_res["versions"]["render"] == 102, f"Unexpected render kernel version: {v06_res['versions']}"
     assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
     assert v06_res["retainedVertsView"] is False, "state.meshData must drop raw WASM verts view after GPU upload"
-    import io, zipfile
+    import io, zipfile, xml.etree.ElementTree as ET
     fast_png_raw = bytes(v06_res["fastPng"])
     fast_img = Image.open(io.BytesIO(fast_png_raw))
     assert fast_img.size == (960, 640), f"Expected 960x640 fast PNG, got {fast_img.size}"
@@ -323,7 +323,7 @@ export async function build(forge, params = {}) {
         info = zf.getinfo("3D/3dmodel.model")
         assert info.compress_type == zipfile.ZIP_DEFLATED, f"Expected ZIP_DEFLATED (8), got {info.compress_type}"
         assert info.compress_size < info.file_size
-    print(f"  v0.6.1 blood_render.wasm (v101, zero-copy dropped views, fast 960x640 cut/part PNG, 3MF DEFLATE {info.file_size}B -> {info.compress_size}B) verified!")
+    print(f"  v0.6.1 blood_render.wasm (v102, zero-copy dropped views, fast 960x640 cut/part PNG, 3MF DEFLATE {info.file_size}B -> {info.compress_size}B) verified!")
 
     # Test v0.8.0 Item #3: 2.5D slicer + Quickhull 3D auto-orient APIs inside WebGPU Studio
     v08_res = await page.evaluate("""async () => {
@@ -336,7 +336,7 @@ export async function build(forge, params = {}) {
     assert v08_res["hasSvg"] and v08_res["svgLen"] > 500, "Expected valid slice layer SVG"
     layer_img = Image.open(io.BytesIO(bytes(v08_res["png"])))
     assert layer_img.size == (640, 480), f"Expected 640x480 layer PNG, got {layer_img.size}"
-    print(f"  v0.8.0 slicer & Quickhull (poly v103, mass={v08_res['sl']['massG']['total']}g, svg={v08_res['svgLen']}B, layer PNG 640x480) verified!")
+    print(f"  v0.8.0 slicer & Quickhull (poly v104, mass={v08_res['sl']['massG']['total']}g, svg={v08_res['svgLen']}B, layer PNG 640x480) verified!")
 
     # Test v0.9.0 Item #4: irregular polygon nesting, Blood DXF kerf/dogbone, buckling & joint checks inside WebGPU Studio
     v09_res = await page.evaluate("""async () => {
@@ -362,7 +362,38 @@ export async function build(forge, params = {}) {
     assert v09_res["packingMode"] == "polygon" and v09_res["sheetsUsed"] == 1, f"Unexpected polygon nest: {v09_res}"
     assert v09_res["hasAc1009"] and v09_res["hasPoly"], f"Expected AC1009 DXF from Blood kernel: {v09_res}"
     assert v09_res["minBucklingSF"] is not None, f"Expected minBucklingSF on trailer report: {v09_res}"
-    print(f"  v0.9.0 fab & struct (poly v103, stiff v101, L-nest 1 sheet, AC1009 DXF, trailer minBucklingSF={v09_res['minBucklingSF']}) verified!")
+    print(f"  v0.9.0 fab & struct (poly v104, stiff v101, L-nest 1 sheet, AC1009 DXF, trailer minBucklingSF={v09_res['minBucklingSF']}) verified!")
+
+    # Test v0.10.0 Item #5: chamfer/fillet/shell modifiers & Blood-native slicer .3MF inside WebGPU Studio
+    v10_res = await page.evaluate("""async () => {
+        const api = window.__BLOOD_FORGE_API__;
+        const rep = await api.design({
+            kind: 'assembly',
+            title: 'Studio v0.10.0 Housing',
+            domain: '3d_print',
+            parts: [
+                { name: 'tray', shape: 'box', sx: 40, sy: 18, sz: 30, centered: true, chamfer: 1.5, shell: { thickness: 2, openFaces: ['top'] }, restOnFloor: true, extruder: 1, plate: 1, wallLoops: 4, infillPct: 25, material: 'pla' },
+                { name: 'cap', shape: 'box', sx: 40, sy: 6, sz: 30, centered: true, fillet: { radius: 1.2, segments: 3, edgeFilter: 'top' }, placeOnTopOf: 'tray', extruder: 2, plate: 2, wallLoops: 3, material: 'petg' },
+            ],
+        });
+        const mfBytes = Array.from(api.export3MF({ slicer: 'all' }));
+        return { ok: Boolean(rep?.ok), mfBytes };
+    }""")
+    assert v10_res["ok"] is True, f"v0.10.0 Studio modifier assembly failed: {v10_res}"
+    with zipfile.ZipFile(io.BytesIO(bytes(v10_res["mfBytes"]))) as zf:
+        expected_xmls = sorted([
+            "[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model",
+            "Metadata/model_settings.config", "Metadata/Slic3r_PE_model.config", "Metadata/slice_info.config",
+        ])
+        assert sorted(zf.namelist()) == expected_xmls, f"Unexpected 3MF entries: {zf.namelist()}"
+        for nm in expected_xmls:
+            ET.fromstring(zf.read(nm))
+        mdl_xml = ET.fromstring(zf.read("3D/3dmodel.model"))
+        ns_mf = {"m": "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"}
+        assert len(mdl_xml.findall(".//m:colorgroup/m:color", ns_mf)) >= 2
+        ms_xml = ET.fromstring(zf.read("Metadata/model_settings.config"))
+        assert len(ms_xml.findall("plate")) == 2
+    print("  v0.10.0 modifiers & slicer .3MF (poly v104, render v102, chamfer+shell+fillet, 6 XMLs, colorgroup, 2 plates) verified!")
 
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"

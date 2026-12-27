@@ -22,7 +22,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const forge = await createForge();
 const { CrossSection, Solid, FrameModel } = forge;
 
-assert.equal(forge.versions.poly, 103);
+assert.ok(forge.versions.poly >= 103, `Expected poly >= 103, got ${forge.versions.poly}`);
 assert.equal(forge.versions.stiff, 101);
 console.log('Running Item #4 (blood_poly v103 + blood_stiff v101) 5-part torture suite...');
 

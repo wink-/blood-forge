@@ -4,11 +4,11 @@ import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg } from './units.
 import { renderShopMarkdown } from './packet.mjs';
 
 export const BUILDER_SCHEMAS = {
-  version: '0.9.0',
+  version: '0.10.0',
   unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
   builders: {
     enclosure: {
-      description: '3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, single-manifold boolean-unioned printParts, and strict 0-interference verification.',
+      description: '3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.',
       params: {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
@@ -17,6 +17,8 @@ export const BUILDER_SCHEMAS = {
         wall: { type: 'length', default: 2.6 },
         floor: { type: 'length', default: 'max(2.4, wall)' },
         cornerR: { type: 'length', default: 6, note: 'Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction).' },
+        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to boolean-unioned printParts.' },
+        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to boolean-unioned printParts.' },
         material: { type: 'MaterialId', default: 'pla' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
         lidType: { type: "'recessed' | 'flat' | 'none'", default: 'recessed' },
@@ -161,11 +163,11 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), placement helpers, optional frame/cutList/sheetNest/polyNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (extruder/plate/wallLoops/infillPct/support), placement helpers, optional frame/cutList/sheetNest/polyNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
-        parts: { type: 'Array<{name, shape, ...dims, toolOnly?, op?, base?, tools?, subtract?, unionWith?, intersectWith?, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
+        parts: { type: 'Array<{name, shape, ...dims, toolOnly?, op?, base?, tools?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
         polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
@@ -601,13 +603,23 @@ function _bdBuildEnclosure(forge, raw) {
   }
 
   // Boolean-union logical printable sub-assemblies into true single-manifold shells with zero internal seam walls.
-  report.printParts = [
-    Solid.unionAll(bodySolids, { name: 'enclosure_body', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name }),
-  ];
+  const edgeChamfer = Math.max(0, _bdNumLen(raw.edgeChamfer, 0));
+  const edgeFillet = Math.max(0, _bdNumLen(raw.edgeFillet, 0));
+  let bodyPrint = Solid.unionAll(bodySolids, { name: 'enclosure_body', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name });
+  if (edgeFillet > 1e-6 && typeof bodyPrint.fillet === 'function') bodyPrint = bodyPrint.fillet(edgeFillet, { segments: 3, edgeFilter: 'bottom' });
+  else if (edgeChamfer > 1e-6 && typeof bodyPrint.chamfer === 'function') bodyPrint = bodyPrint.chamfer(edgeChamfer, { edgeFilter: 'bottom' });
+  if (typeof bodyPrint.withSlicerMeta === 'function') {
+    bodyPrint = bodyPrint.withSlicerMeta({ extruder: 1 });
+  }
+  report.printParts = [bodyPrint];
   if (lidSolids.length > 0) {
-    report.printParts.push(
-      Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name }),
-    );
+    let lidPrint = Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name });
+    if (edgeFillet > 1e-6 && typeof lidPrint.fillet === 'function') lidPrint = lidPrint.fillet(edgeFillet, { segments: 3, edgeFilter: 'top' });
+    else if (edgeChamfer > 1e-6 && typeof lidPrint.chamfer === 'function') lidPrint = lidPrint.chamfer(edgeChamfer, { edgeFilter: 'top' });
+    if (typeof lidPrint.withSlicerMeta === 'function') {
+      lidPrint = lidPrint.withSlicerMeta({ extruder: matId === lidMatId ? 1 : 2 });
+    }
+    report.printParts.push(lidPrint);
   }
   let allPrintOk = true;
   for (const pp of report.printParts) {
@@ -619,6 +631,8 @@ function _bdBuildEnclosure(forge, raw) {
     }
   }
   report.metrics.printPartsWatertight = allPrintOk;
+  if (edgeChamfer > 0) report.metrics.edgeChamferMm = _bdRound(edgeChamfer, 2);
+  if (edgeFillet > 0) report.metrics.edgeFilletMm = _bdRound(edgeFillet, 2);
 
   const normSpec = {
     kind: 'enclosure',
@@ -629,6 +643,8 @@ function _bdBuildEnclosure(forge, raw) {
     wall: _bdRound(t, 2),
     floor: _bdRound(floorT, 2),
     cornerR: _bdRound(appliedCornerR, 2),
+    ...(edgeChamfer > 0 ? { edgeChamfer: _bdRound(edgeChamfer, 2) } : {}),
+    ...(edgeFillet > 0 ? { edgeFillet: _bdRound(edgeFillet, 2) } : {}),
     material: matId,
     lidMaterial: lidMatId,
     lidType,
@@ -1506,6 +1522,31 @@ function _bdBuildAssembly(forge, raw) {
         if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
         s = s.intersect(solidMap.get(tn), meta);
       }
+    }
+    if (p.chamfer !== undefined && p.chamfer !== false && p.chamfer !== null && typeof s.chamfer === 'function') {
+      const chCfg = typeof p.chamfer === 'object' ? p.chamfer : { distance: p.chamfer };
+      const chDist = _bdNumLen(chCfg.distance ?? chCfg.d, 0);
+      if (chDist > 1e-6) s = s.chamfer(chDist, chCfg);
+    }
+    if (p.fillet !== undefined && p.fillet !== false && p.fillet !== null && typeof s.fillet === 'function') {
+      const fCfg = typeof p.fillet === 'object' ? p.fillet : { radius: p.fillet };
+      const fRad = _bdNumLen(fCfg.radius ?? fCfg.distance ?? fCfg.r, 0);
+      if (fRad > 1e-6) s = s.fillet(fRad, fCfg);
+    }
+    if (p.shell !== undefined && p.shell !== false && p.shell !== null && typeof s.shell === 'function') {
+      const shCfg = typeof p.shell === 'object' ? p.shell : { thickness: p.shell };
+      const shT = _bdNumLen(shCfg.thickness ?? shCfg.t, 0);
+      if (Math.abs(shT) > 1e-6) s = s.shell(shT, shCfg);
+    }
+    const smObj = { ...(p.slicerMeta && typeof p.slicerMeta === 'object' ? p.slicerMeta : {}) };
+    if (p.extruder !== undefined) smObj.extruder = p.extruder;
+    if (p.plate !== undefined) smObj.plate = p.plate;
+    if (p.wallLoops !== undefined) smObj.wallLoops = p.wallLoops;
+    if (p.infillPct !== undefined) smObj.infillPct = p.infillPct;
+    if (p.support !== undefined) smObj.support = p.support;
+    if (p.filamentType !== undefined) smObj.filamentType = p.filamentType;
+    if (Object.keys(smObj).length > 0 && typeof s.withSlicerMeta === 'function') {
+      s = s.withSlicerMeta(smObj);
     }
     solidMap.set(name, s);
     if (p.toolOnly === true) continue;

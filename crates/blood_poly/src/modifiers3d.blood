@@ -1,0 +1,2193 @@
+// Watertight 3D parametric mesh modifiers in pure zero-import Blood:
+//   - solid_chamfer_3d: planar face-graph edge chamfer (segments=1) and rational circular fillet (segments>=2)
+//   - solid_shell_3d: rank-aware QEF mitered hollow shelling (closed, open-face, inward, outward)
+// Both use SoA storage and binary-search clamping to preserve watertight positive-volume manifolds.
+namespace blood_poly
+
+const M3D_NIL: u32 = 0xFFFF_FFFFu32
+
+priv fn m3d_edge_key(a: u32, b: u32) -> u64 {
+    (a.to_u64() << 32u64) | b.to_u64()
+}
+
+priv fn m3d_is_finite(x: f64) -> bool {
+    x == x && std.f64.abs(x) < std.f64.INFINITY
+}
+
+priv fn m3d_floor_i64(x: f64) -> i64 {
+    let i: i64 = x.to_i64()
+    if i.to_f64() > x { i - 1i64 } else { i }
+}
+
+@overflow(wrap)
+priv fn m3d_cell_hash(ix: i64, iy: i64, iz: i64) -> u64 {
+    let hx: u64 = ix.to_u64() * 0x9E37_79B9_7F4A_7C15u64
+    let hy: u64 = iy.to_u64() * 0xBF58_476D_1CE4_E5B9u64
+    let hz: u64 = iz.to_u64() * 0x94D0_49BB_1331_11EBu64
+    let h: u64 = hx ^ hy ^ hz
+    h = (h ^ (h >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    h = (h ^ (h >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    h ^ (h >> 31u64)
+}
+
+priv struct M3dClean {
+    vx: Vec<f64>,
+    vy: Vec<f64>,
+    vz: Vec<f64>,
+    ta: Vec<u32>,
+    tb: Vec<u32>,
+    tc: Vec<u32>,
+    tnx: Vec<f64>,
+    tny: Vec<f64>,
+    tnz: Vec<f64>,
+    coord_scale: f64,
+    weld_eps: f64,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+}
+
+priv struct M3dFaces {
+    tri_face: Vec<u32>,
+    fnx: Vec<f64>,
+    fny: Vec<f64>,
+    fnz: Vec<f64>,
+    fpx: Vec<f64>,
+    fpy: Vec<f64>,
+    fpz: Vec<f64>,
+    fux: Vec<f64>,
+    fuy: Vec<f64>,
+    fuz: Vec<f64>,
+    fvx: Vec<f64>,
+    fvy: Vec<f64>,
+    fvz: Vec<f64>,
+    fd: Vec<f64>,
+    face_count: u64,
+}
+
+priv fn m3d_clean_mesh(verts: [f64], tris: [u32]) -> M3dClean {
+    let nv_in: u64 = verts.len() / 3
+    let nt_in: u64 = tris.len() / 3
+    if nv_in < 3 || nt_in == 0 {
+        return M3dClean {
+            vx: [], vy: [], vz: [], ta: [], tb: [], tc: [], tnx: [], tny: [], tnz: [],
+            coord_scale: 1.0, weld_eps: 1e-9,
+            min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0,
+        }
+    }
+
+    let min_x: f64 = std.f64.INFINITY
+    let min_y: f64 = std.f64.INFINITY
+    let min_z: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY
+    let max_y: f64 = std.f64.NEG_INFINITY
+    let max_z: f64 = std.f64.NEG_INFINITY
+    for i in 0..nv_in {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if !m3d_is_finite(x) || !m3d_is_finite(y) || !m3d_is_finite(z) { continue }
+        if x < min_x { min_x = x }
+        if y < min_y { min_y = y }
+        if z < min_z { min_z = z }
+        if x > max_x { max_x = x }
+        if y > max_y { max_y = y }
+        if z > max_z { max_z = z }
+    }
+    if min_x > max_x {
+        return M3dClean {
+            vx: [], vy: [], vz: [], ta: [], tb: [], tc: [], tnx: [], tny: [], tnz: [],
+            coord_scale: 1.0, weld_eps: 1e-9,
+            min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0,
+        }
+    }
+
+    let sx: f64 = max_x - min_x
+    let sy: f64 = max_y - min_y
+    let sz: f64 = max_z - min_z
+    let coord_scale: f64 = std.f64.max(std.f64.max(sx, sy), std.f64.max(sz, 1e-3))
+    let weld_eps: f64 = std.f64.max(1e-9, coord_scale * 1e-10)
+    let inv_cell: f64 = 1.0 / (2.0 * weld_eps)
+    let eps2: f64 = weld_eps * weld_eps
+
+    let vx: Vec<f64> = []
+    let vy: Vec<f64> = []
+    let vz: Vec<f64> = []
+    let next: Vec<u32> = []
+    let grid: Map<u64, u32> = Map.new()
+    let remap: Vec<u32> = []
+
+    for i in 0..nv_in {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if !m3d_is_finite(x) || !m3d_is_finite(y) || !m3d_is_finite(z) {
+            remap.push(M3D_NIL)
+            continue
+        }
+        let ix: i64 = m3d_floor_i64(x * inv_cell)
+        let iy: i64 = m3d_floor_i64(y * inv_cell)
+        let iz: i64 = m3d_floor_i64(z * inv_cell)
+        let best_id: u32 = M3D_NIL
+        let best_d2: f64 = eps2
+        for dx in -1i64..=1i64 {
+            for dy in -1i64..=1i64 {
+                for dz in -1i64..=1i64 {
+                    let h: u64 = m3d_cell_hash(ix + dx, iy + dy, iz + dz)
+                    let cur: u32 = grid.lookup(h) ?? M3D_NIL
+                    while cur != M3D_NIL {
+                        let ci: u64 = cur.to_u64()
+                        let ex: f64 = vx[ci] - x
+                        let ey: f64 = vy[ci] - y
+                        let ez: f64 = vz[ci] - z
+                        let d2: f64 = ex * ex + ey * ey + ez * ez
+                        if d2 <= best_d2 {
+                            best_d2 = d2
+                            best_id = cur
+                        }
+                        cur = next[ci]
+                    }
+                }
+            }
+        }
+        if best_id != M3D_NIL {
+            remap.push(best_id)
+        } else {
+            let nid: u32 = vx.len().to_u32()
+            vx.push(x)
+            vy.push(y)
+            vz.push(z)
+            let h0: u64 = m3d_cell_hash(ix, iy, iz)
+            next.push(grid.lookup(h0) ?? M3D_NIL)
+            grid.insert(h0, nid)
+            remap.push(nid)
+        }
+    }
+
+    let ta: Vec<u32> = []
+    let tb: Vec<u32> = []
+    let tc: Vec<u32> = []
+    let tnx: Vec<f64> = []
+    let tny: Vec<f64> = []
+    let tnz: Vec<f64> = []
+    let area_min: f64 = std.f64.max(1e-18, coord_scale * coord_scale * 1e-18)
+
+    for t in 0..nt_in {
+        let ra: u64 = tris[t * 3].to_u64()
+        let rb: u64 = tris[t * 3 + 1].to_u64()
+        let rc: u64 = tris[t * 3 + 2].to_u64()
+        if ra >= nv_in || rb >= nv_in || rc >= nv_in { continue }
+        let a: u32 = remap[ra]
+        let b: u32 = remap[rb]
+        let c: u32 = remap[rc]
+        if a == M3D_NIL || b == M3D_NIL || c == M3D_NIL { continue }
+        if a == b || b == c || c == a { continue }
+        let ai: u64 = a.to_u64()
+        let bi: u64 = b.to_u64()
+        let ci: u64 = c.to_u64()
+        let e1x: f64 = vx[bi] - vx[ai]
+        let e1y: f64 = vy[bi] - vy[ai]
+        let e1z: f64 = vz[bi] - vz[ai]
+        let e2x: f64 = vx[ci] - vx[ai]
+        let e2y: f64 = vy[ci] - vy[ai]
+        let e2z: f64 = vz[ci] - vz[ai]
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen <= area_min { continue }
+        ta.push(a)
+        tb.push(b)
+        tc.push(c)
+        let inv: f64 = 1.0 / nlen
+        tnx.push(nx * inv)
+        tny.push(ny * inv)
+        tnz.push(nz * inv)
+    }
+
+    M3dClean {
+        vx: vx, vy: vy, vz: vz, ta: ta, tb: tb, tc: tc, tnx: tnx, tny: tny, tnz: tnz,
+        coord_scale: coord_scale, weld_eps: weld_eps,
+        min_x: min_x, min_y: min_y, min_z: min_z, max_x: max_x, max_y: max_y, max_z: max_z,
+    }
+}
+
+priv fn m3d_to_mesh(c: M3dClean) -> Mesh {
+    let nv: u64 = c.vx.len()
+    let nt: u64 = c.ta.len()
+    let verts: Vec<f64> = Vec.with_capacity<f64>(nv * 3)
+    for i in 0..nv {
+        verts.push(c.vx[i])
+        verts.push(c.vy[i])
+        verts.push(c.vz[i])
+    }
+    let tris: Vec<u32> = Vec.with_capacity<u32>(nt * 3)
+    for t in 0..nt {
+        tris.push(c.ta[t])
+        tris.push(c.tb[t])
+        tris.push(c.tc[t])
+    }
+    Mesh { verts: verts, tris: tris }
+}
+
+priv fn m3d_compact_mesh(vx: [f64], vy: [f64], vz: [f64], ta: [u32], tb: [u32], tc: [u32]) -> Mesh {
+    let nv: u64 = vx.len()
+    let nt: u64 = ta.len()
+    let remap: Vec<u32> = Vec.with_capacity<u32>(nv)
+    for _ in 0..nv { remap.push(M3D_NIL) }
+    let out_v: Vec<f64> = []
+    let out_t: Vec<u32> = []
+    for t in 0..nt {
+        let a: u32 = ta[t]
+        let b: u32 = tb[t]
+        let c: u32 = tc[t]
+        if a == b || b == c || c == a { continue }
+        let ai: u64 = a.to_u64()
+        let bi: u64 = b.to_u64()
+        let ci: u64 = c.to_u64()
+        if ai >= nv || bi >= nv || ci >= nv { continue }
+        if remap[ai] == M3D_NIL {
+            remap[ai] = (out_v.len() / 3).to_u32()
+            out_v.push(vx[ai])
+            out_v.push(vy[ai])
+            out_v.push(vz[ai])
+        }
+        if remap[bi] == M3D_NIL {
+            remap[bi] = (out_v.len() / 3).to_u32()
+            out_v.push(vx[bi])
+            out_v.push(vy[bi])
+            out_v.push(vz[bi])
+        }
+        if remap[ci] == M3D_NIL {
+            remap[ci] = (out_v.len() / 3).to_u32()
+            out_v.push(vx[ci])
+            out_v.push(vy[ci])
+            out_v.push(vz[ci])
+        }
+        out_t.push(remap[ai])
+        out_t.push(remap[bi])
+        out_t.push(remap[ci])
+    }
+    Mesh { verts: out_v, tris: out_t }
+}
+
+priv fn m3d_tri_normal(vx: [f64], vy: [f64], vz: [f64], a: u64, b: u64, c: u64) -> (f64, f64, f64) {
+    let e1x: f64 = vx[b] - vx[a]
+    let e1y: f64 = vy[b] - vy[a]
+    let e1z: f64 = vz[b] - vz[a]
+    let e2x: f64 = vx[c] - vx[a]
+    let e2y: f64 = vy[c] - vy[a]
+    let e2z: f64 = vz[c] - vz[a]
+    (e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x)
+}
+
+priv fn m3d_edge_preserved(
+    vx: [f64], vy: [f64], vz: [f64],
+    ox: [f64], oy: [f64], oz: [f64],
+    u: u64, v: u64,
+) -> bool {
+    let dx: f64 = vx[v] - vx[u]
+    let dy: f64 = vy[v] - vy[u]
+    let dz: f64 = vz[v] - vz[u]
+    let nx: f64 = ox[v] - ox[u]
+    let ny: f64 = oy[v] - oy[u]
+    let nz: f64 = oz[v] - oz[u]
+    dx * nx + dy * ny + dz * nz > 1e-6 * (dx * dx + dy * dy + dz * dz)
+}
+
+priv fn m3d_build_halfedge_map(c: M3dClean) -> Map<u64, u32> {
+    let he_map: Map<u64, u32> = Map.new()
+    let nt: u64 = c.ta.len()
+    for t in 0..nt {
+        let tu: u32 = t.to_u32()
+        let a: u32 = c.ta[t]
+        let b: u32 = c.tb[t]
+        let cv: u32 = c.tc[t]
+        let k0: u64 = m3d_edge_key(a, b)
+        let k1: u64 = m3d_edge_key(b, cv)
+        let k2: u64 = m3d_edge_key(cv, a)
+        if (he_map.lookup(k0) ?? M3D_NIL) == M3D_NIL { he_map.insert(k0, tu) }
+        if (he_map.lookup(k1) ?? M3D_NIL) == M3D_NIL { he_map.insert(k1, tu) }
+        if (he_map.lookup(k2) ?? M3D_NIL) == M3D_NIL { he_map.insert(k2, tu) }
+    }
+    he_map
+}
+
+priv fn m3d_basis(nx: f64, ny: f64, nz: f64) -> (f64, f64, f64, f64, f64, f64) {
+    let rx: f64 = if std.f64.abs(ny) < 0.9 { 0.0 } else { 1.0 }
+    let ry: f64 = if std.f64.abs(ny) < 0.9 { 1.0 } else { 0.0 }
+    let rz: f64 = 0.0
+    // u = normalize(ref x n)
+    let ux: f64 = ry * nz - rz * ny
+    let uy: f64 = rz * nx - rx * nz
+    let uz: f64 = rx * ny - ry * nx
+    let ulen: f64 = std.f64.sqrt(ux * ux + uy * uy + uz * uz)
+    let inv: f64 = if ulen > 1e-12 { 1.0 / ulen } else { 1.0 }
+    let u0: f64 = ux * inv
+    let u1: f64 = uy * inv
+    let u2: f64 = uz * inv
+    // v = n x u  => u x v = n
+    let v0: f64 = ny * u2 - nz * u1
+    let v1: f64 = nz * u0 - nx * u2
+    let v2: f64 = nx * u1 - ny * u0
+    (u0, u1, u2, v0, v1, v2)
+}
+
+priv fn m3d_build_faces(c: M3dClean, he_map: Map<u64, u32>) -> M3dFaces {
+    let nt: u64 = c.ta.len()
+    let tri_face: Vec<u32> = Vec.with_capacity<u32>(nt)
+    for _ in 0..nt { tri_face.push(M3D_NIL) }
+    let plane_tol: f64 = std.f64.max(1e-7, c.coord_scale * 1e-8)
+
+    let fnx: Vec<f64> = []
+    let fny: Vec<f64> = []
+    let fnz: Vec<f64> = []
+    let fpx: Vec<f64> = []
+    let fpy: Vec<f64> = []
+    let fpz: Vec<f64> = []
+    let fux: Vec<f64> = []
+    let fuy: Vec<f64> = []
+    let fuz: Vec<f64> = []
+    let fvx: Vec<f64> = []
+    let fvy: Vec<f64> = []
+    let fvz: Vec<f64> = []
+    let fd: Vec<f64> = []
+
+    let queue: Vec<u32> = []
+    for seed in 0..nt {
+        if tri_face[seed] != M3D_NIL { continue }
+        let fid: u32 = fnx.len().to_u32()
+        let snx: f64 = c.tnx[seed]
+        let sny: f64 = c.tny[seed]
+        let snz: f64 = c.tnz[seed]
+        let s0: u64 = c.ta[seed].to_u64()
+        let spx: f64 = c.vx[s0]
+        let spy: f64 = c.vy[s0]
+        let spz: f64 = c.vz[s0]
+        let sd: f64 = snx * spx + sny * spy + snz * spz
+
+        tri_face[seed] = fid
+        queue.clear()
+        queue.push(seed.to_u32())
+        let qhead: u64 = 0
+        let sum_nx: f64 = 0.0
+        let sum_ny: f64 = 0.0
+        let sum_nz: f64 = 0.0
+        let sum_px: f64 = 0.0
+        let sum_py: f64 = 0.0
+        let sum_pz: f64 = 0.0
+        let sum_w: f64 = 0.0
+
+        while qhead < queue.len() {
+            let ti: u64 = queue[qhead].to_u64()
+            qhead += 1
+            let a: u32 = c.ta[ti]
+            let b: u32 = c.tb[ti]
+            let cv: u32 = c.tc[ti]
+            let ai: u64 = a.to_u64()
+            let bi: u64 = b.to_u64()
+            let ci: u64 = cv.to_u64()
+            let (raw_nx, raw_ny, raw_nz) = m3d_tri_normal(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ai, bi, ci)
+            let w: f64 = std.f64.sqrt(raw_nx * raw_nx + raw_ny * raw_ny + raw_nz * raw_nz)
+            sum_nx += raw_nx
+            sum_ny += raw_ny
+            sum_nz += raw_nz
+            sum_px += w * ((c.vx[ai] + c.vx[bi] + c.vx[ci]) / 3.0)
+            sum_py += w * ((c.vy[ai] + c.vy[bi] + c.vy[ci]) / 3.0)
+            sum_pz += w * ((c.vz[ai] + c.vz[bi] + c.vz[ci]) / 3.0)
+            sum_w += w
+
+            let vs: [u32; 3] = [a, b, cv]
+            for ei in 0..3 {
+                let u: u32 = vs[ei]
+                let v: u32 = vs[(ei + 1) % 3]
+                let nb_opt: Option<u32> = he_map.lookup(m3d_edge_key(v, u))
+                let nb: u32 = nb_opt ?? M3D_NIL
+                if nb == M3D_NIL { continue }
+                let nbi: u64 = nb.to_u64()
+                if tri_face[nbi] != M3D_NIL { continue }
+                let dot_n: f64 = snx * c.tnx[nbi] + sny * c.tny[nbi] + snz * c.tnz[nbi]
+                if dot_n < 0.99999 { continue }
+                let na: u64 = c.ta[nbi].to_u64()
+                let nbv: u64 = c.tb[nbi].to_u64()
+                let ncv: u64 = c.tc[nbi].to_u64()
+                let d0: f64 = std.f64.abs(snx * c.vx[na] + sny * c.vy[na] + snz * c.vz[na] - sd)
+                let d1: f64 = std.f64.abs(snx * c.vx[nbv] + sny * c.vy[nbv] + snz * c.vz[nbv] - sd)
+                let d2: f64 = std.f64.abs(snx * c.vx[ncv] + sny * c.vy[ncv] + snz * c.vz[ncv] - sd)
+                if d0 <= plane_tol && d1 <= plane_tol && d2 <= plane_tol {
+                    tri_face[nbi] = fid
+                    queue.push(nb)
+                }
+            }
+        }
+
+        let nlen: f64 = std.f64.sqrt(sum_nx * sum_nx + sum_ny * sum_ny + sum_nz * sum_nz)
+        let anx: f64 = if nlen > 1e-18 { sum_nx / nlen } else { snx }
+        let any: f64 = if nlen > 1e-18 { sum_ny / nlen } else { sny }
+        let anz: f64 = if nlen > 1e-18 { sum_nz / nlen } else { snz }
+        let inv_w: f64 = if sum_w > 1e-18 { 1.0 / sum_w } else { 0.0 }
+        let px: f64 = if sum_w > 1e-18 { sum_px * inv_w } else { spx }
+        let py: f64 = if sum_w > 1e-18 { sum_py * inv_w } else { spy }
+        let pz: f64 = if sum_w > 1e-18 { sum_pz * inv_w } else { spz }
+        let (u0, u1, u2, v0, v1, v2) = m3d_basis(anx, any, anz)
+        fnx.push(anx)
+        fny.push(any)
+        fnz.push(anz)
+        fpx.push(px)
+        fpy.push(py)
+        fpz.push(pz)
+        fux.push(u0)
+        fuy.push(u1)
+        fuz.push(u2)
+        fvx.push(v0)
+        fvy.push(v1)
+        fvz.push(v2)
+        fd.push(anx * px + any * py + anz * pz)
+    }
+
+    let fc: u64 = fnx.len()
+    M3dFaces {
+        tri_face: tri_face,
+        fnx: fnx, fny: fny, fnz: fnz,
+        fpx: fpx, fpy: fpy, fpz: fpz,
+        fux: fux, fuy: fuy, fuz: fuz,
+        fvx: fvx, fvy: fvy, fvz: fvz,
+        fd: fd,
+        face_count: fc,
+    }
+}
+
+// =========================================================================
+// PART A: 3D Edge Chamfer & Circular Fillet (`solid_chamfer_3d`)
+// =========================================================================
+
+priv fn m3d_seg_cross_2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64) -> bool {
+    let o1: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    let o2: f64 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax)
+    let o3: f64 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx)
+    let o4: f64 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx)
+    ((o1 > 1e-12 && o2 < -1e-12) || (o1 < -1e-12 && o2 > 1e-12)) &&
+    ((o3 > 1e-12 && o4 < -1e-12) || (o3 < -1e-12 && o4 > 1e-12))
+}
+
+priv fn m3d_loop_area_2d(px: [f64], py: [f64], s: u64, e: u64) -> f64 {
+    if e <= s + 2 { return 0.0 }
+    let sum: f64 = 0.0
+    let j: u64 = e - 1
+    for i in s..e {
+        sum += px[j] * py[i] - px[i] * py[j]
+        j = i
+    }
+    sum * 0.5
+}
+
+priv fn m3d_pt_in_loop_2d(px: [f64], py: [f64], s: u64, e: u64, x: f64, y: f64) -> bool {
+    let inside: bool = false
+    let j: u64 = e - 1
+    for i in s..e {
+        let yi: f64 = py[i]
+        let yj: f64 = py[j]
+        if (yi > y) != (yj > y) {
+            let ix: f64 = (px[j] - px[i]) * (y - yi) / (yj - yi) + px[i]
+            if x < ix { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+priv fn m3d_emit_poly_face(
+    f: u64,
+    faces: M3dFaces,
+    lx: [f64],
+    ly: [f64],
+    lz: [f64],
+    lids: [u32],
+    roff: [u64],
+    rend: [u64],
+    mut ta: Vec<u32>,
+    mut tb: Vec<u32>,
+    mut tc: Vec<u32>,
+) -> bool {
+    let nr: u64 = roff.len()
+    if nr == 0 { return true }
+    let ux: f64 = faces.fux[f]
+    let uy: f64 = faces.fuy[f]
+    let uz: f64 = faces.fuz[f]
+    let vx: f64 = faces.fvx[f]
+    let vy: f64 = faces.fvy[f]
+    let vz: f64 = faces.fvz[f]
+    let nx: f64 = faces.fnx[f]
+    let ny: f64 = faces.fny[f]
+    let nz: f64 = faces.fnz[f]
+    let px0: f64 = faces.fpx[f]
+    let py0: f64 = faces.fpy[f]
+    let pz0: f64 = faces.fpz[f]
+
+    // Project all rings into face-local 2D coordinates.
+    let p2x: Vec<f64> = []
+    let p2y: Vec<f64> = []
+    let is_outer: Vec<bool> = []
+    let areas: Vec<f64> = []
+    for r in 0..nr {
+        let s: u64 = roff[r]
+        let e: u64 = rend[r]
+        let start2: u64 = p2x.len()
+        for k in s..e {
+            let dx: f64 = lx[k] - px0
+            let dy: f64 = ly[k] - py0
+            let dz: f64 = lz[k] - pz0
+            p2x.push(dx * ux + dy * uy + dz * uz)
+            p2y.push(dx * vx + dy * vy + dz * vz)
+        }
+        let a: f64 = m3d_loop_area_2d(p2x.view_of(), p2y.view_of(), start2, p2x.len())
+        areas.push(a)
+        is_outer.push(a > 0.0)
+    }
+
+    // Assign each hole ring to its smallest enclosing outer ring.
+    let owner: Vec<u64> = []
+    for r in 0..nr { owner.push(r) }
+    for r in 0..nr {
+        if is_outer[r] { continue }
+        let s: u64 = roff[r]
+        let hx: f64 = p2x[s]
+        let hy: f64 = p2y[s]
+        let best_o: u64 = r
+        let best_a: f64 = std.f64.INFINITY
+        for o in 0..nr {
+            if !is_outer[o] { continue }
+            if m3d_pt_in_loop_2d(p2x.view_of(), p2y.view_of(), roff[o], rend[o], hx, hy) {
+                if areas[o] < best_a {
+                    best_a = areas[o]
+                    best_o = o
+                }
+            }
+        }
+        if best_o == r { return false }
+        owner[r] = best_o
+    }
+
+    // Triangulate each outer ring + its holes using earcut.
+    for o in 0..nr {
+        if !is_outer[o] { continue }
+        let coords: Vec<f64> = []
+        let holes: Vec<u32> = []
+        let map_id: Vec<u32> = []
+        let os: u64 = roff[o]
+        let oe: u64 = rend[o]
+        for k in os..oe {
+            coords.push(p2x[k])
+            coords.push(p2y[k])
+            map_id.push(lids[k])
+        }
+        for r in 0..nr {
+            if is_outer[r] || owner[r] != o { continue }
+            holes.push((coords.len() / 2).to_u32())
+            let hs: u64 = roff[r]
+            let he: u64 = rend[r]
+            for k in hs..he {
+                coords.push(p2x[k])
+                coords.push(p2y[k])
+                map_id.push(lids[k])
+            }
+        }
+        let tri_idx: Vec<u32> = earcut(coords.view_of(), holes.view_of(), 2u32)
+        let k: u64 = 0
+        while k + 2 < tri_idx.len() {
+            let ia: u64 = tri_idx[k].to_u64()
+            let ib: u64 = tri_idx[k + 1].to_u64()
+            let ic: u64 = tri_idx[k + 2].to_u64()
+            let ga: u32 = map_id[ia]
+            let gb: u32 = map_id[ib]
+            let gc: u32 = map_id[ic]
+            if ga != gb && gb != gc && gc != ga {
+                let ax: f64 = coords[ia * 2]
+                let ay: f64 = coords[ia * 2 + 1]
+                let bx: f64 = coords[ib * 2]
+                let by: f64 = coords[ib * 2 + 1]
+                let cx: f64 = coords[ic * 2]
+                let cy: f64 = coords[ic * 2 + 1]
+                let cr: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                if cr > 0.0 {
+                    ta.push(ga)
+                    tb.push(gb)
+                    tc.push(gc)
+                } else if cr < 0.0 {
+                    ta.push(ga)
+                    tb.push(gc)
+                    tc.push(gb)
+                } else {
+                    // Use 3D normal fallback only when 2D cr == 0 (shouldn't occur).
+                    let _ = nx + ny + nz
+                }
+            }
+            k += 3
+        }
+    }
+    true
+}
+
+// Solves 2D line intersection in face plane F for two shifted edges (p1, d1) + s1*m1 and (p2, d2) + s2*m2.
+priv fn m3d_inset_corner_3d(
+    vx: f64, vy: f64, vz: f64,
+    m1x: f64, m1y: f64, m1z: f64, s1: f64,
+    m2x: f64, m2y: f64, m2z: f64, s2: f64,
+    fx: f64, fy: f64, fz: f64,
+    ux: f64, uy: f64, uz: f64,
+    vvx: f64, vvy: f64, vvz: f64,
+) -> (f64, f64, f64) {
+    // Express m1, m2 in face (u, v) basis.
+    let a1: f64 = m1x * ux + m1y * uy + m1z * uz
+    let b1: f64 = m1x * vvx + m1y * vvy + m1z * vvz
+    let a2: f64 = m2x * ux + m2y * uy + m2z * uz
+    let b2: f64 = m2x * vvx + m2y * vvy + m2z * vvz
+    let det: f64 = a1 * b2 - a2 * b1
+    if std.f64.abs(det) > 1e-4 {
+        let du: f64 = (s1 * b2 - s2 * b1) / det
+        let dv: f64 = (a1 * s2 - a2 * s1) / det
+        return (
+            vx + du * ux + dv * vvx,
+            vy + du * uy + dv * vvy,
+            vz + du * uz + dv * vvz,
+        )
+    }
+    // Near-collinear fallback: average inward shift in face plane.
+    let _ = fx + fy + fz
+    let avg_s: f64 = 0.5 * (s1 + s2)
+    let mx: f64 = m1x + m2x
+    let my: f64 = m1y + m2y
+    let mz: f64 = m1z + m2z
+    let mlen: f64 = std.f64.sqrt(mx * mx + my * my + mz * mz)
+    if mlen > 1e-12 {
+        let inv: f64 = avg_s / mlen
+        return (vx + mx * inv, vy + my * inv, vz + mz * inv)
+    }
+    (vx + m1x * s1, vy + m1y * s1, vz + m1z * s1)
+}
+
+priv fn m3d_solve_3x3(
+    a00: f64, a01: f64, a02: f64, b0: f64,
+    a10: f64, a11: f64, a12: f64, b1: f64,
+    a20: f64, a21: f64, a22: f64, b2: f64,
+) -> (bool, f64, f64, f64) {
+    let m: [f64; 12] = [a00, a01, a02, b0, a10, a11, a12, b1, a20, a21, a22, b2]
+    for col in 0..3 {
+        let piv: u64 = col
+        let best: f64 = std.f64.abs(m[col * 4 + col])
+        for row in (col + 1)..3 {
+            let v: f64 = std.f64.abs(m[row * 4 + col])
+            if v > best {
+                best = v
+                piv = row
+            }
+        }
+        if best < 1e-10 { return (false, 0.0, 0.0, 0.0) }
+        if piv != col {
+            for k in col..4 {
+                let tmp: f64 = m[col * 4 + k]
+                m[col * 4 + k] = m[piv * 4 + k]
+                m[piv * 4 + k] = tmp
+            }
+        }
+        let d: f64 = m[col * 4 + col]
+        for row in (col + 1)..3 {
+            let factor: f64 = m[row * 4 + col] / d
+            for k in col..4 {
+                m[row * 4 + k] -= factor * m[col * 4 + k]
+            }
+        }
+    }
+    let z: f64 = m[11] / m[10]
+    let y: f64 = (m[7] - m[6] * z) / m[5]
+    let x: f64 = (m[3] - m[1] * y - m[2] * z) / m[0]
+    if !m3d_is_finite(x) || !m3d_is_finite(y) || !m3d_is_finite(z) {
+        return (false, 0.0, 0.0, 0.0)
+    }
+    (true, x, y, z)
+}
+
+priv fn m3d_eval_bevel_point(
+    ax: f64, ay: f64, az: f64,
+    bx: f64, by: f64, bz: f64,
+    cx: f64, cy: f64, cz: f64,
+    w: f64, u: f64,
+) -> (f64, f64, f64) {
+    let om: f64 = 1.0 - u
+    let b0: f64 = om * om
+    let b1: f64 = 2.0 * u * om * w
+    let b2: f64 = u * u
+    let den: f64 = b0 + b1 + b2
+    if den <= 1e-18 { return (ax, ay, az) }
+    let inv: f64 = 1.0 / den
+    (
+        (b0 * ax + b1 * cx + b2 * bx) * inv,
+        (b0 * ay + b1 * cy + b2 * by) * inv,
+        (b0 * az + b1 * cz + b2 * bz) * inv,
+    )
+}
+
+priv struct M3dBGraph {
+    he_u: Vec<u32>,
+    he_v: Vec<u32>,
+    he_f: Vec<u32>,
+    he_twin: Vec<u32>,
+    he_ue: Vec<u32>,
+    he_next: Vec<u32>,
+    he_prev: Vec<u32>,
+    he_loop: Vec<u32>,
+    he_mx: Vec<f64>,
+    he_my: Vec<f64>,
+    he_mz: Vec<f64>,
+    he_dx: Vec<f64>,
+    he_dy: Vec<f64>,
+    he_dz: Vec<f64>,
+    he_len: Vec<f64>,
+    ue_he0: Vec<u32>,
+    ue_he1: Vec<u32>,
+    ue_sel: Vec<bool>,
+    ue_convex: Vec<bool>,
+    ue_alpha: Vec<f64>,
+    ue_w: Vec<f64>,
+    loop_f: Vec<u32>,
+    loop_start: Vec<u64>,
+    loop_end: Vec<u64>,
+    loop_hes: Vec<u32>,
+    loop_is_outer: Vec<bool>,
+    face_l_head: Vec<u32>,
+    face_l_next: Vec<u32>,
+}
+
+priv fn m3d_build_bgraph(c: M3dClean, he_map: Map<u64, u32>, faces: M3dFaces) -> M3dBGraph {
+    let nt: u64 = c.ta.len()
+    let he_u: Vec<u32> = []
+    let he_v: Vec<u32> = []
+    let he_f: Vec<u32> = []
+    let he_twin: Vec<u32> = []
+    let he_ue: Vec<u32> = []
+    let he_next: Vec<u32> = []
+    let he_prev: Vec<u32> = []
+    let he_loop: Vec<u32> = []
+    let he_mx: Vec<f64> = []
+    let he_my: Vec<f64> = []
+    let he_mz: Vec<f64> = []
+    let he_dx: Vec<f64> = []
+    let he_dy: Vec<f64> = []
+    let he_dz: Vec<f64> = []
+    let he_len: Vec<f64> = []
+
+    let dir_bhe: Map<u64, u32> = Map.new()
+    for t in 0..nt {
+        let f: u32 = faces.tri_face[t]
+        let fi: u64 = f.to_u64()
+        let fnx: f64 = faces.fnx[fi]
+        let fny: f64 = faces.fny[fi]
+        let fnz: f64 = faces.fnz[fi]
+        let vs: [u32; 3] = [c.ta[t], c.tb[t], c.tc[t]]
+        for ei in 0..3 {
+            let u: u32 = vs[ei]
+            let v: u32 = vs[(ei + 1) % 3]
+            let nb: u32 = he_map.lookup(m3d_edge_key(v, u)) ?? M3D_NIL
+            let nb_f: u32 = if nb != M3D_NIL { faces.tri_face[nb.to_u64()] } else { M3D_NIL }
+            if nb_f == f { continue }
+            let ui: u64 = u.to_u64()
+            let vi: u64 = v.to_u64()
+            let ex: f64 = c.vx[vi] - c.vx[ui]
+            let ey: f64 = c.vy[vi] - c.vy[ui]
+            let ez: f64 = c.vz[vi] - c.vz[ui]
+            let elen: f64 = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+            if elen <= 1e-12 { continue }
+            let inv: f64 = 1.0 / elen
+            let dx: f64 = ex * inv
+            let dy: f64 = ey * inv
+            let dz: f64 = ez * inv
+            // Inward normal in face plane: n_f x d
+            let mx: f64 = fny * dz - fnz * dy
+            let my: f64 = fnz * dx - fnx * dz
+            let mz: f64 = fnx * dy - fny * dx
+
+            let hid: u32 = he_u.len().to_u32()
+            he_u.push(u)
+            he_v.push(v)
+            he_f.push(f)
+            he_twin.push(M3D_NIL)
+            he_ue.push(M3D_NIL)
+            he_next.push(M3D_NIL)
+            he_prev.push(M3D_NIL)
+            he_loop.push(M3D_NIL)
+            he_mx.push(mx)
+            he_my.push(my)
+            he_mz.push(mz)
+            he_dx.push(dx)
+            he_dy.push(dy)
+            he_dz.push(dz)
+            he_len.push(elen)
+            dir_bhe.insert(m3d_edge_key(u, v), hid)
+        }
+    }
+
+    let nhe: u64 = he_u.len()
+    let ue_he0: Vec<u32> = []
+    let ue_he1: Vec<u32> = []
+    let ue_sel: Vec<bool> = []
+    let ue_convex: Vec<bool> = []
+    let ue_alpha: Vec<f64> = []
+    let ue_w: Vec<f64> = []
+
+    for h in 0..nhe {
+        if he_ue[h] != M3D_NIL { continue }
+        let u: u32 = he_u[h]
+        let v: u32 = he_v[h]
+        let tw: u32 = dir_bhe.lookup(m3d_edge_key(v, u)) ?? M3D_NIL
+        if tw == M3D_NIL { continue }
+        let twi: u64 = tw.to_u64()
+        let ue_id: u32 = ue_he0.len().to_u32()
+        he_twin[h] = tw
+        he_twin[twi] = h.to_u32()
+        he_ue[h] = ue_id
+        he_ue[twi] = ue_id
+        ue_he0.push(h.to_u32())
+        ue_he1.push(tw)
+
+        let fa: u64 = he_f[h].to_u64()
+        let fb: u64 = he_f[twi].to_u64()
+        let dot_n: f64 = std.f64.clamp(
+            faces.fnx[fa] * faces.fnx[fb] + faces.fny[fa] * faces.fny[fb] + faces.fnz[fa] * faces.fnz[fb],
+            -1.0, 1.0,
+        )
+        let alpha: f64 = std.f64.acos(dot_n)
+        let cvx_dot: f64 = faces.fnx[fb] * he_mx[h] + faces.fny[fb] * he_my[h] + faces.fnz[fb] * he_mz[h]
+        ue_sel.push(false)
+        ue_convex.push(cvx_dot < 0.0)
+        ue_alpha.push(alpha)
+        ue_w.push(std.f64.cos(alpha * 0.5))
+    }
+
+    // Chain boundary halfedges per face into oriented loops using (face, vert) outgoing lists.
+    let f_out_head: Map<u64, u32> = Map.new()
+    let f_out_next: Vec<u32> = Vec.with_capacity<u32>(nhe)
+    for h in 0..nhe {
+        let key: u64 = m3d_edge_key(he_f[h], he_u[h])
+        f_out_next.push(f_out_head.lookup(key) ?? M3D_NIL)
+        f_out_head.insert(key, h.to_u32())
+    }
+
+    let loop_f: Vec<u32> = []
+    let loop_start: Vec<u64> = []
+    let loop_end: Vec<u64> = []
+    let loop_hes: Vec<u32> = []
+    let loop_is_outer: Vec<bool> = []
+    let face_l_head: Vec<u32> = Vec.with_capacity<u32>(faces.face_count)
+    for _ in 0..faces.face_count { face_l_head.push(M3D_NIL) }
+    let face_l_next: Vec<u32> = []
+
+    for h0 in 0..nhe {
+        if he_loop[h0] != M3D_NIL { continue }
+        let lid: u32 = loop_f.len().to_u32()
+        let fid: u32 = he_f[h0]
+        let fi: u64 = fid.to_u64()
+        let start: u64 = loop_hes.len()
+        let cur: u32 = h0.to_u32()
+        let guard: u64 = 0
+        while cur != M3D_NIL && he_loop[cur.to_u64()] == M3D_NIL && guard <= nhe {
+            guard += 1
+            let ci: u64 = cur.to_u64()
+            he_loop[ci] = lid
+            loop_hes.push(cur)
+            let v: u32 = he_v[ci]
+            let key: u64 = m3d_edge_key(fid, v)
+            let cand: u32 = f_out_head.lookup(key) ?? M3D_NIL
+            let nxt: u32 = M3D_NIL
+            while cand != M3D_NIL {
+                if he_loop[cand.to_u64()] == M3D_NIL {
+                    nxt = cand
+                    break
+                }
+                cand = f_out_next[cand.to_u64()]
+            }
+            cur = nxt
+        }
+        let end: u64 = loop_hes.len()
+        let cnt: u64 = end - start
+        for k in 0..cnt {
+            let hc: u64 = loop_hes[start + k].to_u64()
+            let hn: u32 = loop_hes[start + ((k + 1) % cnt)]
+            let hp: u32 = loop_hes[start + ((k + cnt - 1) % cnt)]
+            he_next[hc] = hn
+            he_prev[hc] = hp
+        }
+        // Check outer vs hole via signed 2D area in face frame.
+        let p2x: Vec<f64> = []
+        let p2y: Vec<f64> = []
+        for k in start..end {
+            let ui: u64 = he_u[loop_hes[k].to_u64()].to_u64()
+            let dx: f64 = c.vx[ui] - faces.fpx[fi]
+            let dy: f64 = c.vy[ui] - faces.fpy[fi]
+            let dz: f64 = c.vz[ui] - faces.fpz[fi]
+            p2x.push(dx * faces.fux[fi] + dy * faces.fuy[fi] + dz * faces.fuz[fi])
+            p2y.push(dx * faces.fvx[fi] + dy * faces.fvy[fi] + dz * faces.fvz[fi])
+        }
+        let area: f64 = m3d_loop_area_2d(p2x.view_of(), p2y.view_of(), 0, p2x.len())
+        loop_f.push(fid)
+        loop_start.push(start)
+        loop_end.push(end)
+        loop_is_outer.push(area > 0.0)
+        face_l_next.push(face_l_head[fi])
+        face_l_head[fi] = lid
+    }
+
+    M3dBGraph {
+        he_u: he_u, he_v: he_v, he_f: he_f, he_twin: he_twin, he_ue: he_ue,
+        he_next: he_next, he_prev: he_prev, he_loop: he_loop,
+        he_mx: he_mx, he_my: he_my, he_mz: he_mz,
+        he_dx: he_dx, he_dy: he_dy, he_dz: he_dz, he_len: he_len,
+        ue_he0: ue_he0, ue_he1: ue_he1, ue_sel: ue_sel, ue_convex: ue_convex, ue_alpha: ue_alpha, ue_w: ue_w,
+        loop_f: loop_f, loop_start: loop_start, loop_end: loop_end, loop_hes: loop_hes, loop_is_outer: loop_is_outer,
+        face_l_head: face_l_head, face_l_next: face_l_next,
+    }
+}
+
+priv fn m3d_chamfer_attempt(
+    d: f64,
+    segs: u32,
+    c: M3dClean,
+    faces: M3dFaces,
+    bg: M3dBGraph,
+    v_out_head: Vec<u32>,
+    v_out_next: Vec<u32>,
+    do_validate: bool,
+    emit_mesh: bool,
+) -> (bool, Mesh) {
+    let nhe: u64 = bg.he_u.len()
+    let nue: u64 = bg.ue_he0.len()
+    let nv: u64 = c.vx.len()
+
+    // Compute per-undirected-edge setback s = d * min(2.5, tan(alpha/2)).
+    let ue_s: Vec<f64> = Vec.with_capacity<f64>(nue)
+    for e in 0..nue {
+        if bg.ue_sel[e] {
+            let half: f64 = bg.ue_alpha[e] * 0.5
+            let cs: f64 = std.f64.cos(half)
+            let sn: f64 = std.f64.sin(half)
+            let tval: f64 = if std.f64.abs(cs) > 1e-4 { sn / cs } else { 2.5 }
+            ue_s.push(d * std.f64.min(2.5, tval))
+        } else {
+            ue_s.push(0.0)
+        }
+    }
+
+    // Per-halfedge start corner point P_h (corresponding to vertex he_u[h] on face he_f[h]).
+    let cx: Vec<f64> = Vec.with_capacity<f64>(nhe)
+    let cy: Vec<f64> = Vec.with_capacity<f64>(nhe)
+    let cz: Vec<f64> = Vec.with_capacity<f64>(nhe)
+    for h in 0..nhe {
+        let hp: u64 = bg.he_prev[h].to_u64()
+        let ui: u64 = bg.he_u[h].to_u64()
+        let fi: u64 = bg.he_f[h].to_u64()
+        let s1: f64 = if bg.he_ue[hp] != M3D_NIL { ue_s[bg.he_ue[hp].to_u64()] } else { 0.0 }
+        let s2: f64 = if bg.he_ue[h] != M3D_NIL { ue_s[bg.he_ue[h].to_u64()] } else { 0.0 }
+        if s1 == 0.0 && s2 == 0.0 {
+            cx.push(c.vx[ui])
+            cy.push(c.vy[ui])
+            cz.push(c.vz[ui])
+        } else {
+            let (px, py, pz) = m3d_inset_corner_3d(
+                c.vx[ui], c.vy[ui], c.vz[ui],
+                bg.he_mx[hp], bg.he_my[hp], bg.he_mz[hp], s1,
+                bg.he_mx[h], bg.he_my[h], bg.he_mz[h], s2,
+                faces.fnx[fi], faces.fny[fi], faces.fnz[fi],
+                faces.fux[fi], faces.fuy[fi], faces.fuz[fi],
+                faces.fvx[fi], faces.fvy[fi], faces.fvz[fi],
+            )
+            cx.push(px)
+            cy.push(py)
+            cz.push(pz)
+        }
+    }
+
+    // Track per-vertex cyclic ring metadata for Case 1 (1 beveled edge) & Case 2/3 shared points.
+    let v_kind: Vec<u8> = Vec.with_capacity<u8>(nv)
+    let v_h_sel: Vec<u32> = Vec.with_capacity<u32>(nv)
+    let v_use_fan: Vec<bool> = Vec.with_capacity<bool>(nv)
+    let ring_hes: Vec<u32> = []
+    let ring_start: Vec<u64> = Vec.with_capacity<u64>(nv)
+    let ring_end: Vec<u64> = Vec.with_capacity<u64>(nv)
+
+    for v in 0..nv {
+        let rs: u64 = ring_hes.len()
+        ring_start.push(rs)
+        let h0: u32 = v_out_head[v]
+        if h0 == M3D_NIL {
+            ring_end.push(rs)
+            v_kind.push(0u8)
+            v_h_sel.push(M3D_NIL)
+            v_use_fan.push(false)
+            continue
+        }
+        // Build CCW cyclic list of outgoing boundary halfedges around vertex v.
+        let deg: u64 = 0
+        let tmp_h: u32 = h0
+        while tmp_h != M3D_NIL {
+            deg += 1
+            tmp_h = v_out_next[tmp_h.to_u64()]
+        }
+        let cur: u32 = h0
+        let ok_cycle: bool = true
+        for _ in 0..deg {
+            ring_hes.push(cur)
+            let hp: u32 = bg.he_prev[cur.to_u64()]
+            if hp == M3D_NIL { ok_cycle = false; break }
+            let tw: u32 = bg.he_twin[hp.to_u64()]
+            if tw == M3D_NIL { ok_cycle = false; break }
+            if tw == h0 { break }
+            cur = tw
+        }
+        let re: u64 = ring_hes.len()
+        ring_end.push(re)
+        let k: u64 = re - rs
+        if !ok_cycle || k < 2 {
+            v_kind.push(0u8)
+            v_h_sel.push(M3D_NIL)
+            v_use_fan.push(false)
+            continue
+        }
+
+        // Count beveled edges in cycle.
+        let m: u64 = 0
+        let first_sel: u64 = 0
+        for i in 0..k {
+            let hi: u64 = ring_hes[rs + i].to_u64()
+            let ue: u32 = bg.he_ue[hi]
+            if ue != M3D_NIL && bg.ue_sel[ue.to_u64()] {
+                if m == 0 { first_sel = i }
+                m += 1
+            }
+        }
+
+        if m == 0 {
+            v_kind.push(0u8)
+            v_h_sel.push(M3D_NIL)
+            v_use_fan.push(false)
+        } else if m == 1 {
+            // Single beveled edge ending at v (e.g., L-bracket concave corner with edgeFilter='concave').
+            let h_sel: u32 = ring_hes[rs + first_sel]
+            let hs: u64 = h_sel.to_u64()
+            let tw_sel: u64 = bg.he_twin[hs].to_u64()
+            let hp_sel: u64 = bg.he_prev[hs].to_u64()
+            let hn_tw: u64 = bg.he_next[tw_sel].to_u64()
+            // Check whether spanning face F_c (k==3) contains the entire bevel arc within plane tolerance.
+            let use_fan: bool = k > 3
+            if !use_fan {
+                let f_c: u64 = bg.he_f[bg.he_twin[hp_sel].to_u64()].to_u64()
+                let d_a: f64 = std.f64.abs(faces.fnx[f_c] * cx[hs] + faces.fny[f_c] * cy[hs] + faces.fnz[f_c] * cz[hs] - faces.fd[f_c])
+                let d_b: f64 = std.f64.abs(faces.fnx[f_c] * cx[hn_tw] + faces.fny[f_c] * cy[hn_tw] + faces.fnz[f_c] * cz[hn_tw] - faces.fd[f_c])
+                let ptol: f64 = std.f64.max(1e-5, c.coord_scale * 1e-6)
+                if d_a > ptol || d_b > ptol { use_fan = true }
+            }
+            v_kind.push(1u8)
+            v_h_sel.push(h_sel)
+            v_use_fan.push(use_fan)
+        } else {
+            v_kind.push(if m == 2 { 2u8 } else { 3u8 })
+            v_h_sel.push(M3D_NIL)
+            v_use_fan.push(false)
+            // Synchronize any non-beveled seam between two beveled edges so adjacent faces share one point.
+            for i in 0..k {
+                let hi: u64 = ring_hes[rs + i].to_u64()
+                let ue_i: u32 = bg.he_ue[hi]
+                if ue_i != M3D_NIL && bg.ue_sel[ue_i.to_u64()] { continue }
+                let h_prev_c: u64 = ring_hes[rs + ((i + k - 1) % k)].to_u64()
+                let h_next_c: u64 = ring_hes[rs + ((i + 1) % k)].to_u64()
+                let p_sel: bool = bg.he_ue[h_prev_c] != M3D_NIL && bg.ue_sel[bg.he_ue[h_prev_c].to_u64()]
+                let n_sel: bool = bg.he_ue[h_next_c] != M3D_NIL && bg.ue_sel[bg.he_ue[h_next_c].to_u64()]
+                if p_sel && n_sel {
+                    let h_tw_in: u64 = bg.he_next[bg.he_twin[hi].to_u64()].to_u64()
+                    let mx: f64 = 0.5 * (cx[hi] + cx[h_tw_in])
+                    let my: f64 = 0.5 * (cy[hi] + cy[h_tw_in])
+                    let mz: f64 = 0.5 * (cz[hi] + cz[h_tw_in])
+                    cx[hi] = mx; cy[hi] = my; cz[hi] = mz
+                    cx[h_tw_in] = mx; cy[h_tw_in] = my; cz[h_tw_in] = mz
+                }
+            }
+        }
+    }
+
+    // Validate all shortened edges preserve positive direction and face loops remain valid/non-degenerate.
+    if do_validate {
+        let nl: u64 = bg.loop_f.len()
+        for l in 0..nl {
+            let ls: u64 = bg.loop_start[l]
+            let le: u64 = bg.loop_end[l]
+            let fi: u64 = bg.loop_f[l].to_u64()
+            let p2x: Vec<f64> = []
+            let p2y: Vec<f64> = []
+            for k in ls..le {
+                let h: u64 = bg.loop_hes[k].to_u64()
+                let hn: u64 = bg.he_next[h].to_u64()
+                let ui: u64 = bg.he_u[h].to_u64()
+                let vi: u64 = bg.he_v[h].to_u64()
+                let ox: f64 = c.vx[vi] - c.vx[ui]
+                let oy: f64 = c.vy[vi] - c.vy[ui]
+                let oz: f64 = c.vz[vi] - c.vz[ui]
+                let olen2: f64 = ox * ox + oy * oy + oz * oz
+                let nx_e: f64 = cx[hn] - cx[h]
+                let ny_e: f64 = cy[hn] - cy[h]
+                let nz_e: f64 = cz[hn] - cz[h]
+                let dot_d: f64 = ox * nx_e + oy * ny_e + oz * nz_e
+                if dot_d <= 1e-6 * olen2 { return (false, mesh_empty()) }
+                let dx: f64 = cx[h] - faces.fpx[fi]
+                let dy: f64 = cy[h] - faces.fpy[fi]
+                let dz: f64 = cz[h] - faces.fpz[fi]
+                p2x.push(dx * faces.fux[fi] + dy * faces.fuy[fi] + dz * faces.fuz[fi])
+                p2y.push(dx * faces.fvx[fi] + dy * faces.fvy[fi] + dz * faces.fvz[fi])
+            }
+            let area: f64 = m3d_loop_area_2d(p2x.view_of(), p2y.view_of(), 0, p2x.len())
+            if bg.loop_is_outer[l] {
+                if area <= 1e-9 { return (false, mesh_empty()) }
+            } else {
+                if area >= -1e-9 { return (false, mesh_empty()) }
+            }
+            // Self-intersection guard for loops up to 192 vertices.
+            let mlen: u64 = p2x.len()
+            if mlen >= 4 && mlen <= 192 {
+                for i in 0..mlen {
+                    let i1: u64 = (i + 1) % mlen
+                    for j in (i + 2)..mlen {
+                        if i == 0 && j == mlen - 1 { continue }
+                        let j1: u64 = (j + 1) % mlen
+                        if m3d_seg_cross_2d(p2x[i], p2y[i], p2x[i1], p2y[i1], p2x[j], p2y[j], p2x[j1], p2y[j1]) {
+                            return (false, mesh_empty())
+                        }
+                    }
+                }
+            }
+        }
+        // Check Case 1 non-coplanar fan corner validity and hole-in-outer containment.
+        for f in 0..faces.face_count {
+            let l_outer: u32 = bg.face_l_head[f]
+            if l_outer == M3D_NIL { continue }
+            let cur_l: u32 = l_outer
+            let has_hole: bool = false
+            while cur_l != M3D_NIL {
+                if !bg.loop_is_outer[cur_l.to_u64()] { has_hole = true }
+                cur_l = bg.face_l_next[cur_l.to_u64()]
+            }
+            if !has_hole { continue }
+            // Verify every hole's first vertex still lies inside some outer loop of face f.
+            let ch: u32 = l_outer
+            while ch != M3D_NIL {
+                let chi: u64 = ch.to_u64()
+                if !bg.loop_is_outer[chi] {
+                    let h0: u64 = bg.loop_hes[bg.loop_start[chi]].to_u64()
+                    let dx0: f64 = cx[h0] - faces.fpx[f]
+                    let dy0: f64 = cy[h0] - faces.fpy[f]
+                    let dz0: f64 = cz[h0] - faces.fpz[f]
+                    let hx: f64 = dx0 * faces.fux[f] + dy0 * faces.fuy[f] + dz0 * faces.fuz[f]
+                    let hy: f64 = dx0 * faces.fvx[f] + dy0 * faces.fvy[f] + dz0 * faces.fvz[f]
+                    let inside_any: bool = false
+                    let co: u32 = l_outer
+                    while co != M3D_NIL {
+                        let coi: u64 = co.to_u64()
+                        if bg.loop_is_outer[coi] {
+                            let oxs: Vec<f64> = []
+                            let oys: Vec<f64> = []
+                            for k in bg.loop_start[coi]..bg.loop_end[coi] {
+                                let hh: u64 = bg.loop_hes[k].to_u64()
+                                let ddx: f64 = cx[hh] - faces.fpx[f]
+                                let ddy: f64 = cy[hh] - faces.fpy[f]
+                                let ddz: f64 = cz[hh] - faces.fpz[f]
+                                oxs.push(ddx * faces.fux[f] + ddy * faces.fuy[f] + ddz * faces.fuz[f])
+                                oys.push(ddx * faces.fvx[f] + ddy * faces.fvy[f] + ddz * faces.fvz[f])
+                            }
+                            if m3d_pt_in_loop_2d(oxs.view_of(), oys.view_of(), 0, oxs.len(), hx, hy) {
+                                inside_any = true
+                                break
+                            }
+                        }
+                        co = bg.face_l_next[coi]
+                    }
+                    if !inside_any { return (false, mesh_empty()) }
+                }
+                ch = bg.face_l_next[chi]
+            }
+        }
+    }
+
+    if !emit_mesh { return (true, mesh_empty()) }
+
+    // Allocate shared output vertex pool for exact conformal halfedge matching.
+    let ovx: Vec<f64> = []
+    let ovy: Vec<f64> = []
+    let ovz: Vec<f64> = []
+    let ota: Vec<u32> = []
+    let otb: Vec<u32> = []
+    let otc: Vec<u32> = []
+
+    // One vertex ID per halfedge corner P_h (shared across non-beveled neighbor faces!).
+    let he_vid: Vec<u32> = Vec.with_capacity<u32>(nhe)
+    for _ in 0..nhe { he_vid.push(M3D_NIL) }
+    for v in 0..nv {
+        let rs: u64 = ring_start[v]
+        let re: u64 = ring_end[v]
+        if rs >= re { continue }
+        if v_kind[v] == 0u8 || (v_kind[v] == 1u8 && v_use_fan[v]) {
+            let vid: u32 = ovx.len().to_u32()
+            ovx.push(c.vx[v])
+            ovy.push(c.vy[v])
+            ovz.push(c.vz[v])
+            for i in rs..re {
+                he_vid[ring_hes[i].to_u64()] = vid
+            }
+            continue
+        }
+        if v_kind[v] == 1u8 && !v_use_fan[v] {
+            let hs: u64 = v_h_sel[v].to_u64()
+            let hn_tw: u64 = bg.he_next[bg.he_twin[hs].to_u64()].to_u64()
+            let va: u32 = ovx.len().to_u32()
+            ovx.push(cx[hs]); ovy.push(cy[hs]); ovz.push(cz[hs])
+            let vb: u32 = ovx.len().to_u32()
+            ovx.push(cx[hn_tw]); ovy.push(cy[hn_tw]); ovz.push(cz[hn_tw])
+            he_vid[hs] = va
+            he_vid[hn_tw] = vb
+            // Fill any remaining corners with va/vb if k == 3 (spanning face injects arc anyway).
+            for i in rs..re {
+                let hi: u64 = ring_hes[i].to_u64()
+                if he_vid[hi] == M3D_NIL { he_vid[hi] = va }
+            }
+            continue
+        }
+        // Assign one vertex ID per contiguous non-beveled face group around v.
+        let k: u64 = re - rs
+        for i in 0..k {
+            let hi: u64 = ring_hes[rs + i].to_u64()
+            if he_vid[hi] != M3D_NIL { continue }
+            let vid: u32 = ovx.len().to_u32()
+            ovx.push(cx[hi])
+            ovy.push(cy[hi])
+            ovz.push(cz[hi])
+            he_vid[hi] = vid
+            let ue_hi: u32 = bg.he_ue[hi]
+            if ue_hi != M3D_NIL && !bg.ue_sel[ue_hi.to_u64()] {
+                let h_tw_in: u64 = bg.he_next[bg.he_twin[hi].to_u64()].to_u64()
+                if he_vid[h_tw_in] == M3D_NIL { he_vid[h_tw_in] = vid }
+            }
+        }
+        // Propagate vertex IDs across non-beveled edges connecting faces in the same group.
+        for _ in 0..k {
+            for i in 0..k {
+                let hi: u64 = ring_hes[rs + i].to_u64()
+                let ue_hi: u32 = bg.he_ue[hi]
+                if ue_hi == M3D_NIL || bg.ue_sel[ue_hi.to_u64()] { continue }
+                let h_adj: u64 = bg.he_next[bg.he_twin[hi].to_u64()].to_u64()
+                he_vid[h_adj] = he_vid[hi]
+            }
+        }
+    }
+
+    // Allocate bevel profile vertices Q[0..=N] for every directed beveled halfedge h (starting at he_u[h]!).
+    // Profile for halfedge h runs from F_h (j=0 => he_vid[h]) to F_twin (j=N => he_vid[he_next[twin(h)]]).
+    let np: u64 = (segs + 1u32).to_u64()
+    let he_prof: Vec<u32> = Vec.with_capacity<u32>(nhe * np)
+    for _ in 0..(nhe * np) { he_prof.push(M3D_NIL) }
+    let n_f64: f64 = segs.to_f64()
+
+    for e in 0..nue {
+        if !bg.ue_sel[e] { continue }
+        let h0: u64 = bg.ue_he0[e].to_u64()
+        let h1: u64 = bg.ue_he1[e].to_u64()
+        let w: f64 = bg.ue_w[e]
+        let dx: f64 = bg.he_dx[h0]
+        let dy: f64 = bg.he_dy[h0]
+        let dz: f64 = bg.he_dz[h0]
+        let ui: u64 = bg.he_u[h0].to_u64()
+        let vi: u64 = bg.he_v[h0].to_u64()
+        let p0x: f64 = c.vx[ui]
+        let p0y: f64 = c.vy[ui]
+        let p0z: f64 = c.vz[ui]
+
+        // Start endpoint (u): A = he_vid[h0] (on F0), B = he_vid[he_next[h1]] (on F1).
+        let hn1: u64 = bg.he_next[h1].to_u64()
+        let au: u32 = he_vid[h0]
+        let bu: u32 = he_vid[hn1]
+        let aux: f64 = ovx[au.to_u64()]
+        let auy: f64 = ovy[au.to_u64()]
+        let auz: f64 = ovz[au.to_u64()]
+        let bux: f64 = ovx[bu.to_u64()]
+        let buy: f64 = ovy[bu.to_u64()]
+        let buz: f64 = ovz[bu.to_u64()]
+        let tu: f64 = 0.5 * (((aux - p0x) * dx + (auy - p0y) * dy + (auz - p0z) * dz) + ((bux - p0x) * dx + (buy - p0y) * dy + (buz - p0z) * dz))
+        let cux: f64 = p0x + tu * dx
+        let cuy: f64 = p0y + tu * dy
+        let cuz: f64 = p0z + tu * dz
+        he_prof[h0 * np] = au
+        he_prof[h0 * np + segs.to_u64()] = bu
+        for j in 1u32..segs {
+            let ji: u64 = j.to_u64()
+            if au == bu {
+                he_prof[h0 * np + ji] = au
+            } else {
+                let (qx, qy, qz) = m3d_eval_bevel_point(aux, auy, auz, bux, buy, buz, cux, cuy, cuz, w, ji.to_f64() / n_f64)
+                let qid: u32 = ovx.len().to_u32()
+                ovx.push(qx)
+                ovy.push(qy)
+                ovz.push(qz)
+                he_prof[h0 * np + ji] = qid
+            }
+        }
+
+        // End endpoint (v): A = he_vid[h1] (on F1), B = he_vid[he_next[h0]] (on F0).
+        let hn0: u64 = bg.he_next[h0].to_u64()
+        let av: u32 = he_vid[h1]
+        let bv: u32 = he_vid[hn0]
+        let avx: f64 = ovx[av.to_u64()]
+        let avy: f64 = ovy[av.to_u64()]
+        let avz: f64 = ovz[av.to_u64()]
+        let bvx: f64 = ovx[bv.to_u64()]
+        let bvy: f64 = ovy[bv.to_u64()]
+        let bvz: f64 = ovz[bv.to_u64()]
+        let p1x: f64 = c.vx[vi]
+        let p1y: f64 = c.vy[vi]
+        let p1z: f64 = c.vz[vi]
+        let tv: f64 = 0.5 * (((avx - p1x) * dx + (avy - p1y) * dy + (avz - p1z) * dz) + ((bvx - p1x) * dx + (bvy - p1y) * dy + (bvz - p1z) * dz))
+        let cvx: f64 = p1x + tv * dx
+        let cvy: f64 = p1y + tv * dy
+        let cvz: f64 = p1z + tv * dz
+        he_prof[h1 * np] = av
+        he_prof[h1 * np + segs.to_u64()] = bv
+        for j in 1u32..segs {
+            let ji: u64 = j.to_u64()
+            if av == bv {
+                he_prof[h1 * np + ji] = av
+            } else {
+                let (qx, qy, qz) = m3d_eval_bevel_point(avx, avy, avz, bvx, bvy, bvz, cvx, cvy, cvz, w, ji.to_f64() / n_f64)
+                let qid: u32 = ovx.len().to_u32()
+                ovx.push(qx)
+                ovy.push(qy)
+                ovz.push(qz)
+                he_prof[h1 * np + ji] = qid
+            }
+        }
+
+        // Emit bevel strip quads between profile u (he_prof[h0][0..=N]) and profile v (he_prof[h1][N..=0]).
+        for j in 0u32..segs {
+            let j0: u64 = j.to_u64()
+            let j1: u64 = (j + 1u32).to_u64()
+            let qu0: u32 = he_prof[h0 * np + j0]
+            let qu1: u32 = he_prof[h0 * np + j1]
+            let qv0: u32 = he_prof[h1 * np + (segs.to_u64() - j0)]
+            let qv1: u32 = he_prof[h1 * np + (segs.to_u64() - j1)]
+            if qu0 != qu1 && qu1 != qv1 && qv1 != qu0 {
+                ota.push(qu0); otb.push(qu1); otc.push(qv1)
+            }
+            if qu0 != qv1 && qv1 != qv0 && qv0 != qu0 {
+                ota.push(qu0); otb.push(qv1); otc.push(qv0)
+            }
+        }
+    }
+
+    // Emit inset planar faces (injecting Case 1 bevel arc vertices on spanning faces!).
+    for f in 0..faces.face_count {
+        let lh: u32 = bg.face_l_head[f]
+        if lh == M3D_NIL { continue }
+        let lx: Vec<f64> = []
+        let ly: Vec<f64> = []
+        let lz: Vec<f64> = []
+        let lids: Vec<u32> = []
+        let roff: Vec<u64> = []
+        let rend: Vec<u64> = []
+        let cur_l: u32 = lh
+        while cur_l != M3D_NIL {
+            let li: u64 = cur_l.to_u64()
+            let s0: u64 = lids.len()
+            roff.push(s0)
+            for k in bg.loop_start[li]..bg.loop_end[li] {
+                let h: u64 = bg.loop_hes[k].to_u64()
+                let ui: u64 = bg.he_u[h].to_u64()
+                let hp: u64 = bg.he_prev[h].to_u64()
+                let vid: u32 = he_vid[h]
+                let h_sel: bool = bg.he_ue[h] != M3D_NIL && bg.ue_sel[bg.he_ue[h].to_u64()]
+                let hp_sel: bool = bg.he_ue[hp] != M3D_NIL && bg.ue_sel[bg.he_ue[hp].to_u64()]
+                if v_kind[ui] == 1u8 && !h_sel && !hp_sel && !v_use_fan[ui] {
+                    let hs: u64 = v_h_sel[ui].to_u64()
+                    let j: u32 = segs + 1u32
+                    while j > 0u32 {
+                        j -= 1u32
+                        let qid: u32 = he_prof[hs * np + j.to_u64()]
+                        lx.push(ovx[qid.to_u64()])
+                        ly.push(ovy[qid.to_u64()])
+                        lz.push(ovz[qid.to_u64()])
+                        lids.push(qid)
+                    }
+                } else {
+                    lx.push(ovx[vid.to_u64()])
+                    ly.push(ovy[vid.to_u64()])
+                    lz.push(ovz[vid.to_u64()])
+                    lids.push(vid)
+                }
+            }
+            rend.push(lids.len())
+            cur_l = bg.face_l_next[li]
+        }
+        if !m3d_emit_poly_face(
+            f, faces,
+            lx.view_of(), ly.view_of(), lz.view_of(), lids.view_of(),
+            roff.view_of(), rend.view_of(),
+            mut ota, mut otb, mut otc,
+        ) {
+            return (false, mesh_empty())
+        }
+    }
+
+    // Emit Case 3 corner patches (m >= 3 beveled edges).
+    for v in 0..nv {
+        if v_kind[v] != 3u8 { continue }
+        let rs: u64 = ring_start[v]
+        let re: u64 = ring_end[v]
+        let sel_hes: Vec<u32> = []
+        let sel_ues: Vec<u32> = []
+        for i in rs..re {
+            let hi: u32 = ring_hes[i]
+            let ue: u32 = bg.he_ue[hi.to_u64()]
+            if ue != M3D_NIL && bg.ue_sel[ue.to_u64()] {
+                sel_hes.push(hi)
+                sel_ues.push(ue)
+            }
+        }
+        let m: u64 = sel_hes.len()
+        if m < 3 { continue }
+
+        if m == 3 {
+            // Note: sel_hes walks clockwise around V viewed from outside:
+            //   h0: P0 -> P1, h1: P2 -> P0, h2: P1 -> P2
+            // Strip edges use h[k]: j=0 -> j=N, so corner patch twins use reversed direction!
+            let h0: u64 = sel_hes[0].to_u64()
+            let h1: u64 = sel_hes[1].to_u64()
+            let h2: u64 = sel_hes[2].to_u64()
+            let p0_id: u32 = he_prof[h0 * np]
+            let p1_id: u32 = he_prof[h2 * np]
+            let p2_id: u32 = he_prof[h1 * np]
+            if segs == 1u32 {
+                ota.push(p0_id); otb.push(p2_id); otc.push(p1_id)
+                continue
+            }
+
+            let c0: bool = bg.ue_convex[sel_ues[0].to_u64()]
+            let c1: bool = bg.ue_convex[sel_ues[1].to_u64()]
+            let c2: bool = bg.ue_convex[sel_ues[2].to_u64()]
+            let use_sphere: bool = false
+            let ox: f64 = 0.0
+            let oy: f64 = 0.0
+            let oz: f64 = 0.0
+            if c0 == c1 && c1 == c2 {
+                let f0: u64 = bg.he_f[h0].to_u64()
+                let f1: u64 = bg.he_f[h2].to_u64()
+                let f2: u64 = bg.he_f[h1].to_u64()
+                let sgn: f64 = if c0 { -d } else { d }
+                let (sok, sx, sy, sz) = m3d_solve_3x3(
+                    faces.fnx[f0], faces.fny[f0], faces.fnz[f0], faces.fd[f0] + sgn,
+                    faces.fnx[f1], faces.fny[f1], faces.fnz[f1], faces.fd[f1] + sgn,
+                    faces.fnx[f2], faces.fny[f2], faces.fnz[f2], faces.fd[f2] + sgn,
+                )
+                if sok {
+                    let r0: f64 = std.f64.sqrt((ovx[p0_id.to_u64()] - sx) * (ovx[p0_id.to_u64()] - sx) + (ovy[p0_id.to_u64()] - sy) * (ovy[p0_id.to_u64()] - sy) + (ovz[p0_id.to_u64()] - sz) * (ovz[p0_id.to_u64()] - sz))
+                    let r1: f64 = std.f64.sqrt((ovx[p1_id.to_u64()] - sx) * (ovx[p1_id.to_u64()] - sx) + (ovy[p1_id.to_u64()] - sy) * (ovy[p1_id.to_u64()] - sy) + (ovz[p1_id.to_u64()] - sz) * (ovz[p1_id.to_u64()] - sz))
+                    let r2: f64 = std.f64.sqrt((ovx[p2_id.to_u64()] - sx) * (ovx[p2_id.to_u64()] - sx) + (ovy[p2_id.to_u64()] - sy) * (ovy[p2_id.to_u64()] - sy) + (ovz[p2_id.to_u64()] - sz) * (ovz[p2_id.to_u64()] - sz))
+                    let tol_r: f64 = 0.02 * d
+                    if std.f64.abs(r0 - d) <= tol_r && std.f64.abs(r1 - d) <= tol_r && std.f64.abs(r2 - d) <= tol_r {
+                        use_sphere = true
+                        ox = sx; oy = sy; oz = sz
+                    }
+                }
+            }
+
+            let p0x: f64 = ovx[p0_id.to_u64()]; let p0y: f64 = ovy[p0_id.to_u64()]; let p0z: f64 = ovz[p0_id.to_u64()]
+            let p1x: f64 = ovx[p1_id.to_u64()]; let p1y: f64 = ovy[p1_id.to_u64()]; let p1z: f64 = ovz[p1_id.to_u64()]
+            let p2x: f64 = ovx[p2_id.to_u64()]; let p2y: f64 = ovy[p2_id.to_u64()]; let p2z: f64 = ovz[p2_id.to_u64()]
+
+            let grid_len: u64 = (segs.to_u64() + 1) * (segs.to_u64() + 2) / 2
+            let grid: Vec<u32> = Vec.with_capacity<u32>(grid_len)
+            for _ in 0..grid_len { grid.push(M3D_NIL) }
+            // Triangle grid vertices matching strip twins:
+            //   (0, 0)   = P0
+            //   (r, 0)   = P0 -> P2 = he_prof[h1][N - r]
+            //   (r, r)   = P0 -> P1 = he_prof[h0][r]
+            //   (N, col) = P2 -> P1 = he_prof[h2][N - col]
+            for r in 0u32..=segs {
+                let ru: u64 = r.to_u64()
+                let row_off: u64 = ru * (ru + 1) / 2
+                for col in 0u32..=r {
+                    let cu: u64 = col.to_u64()
+                    let gid: u64 = row_off + cu
+                    if r == 0u32 {
+                        grid[gid] = p0_id
+                    } else if col == 0u32 {
+                        grid[gid] = he_prof[h1 * np + (segs.to_u64() - ru)]
+                    } else if col == r {
+                        grid[gid] = he_prof[h0 * np + ru]
+                    } else if r == segs {
+                        grid[gid] = he_prof[h2 * np + (segs.to_u64() - cu)]
+                    } else {
+                        let b0: f64 = (segs - r).to_f64() / n_f64
+                        let b2: f64 = (r - col).to_f64() / n_f64
+                        let b1: f64 = col.to_f64() / n_f64
+                        let lx: f64 = b0 * p0x + b1 * p1x + b2 * p2x
+                        let ly: f64 = b0 * p0y + b1 * p1y + b2 * p2y
+                        let lz: f64 = b0 * p0z + b1 * p1z + b2 * p2z
+                        let fx: f64 = lx
+                        let fy: f64 = ly
+                        let fz: f64 = lz
+                        if use_sphere {
+                            let rx: f64 = lx - ox
+                            let ry: f64 = ly - oy
+                            let rz: f64 = lz - oz
+                            let rlen: f64 = std.f64.sqrt(rx * rx + ry * ry + rz * rz)
+                            if rlen > 1e-12 {
+                                let sc: f64 = d / rlen
+                                fx = ox + rx * sc
+                                fy = oy + ry * sc
+                                fz = oz + rz * sc
+                            }
+                        } else {
+                            // Transfinite 3-edge Coons displacement blend for non-spherical / mixed corners.
+                            let w01: f64 = b0 * b1
+                            let w02: f64 = b0 * b2
+                            let w12: f64 = b1 * b2
+                            let wt: f64 = w01 + w02 + w12
+                            if wt > 1e-12 {
+                                let u01: f64 = b1 / (b0 + b1)
+                                let q01_id: u64 = he_prof[h0 * np + std.f64.floor(u01 * n_f64 + 0.5).to_u64()].to_u64()
+                                let l01x: f64 = (1.0 - u01) * p0x + u01 * p1x
+                                let l01y: f64 = (1.0 - u01) * p0y + u01 * p1y
+                                let l01z: f64 = (1.0 - u01) * p0z + u01 * p1z
+
+                                let u02: f64 = b2 / (b0 + b2)
+                                let q02_id: u64 = he_prof[h1 * np + std.f64.floor((1.0 - u02) * n_f64 + 0.5).to_u64()].to_u64()
+                                let l02x: f64 = (1.0 - u02) * p0x + u02 * p2x
+                                let l02y: f64 = (1.0 - u02) * p0y + u02 * p2y
+                                let l02z: f64 = (1.0 - u02) * p0z + u02 * p2z
+
+                                let u12: f64 = b2 / (b1 + b2)
+                                let q12_id: u64 = he_prof[h2 * np + std.f64.floor(u12 * n_f64 + 0.5).to_u64()].to_u64()
+                                let l12x: f64 = (1.0 - u12) * p1x + u12 * p2x
+                                let l12y: f64 = (1.0 - u12) * p1y + u12 * p2y
+                                let l12z: f64 = (1.0 - u12) * p1z + u12 * p2z
+
+                                fx = lx + (w01 * (ovx[q01_id] - l01x) + w02 * (ovx[q02_id] - l02x) + w12 * (ovx[q12_id] - l12x)) / wt
+                                fy = ly + (w01 * (ovy[q01_id] - l01y) + w02 * (ovy[q02_id] - l02y) + w12 * (ovy[q12_id] - l12y)) / wt
+                                fz = lz + (w01 * (ovz[q01_id] - l01z) + w02 * (ovz[q02_id] - l02z) + w12 * (ovz[q12_id] - l12z)) / wt
+                            }
+                        }
+                        let vid: u32 = ovx.len().to_u32()
+                        ovx.push(fx)
+                        ovy.push(fy)
+                        ovz.push(fz)
+                        grid[gid] = vid
+                    }
+                }
+            }
+            for r in 0u32..segs {
+                let r0: u64 = r.to_u64() * (r.to_u64() + 1) / 2
+                let r1: u64 = (r.to_u64() + 1) * (r.to_u64() + 2) / 2
+                for col in 0u32..=r {
+                    let cu: u64 = col.to_u64()
+                    let a_v: u32 = grid[r0 + cu]
+                    let b_v: u32 = grid[r1 + cu]
+                    let c_v: u32 = grid[r1 + cu + 1]
+                    ota.push(a_v); otb.push(b_v); otc.push(c_v)
+                    if col < r {
+                        let d_v: u32 = grid[r0 + cu + 1]
+                        ota.push(a_v); otb.push(c_v); otc.push(d_v)
+                    }
+                }
+            }
+        } else {
+            // m >= 4 beveled edges meeting at v: walk sel_hes forward with profile reversed (j=N..1) so edges match strip twins!
+            let bloop: Vec<u32> = []
+            for i in 0..m {
+                let hi: u64 = sel_hes[i].to_u64()
+                let j_rev: u32 = segs + 1u32
+                while j_rev > 1u32 {
+                    j_rev -= 1u32
+                    bloop.push(he_prof[hi * np + j_rev.to_u64()])
+                }
+            }
+            let blen: u64 = bloop.len()
+            let ax: f64 = 0.0
+            let ay: f64 = 0.0
+            let az: f64 = 0.0
+            for i in 0..blen {
+                let bi: u64 = bloop[i].to_u64()
+                ax += ovx[bi]
+                ay += ovy[bi]
+                az += ovz[bi]
+            }
+            let inv_b: f64 = 1.0 / blen.to_f64()
+            ax *= inv_b
+            ay *= inv_b
+            az *= inv_b
+            if segs >= 2u32 {
+                // Blend apex slightly toward original corner proportionally to arc midpoints.
+                ax = 0.7 * ax + 0.3 * c.vx[v]
+                ay = 0.7 * ay + 0.3 * c.vy[v]
+                az = 0.7 * az + 0.3 * c.vz[v]
+            }
+            let rings: u32 = if segs <= 1u32 { 0u32 } else { (segs / 2u32) }
+            let prev_ring: Vec<u32> = bloop
+            for ri in 1u32..=rings {
+                let t: f64 = ri.to_f64() / (rings + 1u32).to_f64()
+                let next_ring: Vec<u32> = Vec.with_capacity<u32>(blen)
+                for i in 0..blen {
+                    let bi: u64 = prev_ring[i].to_u64()
+                    let nid: u32 = ovx.len().to_u32()
+                    ovx.push(ovx[bi] + (ax - ovx[bi]) * t)
+                    ovy.push(ovy[bi] + (ay - ovy[bi]) * t)
+                    ovz.push(ovz[bi] + (az - ovz[bi]) * t)
+                    next_ring.push(nid)
+                }
+                for i in 0..blen {
+                    let i1: u64 = (i + 1) % blen
+                    ota.push(prev_ring[i]); otb.push(prev_ring[i1]); otc.push(next_ring[i1])
+                    ota.push(prev_ring[i]); otb.push(next_ring[i1]); otc.push(next_ring[i])
+                }
+                prev_ring = next_ring
+            }
+            let apex: u32 = ovx.len().to_u32()
+            ovx.push(ax); ovy.push(ay); ovz.push(az)
+            for i in 0..blen {
+                let i1: u64 = (i + 1) % blen
+                ota.push(prev_ring[i]); otb.push(prev_ring[i1]); otc.push(apex)
+            }
+        }
+    }
+
+    let mesh: Mesh = m3d_compact_mesh(ovx.view_of(), ovy.view_of(), ovz.view_of(), ota.view_of(), otb.view_of(), otc.view_of())
+    if do_validate {
+        if mesh.tris.len() == 0 { return (false, mesh_empty()) }
+        let rep: MeshReport = validate_mesh(mesh.verts.view_of(), mesh.tris.view_of())
+        if !rep.is_manifold || rep.open_edges > 0u32 || rep.non_manifold_edges > 0u32 || rep.volume <= 0.0 {
+            return (false, mesh_empty())
+        }
+    }
+    (true, mesh)
+}
+
+// Returns (mesh, edges_modified, clamped_flag, applied_distance).
+pub fn solid_chamfer_3d(
+    verts: [f64],
+    tris: [u32],
+    distance: f64,
+    segments_in: u32,
+    min_angle_deg: f64,
+    edge_filter: u32,
+    flags: u32,
+) -> (Mesh, u32, u32, f64) {
+    let clean: M3dClean = m3d_clean_mesh(verts, tris)
+    if clean.ta.len() == 0 || !m3d_is_finite(distance) || distance <= 1e-9 {
+        return (m3d_to_mesh(clean), 0u32, 0u32, 0.0)
+    }
+
+    let segs: u32 = if segments_in < 1u32 { 1u32 } else if segments_in > 16u32 { 16u32 } else { segments_in }
+    let he_map: Map<u64, u32> = m3d_build_halfedge_map(clean)
+    let faces: M3dFaces = m3d_build_faces(clean, he_map)
+    let bg: M3dBGraph = m3d_build_bgraph(clean, he_map, faces)
+
+    let min_rad: f64 = std.f64.clamp(min_angle_deg, 1.0, 179.0) * (std.f64.PI / 180.0)
+    let selected: u32 = 0u32
+    for e in 0..bg.ue_he0.len() {
+        let alpha: f64 = bg.ue_alpha[e]
+        if alpha < min_rad { continue }
+        let h0: u64 = bg.ue_he0[e].to_u64()
+        let h1: u64 = bg.ue_he1[e].to_u64()
+        let fa: u64 = bg.he_f[h0].to_u64()
+        let fb: u64 = bg.he_f[h1].to_u64()
+        let cvx: bool = bg.ue_convex[e]
+        let ok_filt: bool = if edge_filter == 1u32 {
+            cvx
+        } else if edge_filter == 2u32 {
+            !cvx
+        } else if edge_filter == 3u32 {
+            faces.fny[fa] > 0.7 || faces.fny[fb] > 0.7
+        } else if edge_filter == 4u32 {
+            faces.fny[fa] < -0.7 || faces.fny[fb] < -0.7
+        } else if edge_filter == 5u32 {
+            std.f64.abs(bg.he_dy[h0]) > 0.7
+        } else {
+            true
+        }
+        if ok_filt {
+            bg.ue_sel[e] = true
+            selected += 1u32
+        }
+    }
+
+    if selected == 0u32 {
+        return (m3d_to_mesh(clean), 0u32, 0u32, 0.0)
+    }
+
+    // Build vertex outgoing boundary halfedge linked lists.
+    let nv: u64 = clean.vx.len()
+    let nhe: u64 = bg.he_u.len()
+    let v_out_head: Vec<u32> = Vec.with_capacity<u32>(nv)
+    for _ in 0..nv { v_out_head.push(M3D_NIL) }
+    let v_out_next: Vec<u32> = Vec.with_capacity<u32>(nhe)
+    for h in 0..nhe {
+        let ui: u64 = bg.he_u[h].to_u64()
+        v_out_next.push(v_out_head[ui])
+        v_out_head[ui] = h.to_u32()
+    }
+
+    let clamp_on: bool = (flags & 1u32) != 0u32
+    let (ok_full, mesh_full) = m3d_chamfer_attempt(
+        distance, segs, clean, faces, bg, v_out_head, v_out_next, clamp_on, true,
+    )
+    if ok_full {
+        return (mesh_full, selected, 0u32, distance)
+    }
+    if !clamp_on {
+        return (m3d_to_mesh(clean), 0u32, 1u32, 0.0)
+    }
+
+    // Binary search largest valid chamfer/fillet distance in [0, distance].
+    let lo: f64 = 0.0
+    let hi: f64 = distance
+    for _ in 0..14 {
+        let mid: f64 = 0.5 * (lo + hi)
+        if mid <= 1e-6 { hi = mid; break }
+        let (ok_m, _) = m3d_chamfer_attempt(
+            mid, segs, clean, faces, bg, v_out_head, v_out_next, true, false,
+        )
+        if ok_m { lo = mid } else { hi = mid }
+    }
+    let safe_d: f64 = lo * 0.98
+    if safe_d > 1e-6 {
+        let (ok_s, mesh_s) = m3d_chamfer_attempt(
+            safe_d, segs, clean, faces, bg, v_out_head, v_out_next, true, true,
+        )
+        if ok_s {
+            return (mesh_s, selected, 1u32, safe_d)
+        }
+    }
+    (m3d_to_mesh(clean), 0u32, 1u32, 0.0)
+}
+
+// =========================================================================
+// PART B: Rank-Aware QEF Hollow Shelling (`solid_shell_3d`)
+// =========================================================================
+
+priv fn m3d_solve_qef(nx: [f64], ny: [f64], nz: [f64], rhs: [f64], max_disp: f64) -> (f64, f64, f64) {
+    let n: u64 = nx.len()
+    if n == 0 { return (0.0, 0.0, 0.0) }
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    let dz: f64 = 0.0
+    if n == 1 {
+        dx = rhs[0] * nx[0]
+        dy = rhs[0] * ny[0]
+        dz = rhs[0] * nz[0]
+    } else if n == 2 {
+        let g01: f64 = nx[0] * nx[1] + ny[0] * ny[1] + nz[0] * nz[1]
+        let det: f64 = 1.0 - g01 * g01
+        if det > 1e-6 {
+            let c0: f64 = (rhs[0] - g01 * rhs[1]) / det
+            let c1: f64 = (rhs[1] - g01 * rhs[0]) / det
+            dx = c0 * nx[0] + c1 * nx[1]
+            dy = c0 * ny[0] + c1 * ny[1]
+            dz = c0 * nz[0] + c1 * nz[1]
+        } else {
+            dx = 0.5 * (rhs[0] * nx[0] + rhs[1] * nx[1])
+            dy = 0.5 * (rhs[0] * ny[0] + rhs[1] * ny[1])
+            dz = 0.5 * (rhs[0] * nz[0] + rhs[1] * nz[1])
+        }
+    } else {
+        // Build 3x3 normal equations (A^T A) dV = A^T b.
+        let a00: f64 = 0.0; let a01: f64 = 0.0; let a02: f64 = 0.0
+        let a11: f64 = 0.0; let a12: f64 = 0.0; let a22: f64 = 0.0
+        let b0: f64 = 0.0; let b1: f64 = 0.0; let b2: f64 = 0.0
+        for i in 0..n {
+            let ix: f64 = nx[i]; let iy: f64 = ny[i]; let iz: f64 = nz[i]; let r: f64 = rhs[i]
+            a00 += ix * ix; a01 += ix * iy; a02 += ix * iz
+            a11 += iy * iy; a12 += iy * iz; a22 += iz * iz
+            b0 += ix * r; b1 += iy * r; b2 += iz * r
+        }
+        let (ok, sx, sy, sz) = m3d_solve_3x3(
+            a00, a01, a02, b0,
+            a01, a11, a12, b1,
+            a02, a12, a22, b2,
+        )
+        if ok {
+            dx = sx; dy = sy; dz = sz
+        } else {
+            // Damped Tikhonov fallback for rank-deficient multi-normal vertices (e.g., cylinder seams).
+            let reg: f64 = 1e-4
+            let (ok2, sx2, sy2, sz2) = m3d_solve_3x3(
+                a00 + reg, a01, a02, b0,
+                a01, a11 + reg, a12, b1,
+                a02, a12, a22 + reg, b2,
+            )
+            if ok2 {
+                dx = sx2; dy = sy2; dz = sz2
+            } else {
+                let inv_n: f64 = 1.0 / n.to_f64()
+                dx = b0 * inv_n; dy = b1 * inv_n; dz = b2 * inv_n
+            }
+        }
+    }
+    let mag: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    if mag > max_disp && mag > 1e-12 {
+        let sc: f64 = max_disp / mag
+        dx *= sc; dy *= sc; dz *= sc
+    }
+    (dx, dy, dz)
+}
+
+priv fn m3d_shell_attempt(
+    t_abs: f64,
+    outward: bool,
+    miter_limit: f64,
+    c: M3dClean,
+    faces: M3dFaces,
+    face_open: Vec<bool>,
+    open_count: u32,
+    v_nxs: Vec<f64>,
+    v_nys: Vec<f64>,
+    v_nzs: Vec<f64>,
+    v_is_open: Vec<bool>,
+    v_n_start: Vec<u64>,
+    v_n_end: Vec<u64>,
+    do_validate: bool,
+    emit_mesh: bool,
+) -> (bool, Mesh) {
+    let nv: u64 = c.vx.len()
+    let nt: u64 = c.ta.len()
+    let signed_off: f64 = if outward { t_abs } else { -t_abs }
+    let max_disp: f64 = miter_limit * t_abs
+
+    let ox: Vec<f64> = Vec.with_capacity<f64>(nv)
+    let oy: Vec<f64> = Vec.with_capacity<f64>(nv)
+    let oz: Vec<f64> = Vec.with_capacity<f64>(nv)
+    for v in 0..nv {
+        let s: u64 = v_n_start[v]
+        let e: u64 = v_n_end[v]
+        if s >= e {
+            ox.push(c.vx[v]); oy.push(c.vy[v]); oz.push(c.vz[v])
+            continue
+        }
+        let nxs: Vec<f64> = []
+        let nys: Vec<f64> = []
+        let nzs: Vec<f64> = []
+        let rhs: Vec<f64> = []
+        for k in s..e {
+            nxs.push(v_nxs[k])
+            nys.push(v_nys[k])
+            nzs.push(v_nzs[k])
+            rhs.push(if v_is_open[k] { 0.0 } else { signed_off })
+        }
+        let (dx, dy, dz) = m3d_solve_qef(nxs.view_of(), nys.view_of(), nzs.view_of(), rhs.view_of(), max_disp)
+        ox.push(c.vx[v] + dx)
+        oy.push(c.vy[v] + dy)
+        oz.push(c.vz[v] + dz)
+    }
+
+    // Check every kept triangle keeps positive area, unflipped normal, AND unreflected edge directions
+    // (catches 3D inversion where (-1,-1,-1) scaling keeps normal dot product = +1).
+    if do_validate {
+        let area_eps: f64 = std.f64.max(1e-12, c.coord_scale * c.coord_scale * 1e-11)
+        for t in 0..nt {
+            if face_open[faces.tri_face[t].to_u64()] { continue }
+            let ai: u64 = c.ta[t].to_u64()
+            let bi: u64 = c.tb[t].to_u64()
+            let ci: u64 = c.tc[t].to_u64()
+            let (nnx, nny, nnz) = m3d_tri_normal(ox.view_of(), oy.view_of(), oz.view_of(), ai, bi, ci)
+            let nlen: f64 = std.f64.sqrt(nnx * nnx + nny * nny + nnz * nnz)
+            if nlen <= area_eps { return (false, mesh_empty()) }
+            let dot_o: f64 = (nnx * c.tnx[t] + nny * c.tny[t] + nnz * c.tnz[t]) / nlen
+            if dot_o <= 0.1 { return (false, mesh_empty()) }
+            if !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), ai, bi) ||
+               !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), ai, ci) ||
+               !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), bi, ci) {
+                return (false, mesh_empty())
+            }
+        }
+    }
+
+    // Build outer & inner triangle lists (checking interference between them when validating).
+    let need_build: bool = emit_mesh || do_validate
+    if !need_build { return (true, mesh_empty()) }
+
+    let out_vx: Vec<f64> = []
+    let out_vy: Vec<f64> = []
+    let out_vz: Vec<f64> = []
+    let out_ta: Vec<u32> = []
+    let out_tb: Vec<u32> = []
+    let out_tc: Vec<u32> = []
+
+    // Outer vertices: 0..nv (orig if inward, offset if outward)
+    // Inner vertices: nv..2*nv (offset if inward, orig if outward)
+    for v in 0..nv {
+        if outward {
+            out_vx.push(ox[v]); out_vy.push(oy[v]); out_vz.push(oz[v])
+        } else {
+            out_vx.push(c.vx[v]); out_vy.push(c.vy[v]); out_vz.push(c.vz[v])
+        }
+    }
+    for v in 0..nv {
+        if outward {
+            out_vx.push(c.vx[v]); out_vy.push(c.vy[v]); out_vz.push(c.vz[v])
+        } else {
+            out_vx.push(ox[v]); out_vy.push(oy[v]); out_vz.push(oz[v])
+        }
+    }
+
+    let kept_he: Map<u64, u32> = Map.new()
+    let nv_u32: u32 = nv.to_u32()
+    for t in 0..nt {
+        if face_open[faces.tri_face[t].to_u64()] { continue }
+        let a: u32 = c.ta[t]
+        let b: u32 = c.tb[t]
+        let cv: u32 = c.tc[t]
+        // Outer shell (original CCW winding).
+        out_ta.push(a); out_tb.push(b); out_tc.push(cv)
+        // Inner cavity shell (reversed CW winding pointing inward).
+        out_ta.push(nv_u32 + a); out_tb.push(nv_u32 + cv); out_tc.push(nv_u32 + b)
+        if open_count > 0u32 {
+            let fid: u32 = faces.tri_face[t]
+            kept_he.insert(m3d_edge_key(a, b), fid)
+            kept_he.insert(m3d_edge_key(b, cv), fid)
+            kept_he.insert(m3d_edge_key(cv, a), fid)
+        }
+    }
+
+    // Bridge rim quads for kept-vs-open boundary halfedges.
+    if open_count > 0u32 {
+        for t in 0..nt {
+            if face_open[faces.tri_face[t].to_u64()] { continue }
+            let vs: [u32; 3] = [c.ta[t], c.tb[t], c.tc[t]]
+            for ei in 0..3 {
+                let u: u32 = vs[ei]
+                let v: u32 = vs[(ei + 1) % 3]
+                if (kept_he.lookup(m3d_edge_key(v, u)) ?? M3D_NIL) != M3D_NIL { continue }
+                // Outer edge is u -> v, inner reversed edge is v' -> u'.
+                // Bridge quad (u, u', v', v) supplies twins (v -> u) and (u' -> v')!
+                let ui: u32 = nv_u32 + u
+                let vi: u32 = nv_u32 + v
+                out_ta.push(u); out_tb.push(ui); out_tc.push(vi)
+                out_ta.push(u); out_tb.push(vi); out_tc.push(v)
+            }
+        }
+    }
+
+    if do_validate {
+        // Check outer vs inner mesh interference (zero self-intersection / wall crossing).
+        let outer_v: Vec<f64> = Vec.with_capacity<f64>(nv * 3)
+        let inner_v: Vec<f64> = Vec.with_capacity<f64>(nv * 3)
+        for v in 0..nv {
+            outer_v.push(out_vx[v]); outer_v.push(out_vy[v]); outer_v.push(out_vz[v])
+            inner_v.push(out_vx[nv + v]); inner_v.push(out_vy[nv + v]); inner_v.push(out_vz[nv + v])
+        }
+        let outer_t: Vec<u32> = []
+        let inner_t: Vec<u32> = []
+        for t in 0..nt {
+            if face_open[faces.tri_face[t].to_u64()] { continue }
+            let a: u32 = c.ta[t]
+            let b: u32 = c.tb[t]
+            let cv: u32 = c.tc[t]
+            outer_t.push(a); outer_t.push(b); outer_t.push(cv)
+            inner_t.push(a); inner_t.push(cv); inner_t.push(b)
+        }
+        let col_sum: [f64; 6] = [0.0; 6]
+        let tol_c: f64 = std.f64.min(0.15, std.f64.max(1e-5, t_abs * 0.05))
+        let hit: u32 = check_mesh_interference(
+            outer_v.view_of(), outer_t.view_of(),
+            inner_v.view_of(), inner_t.view_of(),
+            tol_c, mut col_sum,
+        )
+        if hit != 0u32 && col_sum[0] > 0.0 {
+            return (false, mesh_empty())
+        }
+    }
+
+    let mesh: Mesh = m3d_compact_mesh(out_vx.view_of(), out_vy.view_of(), out_vz.view_of(), out_ta.view_of(), out_tb.view_of(), out_tc.view_of())
+    if mesh.tris.len() == 0 { return (false, mesh_empty()) }
+    if do_validate {
+        let rep: MeshReport = validate_mesh(mesh.verts.view_of(), mesh.tris.view_of())
+        if !rep.is_manifold || rep.open_edges > 0u32 || rep.non_manifold_edges > 0u32 || rep.volume <= 0.0 {
+            return (false, mesh_empty())
+        }
+    }
+    if !emit_mesh { return (true, mesh_empty()) }
+    (true, mesh)
+}
+
+// Returns (mesh, open_faces_removed, clamped_flag, applied_thickness).
+pub fn solid_shell_3d(
+    verts: [f64],
+    tris: [u32],
+    thickness: f64,
+    open_mask: u32,
+    open_dirs: [f64],
+    miter_limit_in: f64,
+    flags: u32,
+) -> (Mesh, u32, u32, f64) {
+    let clean: M3dClean = m3d_clean_mesh(verts, tris)
+    if clean.ta.len() == 0 || !m3d_is_finite(thickness) || std.f64.abs(thickness) <= 1e-9 {
+        return (m3d_to_mesh(clean), 0u32, 0u32, 0.0)
+    }
+
+    let outward: bool = thickness < 0.0
+    let t_abs: f64 = std.f64.abs(thickness)
+    let miter_limit: f64 = std.f64.clamp(if m3d_is_finite(miter_limit_in) { miter_limit_in } else { 3.0 }, 1.2, 8.0)
+
+    let he_map: Map<u64, u32> = m3d_build_halfedge_map(clean)
+    let faces: M3dFaces = m3d_build_faces(clean, he_map)
+    let fc: u64 = faces.face_count
+
+    // Gather requested opening directions from open_mask bits + custom open_dirs triples.
+    let dir_x: Vec<f64> = []
+    let dir_y: Vec<f64> = []
+    let dir_z: Vec<f64> = []
+    if (open_mask & 1u32) != 0u32 { dir_x.push(0.0); dir_y.push(1.0); dir_z.push(0.0) }
+    if (open_mask & 2u32) != 0u32 { dir_x.push(0.0); dir_y.push(-1.0); dir_z.push(0.0) }
+    if (open_mask & 4u32) != 0u32 { dir_x.push(0.0); dir_y.push(0.0); dir_z.push(1.0) }
+    if (open_mask & 8u32) != 0u32 { dir_x.push(0.0); dir_y.push(0.0); dir_z.push(-1.0) }
+    if (open_mask & 16u32) != 0u32 { dir_x.push(1.0); dir_y.push(0.0); dir_z.push(0.0) }
+    if (open_mask & 32u32) != 0u32 { dir_x.push(-1.0); dir_y.push(0.0); dir_z.push(0.0) }
+    let nd_custom: u64 = open_dirs.len() / 3
+    for i in 0..nd_custom {
+        let rx: f64 = open_dirs[i * 3]
+        let ry: f64 = open_dirs[i * 3 + 1]
+        let rz: f64 = open_dirs[i * 3 + 2]
+        let rlen: f64 = std.f64.sqrt(rx * rx + ry * ry + rz * rz)
+        if rlen > 1e-9 && m3d_is_finite(rlen) {
+            dir_x.push(rx / rlen); dir_y.push(ry / rlen); dir_z.push(rz / rlen)
+        }
+    }
+
+    let face_open: Vec<bool> = Vec.with_capacity<bool>(fc)
+    for _ in 0..fc { face_open.push(false) }
+    let proj_tol: f64 = std.f64.max(0.5, 0.005 * clean.coord_scale)
+    for di in 0..dir_x.len() {
+        let qx: f64 = dir_x[di]; let qy: f64 = dir_y[di]; let qz: f64 = dir_z[di]
+        let max_proj: f64 = std.f64.NEG_INFINITY
+        for f in 0..fc {
+            let dot_n: f64 = faces.fnx[f] * qx + faces.fny[f] * qy + faces.fnz[f] * qz
+            if dot_n > 0.9659 {
+                let pr: f64 = faces.fpx[f] * qx + faces.fpy[f] * qy + faces.fpz[f] * qz
+                if pr > max_proj { max_proj = pr }
+            }
+        }
+        if max_proj > std.f64.NEG_INFINITY {
+            for f in 0..fc {
+                let dot_n: f64 = faces.fnx[f] * qx + faces.fny[f] * qy + faces.fnz[f] * qz
+                if dot_n > 0.9659 {
+                    let pr: f64 = faces.fpx[f] * qx + faces.fpy[f] * qy + faces.fpz[f] * qz
+                    if pr >= max_proj - proj_tol {
+                        face_open[f] = true
+                    }
+                }
+            }
+        }
+    }
+
+    let open_count: u32 = 0u32
+    for f in 0..fc {
+        if face_open[f] { open_count += 1u32 }
+    }
+    if open_count.to_u64() >= fc {
+        return (mesh_empty(), open_count, 0u32, 0.0)
+    }
+
+    // Collect distinct incident face normals per vertex (open faces take priority on coplanar collisions).
+    let nv: u64 = clean.vx.len()
+    let nt: u64 = clean.ta.len()
+    let v_f_head: Vec<u32> = Vec.with_capacity<u32>(nv)
+    for _ in 0..nv { v_f_head.push(M3D_NIL) }
+    let v_f_val: Vec<u32> = []
+    let v_f_next: Vec<u32> = []
+    for t in 0..nt {
+        let f: u32 = faces.tri_face[t]
+        let vs: [u32; 3] = [clean.ta[t], clean.tb[t], clean.tc[t]]
+        for ei in 0..3 {
+            let vi: u64 = vs[ei].to_u64()
+            v_f_val.push(f)
+            v_f_next.push(v_f_head[vi])
+            v_f_head[vi] = (v_f_val.len() - 1).to_u32()
+        }
+    }
+
+    let v_nxs: Vec<f64> = []
+    let v_nys: Vec<f64> = []
+    let v_nzs: Vec<f64> = []
+    let v_is_open: Vec<bool> = []
+    let v_n_start: Vec<u64> = Vec.with_capacity<u64>(nv)
+    let v_n_end: Vec<u64> = Vec.with_capacity<u64>(nv)
+    for v in 0..nv {
+        let s: u64 = v_nxs.len()
+        v_n_start.push(s)
+        let cur: u32 = v_f_head[v]
+        while cur != M3D_NIL {
+            let ci: u64 = cur.to_u64()
+            let f: u64 = v_f_val[ci].to_u64()
+            let nx: f64 = faces.fnx[f]
+            let ny: f64 = faces.fny[f]
+            let nz: f64 = faces.fnz[f]
+            let fop: bool = face_open[f]
+            let found: bool = for k in s..v_nxs.len() {
+                if v_nxs[k] * nx + v_nys[k] * ny + v_nzs[k] * nz > 0.99996 {
+                    if fop { v_is_open[k] = true }
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found {
+                v_nxs.push(nx)
+                v_nys.push(ny)
+                v_nzs.push(nz)
+                v_is_open.push(fop)
+            }
+            cur = v_f_next[ci]
+        }
+        v_n_end.push(v_nxs.len())
+    }
+
+    let clamp_on: bool = (flags & 1u32) != 0u32
+    let (ok_full, mesh_full) = m3d_shell_attempt(
+        t_abs, outward, miter_limit, clean, faces, face_open, open_count,
+        v_nxs, v_nys, v_nzs, v_is_open, v_n_start, v_n_end,
+        clamp_on, true,
+    )
+    if ok_full {
+        return (mesh_full, open_count, 0u32, if outward { -t_abs } else { t_abs })
+    }
+    if !clamp_on {
+        return (mesh_empty(), open_count, 1u32, 0.0)
+    }
+
+    let lo: f64 = 0.0
+    let hi: f64 = t_abs
+    for _ in 0..14 {
+        let mid: f64 = 0.5 * (lo + hi)
+        if mid <= 1e-6 { hi = mid; break }
+        let (ok_m, _) = m3d_shell_attempt(
+            mid, outward, miter_limit, clean, faces, face_open, open_count,
+            v_nxs, v_nys, v_nzs, v_is_open, v_n_start, v_n_end,
+            true, false,
+        )
+        if ok_m { lo = mid } else { hi = mid }
+    }
+    let safe_t: f64 = lo * 0.95
+    if safe_t > 1e-6 {
+        let (ok_s, mesh_s) = m3d_shell_attempt(
+            safe_t, outward, miter_limit, clean, faces, face_open, open_count,
+            v_nxs, v_nys, v_nzs, v_is_open, v_n_start, v_n_end,
+            true, true,
+        )
+        if ok_s {
+            return (mesh_s, open_count, 1u32, if outward { -safe_t } else { safe_t })
+        }
+    }
+    (m3d_to_mesh(clean), 0u32, 1u32, 0.0)
+}

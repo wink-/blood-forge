@@ -16,7 +16,7 @@ import * as r5 from '../examples/05_trailer_frame.mjs';
 
 const forge = await createForge();
 const rn = forge.render;
-assert.equal(forge.versions.render, 101);
+assert.ok(forge.versions.render >= 101, `Expected render >= 101, got ${forge.versions.render}`);
 console.log('Testing zero-import blood_render.wasm (v0.6.1)...');
 
 // 1. RFC CRC-32 and Adler-32 vectors

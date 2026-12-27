@@ -290,15 +290,23 @@ export function createPolyApi(ex) {
       this.roughness = meta.roughness ?? 0.45;
       this.metalness = meta.metalness ?? 0.05;
       this.material = meta.material || 'generic';
+      if (meta.slicerMeta) this.slicerMeta = { ...meta.slicerMeta };
     }
     withMeta(meta) {
+      const mergedSlicer = meta.slicerMeta !== undefined
+        ? (meta.slicerMeta ? { ...(this.slicerMeta || {}), ...meta.slicerMeta } : undefined)
+        : this.slicerMeta;
       return new Solid(this.verts, this.tris, {
         name: meta.name ?? this.name,
         color: meta.color ?? this.color,
         roughness: meta.roughness ?? this.roughness,
         metalness: meta.metalness ?? this.metalness,
         material: meta.material ?? this.material,
+        ...(mergedSlicer ? { slicerMeta: mergedSlicer } : {}),
       });
+    }
+    withSlicerMeta(slicerMeta) {
+      return this.withMeta({ slicerMeta: slicerMeta ? { ...slicerMeta } : null });
     }
     static box(sx, sy, sz, centered = true, meta = {}) {
       const s = CrossSection.rect(sx, sz, centered).extrude(sy);
@@ -579,6 +587,143 @@ export function createPolyApi(ex) {
     }
     intersect(other, meta = null) {
       return this.boolean(2, other, meta);
+    }
+    chamfer(distance, opts = {}) {
+      const dist = Number(distance);
+      if (!Number.isFinite(dist) || dist < 0) {
+        throw new Error(`Solid.chamfer requires a finite non-negative distance (got ${distance}).`);
+      }
+      if (this.isEmpty() || dist <= 1e-9) {
+        const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
+        cloned.modifierInfo = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
+        return cloned;
+      }
+      const segs = Math.max(1, Math.min(16, Math.round(opts.segments ?? 1)));
+      const minAngleDeg = Number(opts.minAngleDeg ?? 30);
+      const filtStr = String(opts.edgeFilter || 'all').toLowerCase();
+      const filtCode = filtStr === 'convex' ? 1
+        : filtStr === 'concave' ? 2
+        : filtStr === 'top' ? 3
+        : filtStr === 'bottom' ? 4
+        : filtStr === 'vertical' ? 5 : 0;
+      const flags = opts.clamp === false ? 0 : 1;
+
+      let vCap = Math.max(2048 * 3, this.verts.length * (segs + 3));
+      let tCap = Math.max(4096 * 3, this.tris.length * (segs + 4));
+      let outRes = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const res = withArena(ex, (a) => {
+          const vIn = a.f64In(this.verts);
+          const tIn = a.u32In(this.tris);
+          const outV = a.f64Out(vCap);
+          const outT = a.u32Out(tCap);
+          const cnt = a.u32Out(4);
+          const app = a.f64Out(1);
+          const ok = ex.poly_chamfer_3d(
+            vIn.ptr, vIn.len, tIn.ptr, tIn.len,
+            dist, segs >>> 0, minAngleDeg, filtCode >>> 0, flags >>> 0,
+            outV.ptr, outV.len, outT.ptr, outT.len, cnt.ptr, cnt.len, app.ptr, app.len,
+          ) >>> 0;
+          const c = cnt.read(4);
+          if (ok === 1) {
+            return { ok: true, verts: outV.read(c[0]), tris: outT.read(c[1]), edgesModified: c[2], clamped: c[3] === 1, appliedDistance: app.read(1)[0] };
+          }
+          return { ok: false, needV: c[0], needT: c[1] };
+        });
+        if (res.ok) { outRes = res; break; }
+        vCap = Math.max(vCap * 2, res.needV + 64);
+        tCap = Math.max(tCap * 2, res.needT + 64);
+      }
+      if (!outRes) throw new Error('Solid.chamfer buffer expansion exceeded retries');
+      const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
+      s.modifierInfo = {
+        kind: segs > 1 ? 'fillet' : 'chamfer',
+        requestedDistance: dist,
+        appliedDistance: outRes.appliedDistance,
+        segments: segs,
+        edgeFilter: filtStr,
+        edgesModified: outRes.edgesModified,
+        clamped: outRes.clamped,
+      };
+      return s;
+    }
+    fillet(radius, opts = {}) {
+      return this.chamfer(radius, { ...opts, segments: opts.segments ?? 4 });
+    }
+    shell(thickness, opts = {}) {
+      const rawT = Number(thickness);
+      if (!Number.isFinite(rawT)) {
+        throw new Error(`Solid.shell requires a finite thickness (got ${thickness}).`);
+      }
+      const outward = opts.outward !== undefined ? Boolean(opts.outward) : rawT < 0;
+      const signedT = outward ? -Math.abs(rawT) : Math.abs(rawT);
+      if (this.isEmpty() || Math.abs(signedT) <= 1e-9) {
+        const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
+        cloned.modifierInfo = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
+        return cloned;
+      }
+      let openMask = 0;
+      const openList = Array.isArray(opts.openFaces) ? opts.openFaces : (opts.openFaces ? [opts.openFaces] : []);
+      const openDirs = [];
+      for (const f of openList) {
+        if (typeof f === 'string') {
+          const k = f.toLowerCase();
+          if (k === 'top' || k === '+y') openMask |= 1;
+          else if (k === 'bottom' || k === '-y') openMask |= 2;
+          else if (k === 'front' || k === '+z') openMask |= 4;
+          else if (k === 'back' || k === '-z') openMask |= 8;
+          else if (k === 'right' || k === '+x') openMask |= 16;
+          else if (k === 'left' || k === '-x') openMask |= 32;
+        } else if (Array.isArray(f) && f.length >= 3) {
+          openDirs.push(Number(f[0]), Number(f[1]), Number(f[2]));
+        }
+      }
+      if (Array.isArray(opts.openDirs)) {
+        for (const d of opts.openDirs) {
+          if (Array.isArray(d) && d.length >= 3) openDirs.push(Number(d[0]), Number(d[1]), Number(d[2]));
+        }
+      }
+      const miterLimit = Number(opts.miterLimit ?? 3.0);
+      const flags = opts.clamp === false ? 0 : 1;
+
+      let vCap = Math.max(2048 * 3, this.verts.length * 3);
+      let tCap = Math.max(4096 * 3, this.tris.length * 4);
+      let outRes = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const res = withArena(ex, (a) => {
+          const vIn = a.f64In(this.verts);
+          const tIn = a.u32In(this.tris);
+          const odIn = a.f64In(openDirs);
+          const outV = a.f64Out(vCap);
+          const outT = a.u32Out(tCap);
+          const cnt = a.u32Out(4);
+          const app = a.f64Out(1);
+          const ok = ex.poly_shell_3d(
+            vIn.ptr, vIn.len, tIn.ptr, tIn.len,
+            signedT, openMask >>> 0, odIn.ptr, odIn.len, miterLimit, flags >>> 0,
+            outV.ptr, outV.len, outT.ptr, outT.len, cnt.ptr, cnt.len, app.ptr, app.len,
+          ) >>> 0;
+          const c = cnt.read(4);
+          if (ok === 1) {
+            return { ok: true, verts: outV.read(c[0]), tris: outT.read(c[1]), openFacesRemoved: c[2], clamped: c[3] === 1, appliedThickness: app.read(1)[0] };
+          }
+          return { ok: false, needV: c[0], needT: c[1] };
+        });
+        if (res.ok) { outRes = res; break; }
+        vCap = Math.max(vCap * 2, res.needV + 64);
+        tCap = Math.max(tCap * 2, res.needT + 64);
+      }
+      if (!outRes) throw new Error('Solid.shell buffer expansion exceeded retries');
+      const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
+      s.modifierInfo = {
+        kind: 'shell',
+        requestedThickness: signedT,
+        appliedThickness: outRes.appliedThickness,
+        outward,
+        openFacesRemoved: outRes.openFacesRemoved,
+        clamped: outRes.clamped,
+      };
+      return s;
     }
     validate() {
       return withArena(ex, (a) => {

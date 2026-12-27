@@ -452,8 +452,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const merged = exportParts.length === 1 ? exportParts[0] : forge.Solid.merge(exportParts);
           return merged.toBinarySTL();
         },
-        to3MF() {
-          return export3MF(exportParts, title, forge.render);
+        to3MF(mfOpts) {
+          const arg = typeof mfOpts === 'string'
+            ? mfOpts
+            : (mfOpts && typeof mfOpts === 'object' ? { title, ...mfOpts } : title);
+          const partsToExport = report.printParts?.length ? report.printParts : exportParts;
+          return export3MF(partsToExport, arg, forge.render);
         },
         toBlueprintSVG(svgOpts = {}) {
           return renderBlueprintSVG(report, svgOpts, forge.render);

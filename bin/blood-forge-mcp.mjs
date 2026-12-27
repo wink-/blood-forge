@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.9.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.10.0.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.9.0' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.10.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +56,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting a physical object with blood-forge v0.9.0.',
+    description: 'Guide an AI agent through designing, applying 3D chamfer/fillet/shell modifiers, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting slicer-native multi-material/multi-plate .3MF with blood-forge v0.10.0.',
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -260,6 +260,10 @@ const TOOLS = [
         name: { type: 'string' },
         stl: { type: 'boolean' },
         threeMf: { type: 'boolean' },
+        slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'], description: 'Slicer-native 3MF metadata preset (default "all").' },
+        wallLoops: { type: 'number', description: 'Optional wall loops / perimeters metadata for slicer-native 3MF export.' },
+        designer: { type: 'string', description: 'Optional Designer metadata for 3MF export.' },
+        description: { type: 'string', description: 'Optional Description metadata for 3MF export.' },
         blueprintSvg: { type: 'boolean' },
         blueprintPng: { type: 'boolean' },
         sheetNestSvg: { type: 'boolean' },
@@ -708,10 +712,18 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
+    const mfOpts = {};
+    if (args.slicer) mfOpts.slicer = args.slicer;
+    if (Number.isFinite(Number(args.wallLoops))) mfOpts.defaultWallLoops = Math.max(0, Math.round(Number(args.wallLoops)));
+    if (Number.isFinite(Number(args.infillPct))) mfOpts.defaultInfillPct = Number(args.infillPct);
+    if (args.designer) mfOpts.designer = String(args.designer);
+    if (args.description) mfOpts.description = String(args.description);
+    const hasMfOpts = Object.keys(mfOpts).length > 0;
     if (want3mf) {
+      const mfArg = hasMfOpts ? { title: report.title || slug, ...mfOpts } : (report.title || slug);
       const mf = typeof report.to3MF === 'function'
-        ? report.to3MF()
-        : (report.exportParts?.length ? export3MF(report.exportParts, report.title || slug) : null);
+        ? report.to3MF(hasMfOpts ? mfOpts : undefined)
+        : (report.exportParts?.length ? export3MF(report.exportParts, mfArg) : null);
       if (mf && (mf.byteLength ?? mf.length ?? 0) > 0) {
         const p = resolve(absOutDir, `${slug}.3mf`);
         writeFileSync(p, mf);
@@ -823,7 +835,7 @@ async function callTool(name, rawArgs) {
       if (args.bedD !== undefined) bedOpts.bedD = args.bedD;
       try {
         const bed = forge.packForPrintBed(solids, bedOpts);
-        const bed3mf = bed.to3MF();
+        const bed3mf = bed.to3MF(hasMfOpts ? mfOpts : undefined);
         if (bed3mf && bed3mf.byteLength > 0) {
           const p = resolve(absOutDir, `${slug}_bed.3mf`);
           writeFileSync(p, bed3mf);
@@ -902,7 +914,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.9.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone }).`,
+            text: `Use blood-forge v0.10.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas (incl. chamfer/fillet/shell & slicer metadata).\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
           },
         }],
       });

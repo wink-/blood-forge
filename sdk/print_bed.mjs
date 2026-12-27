@@ -190,10 +190,39 @@ export function packForPrintBed(forge, parts, opts = {}) {
       const merged = list.length === 1 ? list[0] : forge.Solid.merge(list);
       return merged.toBinarySTL();
     },
-    to3MF(plateIdx) {
-      const list = _pbSelectPlate(placedSolids, placements, plateIdx);
-      const exportTitle = plateIdx !== undefined ? `${title} - Plate ${plateIdx + 1}` : title;
-      return forge.export3MF(list, exportTitle);
+    to3MF(plateIdxOrOpts) {
+      if (typeof plateIdxOrOpts === 'number') {
+        const list = _pbSelectPlate(placedSolids, placements, plateIdxOrOpts);
+        const exportTitle = `${title} - Plate ${plateIdxOrOpts + 1}`;
+        const plateDescs = list.map((s) => s.translate(-plateIdxOrOpts * (bedW + _pbPlateGapMm), 0, 0));
+        return forge.export3MF(
+          plateDescs.map((s) => ({ solid: s, plate: 1, transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, bedD, 0] })),
+          { title: exportTitle, plates: [{ id: 1, name: `Plate ${plateIdxOrOpts + 1}`, bedW, bedD }] },
+        );
+      }
+      const userOpts = plateIdxOrOpts && typeof plateIdxOrOpts === 'object' ? plateIdxOrOpts : {};
+      const nPlates = Math.max(1, platesUsed);
+      const plateDefs = Array.from({ length: nPlates }, (_, k) => ({
+        id: k + 1,
+        name: `Plate ${k + 1}`,
+        bedW,
+        bedD,
+      }));
+      const descriptors = [];
+      for (let i = 0; i < placedSolids.length; i++) {
+        const s = placedSolids[i];
+        const pl = placements[i];
+        if (!s || !pl) continue;
+        // Undo display gap along +X so each part sits in plate-local [0, bedW] x [0, bedD],
+        // and shift Y_3mf = bedD - Z into [0, bedD] (keeping right-handed CCW winding).
+        const localSolid = s.translate(-pl.plate * (bedW + _pbPlateGapMm), 0, 0);
+        descriptors.push({
+          solid: localSolid,
+          plate: pl.plate + 1,
+          transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, bedD, 0],
+        });
+      }
+      return forge.export3MF(descriptors, { title, bedW, bedD, plates: plateDefs, ...userOpts });
     },
     slice(sliceOpts = {}) {
       const list = sliceOpts.plateIdx !== undefined
