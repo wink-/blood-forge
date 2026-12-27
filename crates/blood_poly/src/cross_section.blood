@@ -47,7 +47,7 @@ pub fn cs_total_area(cs: CrossSection) -> f64 {
     for r in 0..nr {
         let (s, e) = cs_ring_bounds(cs, r)
         if e > s + 2 {
-            sum += signed_area_ring(cs.xy.view_of(), s * 2, e * 2, 2) * -0.5
+            sum += ring_area_ccw(cs.xy.view_of(), s, e)
         }
     }
     sum

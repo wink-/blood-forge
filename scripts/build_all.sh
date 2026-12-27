@@ -20,7 +20,7 @@ blood build blood_poly.root --target wasm32-unknown-unknown --emit cdylib --opt 
 blood build blood_stiff.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/blood_stiff.wasm
 blood build blood_render.root --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/raw/blood_render.wasm
 
-POLY_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,poly_version,poly_earcut_f64,poly_deviation_f64,poly_offset_2d,poly_boolean_2d,poly_extrude,poly_revolve,poly_mitered_prism,poly_validate_mesh,poly_analyze_dfm,poly_write_stl,poly_check_interference,poly_boolean_3d"
+POLY_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,poly_version,poly_earcut_f64,poly_deviation_f64,poly_offset_2d,poly_boolean_2d,poly_extrude,poly_revolve,poly_mitered_prism,poly_validate_mesh,poly_analyze_dfm,poly_write_stl,poly_check_interference,poly_boolean_3d,poly_convex_hull_3d,poly_auto_orient_3d,poly_slice_mesh,poly_slice_layer"
 STIFF_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,stiff_version,stiff_solve_frame,stiff_optimize_cutlist,stiff_trailer_balance,stiff_nest_sheets_2d"
 RENDER_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,render_version,render_crc32,render_adler32,render_deflate_raw,render_zlib_compress,render_encode_png_rgb,render_zip_pack,render_raster_panel,render_canvas_draw,render_pack_scene_solids,render_pack_fea_and_grid"
 

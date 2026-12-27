@@ -192,7 +192,7 @@ const rpc = (method, params = {}) => new Promise((res, rej) => {
 
 try {
   const init = await rpc('initialize', { protocolVersion: '2024-11-05' });
-  assert.equal(init.serverInfo.version, '0.7.0');
+  assert.equal(init.serverInfo.version, '0.8.0');
   assert.ok(init.capabilities.prompts);
 
   const prList = await rpc('prompts/list');

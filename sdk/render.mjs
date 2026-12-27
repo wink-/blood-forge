@@ -553,6 +553,23 @@ export function createRenderApi(ex) {
     };
   };
 
+  const renderCanvasPng = (W, H, ops, textStr = '') => withArena(ex, (a) => {
+    const canvasOut = a.u8Out(W * H * 3);
+    const enc = new TextEncoder();
+    const txtBytes = enc.encode(textStr);
+    const oIn = a.i32In(ops);
+    const sIn = a.u8In(txtBytes);
+    const ok = ex.render_canvas_draw(W >>> 0, H >>> 0, oIn.ptr, oIn.len, sIn.ptr, sIn.len, canvasOut.ptr, canvasOut.len) >>> 0;
+    if (!ok) throw new Error('render_canvas_draw failed');
+
+    const rawLen = H * (W * 3 + 1);
+    const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+    const pngOut = a.u8Out(maxPng);
+    const written = ex.render_encode_png_rgb(canvasOut.ptr, W * H * 3, W >>> 0, H >>> 0, pngOut.ptr, pngOut.len) >>> 0;
+    if (!written) throw new Error('render_encode_png_rgb failed on canvas');
+    return pngOut.read(written);
+  });
+
   const api = {
     version,
     get memory() { return ex.memory; },
@@ -565,6 +582,7 @@ export function createRenderApi(ex) {
     rasterPanelsPng,
     rasterPanelPng,
     renderBlueprintCompositePng,
+    renderCanvasPng,
     packStudioScene,
   };
   setDefaultRenderApi(api);

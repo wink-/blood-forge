@@ -1,0 +1,980 @@
+// Blood-native 3D Quickhull convex hull & multi-axis print auto-orientation for blood_poly.
+// Right-handed Y-up coordinate system (+Y vertical up, build plate down-direction = [0, -1, 0]).
+namespace blood_poly
+
+const QH_NIL: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy)
+priv struct QhCluster {
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    d: f64,
+    area: f64,
+}
+
+priv fn qh_edge_key(u: u32, v: u32) -> u64 {
+    (u.to_u64() << 32u64) | v.to_u64()
+}
+
+@overflow(wrap)
+priv fn qh_cell_hash(ix: i64, iy: i64, iz: i64) -> u64 {
+    let hx: u64 = ix.to_u64() * 0x9E37_79B9_7F4A_7C15u64
+    let hy: u64 = iy.to_u64() * 0xC2B2_AE3D_27D4_EB4Fu64
+    let hz: u64 = iz.to_u64() * 0x1656_67B1_9E37_79F9u64
+    hx ^ hy ^ hz
+}
+
+priv fn qh_face_plane(
+    ux: [f64], uy: [f64], uz: [f64],
+    a: u32, b: u32, c: u32,
+) -> (bool, f64, f64, f64, f64) {
+    let ai: u64 = a.to_u64()
+    let bi: u64 = b.to_u64()
+    let ci: u64 = c.to_u64()
+    let ax: f64 = ux[ai]
+    let ay: f64 = uy[ai]
+    let az: f64 = uz[ai]
+    let e1x: f64 = ux[bi] - ax
+    let e1y: f64 = uy[bi] - ay
+    let e1z: f64 = uz[bi] - az
+    let e2x: f64 = ux[ci] - ax
+    let e2y: f64 = uy[ci] - ay
+    let e2z: f64 = uz[ci] - az
+    let nx: f64 = e1y * e2z - e1z * e2y
+    let ny: f64 = e1z * e2x - e1x * e2z
+    let nz: f64 = e1x * e2y - e1y * e2x
+    let len: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+    if len <= 1e-18 { return (false, 0.0, 0.0, 0.0, 0.0) }
+    let inv: f64 = 1.0 / len
+    let unx: f64 = nx * inv
+    let uny: f64 = ny * inv
+    let unz: f64 = nz * inv
+    let d: f64 = unx * ax + uny * ay + unz * az
+    (true, unx, uny, unz, d)
+}
+
+priv fn qh_pt_line_dist2(
+    px: f64, py: f64, pz: f64,
+    ax: f64, ay: f64, az: f64,
+    dx: f64, dy: f64, dz: f64,
+    inv_len2: f64,
+) -> f64 {
+    let wx: f64 = px - ax
+    let wy: f64 = py - ay
+    let wz: f64 = pz - az
+    let t: f64 = (wx * dx + wy * dy + wz * dz) * inv_len2
+    let rx: f64 = wx - t * dx
+    let ry: f64 = wy - t * dy
+    let rz: f64 = wz - t * dz
+    rx * rx + ry * ry + rz * rz
+}
+
+priv fn qh_dedup_points(verts: [f64], dedup_eps: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let nv: u64 = verts.len() / 3
+    let cell_sz: f64 = dedup_eps * 2.0
+    let inv_cell: f64 = 1.0 / cell_sz
+    let eps2: f64 = dedup_eps * dedup_eps
+    let ux: Vec<f64> = []
+    let uy: Vec<f64> = []
+    let uz: Vec<f64> = []
+    let cell_head: Map<u64, u32> = Map.new()
+    let pt_next: Vec<u32> = []
+
+    for i in 0..nv {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if !(std.f64.is_finite(x) && std.f64.is_finite(y) && std.f64.is_finite(z)) { continue }
+        let cx: i64 = std.f64.floor(x * inv_cell).to_i64()
+        let cy: i64 = std.f64.floor(y * inv_cell).to_i64()
+        let cz: i64 = std.f64.floor(z * inv_cell).to_i64()
+        let dup: bool = false
+        for ox in -1i64..=1i64 {
+            if dup { break }
+            for oy in -1i64..=1i64 {
+                if dup { break }
+                for oz in -1i64..=1i64 {
+                    let h: u64 = qh_cell_hash(cx + ox, cy + oy, cz + oz)
+                    let cur: u32 = cell_head.lookup(h) ?? QH_NIL
+                    while cur != QH_NIL {
+                        let ci: u64 = cur.to_u64()
+                        let dx: f64 = ux[ci] - x
+                        let dy: f64 = uy[ci] - y
+                        let dz: f64 = uz[ci] - z
+                        if dx * dx + dy * dy + dz * dz <= eps2 {
+                            dup = true
+                            break
+                        }
+                        cur = pt_next[ci]
+                    }
+                    if dup { break }
+                }
+            }
+        }
+        if !dup {
+            let id: u32 = ux.len().to_u32()
+            ux.push(x)
+            uy.push(y)
+            uz.push(z)
+            let h0: u64 = qh_cell_hash(cx, cy, cz)
+            pt_next.push(cell_head.lookup(h0) ?? QH_NIL)
+            cell_head.insert(h0, id)
+        }
+    }
+    (ux, uy, uz)
+}
+
+priv fn qh_assign_pt(
+    p: u32,
+    face_ids: [u32],
+    ux: [f64], uy: [f64], uz: [f64],
+    fnx: [f64], fny: [f64], fnz: [f64], fd: [f64],
+    hull_eps: f64,
+    mut f_out_head: Vec<u32>,
+    mut f_best_pt: Vec<u32>,
+    mut f_best_d: Vec<f64>,
+    mut out_pt: Vec<u32>,
+    mut out_next: Vec<u32>,
+) {
+    let pi: u64 = p.to_u64()
+    let px: f64 = ux[pi]
+    let py: f64 = uy[pi]
+    let pz: f64 = uz[pi]
+    let best_f: u32 = QH_NIL
+    let best_dist: f64 = hull_eps
+    for k in 0..face_ids.len() {
+        let fid: u32 = face_ids[k]
+        let fi: u64 = fid.to_u64()
+        let dist: f64 = fnx[fi] * px + fny[fi] * py + fnz[fi] * pz - fd[fi]
+        if dist > best_dist {
+            best_dist = dist
+            best_f = fid
+        }
+    }
+    if best_f != QH_NIL {
+        let bi: u64 = best_f.to_u64()
+        let node: u32 = out_pt.len().to_u32()
+        out_pt.push(p)
+        out_next.push(f_out_head[bi])
+        f_out_head[bi] = node
+        if best_dist > f_best_d[bi] {
+            f_best_d[bi] = best_dist
+            f_best_pt[bi] = p
+        }
+    }
+}
+
+// Builds a closed, outward-CCW 3D convex hull mesh using incremental conflict-graph Quickhull.
+pub fn quickhull_3d(verts: [f64]) -> Mesh {
+    if verts.len() < 12 || verts.len() % 3 != 0 { return mesh_empty() }
+    let nv: u64 = verts.len() / 3
+    let min_x: f64 = verts[0]
+    let max_x: f64 = verts[0]
+    let min_y: f64 = verts[1]
+    let max_y: f64 = verts[1]
+    let min_z: f64 = verts[2]
+    let max_z: f64 = verts[2]
+    for i in 1..nv {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if !(std.f64.is_finite(x) && std.f64.is_finite(y) && std.f64.is_finite(z)) { continue }
+        if x < min_x { min_x = x }
+        if x > max_x { max_x = x }
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        if z < min_z { min_z = z }
+        if z > max_z { max_z = z }
+    }
+    let dx_bb: f64 = max_x - min_x
+    let dy_bb: f64 = max_y - min_y
+    let dz_bb: f64 = max_z - min_z
+    let diag: f64 = std.f64.max(1e-6, std.f64.sqrt(dx_bb * dx_bb + dy_bb * dy_bb + dz_bb * dz_bb))
+    let dedup_eps: f64 = std.f64.max(1e-7, diag * 1e-6)
+    let hull_eps: f64 = std.f64.max(1e-7, diag * 1e-6)
+
+    let (ux, uy, uz) = qh_dedup_points(verts, dedup_eps)
+    let nu: u64 = ux.len()
+    if nu < 4 { return mesh_empty() }
+
+    // 1. Find 6 extreme indices and pick the farthest pair (p0, p1).
+    let ext: [u32; 6] = [0u32; 6]
+    for i in 1..nu {
+        let iu: u32 = i.to_u32()
+        if ux[i] < ux[ext[0].to_u64()] { ext[0] = iu }
+        if ux[i] > ux[ext[1].to_u64()] { ext[1] = iu }
+        if uy[i] < uy[ext[2].to_u64()] { ext[2] = iu }
+        if uy[i] > uy[ext[3].to_u64()] { ext[3] = iu }
+        if uz[i] < uz[ext[4].to_u64()] { ext[4] = iu }
+        if uz[i] > uz[ext[5].to_u64()] { ext[5] = iu }
+    }
+    let p0: u32 = ext[0]
+    let p1: u32 = ext[1]
+    let max_d2: f64 = -1.0
+    for a in 0..6 {
+        let ia: u64 = ext[a].to_u64()
+        for b in (a + 1)..6 {
+            let ib: u64 = ext[b].to_u64()
+            let ddx: f64 = ux[ib] - ux[ia]
+            let ddy: f64 = uy[ib] - uy[ia]
+            let ddz: f64 = uz[ib] - uz[ia]
+            let d2: f64 = ddx * ddx + ddy * ddy + ddz * ddz
+            if d2 > max_d2 {
+                max_d2 = d2
+                p0 = ext[a]
+                p1 = ext[b]
+            }
+        }
+    }
+    if max_d2 <= dedup_eps * dedup_eps { return mesh_empty() }
+
+    // 2. Pick p2 farthest from line (p0, p1).
+    let i0: u64 = p0.to_u64()
+    let i1: u64 = p1.to_u64()
+    let ldx: f64 = ux[i1] - ux[i0]
+    let ldy: f64 = uy[i1] - uy[i0]
+    let ldz: f64 = uz[i1] - uz[i0]
+    let inv_l2: f64 = 1.0 / max_d2
+    let p2: u32 = p0
+    let best_line_d2: f64 = -1.0
+    for i in 0..nu {
+        let iu: u32 = i.to_u32()
+        if iu == p0 || iu == p1 { continue }
+        let d2: f64 = qh_pt_line_dist2(ux[i], uy[i], uz[i], ux[i0], uy[i0], uz[i0], ldx, ldy, ldz, inv_l2)
+        if d2 > best_line_d2 {
+            best_line_d2 = d2
+            p2 = iu
+        }
+    }
+    if best_line_d2 <= dedup_eps * dedup_eps { return mesh_empty() }
+
+    // 3. Pick p3 farthest from plane (p0, p1, p2).
+    let (ok_bp, bnx, bny, bnz, bd) = qh_face_plane(ux.view_of(), uy.view_of(), uz.view_of(), p0, p1, p2)
+    if !ok_bp { return mesh_empty() }
+    let p3: u32 = p0
+    let best_pl_d: f64 = -1.0
+    for i in 0..nu {
+        let iu: u32 = i.to_u32()
+        if iu == p0 || iu == p1 || iu == p2 { continue }
+        let d: f64 = std.f64.abs(bnx * ux[i] + bny * uy[i] + bnz * uz[i] - bd)
+        if d > best_pl_d {
+            best_pl_d = d
+            p3 = iu
+        }
+    }
+    if best_pl_d < hull_eps { return mesh_empty() }
+
+    let i2: u64 = p2.to_u64()
+    let i3: u64 = p3.to_u64()
+    let cx: f64 = (ux[i0] + ux[i1] + ux[i2] + ux[i3]) * 0.25
+    let cy: f64 = (uy[i0] + uy[i1] + uy[i2] + uy[i3]) * 0.25
+    let cz: f64 = (uz[i0] + uz[i1] + uz[i2] + uz[i3]) * 0.25
+
+    // 4. Create initial outward-oriented tetrahedron.
+    let fa: Vec<u32> = []
+    let fb: Vec<u32> = []
+    let fc: Vec<u32> = []
+    let fnx: Vec<f64> = []
+    let fny: Vec<f64> = []
+    let fnz: Vec<f64> = []
+    let fd: Vec<f64> = []
+    let falive: Vec<bool> = []
+    let f_out_head: Vec<u32> = []
+    let f_best_pt: Vec<u32> = []
+    let f_best_d: Vec<f64> = []
+    let out_pt: Vec<u32> = []
+    let out_next: Vec<u32> = []
+    let edge_face: Map<u64, u32> = Map.new()
+
+    let init_a: [u32; 4] = [p0, p0, p0, p1]
+    let init_b: [u32; 4] = [p1, p2, p3, p3]
+    let init_c: [u32; 4] = [p2, p3, p1, p2]
+    let init_ids: Vec<u32> = []
+    for k in 0..4 {
+        let a: u32 = init_a[k]
+        let b: u32 = init_b[k]
+        let c: u32 = init_c[k]
+        let (ok, nx, ny, nz, d) = qh_face_plane(ux.view_of(), uy.view_of(), uz.view_of(), a, b, c)
+        if !ok { return mesh_empty() }
+        if nx * cx + ny * cy + nz * cz - d > 0.0 {
+            let tmp: u32 = b
+            b = c
+            c = tmp
+            nx = -nx
+            ny = -ny
+            nz = -nz
+            d = -d
+        }
+        let fid: u32 = fa.len().to_u32()
+        fa.push(a)
+        fb.push(b)
+        fc.push(c)
+        fnx.push(nx)
+        fny.push(ny)
+        fnz.push(nz)
+        fd.push(d)
+        falive.push(true)
+        f_out_head.push(QH_NIL)
+        f_best_pt.push(QH_NIL)
+        f_best_d.push(hull_eps)
+        edge_face.insert(qh_edge_key(a, b), fid)
+        edge_face.insert(qh_edge_key(b, c), fid)
+        edge_face.insert(qh_edge_key(c, a), fid)
+        init_ids.push(fid)
+    }
+
+    let skipped: Vec<bool> = Vec.filled(nu, false)
+    let consumed: Vec<bool> = Vec.filled(nu, false)
+    consumed[i0] = true
+    consumed[i1] = true
+    consumed[i2] = true
+    consumed[i3] = true
+
+    for i in 0..nu {
+        if consumed[i] { continue }
+        qh_assign_pt(
+            i.to_u32(), init_ids.view_of(),
+            ux.view_of(), uy.view_of(), uz.view_of(),
+            fnx.view_of(), fny.view_of(), fnz.view_of(), fd.view_of(),
+            hull_eps,
+            mut f_out_head, mut f_best_pt, mut f_best_d, mut out_pt, mut out_next,
+        )
+    }
+
+    // 5. Incremental horizon expansion loop.
+    let max_iters: u64 = nu * 4 + 256
+    let max_faces: u64 = nu * 8 + 256
+    let iters: u64 = 0
+    let vis_stamp: Vec<u32> = Vec.filled(64, 0u32)
+    let cur_stamp: u32 = 0u32
+
+    while iters < max_iters && fa.len() < max_faces {
+        iters += 1
+        // Find alive face with farthest unskipped conflict point.
+        let seed_f: u32 = QH_NIL
+        let eye: u32 = QH_NIL
+        let best_ed: f64 = hull_eps
+        let nf: u64 = fa.len()
+        for fi in 0..nf {
+            if !falive[fi] || f_out_head[fi] == QH_NIL { continue }
+            let bp: u32 = f_best_pt[fi]
+            if bp != QH_NIL && !consumed[bp.to_u64()] && !skipped[bp.to_u64()] && f_best_d[fi] > best_ed {
+                best_ed = f_best_d[fi]
+                seed_f = fi.to_u32()
+                eye = bp
+            } else {
+                // Recompute best unskipped point on this face if cached best was consumed/skipped.
+                let cur: u32 = f_out_head[fi]
+                let fbp: u32 = QH_NIL
+                let fbd: f64 = hull_eps
+                let nx_f: f64 = fnx[fi]
+                let ny_f: f64 = fny[fi]
+                let nz_f: f64 = fnz[fi]
+                let d_f: f64 = fd[fi]
+                while cur != QH_NIL {
+                    let ci: u64 = cur.to_u64()
+                    let p: u32 = out_pt[ci]
+                    let pu: u64 = p.to_u64()
+                    if !consumed[pu] && !skipped[pu] {
+                        let dist: f64 = nx_f * ux[pu] + ny_f * uy[pu] + nz_f * uz[pu] - d_f
+                        if dist > fbd {
+                            fbd = dist
+                            fbp = p
+                        }
+                    }
+                    cur = out_next[ci]
+                }
+                f_best_pt[fi] = fbp
+                f_best_d[fi] = fbd
+                if fbp != QH_NIL && fbd > best_ed {
+                    best_ed = fbd
+                    seed_f = fi.to_u32()
+                    eye = fbp
+                }
+            }
+        }
+        if seed_f == QH_NIL || eye == QH_NIL { break }
+
+        let ei: u64 = eye.to_u64()
+        let ex: f64 = ux[ei]
+        let ey: f64 = uy[ei]
+        let ez: f64 = uz[ei]
+
+        if vis_stamp.len() < nf {
+            let add_n: u64 = nf - vis_stamp.len()
+            vis_stamp.reserve(add_n)
+            for _ in 0..add_n { vis_stamp.push(0u32) }
+        }
+        cur_stamp += 1u32
+        if cur_stamp == 0u32 {
+            cur_stamp = 1u32
+            for elem in mut vis_stamp { elem = 0u32 }
+        }
+
+        // BFS connected visible face set from seed_f.
+        let vis: Vec<u32> = [seed_f]
+        vis_stamp[seed_f.to_u64()] = cur_stamp
+        let q_idx: u64 = 0
+        while q_idx < vis.len() {
+            let fid: u32 = vis[q_idx]
+            q_idx += 1
+            let fi: u64 = fid.to_u64()
+            let ea_arr: [u32; 3] = [fa[fi], fb[fi], fc[fi]]
+            let eb_arr: [u32; 3] = [fb[fi], fc[fi], fa[fi]]
+            for ek in 0..3 {
+                let tw: u32 = edge_face.lookup(qh_edge_key(eb_arr[ek], ea_arr[ek])) ?? QH_NIL
+                if tw == QH_NIL { continue }
+                let ti: u64 = tw.to_u64()
+                if !falive[ti] || vis_stamp[ti] == cur_stamp { continue }
+                let dist: f64 = fnx[ti] * ex + fny[ti] * ey + fnz[ti] * ez - fd[ti]
+                if dist > hull_eps * 0.25 {
+                    vis_stamp[ti] = cur_stamp
+                    vis.push(tw)
+                }
+            }
+        }
+
+        // Pinch / enclosed-island cleanup: absorb non-visible faces surrounded by visible faces.
+        let cleaned: bool = true
+        let clean_guard: u32 = 0u32
+        while cleaned && clean_guard < 32u32 {
+            cleaned = false
+            clean_guard += 1u32
+            let v_len: u64 = vis.len()
+            for vi in 0..v_len {
+                let fid: u32 = vis[vi]
+                let fi: u64 = fid.to_u64()
+                let ea_arr: [u32; 3] = [fa[fi], fb[fi], fc[fi]]
+                let eb_arr: [u32; 3] = [fb[fi], fc[fi], fa[fi]]
+                for ek in 0..3 {
+                    let nb: u32 = edge_face.lookup(qh_edge_key(eb_arr[ek], ea_arr[ek])) ?? QH_NIL
+                    if nb == QH_NIL { continue }
+                    let ni: u64 = nb.to_u64()
+                    if !falive[ni] || vis_stamp[ni] == cur_stamp { continue }
+                    let na_arr: [u32; 3] = [fa[ni], fb[ni], fc[ni]]
+                    let nb_arr: [u32; 3] = [fb[ni], fc[ni], fa[ni]]
+                    let vis_nbs: u32 = 0u32
+                    for nk in 0..3 {
+                        let nn: u32 = edge_face.lookup(qh_edge_key(nb_arr[nk], na_arr[nk])) ?? QH_NIL
+                        if nn != QH_NIL && falive[nn.to_u64()] && vis_stamp[nn.to_u64()] == cur_stamp {
+                            vis_nbs += 1u32
+                        }
+                    }
+                    let dist: f64 = fnx[ni] * ex + fny[ni] * ey + fnz[ni] * ez - fd[ni]
+                    if vis_nbs == 3u32 || (vis_nbs >= 2u32 && dist > -hull_eps * 10.0) {
+                        vis_stamp[ni] = cur_stamp
+                        vis.push(nb)
+                        cleaned = true
+                    }
+                }
+            }
+        }
+
+        // Collect directed horizon edges (u -> v) whose twin belongs to a non-visible alive face.
+        let hu: Vec<u32> = []
+        let hv: Vec<u32> = []
+        for vi in 0..vis.len() {
+            let fi: u64 = vis[vi].to_u64()
+            let ea_arr: [u32; 3] = [fa[fi], fb[fi], fc[fi]]
+            let eb_arr: [u32; 3] = [fb[fi], fc[fi], fa[fi]]
+            for ek in 0..3 {
+                let u: u32 = ea_arr[ek]
+                let v: u32 = eb_arr[ek]
+                let tw: u32 = edge_face.lookup(qh_edge_key(v, u)) ?? QH_NIL
+                if tw != QH_NIL && falive[tw.to_u64()] && vis_stamp[tw.to_u64()] != cur_stamp {
+                    hu.push(u)
+                    hv.push(v)
+                }
+            }
+        }
+
+        // Validate manifold single horizon cycle AND verify every cone face is strictly outward-oriented.
+        let h_ok: bool = hu.len() >= 3
+        if h_ok {
+            let out_deg: Map<u32, u32> = Map.new()
+            let in_deg: Map<u32, u32> = Map.new()
+            for hi in 0..hu.len() {
+                let u: u32 = hu[hi]
+                let v: u32 = hv[hi]
+                if u == eye || v == eye { h_ok = false; break }
+                out_deg.insert(u, (out_deg.lookup(u) ?? 0u32) + 1u32)
+                in_deg.insert(v, (in_deg.lookup(v) ?? 0u32) + 1u32)
+            }
+            if h_ok {
+                let ks: [u32] = out_deg.keys_view()
+                for ki in 0..ks.len() {
+                    let k: u32 = ks[ki]
+                    if (out_deg.lookup(k) ?? 0u32) != 1u32 || (in_deg.lookup(k) ?? 0u32) != 1u32 {
+                        h_ok = false
+                        break
+                    }
+                }
+            }
+        }
+
+        // Precompute new cone face planes before mutating the hull.
+        let new_nx: Vec<f64> = []
+        let new_ny: Vec<f64> = []
+        let new_nz: Vec<f64> = []
+        let new_d: Vec<f64> = []
+        if h_ok {
+            for hi in 0..hu.len() {
+                let (ok_f, nx, ny, nz, d) = qh_face_plane(ux.view_of(), uy.view_of(), uz.view_of(), hu[hi], hv[hi], eye)
+                if !ok_f || nx * cx + ny * cy + nz * cz - d >= 0.0 {
+                    h_ok = false
+                    break
+                }
+                new_nx.push(nx)
+                new_ny.push(ny)
+                new_nz.push(nz)
+                new_d.push(d)
+            }
+        }
+
+        if !h_ok {
+            skipped[ei] = true
+            continue
+        }
+
+        consumed[ei] = true
+
+        // Gather orphaned conflict points from visible faces.
+        let orphans: Vec<u32> = []
+        for vi in 0..vis.len() {
+            let fi: u64 = vis[vi].to_u64()
+            let cur: u32 = f_out_head[fi]
+            while cur != QH_NIL {
+                let ci: u64 = cur.to_u64()
+                let p: u32 = out_pt[ci]
+                if !consumed[p.to_u64()] && !skipped[p.to_u64()] {
+                    orphans.push(p)
+                }
+                cur = out_next[ci]
+            }
+            f_out_head[fi] = QH_NIL
+            f_best_pt[fi] = QH_NIL
+            f_best_d[fi] = hull_eps
+            let _ = edge_face.remove(qh_edge_key(fa[fi], fb[fi]))
+            let _ = edge_face.remove(qh_edge_key(fb[fi], fc[fi]))
+            let _ = edge_face.remove(qh_edge_key(fc[fi], fa[fi]))
+            falive[fi] = false
+        }
+
+        // Create new cone faces from horizon edges to eye.
+        let new_ids: Vec<u32> = []
+        for hi in 0..hu.len() {
+            let a: u32 = hu[hi]
+            let b: u32 = hv[hi]
+            let fid: u32 = fa.len().to_u32()
+            fa.push(a)
+            fb.push(b)
+            fc.push(eye)
+            fnx.push(new_nx[hi])
+            fny.push(new_ny[hi])
+            fnz.push(new_nz[hi])
+            fd.push(new_d[hi])
+            falive.push(true)
+            f_out_head.push(QH_NIL)
+            f_best_pt.push(QH_NIL)
+            f_best_d.push(hull_eps)
+            edge_face.insert(qh_edge_key(a, b), fid)
+            edge_face.insert(qh_edge_key(b, eye), fid)
+            edge_face.insert(qh_edge_key(eye, a), fid)
+            new_ids.push(fid)
+        }
+
+        // Reassign orphaned conflict points to new cone faces.
+        for oi in 0..orphans.len() {
+            qh_assign_pt(
+                orphans[oi], new_ids.view_of(),
+                ux.view_of(), uy.view_of(), uz.view_of(),
+                fnx.view_of(), fny.view_of(), fnz.view_of(), fd.view_of(),
+                hull_eps,
+                mut f_out_head, mut f_best_pt, mut f_best_d, mut out_pt, mut out_next,
+            )
+        }
+    }
+
+    // 6. Compact alive vertices and triangles into output Mesh.
+    let vmap: Vec<u32> = Vec.filled(nu, QH_NIL)
+    let out_v: Vec<f64> = []
+    let out_t: Vec<u32> = []
+    for fi in 0..fa.len() {
+        if !falive[fi] { continue }
+        let tri: [u32; 3] = [fa[fi], fb[fi], fc[fi]]
+        for k in 0..3 {
+            let old_id: u64 = tri[k].to_u64()
+            let mapped: u32 = vmap[old_id]
+            if mapped == QH_NIL {
+                mapped = (out_v.len() / 3).to_u32()
+                vmap[old_id] = mapped
+                out_v.push(ux[old_id])
+                out_v.push(uy[old_id])
+                out_v.push(uz[old_id])
+            }
+            out_t.push(mapped)
+        }
+    }
+    if out_t.len() == 0 { return mesh_empty() }
+    Mesh { verts: out_v, tris: out_t }
+}
+
+priv fn qh_add_unique_dir(mut dx: Vec<f64>, mut dy: Vec<f64>, mut dz: Vec<f64>, nx: f64, ny: f64, nz: f64, max_n: u64) {
+    if dx.len() >= max_n { return }
+    let len: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+    if len <= 1e-12 { return }
+    let ux: f64 = nx / len
+    let uy: f64 = ny / len
+    let uz: f64 = nz / len
+    for i in 0..dx.len() {
+        if dx[i] * ux + dy[i] * uy + dz[i] * uz >= 0.99966 { return }
+    }
+    dx.push(ux)
+    dy.push(uy)
+    dz.push(uz)
+}
+
+// Multi-axis Quickhull resting-facet print auto-orientation.
+// Writes 24 f64s into out_res:
+//   [0..9]   row-major 3x3 rotation matrix R aligning best downDir -> [0, -1, 0]
+//   [9..12]  selected downDir (unit vector pointing toward build plate before rotation)
+//   [12]     tiltDeg (angle from upright [0,-1,0] to downDir)
+//   [13]     bedContactAreaMm2
+//   [14]     overhangAreaMm2
+//   [15]     supportVolumeMm3 (area-weighted overhang proxy)
+//   [16]     printHeightMm
+//   [17]     bestCost
+//   [18]     candidatesEvaluated
+//   [19]     hullFacets
+//   [20]     hullVerts
+//   [21]     uprightOverhangAreaMm2
+//   [22]     uprightSupportVolumeMm3
+//   [23]     uprightBedContactAreaMm2
+pub fn auto_orient_3d(
+    verts: [f64],
+    tris: [u32],
+    max_overhang_deg_in: f64,
+    bed_y_tol_in: f64,
+    mut out_res: [f64],
+) -> u32 {
+    if out_res.len() < 24 { return 0u32 }
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv < 3 || nt == 0 || verts.len() % 3 != 0 || tris.len() % 3 != 0 { return 0u32 }
+
+    let max_ov: f64 = if max_overhang_deg_in <= 0.0 { 45.0 } else { std.f64.clamp(max_overhang_deg_in, 5.0, 85.0) }
+    let bed_tol: f64 = if bed_y_tol_in > 1e-6 { bed_y_tol_in } else { 0.35 }
+    let deg_to_rad: f64 = std.f64.PI / 180.0
+    let sin_ov: f64 = std.f64.sin(max_ov * deg_to_rad)
+    let sin_sev: f64 = std.f64.sin(std.f64.min(89.0, max_ov + 10.0) * deg_to_rad)
+
+    let min_x: f64 = verts[0]
+    let max_x: f64 = verts[0]
+    let min_y: f64 = verts[1]
+    let max_y: f64 = verts[1]
+    let min_z: f64 = verts[2]
+    let max_z: f64 = verts[2]
+    for i in 1..nv {
+        let x: f64 = verts[i * 3]
+        let y: f64 = verts[i * 3 + 1]
+        let z: f64 = verts[i * 3 + 2]
+        if x < min_x { min_x = x }
+        if x > max_x { max_x = x }
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        if z < min_z { min_z = z }
+        if z > max_z { max_z = z }
+    }
+    let dx_bb: f64 = max_x - min_x
+    let dy_bb: f64 = max_y - min_y
+    let dz_bb: f64 = max_z - min_z
+    let diag: f64 = std.f64.max(1e-6, std.f64.sqrt(dx_bb * dx_bb + dy_bb * dy_bb + dz_bb * dz_bb))
+
+    // Precompute mesh triangle normals, areas, total surface area, and volume.
+    let tnx: Vec<f64> = Vec.with_capacity(nt)
+    let tny: Vec<f64> = Vec.with_capacity(nt)
+    let tnz: Vec<f64> = Vec.with_capacity(nt)
+    let tarea: Vec<f64> = Vec.with_capacity(nt)
+    let total_area: f64 = 0.0
+    let vol6: f64 = 0.0
+    for t in 0..nt {
+        let a: u64 = tris[t * 3].to_u64()
+        let b: u64 = tris[t * 3 + 1].to_u64()
+        let c: u64 = tris[t * 3 + 2].to_u64()
+        if a >= nv || b >= nv || c >= nv {
+            tnx.push(0.0)
+            tny.push(0.0)
+            tnz.push(0.0)
+            tarea.push(0.0)
+            continue
+        }
+        let ax: f64 = verts[a * 3]
+        let ay: f64 = verts[a * 3 + 1]
+        let az: f64 = verts[a * 3 + 2]
+        let bx: f64 = verts[b * 3]
+        let by: f64 = verts[b * 3 + 1]
+        let bz: f64 = verts[b * 3 + 2]
+        let cx_v: f64 = verts[c * 3]
+        let cy_v: f64 = verts[c * 3 + 1]
+        let cz_v: f64 = verts[c * 3 + 2]
+        let e1x: f64 = bx - ax
+        let e1y: f64 = by - ay
+        let e1z: f64 = bz - az
+        let e2x: f64 = cx_v - ax
+        let e2y: f64 = cy_v - ay
+        let e2z: f64 = cz_v - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen <= 1e-15 {
+            tnx.push(0.0)
+            tny.push(0.0)
+            tnz.push(0.0)
+            tarea.push(0.0)
+            continue
+        }
+        let area: f64 = nlen * 0.5
+        let inv: f64 = 1.0 / nlen
+        tnx.push(nx * inv)
+        tny.push(ny * inv)
+        tnz.push(nz * inv)
+        tarea.push(area)
+        total_area += area
+        vol6 += ax * (by * cz_v - bz * cy_v) + ay * (bz * cx_v - bx * cz_v) + az * (bx * cy_v - by * cx_v)
+    }
+    let total_vol: f64 = std.f64.max(1.0, std.f64.abs(vol6) / 6.0)
+    let safe_area: f64 = std.f64.max(1.0, total_area)
+    let char_len: f64 = std.f64.max(1.0, std.f64.cbrt(total_vol))
+
+    // Build 3D Quickhull and cluster coplanar facets within ~1.5° and plane offset tolerance.
+    let hull: Mesh = quickhull_3d(verts)
+    let h_nv: u64 = hull.verts.len() / 3
+    let h_nt: u64 = hull.tris.len() / 3
+    let plane_tol: f64 = std.f64.max(0.05, diag * 1e-3)
+    let clusters: Vec<QhCluster> = []
+    for t in 0..h_nt {
+        let a: u64 = hull.tris[t * 3].to_u64()
+        let b: u64 = hull.tris[t * 3 + 1].to_u64()
+        let c: u64 = hull.tris[t * 3 + 2].to_u64()
+        let ax: f64 = hull.verts[a * 3]
+        let ay: f64 = hull.verts[a * 3 + 1]
+        let az: f64 = hull.verts[a * 3 + 2]
+        let e1x: f64 = hull.verts[b * 3] - ax
+        let e1y: f64 = hull.verts[b * 3 + 1] - ay
+        let e1z: f64 = hull.verts[b * 3 + 2] - az
+        let e2x: f64 = hull.verts[c * 3] - ax
+        let e2y: f64 = hull.verts[c * 3 + 1] - ay
+        let e2z: f64 = hull.verts[c * 3 + 2] - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen <= 1e-15 { continue }
+        let area: f64 = nlen * 0.5
+        let unx: f64 = nx / nlen
+        let uny: f64 = ny / nlen
+        let unz: f64 = nz / nlen
+        let d: f64 = unx * ax + uny * ay + unz * az
+        let merged: bool = for ci in 0..clusters.len() {
+            let cl: QhCluster = clusters[ci]
+            let clen: f64 = std.f64.sqrt(cl.nx * cl.nx + cl.ny * cl.ny + cl.nz * cl.nz)
+            let dot: f64 = (cl.nx * unx + cl.ny * uny + cl.nz * unz) / std.f64.max(1e-12, clen)
+            if dot >= 0.99966 && std.f64.abs(cl.d - d) <= plane_tol {
+                let w_sum: f64 = cl.area + area
+                clusters[ci] = QhCluster {
+                    nx: cl.nx + unx * area,
+                    ny: cl.ny + uny * area,
+                    nz: cl.nz + unz * area,
+                    d: (cl.d * cl.area + d * area) / w_sum,
+                    area: w_sum,
+                }
+                break true
+            }
+        } else { false }
+        if !merged {
+            clusters.push(QhCluster {
+                nx: unx * area,
+                ny: uny * area,
+                nz: unz * area,
+                d: d,
+                area: area,
+            })
+        }
+    }
+
+    // Sort clusters by descending area (selection sort over small cluster list).
+    let ncl: u64 = clusters.len()
+    for i in 0..ncl {
+        let best_j: u64 = i
+        for j in (i + 1)..ncl {
+            if clusters[j].area > clusters[best_j].area { best_j = j }
+        }
+        if best_j != i {
+            let tmp: QhCluster = clusters[i]
+            clusters[i] = clusters[best_j]
+            clusters[best_j] = tmp
+        }
+    }
+
+    // Build candidate down-directions: 6 cardinals first (index 0 = upright), then top 24 hull clusters.
+    let cdx: Vec<f64> = []
+    let cdy: Vec<f64> = []
+    let cdz: Vec<f64> = []
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, 0.0, -1.0, 0.0, 30)
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, 0.0, 1.0, 0.0, 30)
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, 1.0, 0.0, 0.0, 30)
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, -1.0, 0.0, 0.0, 30)
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, 0.0, 0.0, 1.0, 30)
+    qh_add_unique_dir(mut cdx, mut cdy, mut cdz, 0.0, 0.0, -1.0, 30)
+    for ci in 0..ncl {
+        if cdx.len() >= 30 { break }
+        qh_add_unique_dir(mut cdx, mut cdy, mut cdz, clusters[ci].nx, clusters[ci].ny, clusters[ci].nz, 30)
+    }
+
+    let best_idx: u64 = 0
+    let best_cost: f64 = std.f64.INFINITY
+    let best_bed: f64 = 0.0
+    let best_ov: f64 = 0.0
+    let best_sup: f64 = 0.0
+    let best_h: f64 = 0.0
+    let up_ov: f64 = 0.0
+    let up_sup: f64 = 0.0
+    let up_bed: f64 = 0.0
+    let ncand: u64 = cdx.len()
+    let vh: Vec<f64> = Vec.filled(nv, 0.0)
+
+    for ci in 0..ncand {
+        let ddx: f64 = cdx[ci]
+        let ddy: f64 = cdy[ci]
+        let ddz: f64 = cdz[ci]
+        let min_h: f64 = std.f64.INFINITY
+        let max_h: f64 = std.f64.NEG_INFINITY
+        for i in 0..nv {
+            let h: f64 = -(verts[i * 3] * ddx + verts[i * 3 + 1] * ddy + verts[i * 3 + 2] * ddz)
+            vh[i] = h
+            if h < min_h { min_h = h }
+            if h > max_h { max_h = h }
+        }
+        let print_h: f64 = max_h - min_h
+        let bed_area: f64 = 0.0
+        let ov_area: f64 = 0.0
+        let sup_vol: f64 = 0.0
+
+        for t in 0..nt {
+            let area: f64 = tarea[t]
+            if area <= 0.0 { continue }
+            let a: u64 = tris[t * 3].to_u64()
+            let b: u64 = tris[t * 3 + 1].to_u64()
+            let c: u64 = tris[t * 3 + 2].to_u64()
+            let h0: f64 = vh[a] - min_h
+            let h1: f64 = vh[b] - min_h
+            let h2: f64 = vh[c] - min_h
+            let max_ht: f64 = std.f64.max(h0, std.f64.max(h1, h2))
+            let avg_h: f64 = (h0 + h1 + h2) / 3.0
+            let dn: f64 = tnx[t] * ddx + tny[t] * ddy + tnz[t] * ddz
+            if max_ht <= bed_tol && dn >= 0.985 {
+                bed_area += area
+            } else if max_ht > bed_tol && dn > sin_ov {
+                ov_area += area
+                let steep_mult: f64 = if dn > sin_sev { 1.5 } else { 1.0 }
+                sup_vol += area * dn * avg_h * steep_mult
+            }
+        }
+
+        let norm_sup: f64 = sup_vol / total_vol
+        let norm_ov: f64 = ov_area / safe_area
+        let norm_bed: f64 = std.f64.min(0.35, bed_area / safe_area)
+        let norm_h: f64 = (print_h / char_len) * 0.02
+        let stab_pen: f64 = if bed_area < 1e-3 * safe_area { 0.25 } else { 0.0 }
+        let up_bonus: f64 = if ci == 0 { 1e-4 } else { 0.0 }
+        let cost: f64 = 2.0 * norm_sup + 3.0 * norm_ov - 0.6 * norm_bed + norm_h + stab_pen - up_bonus
+
+        if ci == 0 {
+            up_ov = ov_area
+            up_sup = sup_vol
+            up_bed = bed_area
+        }
+        if cost < best_cost {
+            best_cost = cost
+            best_idx = ci
+            best_bed = bed_area
+            best_ov = ov_area
+            best_sup = sup_vol
+            best_h = print_h
+        }
+    }
+
+    let bdx: f64 = cdx[best_idx]
+    let bdy: f64 = cdy[best_idx]
+    let bdz: f64 = cdz[best_idx]
+    let c_ang: f64 = -bdy
+    let tilt_deg: f64 = std.f64.acos(std.f64.clamp(c_ang, -1.0, 1.0)) * (180.0 / std.f64.PI)
+
+    // Exact 3x3 rotation matrix R aligning best downDir d -> [0, -1, 0].
+    let r00: f64 = 1.0
+    let r01: f64 = 0.0
+    let r02: f64 = 0.0
+    let r10: f64 = 0.0
+    let r11: f64 = 1.0
+    let r12: f64 = 0.0
+    let r20: f64 = 0.0
+    let r21: f64 = 0.0
+    let r22: f64 = 1.0
+
+    if c_ang > 1.0 - 1e-9 {
+        // Identity (already upright).
+        tilt_deg = 0.0
+    } else if c_ang < -1.0 + 1e-9 {
+        // Exact 180° flip about X axis: diag(1, -1, -1).
+        r11 = -1.0
+        r22 = -1.0
+        tilt_deg = 180.0
+    } else {
+        // Rodrigues without division by sin: v = d x (0,-1,0) = (bdz, 0, -bdx), R = I + [v]_x + [v]_x^2 / (1 + c).
+        let vx: f64 = bdz
+        let vz: f64 = -bdx
+        let inv: f64 = 1.0 / (1.0 + c_ang)
+        // [v]_x = [[0, -vz, 0], [vz, 0, -vx], [0, vx, 0]]
+        let k01: f64 = -vz
+        let k10: f64 = vz
+        let k12: f64 = -vx
+        let k21: f64 = vx
+        r00 = 1.0 + (-vz * vz) * inv
+        r01 = k01
+        r02 = (vz * vx) * inv
+        r10 = k10
+        r11 = 1.0 + (-vz * vz - vx * vx) * inv
+        r12 = k12
+        r20 = (vx * vz) * inv
+        r21 = k21
+        r22 = 1.0 + (-vx * vx) * inv
+    }
+
+    out_res[0] = r00
+    out_res[1] = r01
+    out_res[2] = r02
+    out_res[3] = r10
+    out_res[4] = r11
+    out_res[5] = r12
+    out_res[6] = r20
+    out_res[7] = r21
+    out_res[8] = r22
+    out_res[9] = bdx
+    out_res[10] = bdy
+    out_res[11] = bdz
+    out_res[12] = tilt_deg
+    out_res[13] = best_bed
+    out_res[14] = best_ov
+    out_res[15] = best_sup
+    out_res[16] = best_h
+    out_res[17] = best_cost
+    out_res[18] = ncand.to_f64()
+    out_res[19] = h_nt.to_f64()
+    out_res[20] = h_nv.to_f64()
+    out_res[21] = up_ov
+    out_res[22] = up_sup
+    out_res[23] = up_bed
+    1u32
+}

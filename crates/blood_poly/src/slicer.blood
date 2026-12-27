@@ -1,0 +1,1014 @@
+// Blood-native 2.5D horizontal mesh slicer, thin-wall detector, hatch clipper & BVH support estimator.
+// Right-handed Y-up coordinate system (+Y vertical up); slice planes are constant Y.
+// CrossSection 2D frame maps (u = x, v = -z) so CCW outer / CW hole match solid_extrude.
+namespace blood_poly
+
+const SL_NIL: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy)
+priv struct SlEdge {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    nx: f64,
+    ny: f64,
+    ring: u32,
+    v0: u32,
+    v1: u32,
+}
+
+@derive(Copy)
+priv struct SlCrossing {
+    x: f64,
+    is_hole: bool,
+    enter: i32,
+}
+
+@overflow(wrap)
+priv fn sl_hash2(ix: i64, iy: i64) -> u64 {
+    (ix.to_u64() * 0x9E37_79B9_7F4A_7C15u64) ^ (iy.to_u64() * 0xC2B2_AE3D_27D4_EB4Fu64)
+}
+
+priv fn sl_stitch_segments(
+    su0: [f64], sv0: [f64], su1: [f64], sv1: [f64],
+    seg_indices: [u32],
+) -> CrossSection {
+    let m: u64 = seg_indices.len()
+    if m == 0 { return cs_empty() }
+
+    let q_scale: f64 = 100000.0
+    let snap_tol2: f64 = 1e-8
+    let start_head: Map<u64, u32> = Map.new()
+    let seg_next: Vec<u32> = Vec.filled(m, SL_NIL)
+    for k in 0..m {
+        let si: u64 = seg_indices[k].to_u64()
+        let ix: i64 = std.f64.round(su0[si] * q_scale).to_i64()
+        let iy: i64 = std.f64.round(sv0[si] * q_scale).to_i64()
+        let h: u64 = sl_hash2(ix, iy)
+        seg_next[k] = start_head.lookup(h) ?? SL_NIL
+        start_head.insert(h, k.to_u32())
+    }
+
+    let used: Vec<bool> = Vec.filled(m, false)
+    let out_xy: Vec<f64> = []
+    let out_off: Vec<u32> = []
+
+    for start_k in 0..m {
+        if used[start_k] { continue }
+        let loop_u: Vec<f64> = []
+        let loop_v: Vec<f64> = []
+        let cur_k: u64 = start_k
+        let guard: u64 = 0
+        let first_si: u64 = seg_indices[start_k].to_u64()
+        let loop_su: f64 = su0[first_si]
+        let loop_sv: f64 = sv0[first_si]
+
+        while guard < m + 2 {
+            guard += 1
+            used[cur_k] = true
+            let si: u64 = seg_indices[cur_k].to_u64()
+            loop_u.push(su0[si])
+            loop_v.push(sv0[si])
+            let ex: f64 = su1[si]
+            let ey: f64 = sv1[si]
+
+            // Check closure back to start vertex.
+            let cdx: f64 = ex - loop_su
+            let cdy: f64 = ey - loop_sv
+            if loop_u.len() >= 3 && cdx * cdx + cdy * cdy <= snap_tol2 {
+                break
+            }
+
+            // Look up next unused segment starting near (ex, ey) across 3x3 quantized cells.
+            let qx: i64 = std.f64.round(ex * q_scale).to_i64()
+            let qy: i64 = std.f64.round(ey * q_scale).to_i64()
+            let next_k: u32 = SL_NIL
+            let best_d2: f64 = snap_tol2
+            for ox in -1i64..=1i64 {
+                for oy in -1i64..=1i64 {
+                    let cur: u32 = start_head.lookup(sl_hash2(qx + ox, qy + oy)) ?? SL_NIL
+                    while cur != SL_NIL {
+                        let ck: u64 = cur.to_u64()
+                        if !used[ck] {
+                            let nsi: u64 = seg_indices[ck].to_u64()
+                            let ddx: f64 = su0[nsi] - ex
+                            let ddy: f64 = sv0[nsi] - ey
+                            let d2: f64 = ddx * ddx + ddy * ddy
+                            if d2 <= best_d2 {
+                                best_d2 = d2
+                                next_k = cur
+                            }
+                        }
+                        cur = seg_next[ck]
+                    }
+                }
+            }
+            if next_k == SL_NIL { break }
+            cur_k = next_k.to_u64()
+        }
+
+        let raw_n: u64 = loop_u.len()
+        if raw_n < 3 { continue }
+
+        // Simplify consecutive collinear points.
+        let simp_u: Vec<f64> = []
+        let simp_v: Vec<f64> = []
+        for i in 0..raw_n {
+            let ip: u64 = (i + raw_n - 1) % raw_n
+            let ix: u64 = (i + 1) % raw_n
+            let e1x: f64 = loop_u[i] - loop_u[ip]
+            let e1y: f64 = loop_v[i] - loop_v[ip]
+            let e2x: f64 = loop_u[ix] - loop_u[i]
+            let e2y: f64 = loop_v[ix] - loop_v[i]
+            let l1: f64 = std.f64.hypot(e1x, e1y)
+            let l2: f64 = std.f64.hypot(e2x, e2y)
+            if l1 <= 1e-9 || l2 <= 1e-9 { continue }
+            let cross: f64 = std.f64.abs(e1x * e2y - e1y * e2x)
+            let dot: f64 = e1x * e2x + e1y * e2y
+            if cross <= 1e-8 * l1 * l2 && dot > 0.0 { continue }
+            simp_u.push(loop_u[i])
+            simp_v.push(loop_v[i])
+        }
+
+        let sn: u64 = simp_u.len()
+        if sn < 3 { continue }
+        let base_xy: u64 = out_xy.len()
+        let base_off: u32 = (base_xy / 2).to_u32()
+        for i in 0..sn {
+            out_xy.push(simp_u[i])
+            out_xy.push(simp_v[i])
+        }
+        let area: f64 = ring_area_ccw(out_xy.view_of(), base_off.to_u64(), (out_xy.len() / 2))
+        if std.f64.abs(area) < 1e-8 {
+            while out_xy.len() > base_xy { let _ = out_xy.pop() ?? 0.0 }
+            continue
+        }
+        out_off.push(base_off)
+    }
+
+    if out_off.len() == 0 { return cs_empty() }
+    cs_ensure_winding(CrossSection { xy: out_xy, offsets: out_off })
+}
+
+priv fn sl_slice_tris_at_y(
+    verts: [f64],
+    tris: [u32],
+    tri_list: [u32],
+    y_plane: f64,
+) -> CrossSection {
+    let su0: Vec<f64> = []
+    let sv0: Vec<f64> = []
+    let su1: Vec<f64> = []
+    let sv1: Vec<f64> = []
+    let seg_ids: Vec<u32> = []
+
+    for idx in 0..tri_list.len() {
+        let t: u64 = tri_list[idx].to_u64()
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        let y0: f64 = verts[i0 * 3 + 1]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let a0: bool = y0 >= y_plane
+        let a1: bool = y1 >= y_plane
+        let a2: bool = y2 >= y_plane
+        if a0 == a1 && a1 == a2 { continue }
+
+        let ea: [u64; 3] = [i0, i1, i2]
+        let eb: [u64; 3] = [i1, i2, i0]
+        let ab_a: [bool; 3] = [a0, a1, a2]
+        let ab_b: [bool; 3] = [a1, a2, a0]
+        let has_dn: bool = false
+        let has_up: bool = false
+        let dnu: f64 = 0.0
+        let dnv: f64 = 0.0
+        let upu: f64 = 0.0
+        let upv: f64 = 0.0
+
+        for ek in 0..3 {
+            let sa: bool = ab_a[ek]
+            let sb: bool = ab_b[ek]
+            if sa == sb { continue }
+            let va: u64 = ea[ek]
+            let vb: u64 = eb[ek]
+            let ya: f64 = verts[va * 3 + 1]
+            let yb: f64 = verts[vb * 3 + 1]
+            let denom: f64 = yb - ya
+            if std.f64.abs(denom) <= 1e-15 { continue }
+            let s: f64 = std.f64.clamp((y_plane - ya) / denom, 0.0, 1.0)
+            let u: f64 = verts[va * 3] + s * (verts[vb * 3] - verts[va * 3])
+            let v: f64 = -(verts[va * 3 + 2] + s * (verts[vb * 3 + 2] - verts[va * 3 + 2]))
+            if !sa && sb {
+                upu = u
+                upv = v
+                has_up = true
+            } else {
+                dnu = u
+                dnv = v
+                has_dn = true
+            }
+        }
+        if has_dn && has_up {
+            let ddx: f64 = upu - dnu
+            let ddy: f64 = upv - dnv
+            if ddx * ddx + ddy * ddy > 1e-18 {
+                let sid: u32 = su0.len().to_u32()
+                su0.push(dnu)
+                sv0.push(dnv)
+                su1.push(upu)
+                sv1.push(upv)
+                seg_ids.push(sid)
+            }
+        }
+    }
+
+    sl_stitch_segments(su0.view_of(), sv0.view_of(), su1.view_of(), sv1.view_of(), seg_ids.view_of())
+}
+
+// Public single-plane 2.5D slice helper returning a winding-normalized CrossSection (CCW outer, CW hole).
+pub fn slice_mesh_at_y(verts: [f64], tris: [u32], y_plane: f64) -> CrossSection {
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv < 3 || nt == 0 || verts.len() % 3 != 0 || tris.len() % 3 != 0 { return cs_empty() }
+    let all_tris: Vec<u32> = Vec.with_capacity(nt)
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let y0: f64 = verts[i0 * 3 + 1]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let lo: f64 = std.f64.min(y0, std.f64.min(y1, y2))
+        let hi: f64 = std.f64.max(y0, std.f64.max(y1, y2))
+        if lo < y_plane && hi >= y_plane {
+            all_tris.push(t.to_u32())
+        }
+    }
+    sl_slice_tris_at_y(verts, tris, all_tris.view_of(), y_plane)
+}
+
+priv fn sl_cs_perimeter(cs: CrossSection) -> f64 {
+    let total: f64 = 0.0
+    for r in 0..cs.offsets.len() {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let n: u64 = e - s
+        if n < 3 { continue }
+        for k in 0..n {
+            let i0: u64 = s + k
+            let i1: u64 = s + ((k + 1) % n)
+            total += std.f64.hypot(cs.xy[i1 * 2] - cs.xy[i0 * 2], cs.xy[i1 * 2 + 1] - cs.xy[i0 * 2 + 1])
+        }
+    }
+    total
+}
+
+// Inward-normal opposing-wall thin-wall detector.
+// For both CCW outer and CW hole rings, left-hand normal (-dy/len, dx/len) points into solid material.
+// Returns (min_thickness_mm (-1 if unmeasured), thin_hits, sample_world_x, sample_world_z).
+priv fn sl_measure_thin_walls(
+    cs: CrossSection,
+    nozzle_w: f64,
+    record_segs: bool,
+    mut out_segs: Vec<f64>,
+) -> (f64, u32, f64, f64) {
+    let nr: u64 = cs.offsets.len()
+    if nr == 0 { return (-1.0, 0u32, 0.0, 0.0) }
+
+    let edges: Vec<SlEdge> = []
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let n: u64 = e - s
+        if n < 3 { continue }
+        for k in 0..n {
+            let i0: u64 = s + k
+            let i1: u64 = s + ((k + 1) % n)
+            let x0: f64 = cs.xy[i0 * 2]
+            let y0: f64 = cs.xy[i0 * 2 + 1]
+            let x1: f64 = cs.xy[i1 * 2]
+            let y1: f64 = cs.xy[i1 * 2 + 1]
+            let dx: f64 = x1 - x0
+            let dy: f64 = y1 - y0
+            let len: f64 = std.f64.hypot(dx, dy)
+            if len <= 1e-6 { continue }
+            edges.push(SlEdge {
+                x0: x0, y0: y0, x1: x1, y1: y1,
+                nx: -dy / len, ny: dx / len,
+                ring: r.to_u32(),
+                v0: k.to_u32(),
+                v1: ((k + 1) % n).to_u32(),
+            })
+        }
+    }
+
+    let ne: u64 = edges.len()
+    if ne < 2 { return (-1.0, 0u32, 0.0, 0.0) }
+
+    let step: u64 = if ne > 256 { (ne + 255) / 256 } else { 1 }
+    let min_thick: f64 = std.f64.INFINITY
+    let thin_hits: u32 = 0u32
+    let sample_x: f64 = 0.0
+    let sample_z: f64 = 0.0
+
+    let ei: u64 = 0
+    while ei < ne {
+        let e: SlEdge = edges[ei]
+        let emx: f64 = 0.5 * (e.x0 + e.x1)
+        let emy: f64 = 0.5 * (e.y0 + e.y1)
+        let t_best: f64 = std.f64.INFINITY
+        let best_dot: f64 = 1.0
+        let best_hx: f64 = 0.0
+        let best_hy: f64 = 0.0
+
+        for ej in 0..ne {
+            if ej == ei { continue }
+            let o: SlEdge = edges[ej]
+            if o.ring == e.ring && (o.v0 == e.v0 || o.v0 == e.v1 || o.v1 == e.v0 || o.v1 == e.v1) {
+                continue
+            }
+            let sx: f64 = o.x1 - o.x0
+            let sy: f64 = o.y1 - o.y0
+            let denom: f64 = e.nx * sy - e.ny * sx
+            if std.f64.abs(denom) <= 1e-12 { continue }
+            let wx: f64 = o.x0 - emx
+            let wy: f64 = o.y0 - emy
+            let t: f64 = (wx * sy - wy * sx) / denom
+            if t <= 1e-5 || t >= t_best { continue }
+            let s: f64 = (wx * e.ny - wy * e.nx) / denom
+            if s < -1e-6 || s > 1.0 + 1e-6 { continue }
+            t_best = t
+            best_dot = e.nx * o.nx + e.ny * o.ny
+            best_hx = emx + t * e.nx
+            best_hy = emy + t * e.ny
+        }
+
+        if t_best < std.f64.INFINITY && best_dot < -0.35 {
+            if t_best < min_thick {
+                min_thick = t_best
+                sample_x = emx
+                sample_z = -emy
+            }
+            if t_best < nozzle_w - 1e-4 {
+                thin_hits += 1u32
+                if record_segs {
+                    out_segs.push(emx)
+                    out_segs.push(-emy)
+                    out_segs.push(best_hx)
+                    out_segs.push(-best_hy)
+                    out_segs.push(2.0)
+                }
+            }
+        }
+        ei += step
+    }
+
+    // Fallback check: ultra-small solid islands whose entire inward offset collapses at -0.5 * nozzle_w.
+    if thin_hits == 0u32 && cs_total_area(cs) > 0.05 {
+        let collapsed: CrossSection = cs_offset(cs, -0.5 * nozzle_w, 2u32, 2.0, 4u32)
+        if collapsed.offsets.len() == 0 {
+            thin_hits = 1u32
+            if min_thick >= std.f64.INFINITY {
+                min_thick = nozzle_w * 0.5
+                sample_x = 0.5 * (edges[0].x0 + edges[0].x1)
+                sample_z = -0.5 * (edges[0].y0 + edges[0].y1)
+            }
+        }
+    }
+
+    if min_thick >= std.f64.INFINITY { (-1.0, thin_hits, sample_x, sample_z) }
+    else { (min_thick, thin_hits, sample_x, sample_z) }
+}
+
+// Exact outer_depth > hole_depth 2D scanline hatch clipper over an inset CrossSection.
+// Rings with positive CCW area are outer boundaries; negative CW area are holes.
+// Appends world-space [x0, z0, x1, z1, seg_kind] when record_segs is true. Returns total hatch length.
+priv fn sl_generate_hatch(
+    inset_cs: CrossSection,
+    spacing: f64,
+    angle_deg: f64,
+    seg_kind: f64,
+    record_segs: bool,
+    mut out_segs: Vec<f64>,
+) -> f64 {
+    let nr: u64 = inset_cs.offsets.len()
+    if nr == 0 || spacing <= 1e-5 { return 0.0 }
+
+    let rad: f64 = angle_deg * (std.f64.PI / 180.0)
+    let ca: f64 = std.f64.cos(rad)
+    let sa: f64 = std.f64.sin(rad)
+
+    // Rotate vertices by -angle_deg into scanline-aligned (rx, ry) space.
+    let rx: Vec<f64> = Vec.with_capacity(inset_cs.xy.len() / 2)
+    let ry: Vec<f64> = Vec.with_capacity(inset_cs.xy.len() / 2)
+    let ring_is_hole: Vec<bool> = Vec.with_capacity(nr)
+    let min_ry: f64 = std.f64.INFINITY
+    let max_ry: f64 = std.f64.NEG_INFINITY
+
+    for i in 0..(inset_cs.xy.len() / 2) {
+        let u: f64 = inset_cs.xy[i * 2]
+        let v: f64 = inset_cs.xy[i * 2 + 1]
+        rx.push(u * ca + v * sa)
+        ry.push(-u * sa + v * ca)
+    }
+
+    let has_outer: bool = false
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(inset_cs, r)
+        let area: f64 = ring_area_ccw(inset_cs.xy.view_of(), s, e)
+        let is_hole: bool = area < 0.0
+        ring_is_hole.push(is_hole)
+        if !is_hole && e > s + 2 {
+            has_outer = true
+            for i in s..e {
+                if ry[i] < min_ry { min_ry = ry[i] }
+                if ry[i] > max_ry { max_ry = ry[i] }
+            }
+        }
+    }
+    if !has_outer || max_ry <= min_ry + 1e-6 { return 0.0 }
+
+    let total_len: f64 = 0.0
+    let y_cur: f64 = min_ry + spacing * 0.5
+    let max_lines: u32 = 2000u32
+    let line_cnt: u32 = 0u32
+    let xs: Vec<SlCrossing> = []
+
+    while y_cur < max_ry && line_cnt < max_lines {
+        line_cnt += 1u32
+        xs.clear()
+        for r in 0..nr {
+            let (s, e) = cs_ring_bounds(inset_cs, r)
+            let n: u64 = e - s
+            if n < 3 { continue }
+            let is_hole: bool = ring_is_hole[r]
+            for k in 0..n {
+                let i0: u64 = s + k
+                let i1: u64 = s + ((k + 1) % n)
+                let y0: f64 = ry[i0]
+                let y1: f64 = ry[i1]
+                let up: bool = y0 <= y_cur && y1 > y_cur
+                let dn: bool = y1 <= y_cur && y0 > y_cur
+                if !up && !dn { continue }
+                let x_hit: f64 = rx[i0] + ((y_cur - y0) / (y1 - y0)) * (rx[i1] - rx[i0])
+                // CCW outer enters on downward edge (dn -> +1); CW hole enters on upward edge (up -> +1).
+                let enter: i32 = if is_hole {
+                    if up { 1i32 } else { -1i32 }
+                } else {
+                    if dn { 1i32 } else { -1i32 }
+                }
+                xs.push(SlCrossing { x: x_hit, is_hole: is_hole, enter: enter })
+            }
+        }
+
+        // Insertion sort crossings by x.
+        let nx: u64 = xs.len()
+        for i in 1..nx {
+            let key: SlCrossing = xs[i]
+            let j: u64 = i
+            while j > 0 && xs[j - 1].x > key.x {
+                xs[j] = xs[j - 1]
+                j -= 1
+            }
+            xs[j] = key
+        }
+
+        let outer_depth: i32 = 0i32
+        let hole_depth: i32 = 0i32
+        let in_solid: bool = false
+        let seg_start_x: f64 = 0.0
+        for i in 0..nx {
+            let cr: SlCrossing = xs[i]
+            if cr.is_hole { hole_depth += cr.enter }
+            else { outer_depth += cr.enter }
+            let now_solid: bool = outer_depth > hole_depth
+            if now_solid && !in_solid {
+                seg_start_x = cr.x
+                in_solid = true
+            } else if !now_solid && in_solid {
+                let len: f64 = cr.x - seg_start_x
+                if len > 1e-4 {
+                    total_len += len
+                    if record_segs {
+                        let u0: f64 = seg_start_x * ca - y_cur * sa
+                        let v0: f64 = seg_start_x * sa + y_cur * ca
+                        let u1: f64 = cr.x * ca - y_cur * sa
+                        let v1: f64 = cr.x * sa + y_cur * ca
+                        out_segs.push(u0)
+                        out_segs.push(-v0)
+                        out_segs.push(u1)
+                        out_segs.push(-v1)
+                        out_segs.push(seg_kind)
+                    }
+                }
+                in_solid = false
+            }
+        }
+        y_cur += spacing
+    }
+    total_len
+}
+
+// Downward BVH vertical ray cast returning highest triangle hit Y strictly below oy, or min_y if none.
+priv fn sl_bvh_ray_down_y(
+    verts: [f64],
+    bvh: ColBvh,
+    ox: f64, oy: f64, oz: f64,
+    min_y: f64,
+) -> f64 {
+    if bvh.n_minx.len() == 0 { return min_y }
+    let best_y: f64 = min_y
+    let stack: Vec<u32> = [0u32]
+    while stack.len() > 0 {
+        let ni: u64 = (stack.pop() ?? 0u32).to_u64()
+        if ox < bvh.n_minx[ni] - 1e-9 || ox > bvh.n_maxx[ni] + 1e-9 { continue }
+        if oz < bvh.n_minz[ni] - 1e-9 || oz > bvh.n_maxz[ni] + 1e-9 { continue }
+        if bvh.n_miny[ni] >= oy - 1e-5 || bvh.n_maxy[ni] <= best_y { continue }
+        let count: u64 = bvh.n_count[ni].to_u64()
+        if count > 0 {
+            let start: u64 = bvh.n_start[ni].to_u64()
+            for k in start..(start + count) {
+                let tb: u64 = bvh.order[k].to_u64()
+                if ox < bvh.t_minx[tb] - 1e-9 || ox > bvh.t_maxx[tb] + 1e-9 { continue }
+                if oz < bvh.t_minz[tb] - 1e-9 || oz > bvh.t_maxz[tb] + 1e-9 { continue }
+                if bvh.t_miny[tb] >= oy - 1e-5 || bvh.t_maxy[tb] <= best_y { continue }
+                let i0: u64 = bvh.t_i0[tb].to_u64()
+                let i1: u64 = bvh.t_i1[tb].to_u64()
+                let i2: u64 = bvh.t_i2[tb].to_u64()
+                let x0: f64 = verts[i0 * 3]
+                let y0: f64 = verts[i0 * 3 + 1]
+                let z0: f64 = verts[i0 * 3 + 2]
+                let x1: f64 = verts[i1 * 3]
+                let y1: f64 = verts[i1 * 3 + 1]
+                let z1: f64 = verts[i1 * 3 + 2]
+                let x2: f64 = verts[i2 * 3]
+                let y2: f64 = verts[i2 * 3 + 1]
+                let z2: f64 = verts[i2 * 3 + 2]
+                let det: f64 = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0)
+                if std.f64.abs(det) <= 1e-12 { continue }
+                let inv: f64 = 1.0 / det
+                let u: f64 = ((ox - x0) * (z2 - z0) - (oz - z0) * (x2 - x0)) * inv
+                let v: f64 = ((x1 - x0) * (oz - z0) - (z1 - z0) * (ox - x0)) * inv
+                if u >= -1e-7 && v >= -1e-7 && u + v <= 1.0 + 1e-7 {
+                    let hy: f64 = y0 + u * (y1 - y0) + v * (y2 - y0)
+                    if hy < oy - 1e-4 && hy > best_y { best_y = hy }
+                }
+            }
+        } else {
+            stack.push(bvh.n_left[ni])
+            stack.push(bvh.n_right[ni])
+        }
+    }
+    best_y
+}
+
+// Exact downward BVH support column volume estimator.
+// Returns (support_extruded_mm3, support_projected_area_mm2).
+priv fn sl_compute_support_vol(
+    verts: [f64],
+    tris: [u32],
+    nv: u64,
+    nt: u64,
+    min_y: f64,
+    overhang_deg: f64,
+    bed_tol: f64,
+    layer_h: f64,
+    support_density_pct: f64,
+) -> (f64, f64) {
+    let sin_ov: f64 = std.f64.sin(overhang_deg * (std.f64.PI / 180.0))
+    let bvh: ColBvh = col_build_bvh(verts, tris, nv, nt)
+    let sup_env_vol: f64 = 0.0
+    let sup_proj_area: f64 = 0.0
+    for t in 0..nt {
+        let a: u64 = tris[t * 3].to_u64()
+        let b: u64 = tris[t * 3 + 1].to_u64()
+        let c: u64 = tris[t * 3 + 2].to_u64()
+        if a >= nv || b >= nv || c >= nv { continue }
+        let ax: f64 = verts[a * 3]
+        let ay: f64 = verts[a * 3 + 1]
+        let az: f64 = verts[a * 3 + 2]
+        let bx: f64 = verts[b * 3]
+        let by: f64 = verts[b * 3 + 1]
+        let bz: f64 = verts[b * 3 + 2]
+        let cx: f64 = verts[c * 3]
+        let cy: f64 = verts[c * 3 + 1]
+        let cz: f64 = verts[c * 3 + 2]
+        let max_ht: f64 = std.f64.max(ay, std.f64.max(by, cy)) - min_y
+        if max_ht <= bed_tol { continue }
+        let e1x: f64 = bx - ax
+        let e1y: f64 = by - ay
+        let e1z: f64 = bz - az
+        let e2x: f64 = cx - ax
+        let e2y: f64 = cy - ay
+        let e2z: f64 = cz - az
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen <= 1e-15 { continue }
+        let uny: f64 = ny / nlen
+        if uny < -sin_ov {
+            let area: f64 = nlen * 0.5
+            let a_proj: f64 = area * (-uny)
+            let mx: f64 = (ax + bx + cx) / 3.0
+            let my: f64 = (ay + by + cy) / 3.0
+            let mz: f64 = (az + bz + cz) / 3.0
+            let hit_y: f64 = sl_bvh_ray_down_y(verts, bvh, mx, my, mz, min_y)
+            let h_col: f64 = std.f64.max(0.0, my - hit_y)
+            sup_env_vol += a_proj * h_col
+            sup_proj_area += a_proj
+        }
+    }
+    let sup_ext_vol: f64 = sup_env_vol * (support_density_pct / 100.0) + sup_proj_area * std.f64.min(2.0 * layer_h, 0.4) * 0.75
+    (sup_ext_vol, sup_proj_area)
+}
+
+// Full 2.5D mesh slice estimator across all layers with Y-bucketed active triangle list.
+// params[0..13]: [layer_h, nozzle_w, line_w, wall_loops, top_layers, bottom_layers,
+//                 infill_pct, infill_pattern, filament_diam, density_g_cm3,
+//                 overhang_deg, support_density_pct, print_speed_mm_s]
+// out_summary[0..26] receives slice totals; out_thin receives up to 64 * 6 f64 thin-wall records:
+//   [layer_idx, y_mm, min_wall_mm, sample_x, sample_z, hits]
+// out_counts[0] receives thin_wall_record_count.
+pub fn slice_mesh_full(
+    verts: [f64],
+    tris: [u32],
+    params: [f64],
+    mut out_summary: [f64],
+    mut out_thin: [f64],
+    mut out_counts: [u32],
+) -> u32 {
+    if out_summary.len() < 26 || out_counts.len() < 1 { return 0u32 }
+    for i in 0..26 { out_summary[i] = 0.0 }
+    out_summary[22] = -1.0
+    out_counts[0] = 0u32
+
+    let nv: u64 = verts.len() / 3
+    let nt: u64 = tris.len() / 3
+    if nv < 3 || nt == 0 || verts.len() % 3 != 0 || tris.len() % 3 != 0 { return 0u32 }
+
+    let layer_h: f64 = if params.len() > 0 && params[0] > 1e-3 { std.f64.clamp(params[0], 0.04, 2.0) } else { 0.2 }
+    let nozzle_w: f64 = if params.len() > 1 && params[1] > 1e-3 { std.f64.clamp(params[1], 0.1, 2.5) } else { 0.4 }
+    let line_w: f64 = if params.len() > 2 && params[2] > 1e-3 { std.f64.clamp(params[2], 0.1, 3.0) } else { nozzle_w }
+    let wall_loops: u32 = if params.len() > 3 && params[3] >= 0.0 { std.f64.clamp(params[3], 0.0, 12.0).to_u32() } else { 2u32 }
+    let top_layers: u64 = if params.len() > 4 && params[4] >= 0.0 { std.f64.clamp(params[4], 0.0, 30.0).to_u64() } else { 4 }
+    let bottom_layers: u64 = if params.len() > 5 && params[5] >= 0.0 { std.f64.clamp(params[5], 0.0, 30.0).to_u64() } else { 4 }
+    let infill_pct: f64 = if params.len() > 6 { std.f64.clamp(params[6], 0.0, 100.0) } else { 15.0 }
+    let fil_diam: f64 = if params.len() > 8 && params[8] > 0.1 { params[8] } else { 1.75 }
+    let density: f64 = if params.len() > 9 && params[9] > 0.05 { params[9] } else { 1.24 }
+    let overhang_deg: f64 = if params.len() > 10 && params[10] > 0.0 { std.f64.clamp(params[10], 5.0, 85.0) } else { 45.0 }
+    let sup_dens_pct: f64 = if params.len() > 11 { std.f64.clamp(params[11], 0.0, 100.0) } else { 15.0 }
+    let print_speed: f64 = if params.len() > 12 && params[12] > 1.0 { params[12] } else { 60.0 }
+
+    let min_y: f64 = verts[1]
+    let max_y: f64 = verts[1]
+    for i in 1..nv {
+        let y: f64 = verts[i * 3 + 1]
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+    }
+    let height: f64 = std.f64.max(0.0, max_y - min_y)
+    if height <= 1e-6 { return 0u32 }
+
+    let num_layers: u64 = std.f64.max(1.0, std.f64.ceil(height / layer_h)).to_u64()
+    if num_layers > 4000 {
+        num_layers = 4000
+        layer_h = height / 4000.0
+    }
+
+    // Build Y-bucket index of triangles by first layer intersected.
+    let bucket_head: Vec<u32> = Vec.filled(num_layers, SL_NIL)
+    let tri_next: Vec<u32> = Vec.filled(nt, SL_NIL)
+    let tri_max_y: Vec<f64> = Vec.filled(nt, std.f64.NEG_INFINITY)
+    for t in 0..nt {
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { continue }
+        let y0: f64 = verts[i0 * 3 + 1]
+        let y1: f64 = verts[i1 * 3 + 1]
+        let y2: f64 = verts[i2 * 3 + 1]
+        let lo: f64 = std.f64.min(y0, std.f64.min(y1, y2))
+        let hi: f64 = std.f64.max(y0, std.f64.max(y1, y2))
+        tri_max_y[t] = hi
+        if hi <= lo + 1e-12 { continue }
+        let f_k0: f64 = (lo - min_y) / layer_h - 0.5
+        let k0: u64 = if f_k0 <= 0.0 { 0 } else { std.f64.ceil(f_k0).to_u64() }
+        if k0 < num_layers {
+            tri_next[t] = bucket_head[k0]
+            bucket_head[k0] = t.to_u32()
+        }
+    }
+
+    let layer_area: Vec<f64> = Vec.filled(num_layers, 0.0)
+    let layer_wall_vol: Vec<f64> = Vec.filled(num_layers, 0.0)
+    let layer_wall_path: Vec<f64> = Vec.filled(num_layers, 0.0)
+    let layer_contours: u64 = 0
+    let active: Vec<u32> = []
+    let dummy_segs: Vec<f64> = []
+
+    let min_wall_all: f64 = std.f64.INFINITY
+    let thin_layer_cnt: u32 = 0u32
+    let thin_seg_cnt: u32 = 0u32
+    let thin_rec_cap: u64 = out_thin.len() / 6
+    let thin_rec_cnt: u64 = 0
+
+    // Pass 1: per-layer cross-section slicing, perimeter loops, and thin-wall checks.
+    for k in 0..num_layers {
+        let y_k: f64 = min_y + (k.to_f64() + 0.5) * layer_h
+        // Add triangles starting at layer k.
+        let cur: u32 = bucket_head[k]
+        while cur != SL_NIL {
+            active.push(cur)
+            cur = tri_next[cur.to_u64()]
+        }
+        // Compact out triangles that end below y_k.
+        let wr: u64 = 0
+        for rd in 0..active.len() {
+            let tid: u32 = active[rd]
+            if tri_max_y[tid.to_u64()] >= y_k {
+                active[wr] = tid
+                wr += 1
+            }
+        }
+        while active.len() > wr { let _ = active.pop() ?? 0u32 }
+
+        let cs: CrossSection = sl_slice_tris_at_y(verts, tris, active.view_of(), y_k)
+        if cs.offsets.len() == 0 { continue }
+        let area_k: f64 = std.f64.max(0.0, cs_total_area(cs))
+        if area_k <= 1e-6 { continue }
+
+        layer_area[k] = area_k
+        layer_contours += cs.offsets.len()
+
+        let w_path: f64 = 0.0
+        for p in 0..wall_loops {
+            let delta: f64 = -(p.to_f64() + 0.5) * line_w
+            let w_cs: CrossSection = cs_offset(cs, delta, 2u32, 2.0, 4u32)
+            if w_cs.offsets.len() == 0 { break }
+            w_path += sl_cs_perimeter(w_cs)
+            layer_contours += w_cs.offsets.len()
+        }
+        layer_wall_path[k] = w_path
+        layer_wall_vol[k] = std.f64.min(area_k * layer_h, w_path * line_w * layer_h)
+
+        let (min_t, hits, sx, sz) = sl_measure_thin_walls(cs, nozzle_w, false, mut dummy_segs)
+        if min_t >= 0.0 && min_t < min_wall_all { min_wall_all = min_t }
+        if hits > 0u32 {
+            thin_layer_cnt += 1u32
+            thin_seg_cnt += hits
+            if thin_rec_cnt < thin_rec_cap {
+                let off: u64 = thin_rec_cnt * 6
+                out_thin[off] = k.to_f64()
+                out_thin[off + 1] = y_k
+                out_thin[off + 2] = if min_t >= 0.0 { min_t } else { 0.0 }
+                out_thin[off + 3] = sx
+                out_thin[off + 4] = sz
+                out_thin[off + 5] = hits.to_f64()
+                thin_rec_cnt += 1
+            }
+        }
+    }
+
+    // Pass 2: solid top/bottom/exposed-step skin vs sparse infill breakdown.
+    let part_vol: f64 = 0.0
+    let wall_vol: f64 = 0.0
+    let skin_vol: f64 = 0.0
+    let infill_vol: f64 = 0.0
+    let wall_path_total: f64 = 0.0
+
+    for k in 0..num_layers {
+        let ak: f64 = layer_area[k]
+        if ak <= 0.0 { continue }
+        let l_vol: f64 = ak * layer_h
+        part_vol += l_vol
+        let wv: f64 = layer_wall_vol[k]
+        wall_vol += wv
+        wall_path_total += layer_wall_path[k]
+
+        let int_avail: f64 = std.f64.max(0.0, l_vol - wv)
+        let skin_frac: f64 = 0.0
+        if k < bottom_layers || k + top_layers >= num_layers {
+            skin_frac = 1.0
+        } else {
+            let up_idx: u64 = k + top_layers
+            let dn_idx: u64 = k - bottom_layers
+            let exp_top: f64 = if up_idx < num_layers { std.f64.max(0.0, ak - layer_area[up_idx]) } else { ak }
+            let exp_bot: f64 = std.f64.max(0.0, ak - layer_area[dn_idx])
+            let exposed: f64 = std.f64.max(exp_top, exp_bot)
+            skin_frac = std.f64.clamp(exposed / ak, 0.0, 1.0)
+        }
+        skin_vol += skin_frac * int_avail
+        infill_vol += (1.0 - skin_frac) * int_avail * (infill_pct / 100.0)
+    }
+
+    // Support volume via exact downward BVH ray cast.
+    let (support_vol, sup_proj_area) = sl_compute_support_vol(
+        verts, tris, nv, nt, min_y, overhang_deg, std.f64.max(0.35, layer_h * 1.5), layer_h, sup_dens_pct,
+    )
+
+    let total_ext: f64 = wall_vol + skin_vol + infill_vol + support_vol
+    let g_per_mm3: f64 = density / 1000.0
+    let fil_r: f64 = fil_diam * 0.5
+    let fil_area: f64 = std.f64.PI * fil_r * fil_r
+    let fil_len_m: f64 = (total_ext / std.f64.max(1e-6, fil_area)) / 1000.0
+
+    let bead_area: f64 = std.f64.max(1e-6, line_w * layer_h)
+    let wall_len: f64 = wall_vol / bead_area
+    let skin_len: f64 = skin_vol / bead_area
+    let infill_len: f64 = infill_vol / bead_area
+    let sup_len: f64 = support_vol / bead_area
+
+    let wall_sec: f64 = wall_len / (print_speed * 0.75)
+    let skin_sec: f64 = skin_len / (print_speed * 0.85)
+    let infill_sec: f64 = infill_len / (print_speed * 1.15)
+    let sup_sec: f64 = sup_len / (print_speed * 0.90)
+    let travel_len: f64 = (wall_len + skin_len + infill_len + sup_len) * 0.15
+    let overhead_sec: f64 = travel_len / (print_speed * 2.5) + layer_contours.to_f64() * 0.35 + num_layers.to_f64() * 1.2
+    let total_sec: f64 = wall_sec + skin_sec + infill_sec + sup_sec + overhead_sec
+
+    out_summary[0] = num_layers.to_f64()
+    out_summary[1] = height
+    out_summary[2] = min_y
+    out_summary[3] = max_y
+    out_summary[4] = part_vol
+    out_summary[5] = wall_vol
+    out_summary[6] = skin_vol
+    out_summary[7] = infill_vol
+    out_summary[8] = support_vol
+    out_summary[9] = total_ext
+    out_summary[10] = total_ext * g_per_mm3
+    out_summary[11] = wall_vol * g_per_mm3
+    out_summary[12] = skin_vol * g_per_mm3
+    out_summary[13] = infill_vol * g_per_mm3
+    out_summary[14] = support_vol * g_per_mm3
+    out_summary[15] = fil_len_m
+    out_summary[16] = total_sec / 60.0
+    out_summary[17] = wall_sec / 60.0
+    out_summary[18] = skin_sec / 60.0
+    out_summary[19] = infill_sec / 60.0
+    out_summary[20] = sup_sec / 60.0
+    out_summary[21] = overhead_sec / 60.0
+    out_summary[22] = if min_wall_all < std.f64.INFINITY { min_wall_all } else { -1.0 }
+    out_summary[23] = thin_layer_cnt.to_f64()
+    out_summary[24] = thin_seg_cnt.to_f64()
+    out_summary[25] = sup_proj_area
+    out_counts[0] = thin_rec_cnt.to_u32()
+    1u32
+}
+
+priv fn sl_push_cs_world(
+    cs: CrossSection,
+    outer_kind: u32,
+    hole_kind: u32,
+    mut xy: Vec<f64>,
+    mut off: Vec<u32>,
+    mut kind: Vec<u32>,
+) -> (u32, u32) {
+    let n_out: u32 = 0u32
+    let n_hole: u32 = 0u32
+    for r in 0..cs.offsets.len() {
+        let (s, e) = cs_ring_bounds(cs, r)
+        if e <= s + 2 { continue }
+        let area: f64 = ring_area_ccw(cs.xy.view_of(), s, e)
+        let is_hole: bool = area < 0.0
+        if is_hole { n_hole += 1u32 } else { n_out += 1u32 }
+        off.push((xy.len() / 2).to_u32())
+        kind.push(if is_hole { hole_kind } else { outer_kind })
+        for i in s..e {
+            xy.push(cs.xy[i * 2])
+            xy.push(-cs.xy[i * 2 + 1])
+        }
+    }
+    (n_out, n_hole)
+}
+
+// Single-layer 2.5D toolpath extractor (contours, wall loops, sparse/solid hatch, thin-wall markers).
+// params[0..8]: [y_plane, nozzle_w, line_w, wall_loops, infill_pct, infill_pattern, hatch_angle_deg, is_solid_skin]
+// out_counts[0..3]: [xy_len, ring_count, segs_len] (written even on buffer-too-small return 0).
+// out_stats[0..14]: [y_plane, area_mm2, perimeter_mm, outer_rings, hole_rings, wall_loop_count,
+//                    infill_len_mm, skin_len_mm, thin_wall_hits, min_wall_mm, min_x, max_x, min_z, max_z]
+pub fn slice_layer_toolpaths(
+    verts: [f64],
+    tris: [u32],
+    params: [f64],
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_kind: [u32],
+    mut out_segs: [f64],
+    mut out_counts: [u32],
+    mut out_stats: [f64],
+) -> u32 {
+    if out_counts.len() < 3 || out_stats.len() < 14 { return 0u32 }
+    let y_plane: f64 = if params.len() > 0 { params[0] } else { 0.0 }
+    let nozzle_w: f64 = if params.len() > 1 && params[1] > 1e-3 { std.f64.clamp(params[1], 0.1, 2.5) } else { 0.4 }
+    let line_w: f64 = if params.len() > 2 && params[2] > 1e-3 { std.f64.clamp(params[2], 0.1, 3.0) } else { nozzle_w }
+    let wall_loops: u32 = if params.len() > 3 && params[3] >= 0.0 { std.f64.clamp(params[3], 0.0, 12.0).to_u32() } else { 2u32 }
+    let infill_pct: f64 = if params.len() > 4 { std.f64.clamp(params[4], 0.0, 100.0) } else { 15.0 }
+    let infill_pat: u32 = if params.len() > 5 && params[5] > 0.5 { 1u32 } else { 0u32 }
+    let hatch_ang: f64 = if params.len() > 6 { params[6] } else { 45.0 }
+    let is_solid: bool = params.len() > 7 && params[7] > 0.5
+
+    let cs: CrossSection = slice_mesh_at_y(verts, tris, y_plane)
+    let xy: Vec<f64> = []
+    let off: Vec<u32> = []
+    let kind: Vec<u32> = []
+    let segs: Vec<f64> = []
+
+    let (n_outer, n_hole) = sl_push_cs_world(cs, 0u32, 1u32, mut xy, mut off, mut kind)
+    let area: f64 = std.f64.max(0.0, cs_total_area(cs))
+    let perim: f64 = sl_cs_perimeter(cs)
+
+    let min_x: f64 = 0.0
+    let max_x: f64 = 0.0
+    let min_z: f64 = 0.0
+    let max_z: f64 = 0.0
+    if xy.len() >= 2 {
+        min_x = xy[0]
+        max_x = xy[0]
+        min_z = xy[1]
+        max_z = xy[1]
+        let i: u64 = 2
+        while i < xy.len() {
+            let x: f64 = xy[i]
+            let z: f64 = xy[i + 1]
+            if x < min_x { min_x = x }
+            if x > max_x { max_x = x }
+            if z < min_z { min_z = z }
+            if z > max_z { max_z = z }
+            i += 2
+        }
+    }
+
+    // Perimeter wall loops (kind 2 = outer wall loop, kind 3 = inner wall loops).
+    let actual_walls: u32 = 0u32
+    for p in 0..wall_loops {
+        let delta: f64 = -(p.to_f64() + 0.5) * line_w
+        let w_cs: CrossSection = cs_offset(cs, delta, 2u32, 2.0, 4u32)
+        if w_cs.offsets.len() == 0 { break }
+        let wk: u32 = if p == 0u32 { 2u32 } else { 3u32 }
+        let _ = sl_push_cs_world(w_cs, wk, wk, mut xy, mut off, mut kind)
+        actual_walls += 1u32
+    }
+
+    // Inset core hatch (solid skin = 1.0, sparse infill = 0.0).
+    let infill_len: f64 = 0.0
+    let skin_len: f64 = 0.0
+    if cs.offsets.len() > 0 {
+        let core_inset: f64 = -(wall_loops.to_f64()) * line_w
+        let core_cs: CrossSection = if core_inset < -1e-6 {
+            cs_offset(cs, core_inset, 2u32, 2.0, 4u32)
+        } else {
+            cs
+        }
+        if core_cs.offsets.len() > 0 {
+            if is_solid {
+                skin_len = sl_generate_hatch(core_cs, line_w, hatch_ang, 1.0, true, mut segs)
+            } else if infill_pct > 0.01 {
+                let mult: f64 = if infill_pat == 1u32 { 2.0 } else { 1.0 }
+                let spacing: f64 = std.f64.max(line_w, (line_w * 100.0 * mult) / infill_pct)
+                infill_len = sl_generate_hatch(core_cs, spacing, hatch_ang, 0.0, true, mut segs)
+                if infill_pat == 1u32 {
+                    infill_len += sl_generate_hatch(core_cs, spacing, hatch_ang + 90.0, 0.0, true, mut segs)
+                }
+            }
+        }
+    }
+
+    // Thin-wall measurement & marker segments (kind 2.0).
+    let (min_wall, thin_hits, _, _) = sl_measure_thin_walls(cs, nozzle_w, true, mut segs)
+
+    out_stats[0] = y_plane
+    out_stats[1] = area
+    out_stats[2] = perim
+    out_stats[3] = n_outer.to_f64()
+    out_stats[4] = n_hole.to_f64()
+    out_stats[5] = actual_walls.to_f64()
+    out_stats[6] = infill_len
+    out_stats[7] = skin_len
+    out_stats[8] = thin_hits.to_f64()
+    out_stats[9] = min_wall
+    out_stats[10] = min_x
+    out_stats[11] = max_x
+    out_stats[12] = min_z
+    out_stats[13] = max_z
+
+    let xlen: u64 = xy.len()
+    let rlen: u64 = off.len()
+    let slen: u64 = segs.len()
+    out_counts[0] = xlen.to_u32()
+    out_counts[1] = rlen.to_u32()
+    out_counts[2] = slen.to_u32()
+
+    if out_xy.len() < xlen || out_off.len() < rlen || out_kind.len() < rlen || out_segs.len() < slen {
+        return 0u32
+    }
+    for i in 0..xlen { out_xy[i] = xy[i] }
+    for i in 0..rlen {
+        out_off[i] = off[i]
+        out_kind[i] = kind[i]
+    }
+    for i in 0..slen { out_segs[i] = segs[i] }
+    1u32
+}

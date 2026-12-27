@@ -11,7 +11,7 @@ import { createForge } from '../sdk/index.mjs';
 const forge = await createForge();
 const { Solid, CrossSection } = forge;
 
-assert.equal(forge.versions.poly, 101, `Expected blood_poly version 101, got ${forge.versions.poly}`);
+assert.ok(forge.versions.poly >= 101, `Expected blood_poly version >= 101, got ${forge.versions.poly}`);
 console.log('Running Item #2 (blood_poly.wasm v101) 5-part 3D Boolean CSG torture suite...');
 
 function assertManifold(solid, label, { components = null, genus = null, expectedVol = null, volTolPct = 0.5 } = {}) {

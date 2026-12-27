@@ -32,7 +32,7 @@ const forge = await createForge();
 const { Solid, CrossSection } = forge;
 const rn = forge.render;
 
-assert.equal(forge.versions.poly, 101, `Expected blood_poly version 101, got ${forge.versions.poly}`);
+assert.ok(forge.versions.poly >= 101, `Expected blood_poly version >= 101, got ${forge.versions.poly}`);
 
 function assertManifold(solid, label, { components = null, genus = null, euler = null, expectedVol = null, volTolPct = 0.5 } = {}) {
   const r = solid.validate();
@@ -292,7 +292,7 @@ console.log('Running 5 Item #2 (blood_poly.wasm v101 3D Boolean CSG) dogfood tes
   const mcp = new McpClient();
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.serverInfo.version, '0.7.0');
+    assert.equal(init.serverInfo.version, '0.8.0');
 
     const dRes = await mcp.req('tools/call', {
       name: 'design',

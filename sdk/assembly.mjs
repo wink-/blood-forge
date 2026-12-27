@@ -406,6 +406,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         toShopMarkdown() {
           return renderShopMarkdown(report, report.spec || null);
         },
+        slice(sliceOpts = {}) {
+          const partsToSlice = report.printParts?.length ? report.printParts : exportParts;
+          return forge.slice(partsToSlice, { title, ...sliceOpts });
+        },
+        toLayerSVG(layerOpts = {}) {
+          const sr = report.slice(layerOpts);
+          return sr.toLayerSVG({ title, ...layerOpts });
+        },
+        toLayerPNG(layerOpts = {}) {
+          const sr = report.slice(layerOpts);
+          return sr.toLayerPNG({ title, ...layerOpts });
+        },
       };
       return report;
     },

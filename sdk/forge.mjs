@@ -14,6 +14,7 @@ import { units } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
 import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
 import { optimizeDesign } from './optimize.mjs';
+import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -50,6 +51,9 @@ export async function createForge(opts = {}) {
     renderBlueprintSVG: (input, bpOpts) => renderBlueprintSVG(input, bpOpts, render),
     renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render),
     renderShopMarkdown,
+    slice: (target, sOpts) => sliceSolid(forge, target, sOpts),
+    renderSliceLayerSVG,
+    renderSliceLayerPNG: (layerData, lOpts) => renderSliceLayerPNG(layerData, lOpts, render),
     packForPrintBed: (parts, pbOpts) => packForPrintBed(forge, parts, pbOpts),
     design: (spec) => buildDesign(forge, spec),
     patchSpec,
@@ -74,6 +78,9 @@ export {
   specToCodemode,
   optimizeDesign,
   renderShopMarkdown,
+  sliceSolid,
+  renderSliceLayerSVG,
+  renderSliceLayerPNG,
   export3MF,
   exportDXF,
   exportCutSVG,

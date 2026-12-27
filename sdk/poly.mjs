@@ -1,6 +1,7 @@
 // Codemode JS API wrapping the zero-import Blood `blood_poly.wasm` kernel.
 import { withArena } from './wasm_loader.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
+import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
 
 function normalizeRings(rings) {
   // Accepts [{xy, offsets}] (CrossSection), or array of [[x,y], ...] rings, or single ring [[x,y], ...]
@@ -631,6 +632,255 @@ export function createPolyApi(ex) {
           maxPenetration: s[5],
         };
       });
+    }
+    transform3x3(mat9) {
+      const v = this.verts.slice();
+      const m0 = mat9[0], m1 = mat9[1], m2 = mat9[2];
+      const m3 = mat9[3], m4 = mat9[4], m5 = mat9[5];
+      const m6 = mat9[6], m7 = mat9[7], m8 = mat9[8];
+      for (let i = 0; i < v.length; i += 3) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        v[i] = m0 * x + m1 * y + m2 * z;
+        v[i + 1] = m3 * x + m4 * y + m5 * z;
+        v[i + 2] = m6 * x + m7 * y + m8 * z;
+      }
+      return new Solid(v, this.tris.slice(), this);
+    }
+    convexHull(meta = null) {
+      if (this.verts.length < 12) {
+        return new Solid(new Float64Array(0), new Uint32Array(0), meta || this);
+      }
+      const out = callMeshOut((a, outV, outT, counts) => {
+        const vIn = a.f64In(this.verts);
+        return ex.poly_convex_hull_3d(vIn.ptr, vIn.len, outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len);
+      }, Math.max(256, this.verts.length), Math.max(256, this.tris.length));
+      return out.withMeta(meta || { name: `${this.name}_hull`, color: this.color, material: this.material });
+    }
+    autoOrient(opts = {}) {
+      const maxOverhangDeg = opts.maxOverhangDeg ?? 45;
+      const bedYTol = opts.bedYTol ?? 0.35;
+      const r = withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const res = a.f64Out(24);
+        const ok = ex.poly_auto_orient_3d(vIn.ptr, vIn.len, tIn.ptr, tIn.len, maxOverhangDeg, bedYTol, res.ptr, res.len) >>> 0;
+        if (!ok) throw new Error('poly_auto_orient_3d failed');
+        return res.read(24);
+      });
+      const matrix = Array.from(r.subarray(0, 9));
+      const downDir = [r[9], r[10], r[11]];
+      const tiltDeg = Number(r[12].toFixed(2));
+      const rotated = tiltDeg >= 1e-4;
+      const solid = (rotated ? this.transform3x3(matrix) : this).restOnFloor(0);
+      const upSup = r[22];
+      const sup = r[15];
+      const supportSavedPct = upSup > 1e-6 ? Number((((upSup - sup) / upSup) * 100).toFixed(1)) : 0;
+      return {
+        solid,
+        matrix,
+        downDir,
+        tiltDeg,
+        rotated,
+        flipped: tiltDeg > 1.0,
+        bedContactAreaMm2: Number(r[13].toFixed(2)),
+        overhangAreaMm2: Number(r[14].toFixed(2)),
+        supportVolumeMm3: Number(r[15].toFixed(2)),
+        printHeightMm: Number(r[16].toFixed(2)),
+        score: Number(r[17].toFixed(5)),
+        candidatesEvaluated: Math.round(r[18]),
+        hullFacets: Math.round(r[19]),
+        hullVerts: Math.round(r[20]),
+        uprightOverhangAreaMm2: Number(r[21].toFixed(2)),
+        uprightSupportVolumeMm3: Number(upSup.toFixed(2)),
+        uprightBedContactAreaMm2: Number(r[23].toFixed(2)),
+        supportSavedPct,
+      };
+    }
+    _sliceRaw(opts = {}) {
+      const params = Float64Array.from([
+        opts.layerHeightMm ?? 0.2,
+        opts.nozzleWidthMm ?? 0.4,
+        opts.lineWidthMm ?? opts.nozzleWidthMm ?? 0.4,
+        opts.wallLoops ?? 2,
+        opts.topLayers ?? 4,
+        opts.bottomLayers ?? 4,
+        opts.infillPct ?? 15,
+        opts.infillPattern === 'grid' ? 1 : 0,
+        opts.filamentDiameterMm ?? 1.75,
+        opts.densityGCm3 ?? 1.24,
+        opts.overhangDeg ?? 45,
+        opts.supportDensityPct ?? 15,
+        opts.printSpeedMmS ?? 60,
+      ]);
+      return withArena(ex, (a) => {
+        const vIn = a.f64In(this.verts);
+        const tIn = a.u32In(this.tris);
+        const pIn = a.f64In(params);
+        const sumOut = a.f64Out(26);
+        const thinOut = a.f64Out(64 * 6);
+        const cntOut = a.u32Out(1);
+        const ok = ex.poly_slice_mesh(
+          vIn.ptr, vIn.len, tIn.ptr, tIn.len, pIn.ptr, pIn.len,
+          sumOut.ptr, sumOut.len, thinOut.ptr, thinOut.len, cntOut.ptr, cntOut.len,
+        ) >>> 0;
+        if (!ok) throw new Error(`poly_slice_mesh failed on "${this.name}"`);
+        const s = sumOut.read(26);
+        const thinCnt = cntOut.read(1)[0] >>> 0;
+        const thinArr = thinOut.read(thinCnt * 6);
+        const thinWallLayers = [];
+        for (let i = 0; i < thinCnt; i++) {
+          const o = i * 6;
+          thinWallLayers.push({
+            layerIndex: Math.round(thinArr[o]),
+            yMm: Number(thinArr[o + 1].toFixed(3)),
+            minWallMm: Number(thinArr[o + 2].toFixed(3)),
+            sampleXZ: [Number(thinArr[o + 3].toFixed(2)), Number(thinArr[o + 4].toFixed(2))],
+            hits: Math.round(thinArr[o + 5]),
+          });
+        }
+        return {
+          layerCount: Math.round(s[0]),
+          heightMm: s[1],
+          minY: s[2],
+          maxY: s[3],
+          volumeMm3: { part: s[4], walls: s[5], skin: s[6], infill: s[7], support: s[8], total: s[9] },
+          massG: { total: s[10], walls: s[11], skin: s[12], infill: s[13], support: s[14] },
+          filamentLengthM: s[15],
+          timeMin: { total: s[16], walls: s[17], skin: s[18], infill: s[19], support: s[20], overhead: s[21] },
+          minWallThicknessMm: s[22] >= 0 ? s[22] : null,
+          thinWallLayerCount: Math.round(s[23]),
+          thinWallSegmentCount: Math.round(s[24]),
+          supportProjectedAreaMm2: s[25],
+          thinWallLayers,
+        };
+      });
+    }
+    slice(opts = {}) {
+      return sliceSolid({ Solid, render: null }, this, opts);
+    }
+    sliceLayer(opts = {}) {
+      const bb = this.bbox();
+      const minY = bb.min[1];
+      const maxY = bb.max[1];
+      const height = Math.max(0, maxY - minY);
+      const layerH = opts.layerHeightMm ?? 0.2;
+      const nozzleW = opts.nozzleWidthMm ?? 0.4;
+      const lineW = opts.lineWidthMm ?? nozzleW;
+      const wallLoops = opts.wallLoops ?? 2;
+      const topLayers = opts.topLayers ?? 4;
+      const bottomLayers = opts.bottomLayers ?? 4;
+      const infillPct = opts.infillPct ?? 15;
+      const infillPattern = opts.infillPattern === 'grid' ? 'grid' : 'rectilinear';
+      const hatchAngleDeg = opts.hatchAngleDeg ?? 45;
+      const layerCount = Math.max(1, Math.ceil(height / Math.max(0.04, layerH)));
+
+      let yPlane;
+      if (Number.isFinite(opts.layerY)) yPlane = opts.layerY;
+      else if (Number.isFinite(opts.y)) yPlane = opts.y;
+      else if (Number.isFinite(opts.layerZ)) yPlane = opts.layerZ;
+      else if (Number.isFinite(opts.z)) yPlane = opts.z;
+      else if (Number.isInteger(opts.layerIndex)) yPlane = minY + (Math.max(0, opts.layerIndex) + 0.5) * layerH;
+      else yPlane = minY + height * (Math.max(0.5, Math.min(99.5, opts.layerPct ?? 50)) / 100);
+
+      const layerIndex = Math.max(0, Math.min(layerCount - 1, Math.floor((yPlane - minY) / Math.max(0.04, layerH))));
+      const isSolidSkin = opts.isSolidSkin !== undefined
+        ? Boolean(opts.isSolidSkin)
+        : (layerIndex < bottomLayers || layerIndex >= layerCount - topLayers);
+
+      const params = Float64Array.from([
+        yPlane, nozzleW, lineW, wallLoops, infillPct,
+        infillPattern === 'grid' ? 1 : 0,
+        hatchAngleDeg,
+        isSolidSkin ? 1 : 0,
+      ]);
+
+      let xyCap = 4096;
+      let ringCap = 64;
+      let segCap = 8192;
+      let raw = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const res = withArena(ex, (a) => {
+          const vIn = a.f64In(this.verts);
+          const tIn = a.u32In(this.tris);
+          const pIn = a.f64In(params);
+          const xyOut = a.f64Out(xyCap);
+          const offOut = a.u32Out(ringCap);
+          const kindOut = a.u32Out(ringCap);
+          const segOut = a.f64Out(segCap);
+          const cntOut = a.u32Out(3);
+          const stOut = a.f64Out(14);
+          const ok = ex.poly_slice_layer(
+            vIn.ptr, vIn.len, tIn.ptr, tIn.len, pIn.ptr, pIn.len,
+            xyOut.ptr, xyOut.len, offOut.ptr, offOut.len, kindOut.ptr, kindOut.len,
+            segOut.ptr, segOut.len, cntOut.ptr, cntOut.len, stOut.ptr, stOut.len,
+          ) >>> 0;
+          const cnt = cntOut.read(3);
+          if (ok === 1) {
+            return {
+              ok: true,
+              xy: xyOut.read(cnt[0]),
+              off: offOut.read(cnt[1]),
+              kind: kindOut.read(cnt[1]),
+              segs: segOut.read(cnt[2]),
+              stats: stOut.read(14),
+            };
+          }
+          return { ok: false, needXy: cnt[0], needRing: cnt[1], needSeg: cnt[2] };
+        });
+        if (res.ok) { raw = res; break; }
+        xyCap = Math.max(xyCap * 2, res.needXy + 64);
+        ringCap = Math.max(ringCap * 2, res.needRing + 16);
+        segCap = Math.max(segCap * 2, res.needSeg + 128);
+      }
+      if (!raw) throw new Error('sliceLayer buffer expansion exceeded retries');
+
+      const rings = [];
+      for (let r = 0; r < raw.off.length; r++) {
+        const s = raw.off[r];
+        const e = r + 1 < raw.off.length ? raw.off[r + 1] : raw.xy.length / 2;
+        const pts = [];
+        for (let i = s; i < e; i++) pts.push([raw.xy[i * 2], raw.xy[i * 2 + 1]]);
+        rings.push({ kind: raw.kind[r], points: pts });
+      }
+      const segments = [];
+      for (let i = 0; i < raw.segs.length; i += 5) {
+        segments.push({
+          x0: raw.segs[i],
+          z0: raw.segs[i + 1],
+          x1: raw.segs[i + 2],
+          z1: raw.segs[i + 3],
+          kind: Math.round(raw.segs[i + 4]),
+        });
+      }
+      const st = raw.stats;
+      const layerObj = {
+        partName: this.name,
+        yMm: Number(st[0].toFixed(3)),
+        layerIndex,
+        layerCount,
+        nozzleWidthMm: nozzleW,
+        lineWidthMm: lineW,
+        wallLoops,
+        infillPct,
+        infillPattern,
+        hatchAngleDeg,
+        isSolidSkin,
+        areaMm2: Number(st[1].toFixed(2)),
+        perimeterMm: Number(st[2].toFixed(2)),
+        outerRingCount: Math.round(st[3]),
+        holeRingCount: Math.round(st[4]),
+        wallLoopCount: Math.round(st[5]),
+        infillLengthMm: Number(st[6].toFixed(2)),
+        skinLengthMm: Number(st[7].toFixed(2)),
+        thinWallHits: Math.round(st[8]),
+        minWallThicknessMm: st[9] >= 0 ? Number(st[9].toFixed(3)) : null,
+        bbox: { minX: st[10], maxX: st[11], minZ: st[12], maxZ: st[13] },
+        rings,
+        segments,
+        toSVG(svgOpts = {}) { return renderSliceLayerSVG(layerObj, svgOpts); },
+        toPNG(pngOpts = {}) { return renderSliceLayerPNG(layerObj, pngOpts); },
+      };
+      return layerObj;
     }
     toBinarySTL() {
       const nt = Math.floor(this.tris.length / 3);

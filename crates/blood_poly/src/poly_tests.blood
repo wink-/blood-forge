@@ -553,3 +553,224 @@ test "solid_boolean_3d micro-offset and micro-step tolerance invariance" {
     }
 }
 
+priv fn test_rot_x_verts(verts: [f64], deg: f64) -> Vec<f64> {
+    let r: f64 = deg * (std.f64.PI / 180.0)
+    let c: f64 = std.f64.cos(r)
+    let s: f64 = std.f64.sin(r)
+    let out: Vec<f64> = Vec.with_capacity(verts.len())
+    let i: u64 = 0
+    while i < verts.len() {
+        let x: f64 = verts[i]
+        let y: f64 = verts[i + 1]
+        let z: f64 = verts[i + 2]
+        out.push(x)
+        out.push(y * c - z * s)
+        out.push(y * s + z * c)
+        i += 3
+    }
+    out
+}
+
+priv fn test_rot_z_verts(verts: [f64], deg: f64) -> Vec<f64> {
+    let r: f64 = deg * (std.f64.PI / 180.0)
+    let c: f64 = std.f64.cos(r)
+    let s: f64 = std.f64.sin(r)
+    let out: Vec<f64> = Vec.with_capacity(verts.len())
+    let i: u64 = 0
+    while i < verts.len() {
+        let x: f64 = verts[i]
+        let y: f64 = verts[i + 1]
+        let z: f64 = verts[i + 2]
+        out.push(x * c - y * s)
+        out.push(x * s + y * c)
+        out.push(z)
+        i += 3
+    }
+    out
+}
+
+priv fn test_apply_mat3(verts: [f64], m: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(verts.len())
+    let i: u64 = 0
+    while i < verts.len() {
+        let x: f64 = verts[i]
+        let y: f64 = verts[i + 1]
+        let z: f64 = verts[i + 2]
+        out.push(m[0] * x + m[1] * y + m[2] * z)
+        out.push(m[3] * x + m[4] * y + m[5] * z)
+        out.push(m[6] * x + m[7] * y + m[8] * z)
+        i += 3
+    }
+    out
+}
+
+priv fn test_make_tray() -> Mesh {
+    let base: Mesh = solid_box(60.0, 4.0, 40.0, false)
+    let wall_outer: CrossSection = cs_rect(60.0, 40.0, false)
+    let wall_inner: CrossSection = cs_from_flat([4.0, 4.0, 56.0, 4.0, 56.0, 36.0, 4.0, 36.0], [0u32])
+    let ring: CrossSection = cs_boolean(1u32, wall_outer, wall_inner)
+    let walls_raw: Mesh = solid_extrude(ring, 18.0, 1u32, 0.0, 1.0, 1.0)
+    let walls_v: Vec<f64> = test_translate_verts(walls_raw.verts.view_of(), 0.0, 4.0, 40.0)
+    solid_boolean_3d(0u32, base.verts.view_of(), base.tris.view_of(), walls_v.view_of(), walls_raw.tris.view_of())
+}
+
+test "quickhull_3d produces watertight outward hulls for cube, L-bracket, and sphere" {
+    // 1. Cube (40x30x20 => vol 24000)
+    let cube: Mesh = solid_box(40.0, 30.0, 20.0, false)
+    let hc: Mesh = quickhull_3d(cube.verts.view_of())
+    let rc: MeshReport = validate_mesh(hc.verts.view_of(), hc.tris.view_of())
+    assert rc.is_manifold
+    assert rc.open_edges == 0u32
+    assert rc.non_manifold_edges == 0u32
+    assert std.f64.abs(rc.volume - 24000.0) < 1.0
+
+    // 2. Concave L-bracket (hull area = 40*40 - 28*28/2 = 1600 - 392 = 1208; * 10 = 12080)
+    let lcs: CrossSection = cs_from_flat([0.0, 0.0, 40.0, 0.0, 40.0, 12.0, 12.0, 12.0, 12.0, 40.0, 0.0, 40.0], [0u32])
+    let lmesh: Mesh = solid_extrude(lcs, 10.0, 1u32, 0.0, 1.0, 1.0)
+    let hl: Mesh = quickhull_3d(lmesh.verts.view_of())
+    let rl: MeshReport = validate_mesh(hl.verts.view_of(), hl.tris.view_of())
+    assert rl.is_manifold
+    assert rl.open_edges == 0u32
+    assert rl.non_manifold_edges == 0u32
+    assert std.f64.abs(rl.volume - 12080.0) < 1.0
+
+    // 3. Revolved sphere (r=15)
+    let pts: Vec<f64> = []
+    for k in 0..=12 {
+        let a: f64 = -std.f64.HALF_PI + std.f64.PI * k.to_f64() / 12.0
+        let rr: f64 = if k == 0 || k == 12 { 0.0 } else { 15.0 * std.f64.cos(a) }
+        pts.push(rr)
+        pts.push(15.0 * std.f64.sin(a))
+    }
+    let sph: Mesh = solid_revolve(cs_from_flat(pts.view_of(), [0u32]), 20u32, 360.0)
+    let hs: Mesh = quickhull_3d(sph.verts.view_of())
+    let rs: MeshReport = validate_mesh(hs.verts.view_of(), hs.tris.view_of())
+    let sph_r: MeshReport = validate_mesh(sph.verts.view_of(), sph.tris.view_of())
+    assert rs.is_manifold
+    assert rs.open_edges == 0u32
+    assert rs.non_manifold_edges == 0u32
+    assert std.f64.abs(rs.volume - sph_r.volume) / sph_r.volume < 0.02
+}
+
+test "auto_orient_3d flips upside-down tray, stands L-bracket flat, and restores tilted prism" {
+    let res: [f64; 24] = [0.0; 24]
+
+    // 1. Upside-down open tray -> ~180° flip, zero overhangs after orient
+    let tray: Mesh = test_make_tray()
+    let tray_inv: Vec<f64> = test_rot_x_verts(tray.verts.view_of(), 180.0)
+    let ok1: u32 = auto_orient_3d(tray_inv.view_of(), tray.tris.view_of(), 45.0, 0.35, mut res)
+    assert ok1 == 1u32
+    assert res[12] > 170.0
+    assert res[21] > 1000.0
+    assert res[14] < 1.0
+
+    // 2. Sideways L-bracket -> ~90° rotation eliminating cantilever overhang
+    let lcs: CrossSection = cs_from_flat([0.0, 0.0, 50.0, 0.0, 50.0, 10.0, 10.0, 10.0, 10.0, 40.0, 0.0, 40.0], [0u32])
+    let lb: Mesh = solid_extrude(lcs, 16.0, 1u32, 0.0, 1.0, 1.0)
+    let lb_tilted_a: Vec<f64> = test_rot_x_verts(lb.verts.view_of(), 37.0)
+    let lb_tilted: Vec<f64> = test_rot_z_verts(lb_tilted_a.view_of(), 22.0)
+    let ok2: u32 = auto_orient_3d(lb_tilted.view_of(), lb.tris.view_of(), 45.0, 0.35, mut res)
+    assert ok2 == 1u32
+    assert res[12] > 10.0
+    let rot_v: Vec<f64> = test_apply_mat3(lb_tilted.view_of(), res)
+    let risk: Vec<f32> = Vec.filled(rot_v.len() / 3, 0.0)
+    let sum: [f64; 4] = [0.0; 4]
+    let _ = analyze_dfm(0u32, rot_v.view_of(), lb.tris.view_of(), 45.0, 0.5, 0.0, 0.0, mut risk, mut sum)
+    assert sum[1] < 1.0
+}
+
+test "slice_mesh_at_y yields exact net area with CCW outer and CW hole rings" {
+    let outer: CrossSection = cs_rect(40.0, 30.0, true)
+    let hole: CrossSection = cs_rect(20.0, 10.0, true)
+    let hollow: CrossSection = cs_boolean(1u32, outer, hole)
+    let mesh: Mesh = solid_extrude(hollow, 20.0, 1u32, 0.0, 1.0, 1.0)
+    let sl: CrossSection = slice_mesh_at_y(mesh.verts.view_of(), mesh.tris.view_of(), 10.0)
+    assert sl.offsets.len() == 2
+    let area: f64 = cs_total_area(sl)
+    assert std.f64.abs(area - 1000.0) < 0.5
+}
+
+test "slice_mesh_full conserves volume at 100% infill and scales monotonically with infill" {
+    let box: Mesh = solid_box(40.0, 40.0, 40.0, false)
+    let p100: [f64; 13] = [0.2, 0.4, 0.4, 2.0, 4.0, 4.0, 100.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let p15: [f64; 13] = [0.2, 0.4, 0.4, 2.0, 4.0, 4.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let s100: [f64; 26] = [0.0; 26]
+    let s15: [f64; 26] = [0.0; 26]
+    let thin: [f64; 384] = [0.0; 384]
+    let cnt: [u32; 1] = [0u32; 1]
+    assert slice_mesh_full(box.verts.view_of(), box.tris.view_of(), p100, mut s100, mut thin, mut cnt) == 1u32
+    assert slice_mesh_full(box.verts.view_of(), box.tris.view_of(), p15, mut s15, mut thin, mut cnt) == 1u32
+    assert std.f64.abs(s100[0] - 200.0) < 0.1
+    assert std.f64.abs(s100[9] - 64000.0) / 64000.0 < 0.02
+    assert std.f64.abs(s100[10] - 79.36) / 79.36 < 0.02
+    assert s15[10] < s100[10]
+    assert s15[7] < s100[7]
+    assert s15[16] < s100[16]
+}
+
+test "slice_mesh_full BVH support volume drops to zero after auto_orient_3d on inverted tray" {
+    let tray: Mesh = test_make_tray()
+    let tray_inv: Vec<f64> = test_rot_x_verts(tray.verts.view_of(), 180.0)
+    let p: [f64; 13] = [0.4, 0.4, 0.4, 2.0, 3.0, 3.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let s_bad: [f64; 26] = [0.0; 26]
+    let s_ok: [f64; 26] = [0.0; 26]
+    let thin: [f64; 384] = [0.0; 384]
+    let cnt: [u32; 1] = [0u32; 1]
+    assert slice_mesh_full(tray_inv.view_of(), tray.tris.view_of(), p, mut s_bad, mut thin, mut cnt) == 1u32
+    assert s_bad[8] > 100.0
+
+    let o_res: [f64; 24] = [0.0; 24]
+    assert auto_orient_3d(tray_inv.view_of(), tray.tris.view_of(), 45.0, 0.35, mut o_res) == 1u32
+    let tray_rot: Vec<f64> = test_apply_mat3(tray_inv.view_of(), o_res)
+    assert slice_mesh_full(tray_rot.view_of(), tray.tris.view_of(), p, mut s_ok, mut thin, mut cnt) == 1u32
+    assert s_ok[8] < 1e-3
+}
+
+test "slice_mesh_full detects 0.30 mm thin walls under 0.40 mm nozzle and ignores 2.6 mm wall" {
+    let thin_box: Mesh = solid_box(0.30, 10.0, 20.0, false)
+    let thick_box: Mesh = solid_box(2.6, 10.0, 20.0, false)
+    let p: [f64; 13] = [0.5, 0.4, 0.4, 2.0, 2.0, 2.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let s_thin: [f64; 26] = [0.0; 26]
+    let s_thick: [f64; 26] = [0.0; 26]
+    let recs: [f64; 384] = [0.0; 384]
+    let cnt: [u32; 1] = [0u32; 1]
+    assert slice_mesh_full(thin_box.verts.view_of(), thin_box.tris.view_of(), p, mut s_thin, mut recs, mut cnt) == 1u32
+    assert s_thin[23] > 0.0
+    assert s_thin[22] > 0.25 && s_thin[22] < 0.35
+    assert cnt[0] > 0u32
+
+    assert slice_mesh_full(thick_box.verts.view_of(), thick_box.tris.view_of(), p, mut s_thick, mut recs, mut cnt) == 1u32
+    assert s_thick[23] == 0.0
+    assert s_thick[22] > 2.5
+}
+
+test "slice_layer_toolpaths clips hatch cleanly outside hollow cavity" {
+    let outer: CrossSection = cs_rect(40.0, 40.0, true)
+    let hole: CrossSection = cs_rect(20.0, 20.0, true)
+    let hollow: CrossSection = cs_boolean(1u32, outer, hole)
+    let mesh: Mesh = solid_extrude(hollow, 10.0, 1u32, 0.0, 1.0, 1.0)
+    let lp: [f64; 8] = [5.0, 0.4, 0.4, 2.0, 20.0, 1.0, 45.0, 0.0]
+    let xy: [f64; 4096] = [0.0; 4096]
+    let off: [u32; 64] = [0u32; 64]
+    let kind: [u32; 64] = [0u32; 64]
+    let segs: [f64; 8192] = [0.0; 8192]
+    let counts: [u32; 3] = [0u32; 3]
+    let stats: [f64; 14] = [0.0; 14]
+    assert slice_layer_toolpaths(mesh.verts.view_of(), mesh.tris.view_of(), lp, mut xy, mut off, mut kind, mut segs, mut counts, mut stats) == 1u32
+    assert stats[3] == 1.0
+    assert stats[4] == 1.0
+    assert stats[5] == 2.0
+    assert stats[6] > 0.0
+    // Verify no infill segment midpoint lands strictly inside the 20x20 hole (-9..9, -9..9).
+    let n_segs: u64 = counts[2].to_u64() / 5
+    assert n_segs > 0
+    for i in 0..n_segs {
+        if segs[i * 5 + 4] < 0.5 {
+            let mx: f64 = 0.5 * (segs[i * 5] + segs[i * 5 + 2])
+            let mz: f64 = 0.5 * (segs[i * 5 + 1] + segs[i * 5 + 3])
+            assert !(std.f64.abs(mx) < 9.0 && std.f64.abs(mz) < 9.0)
+        }
+    }
+}
+
+

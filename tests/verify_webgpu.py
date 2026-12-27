@@ -307,7 +307,7 @@ export async function build(forge, params = {}) {
         const fastPng = Array.from(window.__BLOOD_FORGE_API__.getBlueprintPNG({ view: 'back', sectionPct: 50, colorBy: 'part', detail: 'fast' }));
         return { versions, mfBytes, zeroCopy, retainedVertsView, fastPng };
     }""")
-    assert v06_res["versions"]["poly"] == 101, f"Unexpected poly kernel version: {v06_res['versions']}"
+    assert v06_res["versions"]["poly"] == 102, f"Unexpected poly kernel version: {v06_res['versions']}"
     assert v06_res["versions"]["render"] == 101, f"Unexpected render kernel version: {v06_res['versions']}"
     assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
     assert v06_res["retainedVertsView"] is False, "state.meshData must drop raw WASM verts view after GPU upload"
@@ -323,6 +323,19 @@ export async function build(forge, params = {}) {
         assert info.compress_type == zipfile.ZIP_DEFLATED, f"Expected ZIP_DEFLATED (8), got {info.compress_type}"
         assert info.compress_size < info.file_size
     print(f"  v0.6.1 blood_render.wasm (v101, zero-copy dropped views, fast 960x640 cut/part PNG, 3MF DEFLATE {info.file_size}B -> {info.compress_size}B) verified!")
+
+    # Test v0.8.0 Item #3: 2.5D slicer + Quickhull 3D auto-orient APIs inside WebGPU Studio
+    v08_res = await page.evaluate("""async () => {
+        const sl = window.__BLOOD_FORGE_API__.slice({ infillPct: 15, layerHeightMm: 0.4 });
+        const svg = window.__BLOOD_FORGE_API__.getSliceLayerSVG({ layerPct: 50, infillPct: 15 });
+        const png = Array.from(window.__BLOOD_FORGE_API__.getSliceLayerPNG({ layerPct: 50, infillPct: 15, width: 640, height: 480 }));
+        return { sl, svgLen: svg.length, hasSvg: svg.includes('<svg'), png };
+    }""")
+    assert v08_res["sl"] and v08_res["sl"]["massG"]["total"] > 0, f"Unexpected slice result: {v08_res['sl']}"
+    assert v08_res["hasSvg"] and v08_res["svgLen"] > 500, "Expected valid slice layer SVG"
+    layer_img = Image.open(io.BytesIO(bytes(v08_res["png"])))
+    assert layer_img.size == (640, 480), f"Expected 640x480 layer PNG, got {layer_img.size}"
+    print(f"  v0.8.0 slicer & Quickhull (poly v102, mass={v08_res['sl']['massG']['total']}g, svg={v08_res['svgLen']}B, layer PNG 640x480) verified!")
 
     gpu_errs = await page.evaluate("() => window.__BLOOD_FORGE_STATE__.gpuErrors")
     assert len(gpu_errs) == 0, f"GPU errors: {gpu_errs}"

@@ -112,6 +112,19 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('');
   }
 
+  // 2.5D Print Slice Estimate
+  if (r.sliceSummary && typeof r.sliceSummary === 'object') {
+    const sl = r.sliceSummary;
+    lines.push('## 3D Print Slice Estimate (2.5D)');
+    lines.push('');
+    lines.push(`- **Layers:** ${sl.layerCount} @ ${sl.layerHeightMm} mm (nozzle ${sl.nozzleWidthMm} mm, ${sl.wallLoops} wall loops, ${sl.infillPct}% ${sl.infillPattern || 'rectilinear'})`);
+    lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m)`);
+    lines.push(`- **Print Time:** ${sl.timeMin?.total ?? sl.timeMin} min`);
+    if (sl.massG?.support !== undefined) lines.push(`- **Support Mass:** ${sl.massG.support} g`);
+    lines.push(`- **Min Wall Thickness:** ${sl.minWallThicknessMm !== null && sl.minWallThicknessMm !== undefined ? `${sl.minWallThicknessMm} mm` : 'N/A'} (${sl.thinWallLayerCount || 0} thin-wall layer(s))`);
+    lines.push('');
+  }
+
   // 1D Cut-List
   if (r.cutList && Array.isArray(r.cutList.sticks) && r.cutList.sticks.length > 0) {
     const cl = r.cutList;

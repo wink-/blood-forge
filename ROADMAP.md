@@ -36,16 +36,16 @@ Tracks the evolution of `blood-forge` into a fully **Blood-forward**, zero-impor
 
 ---
 
-## Item #3 — 2.5D Mesh Slicer + Quickhull 3D Auto-Orientation in `blood_poly.wasm` — **NEXT UP**
-- [ ] Blood-native 3D Quickhull resting-facet search replacing `sdk/print_bed.mjs`'s 2-way `0°`/`180°` flip heuristic with true multi-axis optimal print orientation (minimizing support volume and maximizing bed contact).
-- [ ] 2.5D horizontal contour slicer (reusing `cross_section.blood` offsetting & `earcut.blood`):
-  - Real wall/perimeter, sparse infill, top/bottom skin, and support filament mass (`g`) and print-time (`min`) estimation.
-  - Thin-wall `< nozzleWidth` warnings.
-  - Headless layer-`z` preview PNG/SVG for agent inspection.
+## Item #3 — 2.5D Mesh Slicer + Quickhull 3D Auto-Orientation in `blood_poly.wasm`
+- [x] **Shipped in v0.8.0 (`blood_poly.wasm` v102: `197,085 B` shaken / `79.1 KB` gz, `0` imports, `21` exports)**
+  - [x] **Blood-native 3D Quickhull + multi-axis auto-orientation (`crates/blood_poly/src/quickhull.blood`):** conflict-graph incremental Quickhull with quantized spatial-hash deduplication, manifold horizon-cycle verification, coplanar facet clustering (`~1.5°`), evaluation of 6 cardinal + top 24 hull facet normals, Rodrigues rotation alignment, and zero-division-safe identity/180° flip fast paths — replacing `sdk/print_bed.mjs`'s 2-way `0°`/`180°` flip heuristic while preserving `placement.flipped` and exposing `placement.orientation` + `bed.slice()`.
+  - [x] **Blood-native 2.5D horizontal mesh slicer (`crates/blood_poly/src/slicer.blood`):** Y-bucketed active-triangle slicing reusing `cross_section.blood` (`cs_offset`, `cs_ensure_winding`, fixed `cs_total_area` sign), exact `outer_depth > hole_depth` scanline hatch clipper (rectilinear & grid, zero cavity leaks), perimeter wall loops, top/bottom/exposed-step solid skins, sparse infill, exact downward BVH support column volume (`col_build_bvh`), realistic mass (`g`), filament length (`m`), and print-time (`min`) breakdown, plus inward-normal opposing-wall thin-wall `< nozzleWidth` detection (`minWallThicknessMm`, `thinWallLayers`, magenta markers).
+  - [x] **Headless preview & agent surface:** `renderCanvasPng` on `blood_render.wasm`, `sdk/slicer.mjs` (`renderSliceLayerSVG`, Blood-native `renderSliceLayerPNG` via opcodes `1/2/3/4/5/7/8`), `Solid.convexHull()` / `autoOrient()` / `slice()` / `sliceLayer()`, `AssemblyReport.slice()` / `toLayerSVG()` / `toLayerPNG()`, Shop Markdown slice estimate section, **MCP v0.8.0** (`inspect_build` `slice`/`layer`, `export_artifacts` `sliceJson`/`layerSvg`/`layerPng`), **CLI v0.8.0** (`--slice`, `--layer-svg`, `--layer-png`, `--layer-pct`, `--layer-y`, `--layer-index`, `--nozzle`, `--layer-height`, `--infill`, `--auto-orient`), and **WebGPU Studio RPC** (`slice`, `getSliceLayerSVG`, `getSliceLayerPNG`).
+  - [x] **Verification:** `46/46` native Blood tests (`0` warnings/advisories in `quickhull.blood`, `slicer.blood`, `ffi.blood`), **`tests/test_slicer_quickhull.mjs` (`6/6` passed)** covering Quickhull manifoldness/containment across 5 shapes, multi-axis `autoOrient` (`tray=180°`, `L-tilt=42.23°`, `cone=180°`, `enc=0°`), `100%` infill cube conservation (`79.36 g`, `err=0.00%`), BVH support drop (`6.19 g → 0 g`), rounded enclosure slice (`71.3 ms < 150 ms`), thin-wall `< nozzleWidth` (`0.30 mm` flagged@`0.4`/clean@`0.25`, `2.6 mm` enc clean, `0.25 mm` fin caught), layer SVG (`10.8 KB`) & Blood-native PNG (`34.0 KB` mid / `39.7 KB` skin, `0` cavity leaks), MCP v0.8.0 + CLI + `poly` heap `1.69 MB < 16 MB`.
 
 ---
 
-## Item #4 — Blood-Native Fabrication & Structural Extensions (`blood_poly.wasm` + `blood_stiff.wasm`)
+## Item #4 — Blood-Native Fabrication & Structural Extensions (`blood_poly.wasm` + `blood_stiff.wasm`) — **NEXT UP**
 - [ ] **4a. Polygon-aware 2D nesting & CNC/DXF kernel in Blood:** move geometry-heavy 2D contour kerf compensation, irregular polygon nesting, and print-bed packing out of JS (`sdk/export_dxf.mjs`, `sdk/print_bed.mjs`) into Blood WASM.
 - [ ] **4b. Structural upgrades in `blood_stiff.wasm`:**
   - Euler column buckling ($P_{cr}$) check per compression member.

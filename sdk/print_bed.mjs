@@ -41,18 +41,28 @@ export function packForPrintBed(forge, parts, opts = {}) {
     const upright = s.restOnFloor(0);
     let chosen = upright;
     let flipped = false;
+    let orientation = null;
     if (autoOrient) {
-      const upArea = upright.analyzeOverhangs(45, 0.5).flaggedAreaMm2;
-      const flipCand = upright.rotateX(180).restOnFloor(0);
-      const flipArea = flipCand.analyzeOverhangs(45, 0.5).flaggedAreaMm2;
-      if (upArea - flipArea > _pbFlipMinGainMm2) {
-        chosen = flipCand;
-        flipped = true;
-      }
+      const orient = upright.autoOrient({
+        maxOverhangDeg: opts.maxOverhangDeg ?? 45,
+        bedYTol: opts.bedYTol ?? 0.35,
+      });
+      chosen = orient.solid;
+      flipped = orient.flipped;
+      orientation = {
+        downDir: orient.downDir,
+        tiltDeg: orient.tiltDeg,
+        bedContactAreaMm2: orient.bedContactAreaMm2,
+        overhangAreaMm2: orient.overhangAreaMm2,
+        supportVolumeMm3: orient.supportVolumeMm3,
+        supportSavedPct: orient.supportSavedPct,
+        hullFacets: orient.hullFacets,
+        candidatesEvaluated: orient.candidatesEvaluated,
+      };
     }
     // Guarantee min.y === 0 regardless of orientation branch.
     chosen = chosen.restOnFloor(0);
-    oriented.push({ solid: chosen, flipped });
+    oriented.push({ solid: chosen, flipped, orientation });
   }
 
   if (oriented.length === 0) {
@@ -68,6 +78,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
       nest: { sheetW: bedW, sheetH: bedD, kerf: spacing, margin, sheetsUsed: 0, sheets: [], placements: [] },
       toSTL() { return new Uint8Array(0); },
       to3MF() { return forge.export3MF([], title); },
+      slice(sliceOpts = {}) { return forge.slice([], { title, ...sliceOpts }); },
     };
   }
 
@@ -111,6 +122,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
       height: r2(bb.size[1]),
       rotated: Boolean(p.rotated),
       flipped: entry.flipped,
+      ...(entry.orientation ? { orientation: entry.orientation } : {}),
       name: solid.name,
     };
   }
@@ -137,6 +149,12 @@ export function packForPrintBed(forge, parts, opts = {}) {
       const list = _pbSelectPlate(placedSolids, placements, plateIdx);
       const exportTitle = plateIdx !== undefined ? `${title} - Plate ${plateIdx + 1}` : title;
       return forge.export3MF(list, exportTitle);
+    },
+    slice(sliceOpts = {}) {
+      const list = sliceOpts.plateIdx !== undefined
+        ? _pbSelectPlate(placedSolids, placements, sliceOpts.plateIdx)
+        : placedSolids;
+      return forge.slice(list, { title, ...sliceOpts });
     },
   };
 }

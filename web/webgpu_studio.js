@@ -1111,6 +1111,22 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     getShopMarkdown() {
       return state.res?.toShopMarkdown ? state.res.toShopMarkdown() : (state.res ? forge.renderShopMarkdown(state.res, state.res.spec || null) : '');
     },
+    slice(opts = {}) {
+      if (!state.res) return null;
+      const sr = typeof state.res.slice === 'function' ? state.res.slice(opts) : forge.slice(state.res, opts);
+      const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...json } = sr;
+      return json;
+    },
+    getSliceLayerSVG(opts = {}) {
+      if (!state.res) return '';
+      const sr = typeof state.res.slice === 'function' ? state.res.slice(opts) : forge.slice(state.res, opts);
+      return sr.toLayerSVG({ title: state.res.title, ...opts });
+    },
+    getSliceLayerPNG(opts = {}) {
+      if (!state.res) return new Uint8Array(0);
+      const sr = typeof state.res.slice === 'function' ? state.res.slice(opts) : forge.slice(state.res, opts);
+      return sr.toLayerPNG({ title: state.res.title, ...opts });
+    },
     getVersions: () => forge.versions,
     getCatalog() {
       const sections = {};
@@ -1153,6 +1169,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'optimizeDesign') data = await api.optimizeDesign(payload?.spec || null, payload?.goalSpec || payload, payload?.opts || {});
       else if (action === 'ejectCodemode') data = api.ejectCodemode();
       else if (action === 'getShopMarkdown') data = api.getShopMarkdown();
+      else if (action === 'slice') data = api.slice(payload || {});
+      else if (action === 'getSliceLayerSVG') data = api.getSliceLayerSVG(payload || {});
+      else if (action === 'getSliceLayerPNG') data = Array.from(api.getSliceLayerPNG(payload || {}));
       else if (action === 'getCode') data = api.getCode();
       else if (action === 'setParam') data = await api.setParam(payload?.key, payload?.value);
       else if (action === 'setParams') data = await api.setParams(payload || {});

@@ -4,7 +4,7 @@ namespace blood_poly
 const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
 
 @export("poly_version")
-pub fn poly_version() -> u32 { 101u32 }
+pub fn poly_version() -> u32 { 102u32 }
 
 @export("poly_earcut_f64")
 pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
@@ -203,6 +203,55 @@ pub fn poly_boolean_3d(
     write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
 }
 
+@export("poly_convex_hull_3d")
+pub fn poly_convex_hull_3d(
+    verts: [f64],
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = quickhull_3d(verts)
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
+@export("poly_auto_orient_3d")
+pub fn poly_auto_orient_3d(
+    verts: [f64],
+    tris: [u32],
+    max_overhang_deg: f64,
+    bed_y_tol: f64,
+    mut out_res: [f64],
+) -> u32 {
+    auto_orient_3d(verts, tris, max_overhang_deg, bed_y_tol, mut out_res)
+}
+
+@export("poly_slice_mesh")
+pub fn poly_slice_mesh(
+    verts: [f64],
+    tris: [u32],
+    params: [f64],
+    mut out_summary: [f64],
+    mut out_thin: [f64],
+    mut out_counts: [u32],
+) -> u32 {
+    slice_mesh_full(verts, tris, params, mut out_summary, mut out_thin, mut out_counts)
+}
+
+@export("poly_slice_layer")
+pub fn poly_slice_layer(
+    verts: [f64],
+    tris: [u32],
+    params: [f64],
+    mut out_xy: [f64],
+    mut out_off: [u32],
+    mut out_kind: [u32],
+    mut out_segs: [f64],
+    mut out_counts: [u32],
+    mut out_stats: [f64],
+) -> u32 {
+    slice_layer_toolpaths(verts, tris, params, mut out_xy, mut out_off, mut out_kind, mut out_segs, mut out_counts, mut out_stats)
+}
+
 @export("poly_root")
 pub fn root(flag: u32) -> u32 {
     if flag == POLY_ROOT_MAGIC {
@@ -210,16 +259,26 @@ pub fn root(flag: u32) -> u32 {
         let out_coords: [f64; 8] = [0.0; 8]
         let holes: [u32; 1] = [0u32; 1]
         let out_holes: [u32; 1] = [0u32; 1]
+        let out_kinds: [u32; 1] = [0u32; 1]
         let tris: [u32; 12] = [0u32; 12]
         let out_tris: [u32; 12] = [0u32; 12]
         let verts: [f64; 24] = [0.0; 24]
         let out_verts: [f64; 24] = [0.0; 24]
         let counts: [u32; 2] = [0u32; 2]
+        let lcounts: [u32; 3] = [0u32; 3]
+        let sl_cnt: [u32; 1] = [0u32; 1]
         let stats: [f64; 11] = [0.0; 11]
         let flags: [u32; 9] = [0u32; 9]
         let risk: [f32; 8] = [0.0; 8]
         let sum: [f64; 4] = [0.0; 4]
         let col_sum: [f64; 6] = [0.0; 6]
+        let orient_res: [f64; 24] = [0.0; 24]
+        let sl_params: [f64; 13] = [0.0; 13]
+        let sl_sum: [f64; 26] = [0.0; 26]
+        let sl_thin: [f64; 6] = [0.0; 6]
+        let l_params: [f64; 8] = [0.0; 8]
+        let l_segs: [f64; 5] = [0.0; 5]
+        let l_stats: [f64; 14] = [0.0; 14]
         let stl: [u8; 84] = [0u8; 84]
         let _ = poly_version()
         let _ = poly_earcut_f64(coords, holes, 2u32, mut tris)
@@ -234,6 +293,10 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_write_stl(verts, tris, mut stl)
         let _ = poly_check_interference(verts, tris, verts, tris, 0.15, mut col_sum)
         let _ = poly_boolean_3d(0u32, verts, tris, verts, tris, mut out_verts, mut out_tris, mut counts)
+        let _ = poly_convex_hull_3d(verts, mut out_verts, mut out_tris, mut counts)
+        let _ = poly_auto_orient_3d(verts, tris, 45.0, 0.35, mut orient_res)
+        let _ = poly_slice_mesh(verts, tris, sl_params, mut sl_sum, mut sl_thin, mut sl_cnt)
+        let _ = poly_slice_layer(verts, tris, l_params, mut out_coords, mut out_holes, mut out_kinds, mut l_segs, mut lcounts, mut l_stats)
     }
     poly_version()
 }

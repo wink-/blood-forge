@@ -5,7 +5,7 @@
 Live Studio: **https://wink-.github.io/blood-forge/**
 Roadmap: [**ROADMAP.md**](ROADMAP.md)
 
-`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`98.8 KB`** gzip-9 **combined**, `0` imports, `41` exports), paired with a zero-dependency TypeScript/ESM SDK, watertight 3D Solid Boolean CSG, declarative human-unit builders, a WASM constraint auto-solver, crease-outlined blueprint PNGs (9 views, custom orbit, Y-axis section cuts, overhang/mold-draft/part heatmaps), DEFLATE-compressed `.3MF` exports, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.7.0 server, and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
+`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`120.8 KB`** gzip-9 **combined**, `0` imports, `45` exports), paired with a zero-dependency TypeScript/ESM SDK, watertight 3D Solid Boolean CSG, Blood-native 2.5D mesh slicing & Quickhull 3D auto-orientation, declarative human-unit builders, a WASM constraint auto-solver, crease-outlined blueprint PNGs (9 views, custom orbit, Y-axis section cuts, overhang/mold-draft/part heatmaps), DEFLATE-compressed `.3MF` exports, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.8.0 server, and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
 
 ---
 
@@ -37,28 +37,29 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 
 ---
 
-## Blood-Forward Kernel Stack (v0.7.0 — Zero Imports)
+## Blood-Forward Kernel Stack (v0.8.0 — Zero Imports)
 
 | Kernel | What Runs in Blood `wasm32` | Raw `.wasm` | Shaken `.wasm` | `gzip -9` | Imports | Exports |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `blood_poly.wasm` | **Upgraded in v0.7.0 (v101):** `mapbox/earcut` (ISC) + `elalish/manifold`-style 2D `CrossSection`, collapse-safe offsets, watertight 3D `Extrude`/`Revolve`/`MiteredPrism`, **watertight coplanar-safe 3D Solid Boolean CSG** (`union`/`subtract`/`intersect`, Sloan 1993 edge-flip w/ `bmask` guard, exact parent normals, `coord_scale`-scaled tolerances & `1e-14` boundary clamps, BVH coplanar + 5-ray parity), NaN/winding-safe halfedge validator, **BVH + strict-interior Möller 1997 3D interference & containment**, overhang & mold-draft DFM, binary `.STL` | `152,125 B` | **`138,999 B`** | **`57.0 KB`** | **`0`** | `17` |
+| `blood_poly.wasm` | **Upgraded in v0.8.0 (v102):** `mapbox/earcut` (ISC) + `elalish/manifold`-style 2D `CrossSection`, collapse-safe offsets, watertight 3D `Extrude`/`Revolve`/`MiteredPrism`, watertight coplanar-safe 3D Solid Boolean CSG, **Quickhull 3D convex hull & multi-axis auto-orientation** (coplanar facet clustering, 6 cardinal + top 24 hull normals), **2.5D mesh slicer** (Y-bucketed active-triangle slicing, perimeter/infill/skin hatch clipping, inward-normal thin-wall detector, downward-BVH support volume), NaN/winding-safe halfedge validator, BVH + strict-interior Möller 1997 3D interference & containment, overhang & mold-draft DFM, binary `.STL` | `215,390 B` | **`197,085 B`** | **`79.1 KB`** | **`0`** | `21` |
 | `blood_stiff.wasm` | `JWock82/Pynite` (MIT) 3D 12-DOF Direct Stiffness Method FEA, static condensation end releases, all 6 `FixedEndReactions`, `BeamSegZ`/`Y`/`X` internal diagrams, von Mises stress, pinpoint instability diagnostics, 1D FFD cut-list, **2D MaxRects BSSF sheet nesting**, trailer balance | `51,680 B` | **`46,847 B`** | **`20.2 KB`** | **`0`** | `9` |
-| `blood_render.wasm` | **v101:** banded 2× SSAA Z-buffer (`9.69 MB` peak RAM) + vertex pre-projection + incremental edge stepping + **Y-axis section cuts** (amber interior + gold rim) + **Blood-native FEA/DFM risk colormaps** + CAD silhouette/crease outlines (`edges`), bit-packed 5×7 font & HUD interpreter (`FEA_BAR` + `RISK_BAR`), CRC-32, Adler-32, **LUT-accelerated RFC 1951 hash-chain LZ77 DEFLATE**, Zlib, **fast 2-way Sub/Up PNG RGB**, **DEFLATE `.3MF`** (`7.9×` smaller!), and **zero-copy/`copy:true` WebGPU** packer | `57,072 B` | **`51,403 B`** | **`21.6 KB`** | **`0`** | `15` |
-| **Combined** | Full CAD + 3D Boolean CSG + 3D FEA + DFM + 1D/2D Nesting + Interference + Banded 2× SSAA Render + DEFLATE/PNG/3MF + GPU Packer | `260,877 B` | **`237,249 B`** | **`98.8 KB`** | **`0`** | `41` |
+| `blood_render.wasm` | **v101:** banded 2× SSAA Z-buffer (`9.69 MB` peak RAM) + vertex pre-projection + incremental edge stepping + **Y-axis section cuts** (amber interior + gold rim) + **Blood-native FEA/DFM risk colormaps** + CAD silhouette/crease outlines (`edges`), bit-packed 5×7 font & HUD interpreter (`FEA_BAR` + `RISK_BAR`), **2D canvas rasterizer** (used for Blood-native 2.5D slice layer PNGs), CRC-32, Adler-32, **LUT-accelerated RFC 1951 hash-chain LZ77 DEFLATE**, Zlib, **fast 2-way Sub/Up PNG RGB**, **DEFLATE `.3MF`** (`7.9×` smaller!), and **zero-copy/`copy:true` WebGPU** packer | `57,072 B` | **`51,403 B`** | **`21.6 KB`** | **`0`** | `15` |
+| **Combined** | Full CAD + 3D Boolean CSG + 2.5D Slicer + Quickhull 3D + 3D FEA + DFM + 1D/2D Nesting + Interference + Banded 2× SSAA Render + DEFLATE/PNG/3MF + GPU Packer | `324,142 B` | **`295,335 B`** | **`120.8 KB`** | **`0`** | `45` |
 
-Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`724.7 KB`** (`742,309 B`) total, zero external network dependencies.
+Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`840.2 KB`** (`860,348 B`) total, zero external network dependencies.
 
 ---
 
-## Agent-Native Platform (v0.7.0)
+## Agent-Native Platform (v0.8.0)
 
 Designed so AI agents prefer calling `blood-forge` directly over writing raw geometry code — with instant codemode ejection whenever custom logic is needed:
 
 - **7 Declarative Human-Unit Builders (`sdk/builders.mjs`, `sdk/units.mjs`)** — `enclosure` (now preserving rounded `cornerR` WITH side cutouts via 3D boolean subtraction + single-manifold boolean-unioned `printParts`), `workbench`, `trailer`, `planter`, `fountain` (with optional `moldMode: 'boolean'`), `frame`, and `assembly` (with `shape: 'boolean'`, `toolOnly`, `subtract`, `unionWith`, `intersectWith`) accept natural metric/imperial inputs (`"5' 6\""`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), patch cleanly with `patchSpec()`, and eject to exact-precision runnable ESM scripts via `specToCodemode()` / `report.toCodemode()`.
 - **Goal-Driven WASM Constraint Auto-Solver (`sdk/optimize.mjs`)** — `forge.optimize()` searches declarative specs, codemode strings, or async builder functions directly in Blood WASM against `constraints` (or `goals`): `minSafetyFactor`, `maxDeflectionMm`, `tongueWeightRange`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, and `fitsSinglePrintPlate` (up to `600` evals, even stride-sampling for oversized grids, returning `searchUsed`, `topCandidates`, `diffFromStart`, and `explanation`).
-- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — `report.toShopMarkdown()` and MCP `export_artifacts({ packet: true })` emit a complete fabrication packet: `README_SHOP.md`, `.stl`, DEFLATE-compressed `.3mf` (`7.9×` smaller), crease-outlined `.blueprint.svg` & `.blueprint.png`, `.report.json`, `.codemode.mjs`, plus `.dxf`/`.sheet-nest.svg` and merged `_bed.3mf`/`_bed.stl` where applicable.
-- **Stateful Zero-Dep Stdio MCP v0.7.0 Server (`bin/blood-forge-mcp.mjs`)** — exposes **4 resources** (`llms.txt`, `SKILL.md`, `types.d.ts`, `builders.json`), **1 prompt** (`design-physical-object`), and **10 tools**: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build` (`summary | part | fea | cutlist [bySection] | sheetnest | bom | codemode | shopMarkdown | view` with 9 views, `yawDeg`/`pitchDeg`, `sectionPct`/`sectionY`, `colorBy: material|fea|overhang|mold_draft|part`, `edges`, and `detail: fast|high`), `build_and_verify`, `diff_builds`, `check_interference`, and `export_artifacts` (`packet: true`).
-- **WebGPU Studio v0.7.0 (`web/webgpu_studio.js`)** — streams **zero-copy** `Float32Array` vertex/normal/FEA-beam/ground-grid views directly from `blood_render.wasm` linear memory into `device.queue.writeBuffer(...)` and drops raw views after upload (with `{ copy: true }` available on `packStudioScene`). Exposes `getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF` on `window.__BLOOD_FORGE_API__` & `postMessage`.
+- **2.5D Mesh Slicer & Quickhull 3D Auto-Orientation (`sdk/slicer.mjs`, `sdk/print_bed.mjs`)** — `solid.convexHull()`, `solid.autoOrient()`, `solid.slice()`, `solid.sliceLayer()`, `report.slice()`, `report.toLayerSVG()`, and Blood-native `report.toLayerPNG()` compute print time, filament mass, support volume, thin-wall warnings, and toolpath layer previews entirely in zero-import WASM (`blood_poly.wasm` + `blood_render.wasm`). `packForPrintBed()` uses Quickhull multi-axis `autoOrient()` (keeping `placement.flipped` and adding `placement.orientation`) and exposes `bed.slice()`.
+- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — `report.toShopMarkdown()` (now including `## 3D Print Slice Estimate (2.5D)` when `sliceSummary` is present) and MCP `export_artifacts({ packet: true })` emit a complete fabrication packet: `README_SHOP.md`, `.stl`, DEFLATE-compressed `.3mf` (`7.9×` smaller), crease-outlined `.blueprint.svg` & `.blueprint.png`, `.report.json`, `.codemode.mjs`, plus `.dxf`/`.sheet-nest.svg` and merged `_bed.3mf`/`_bed.stl` where applicable.
+- **Stateful Zero-Dep Stdio MCP v0.8.0 Server (`bin/blood-forge-mcp.mjs`)** — exposes **4 resources** (`llms.txt`, `SKILL.md`, `types.d.ts`, `builders.json`), **1 prompt** (`design-physical-object`), and **10 tools**: `get_catalog`, `get_docs`, `design`, `patch_design`, `optimize_design`, `inspect_build` (`summary | part | fea | cutlist [bySection] | sheetnest | bom | codemode | shopMarkdown | view | slice | layer` with 9 views, `yawDeg`/`pitchDeg`, `sectionPct`/`sectionY`, `colorBy: material|fea|overhang|mold_draft|part`, `edges`, `detail: fast|high`, slicer options, and `format: png|svg|json`), `build_and_verify`, `diff_builds`, `check_interference`, and `export_artifacts` (`packet: true`, `sliceJson`, `layerSvg`, `layerPng`).
+- **WebGPU Studio v0.8.0 (`web/webgpu_studio.js`)** — streams **zero-copy** `Float32Array` vertex/normal/FEA-beam/ground-grid views directly from `blood_render.wasm` linear memory into `device.queue.writeBuffer(...)` and drops raw views after upload (with `{ copy: true }` available on `packStudioScene`). Exposes `getVersions`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `getBlueprintPNG`, `getSheetNestSVG`, and `exportDXF` on `window.__BLOOD_FORGE_API__` & `postMessage`.
 
 ### MCP Client Configuration
 
@@ -73,7 +74,7 @@ Designed so AI agents prefer calling `blood-forge` directly over writing raw geo
 }
 ```
 
-### CLI Quick Commands (v0.7.0)
+### CLI Quick Commands (v0.8.0)
 
 ```bash
 # Discover schemas, catalog, docs, skill, and TypeScript definitions
@@ -90,6 +91,11 @@ node bin/blood-forge.mjs design --spec bench.json \
 node bin/blood-forge.mjs design --spec enclosure.json \
   --view back --section-pct 55 --color-by part --detail fast --out-dir ./out --out-name check --png
 
+# 2.5D mesh slice estimate + Quickhull auto-orientation + layer SVG/PNG previews
+node bin/blood-forge.mjs design --spec enclosure.json \
+  --slice --layer-svg --layer-png --layer-pct 40 --nozzle 0.4 --layer-height 0.2 --infill 20 --auto-orient \
+  --out-dir ./out --out-name enc
+
 # Pure stdout JSON (writes no stray files when --out-dir is omitted)
 node bin/blood-forge.mjs design --spec enclosure.json --json
 
@@ -104,10 +110,11 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 
 | Suite | Target | Result |
 | --- | --- | --- |
-| `blood test` (native Blood workspace) | `blood_poly` (incl. 8 3D Boolean CSG tests) + `blood_stiff` + `blood_render` (multi-band, section cuts, DFM risk, `RISK_BAR`, Blood-native FEA colormap) | **39/39 passed** |
+| `blood test` (native Blood workspace) | `blood_poly` (incl. 8 3D Boolean CSG tests + 7 Quickhull/2.5D slicer tests) + `blood_stiff` + `blood_render` (multi-band, section cuts, DFM risk, `RISK_BAR`, Blood-native FEA colormap) | **46/46 passed** |
 | `tests/test_earcut_upstream.mjs` | All **61** official `mapbox/earcut` JSON fixtures (`expected.json`) on `dist/blood_poly.wasm` | **61/61 passed** |
 | `tests/test_pynite_upstream.mjs` | **10** real `JWock82/Pynite` textbook tests on `dist/blood_stiff.wasm` | **10/10 passed** |
-| `tests/test_boolean_3d.mjs` | Zero-import 3D Solid Boolean CSG (`versions.poly === 101`): Box-Box matrix (overlap/flush/coplanar/identical/cavity/disjoint), curved primitives (`cyl-through-box`, cross-pipe, sphere-box, chained `genus=2`), rounded enclosure w/ 4-face cutouts (`genus=6`, `66.9 ms`) + single-manifold `printParts` + `cornerR=0` fast path, declarative `assembly` booleans, `fountain` `moldMode:'boolean'` (`4.24 L` halves, `components=1`) | **5/5 passed** |
+| `tests/test_slicer_quickhull.mjs` | Item #3 (`versions.poly === 102`): Quickhull 3D manifoldness/volume/containment, multi-axis `autoOrient` + `packForPrintBed` (`tray=180°`, `L-tilt=42.23°`, `cone=180°`, `enc=0°`, `bed=22.19g`), slicer conservation (`100%=79.36g`, `err=0.00%`, support `6.19g→0g`, `enc=59.9 ms`), thin-wall detection (`0.30mm` flagged@`0.4` / clean@`0.25`, `enc` clean=`1.8mm`, `0.25mm` fin caught=`0.25mm`), layer SVG (`10.8 KB`) & Blood-native PNG (`mid=34.0 KB`, `skin=39.7 KB`, `0` cavity leaks), MCP `v0.8.0` + CLI (`poly` heap `1.69 MB < 16 MB`, `0` imports, `21` exports) | **6/6 passed** |
+| `tests/test_boolean_3d.mjs` | Zero-import 3D Solid Boolean CSG (`versions.poly >= 101`): Box-Box matrix (overlap/flush/coplanar/identical/cavity/disjoint), curved primitives (`cyl-through-box`, cross-pipe, sphere-box, chained `genus=2`), rounded enclosure w/ 4-face cutouts (`genus=6`, `66.9 ms`) + single-manifold `printParts` + `cornerR=0` fast path, declarative `assembly` booleans, `fountain` `moldMode:'boolean'` (`4.24 L` halves, `components=1`) | **5/5 passed** |
 | `tests/test_dogfood_item2_boolean3d.mjs` | Item #2 dogfood: 15 rounded enclosure sizes + 3 extreme cutout cases + MCP loop (`bed.3mf` `2` meshes, `27,065` amber px), 12-op NEMA-17 manifold (`genus=7`, `54.35 cm³`, `82,929` amber px) + 90°/45° hollow steel saddle copes + 2×2 grid + oblique pipe, empty-boolean warning/hint → MCP patch recovery (`genus=2`) → codemode SDK & CLI round-trip, `fountain` `moldMode:'boolean'` optimization (`1°→10°`, `9.8 kg`) + CLI `--packet`, 40-op endurance (`poly` heap `2.44 MB < 16 MB`, bit-exact determinism, `0` imports) | **5/5 passed** |
 | `tests/test_boolean_3d_torture.mjs` | Item #2 torture (`npm run test:boolean3d-torture`): shallow angles (`0.2°`, `1.0°`, 1° cone) & `32` vs `33` segs, micro-offset continuum (`19` gap offsets × 3 ops + `10` step offsets × 2 ops across `±1e-11` to `±1e-4`, zero dead-zone), topology splits/2-comp/ortho+fig-8 tori/mirrored/pinch contacts, 64-seg sphere-cyl (`25.5 ms` sub, `23.6 ms` int, `4,408` tris) + scale extremes (`0.5`, `5000`, `100000 mm`), 5 rounded enclosures + 3 boolean fountains incl. `moldGap: 0` zero interference (`48`-seg matched revolve, `poly` heap `2.69 MB < 16 MB`) | **5/5 passed** |
 | `tests/test_blood_render.mjs` | RFC CRC-32 (`0xCBF43926`) & Adler-32 (`0x11E60398`), DEFLATE/Zlib vs Node `zlib` (`61.0×` XML + `100 KB` multi-block stored fallback), fast 2-way Sub/Up PNG RGB (filters `[1, 2]`, exact pixel round-trip), DEFLATE `.3MF` (`135,282 B → 17,067 B`, **`7.9×` smaller**), banded 2× SSAA (`all=111.3 ms`, `iso=114.2 ms`, `fast=38.6 ms`, **`heap=9.69 MB`**, crease diff `44,796 B`), 9 views + custom orbit + `sectionPct=50` (`15,635` amber px) + `overhang`/`mold_draft`/`part` + single-arena SVG, zero-copy & `copy:true` WebGPU packer | **7/7 passed** |
@@ -116,10 +123,10 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 | `tests/test_agent_dx.mjs` | Placement helpers, `Solid.wallWithCutouts()` (`genus=4`), pinpoint FEA diagnostics, `forge.assembly().verify()`, SVG blueprint XML, CLI | **5/5 passed** |
 | `tests/test_dogfood_agent_loops.mjs` | Multi-turn change requests, `diffReports`, `SINGULAR_DOF`, balance sweep, hotspot upsizing, fountain draft repair, floating-shelf detection, CLI guards | **5/5 passed** |
 | `tests/test_v04_features.mjs` | MaxRects 2D nesting, BVH + Möller 1997 interference, 1:1 `.DXF`/`.SVG`, `packForPrintBed`, `1200×800` PNG, CLI `--dxf`/`--print-bed` | **7/7 passed** |
-| `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.7.0`, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts`) | **All passed** |
-| `tests/test_v05_agent_platform.mjs` | Unit parser, 7 declarative builders, 4 optimizer scenarios, labeled PNG (`all`/`iso`), MCP v0.7.0 session (`prompts`, `builders.json`, `design`, `patch_design`, `optimize_design`, `inspect_build` vision flags, `packet: true`), dogfood regressions (rounded `cornerRApplied=6` + single-manifold `enclosure_body`), CLI `builders enclosure`, render flags & clean CWD `--json` | **All passed** |
+| `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.8.0`, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts`) | **All passed** |
+| `tests/test_v05_agent_platform.mjs` | Unit parser, 7 declarative builders, 4 optimizer scenarios, labeled PNG (`all`/`iso`), MCP v0.8.0 session (`prompts`, `builders.json`, `design`, `patch_design`, `optimize_design`, `inspect_build` vision flags, `packet: true`), dogfood regressions (rounded `cornerRApplied=6` + single-manifold `enclosure_body`), CLI `builders enclosure`, render flags & clean CWD `--json` | **All passed** |
 | `tests/test_wgsl_lint.mjs` | Static W3C WGSL §15.2 reserved-keyword check | **2/2 shaders passed** |
-| `tests/verify_webgpu.py` | Real Dawn WebGPU (Playwright Chromium + SwiftShader Vulkan): all 15 recipe×mode sweeps, codemode re-solve, RPC, v0.4/v0.5 features, and **v0.7.0** (`versions.poly === 101`, `versions.render === 101`, `zeroCopy === true`, dropped WASM views, fast `960×640` cut/part PNG, `3MF DEFLATE`) on both `docs/index.html` and standalone artifact | **0 console / page / GPU errors** |
+| `tests/verify_webgpu.py` | Real Dawn WebGPU (Playwright Chromium + SwiftShader Vulkan): all 15 recipe×mode sweeps, codemode re-solve, RPC, v0.4/v0.5 features, v0.6.1 (`versions.render === 101`, `zeroCopy === true`, fast `960×640` cut/part PNG, `3MF DEFLATE`), and **v0.8.0** slicer & Quickhull (`poly v102`, `mass=100.89g`, `svg=35611B`, layer PNG `640×480`) on both `docs/index.html` and standalone artifact | **0 console / page / GPU errors** |
 
 ---
 
@@ -170,7 +177,7 @@ const codemodeScript = opt.bestReport.toCodemode();
 bash scripts/build_all.sh
 blood lint crates/blood_render
 
-# Run all 14 Node verification suites (Earcut, Pynite, 3D Boolean CSG, Item #2 Dogfood, 3D Boolean Torture, blood_render, Item #1 Dogfood, Recipes, DX, Dogfood, v0.4, MCP, v0.5, WGSL)
+# Run all 15 Node verification suites (Earcut, Pynite, Slicer & Quickhull, 3D Boolean CSG, Item #2 Dogfood, 3D Boolean Torture, blood_render, Item #1 Dogfood, Recipes, DX, Dogfood, v0.4, MCP, v0.5, WGSL)
 npm test
 
 # Render showcase Blood-rasterized blueprints & sheet-nest SVG, then pack single-file Studio

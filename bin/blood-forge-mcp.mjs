@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.7.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.8.0.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.7.0' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.8.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +56,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), and exporting a physical object with blood-forge v0.7.0.',
+    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, and exporting a physical object with blood-forge v0.8.0.',
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -162,14 +162,14 @@ const TOOLS = [
   },
   {
     name: 'inspect_build',
-    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, or zoomed headless PNG (9 views, custom yaw/pitch orbit, Y-axis section cuts, overhang/mold_draft/part color modes).',
+    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, zoomed headless PNG, or 2.5D slice / layer preview.',
     inputSchema: {
       type: 'object',
       properties: {
         buildId: { type: 'string', default: 'latest' },
         section: {
           type: 'string',
-          enum: ['summary', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view'],
+          enum: ['summary', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
           default: 'summary',
         },
         partName: { type: 'string' },
@@ -183,6 +183,17 @@ const TOOLS = [
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         width: { type: 'number' },
         height: { type: 'number' },
+        layerHeightMm: { type: 'number' },
+        nozzleWidthMm: { type: 'number' },
+        wallLoops: { type: 'number' },
+        infillPct: { type: 'number' },
+        infillPattern: { type: 'string', enum: ['rectilinear', 'grid'] },
+        layerIndex: { type: 'number' },
+        layerPct: { type: 'number' },
+        layerY: { type: 'number' },
+        layerZ: { type: 'number' },
+        autoOrient: { type: 'boolean' },
+        format: { type: 'string', enum: ['png', 'svg', 'json'] },
       },
       additionalProperties: false,
     },
@@ -237,7 +248,7 @@ const TOOLS = [
   },
   {
     name: 'export_artifacts',
-    description: 'Export fabrication files (STL, 3MF, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL) or a complete shop packet (`packet: true`).',
+    description: 'Export fabrication files (STL, 3MF, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL, 2.5D slice JSON / layer SVG / PNG) or a complete shop packet (`packet: true`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -257,6 +268,17 @@ const TOOLS = [
         codemode: { type: 'boolean' },
         shopMarkdown: { type: 'boolean' },
         printBed: { type: 'boolean' },
+        sliceJson: { type: 'boolean' },
+        layerSvg: { type: 'boolean' },
+        layerPng: { type: 'boolean' },
+        layerHeightMm: { type: 'number' },
+        nozzleWidthMm: { type: 'number' },
+        infillPct: { type: 'number' },
+        layerPct: { type: 'number' },
+        layerIndex: { type: 'number' },
+        layerY: { type: 'number' },
+        layerZ: { type: 'number' },
+        autoOrient: { type: 'boolean' },
         packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
@@ -567,6 +589,44 @@ async function callTool(name, rawArgs) {
       const png = forge.renderBlueprintPNG(entry.report, buildPngOpts(args, 'iso'));
       return { content: [{ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' }] };
     }
+    if (sec === 'slice' || sec === 'layer') {
+      const forge = await getForge();
+      const sOpts = {};
+      for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'infillPattern', 'layerIndex', 'layerPct', 'layerY', 'layerZ', 'autoOrient', 'partName', 'width', 'height']) {
+        if (args[k] !== undefined) sOpts[k] = args[k];
+      }
+      const sliceRes = typeof entry.report.slice === 'function' ? entry.report.slice(sOpts) : forge.slice(entry.report, sOpts);
+      if (sec === 'slice') {
+        const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
+        const content = [{ type: 'text', text: JSON.stringify(sliceJson, null, 2) }];
+        if (args.format !== 'json') {
+          const previewOpts = { ...sOpts };
+          if (previewOpts.layerIndex === undefined && previewOpts.layerY === undefined && previewOpts.layerZ === undefined && previewOpts.layerPct === undefined && sliceRes.thinWallLayers?.length > 0) {
+            previewOpts.layerY = sliceRes.thinWallLayers[0].yMm;
+            previewOpts.partName = sliceRes.thinWallLayers[0].part;
+          }
+          const png = sliceRes.toLayerPNG(previewOpts);
+          if (png && png.byteLength > 0) {
+            content.push({ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' });
+          }
+        }
+        return { content };
+      }
+      const ld = sliceRes.sliceLayer(sOpts);
+      if (!ld) throw new Error('No printable geometry available for layer slicing.');
+      const { toSVG: _toSvg, toPNG: _toPng, rings: _r, segments: _sg, ...layerStats } = ld;
+      if (args.format === 'svg') {
+        return { content: [{ type: 'text', text: ld.toSVG(sOpts) }] };
+      }
+      const content = [{ type: 'text', text: JSON.stringify(layerStats, null, 2) }];
+      if (args.format !== 'json') {
+        const png = ld.toPNG(sOpts);
+        if (png && png.byteLength > 0) {
+          content.push({ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' });
+        }
+      }
+      return { content };
+    }
     throw new Error(`Unknown inspect_build section "${sec}".`);
   }
 
@@ -701,6 +761,35 @@ async function callTool(name, rawArgs) {
       const p = resolve(absOutDir, 'README_SHOP.md');
       writeFileSync(p, md, 'utf8');
       filesWritten.push(p);
+    }
+    if (args.sliceJson || args.layerSvg || args.layerPng) {
+      const sOpts = {};
+      for (const k of ['layerHeightMm', 'nozzleWidthMm', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
+        if (args[k] !== undefined) sOpts[k] = args[k];
+      }
+      const sliceRes = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
+      if (args.sliceJson) {
+        const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
+        const p = resolve(absOutDir, `${slug}.slice.json`);
+        writeFileSync(p, JSON.stringify(sliceJson, null, 2), 'utf8');
+        filesWritten.push(p);
+      }
+      if (args.layerSvg) {
+        const lSvg = sliceRes.toLayerSVG({ title: report.title || slug, ...sOpts });
+        if (lSvg) {
+          const p = resolve(absOutDir, `${slug}.layer.svg`);
+          writeFileSync(p, lSvg, 'utf8');
+          filesWritten.push(p);
+        }
+      }
+      if (args.layerPng) {
+        const lPng = sliceRes.toLayerPNG({ title: report.title || slug, ...sOpts });
+        if (lPng && lPng.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}.layer.png`);
+          writeFileSync(p, lPng);
+          filesWritten.push(p);
+        }
+      }
     }
 
     let printBedSummary;

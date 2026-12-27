@@ -6,8 +6,8 @@
  * - Default recipe units: millimeters (`mm`), Newtons (`N`), MPa (`N/mm²`), kilograms (`kg`).
  * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
  * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
- * - Booleans (`union`/`subtract`/`intersect`) are 2D `CrossSection` only. For vertical walls with
- *   horizontal openings (USB ports, vents, windows), use `Solid.wallWithCutouts(...)`!
+ * - Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` booleans (`union`/`subtract`/`intersect`) run in zero-import `blood_poly.wasm`.
+ * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`) and 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`) also run in `blood_poly.wasm`.
  * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
  */
 
@@ -217,6 +217,125 @@ export interface DxfExportOptions {
   textHeight?: number;
 }
 
+export interface AutoOrientResult {
+  solid: Solid;
+  matrix: number[];
+  downDir: [number, number, number];
+  tiltDeg: number;
+  rotated: boolean;
+  flipped: boolean;
+  bedContactAreaMm2: number;
+  overhangAreaMm2: number;
+  supportVolumeMm3: number;
+  printHeightMm: number;
+  score: number;
+  candidatesEvaluated: number;
+  hullFacets: number;
+  hullVerts: number;
+  uprightOverhangAreaMm2: number;
+  uprightSupportVolumeMm3: number;
+  uprightBedContactAreaMm2: number;
+  supportSavedPct: number;
+}
+
+export interface SliceOptions {
+  layerHeightMm?: number;
+  nozzleWidthMm?: number;
+  lineWidthMm?: number;
+  wallLoops?: number;
+  topLayers?: number;
+  bottomLayers?: number;
+  infillPct?: number;
+  infillPattern?: 'rectilinear' | 'grid';
+  filamentDiameterMm?: number;
+  densityGCm3?: number;
+  overhangDeg?: number;
+  supportDensityPct?: number;
+  printSpeedMmS?: number;
+  autoOrient?: boolean;
+  title?: string;
+}
+
+export interface SliceLayerOptions extends SliceOptions {
+  layerY?: number;
+  layerZ?: number;
+  y?: number;
+  z?: number;
+  layerIndex?: number;
+  layerPct?: number;
+  hatchAngleDeg?: number;
+  isSolidSkin?: boolean;
+  partName?: string;
+  partIndex?: number;
+  mergeParts?: boolean;
+  width?: number;
+  height?: number;
+}
+
+export interface SliceLayerResult {
+  partName: string;
+  yMm: number;
+  layerIndex: number;
+  layerCount: number;
+  nozzleWidthMm: number;
+  lineWidthMm: number;
+  wallLoops: number;
+  infillPct: number;
+  infillPattern: 'rectilinear' | 'grid';
+  hatchAngleDeg: number;
+  isSolidSkin: boolean;
+  areaMm2: number;
+  perimeterMm: number;
+  outerRingCount: number;
+  holeRingCount: number;
+  wallLoopCount: number;
+  infillLengthMm: number;
+  skinLengthMm: number;
+  thinWallHits: number;
+  minWallThicknessMm: number | null;
+  bbox: { minX: number; maxX: number; minZ: number; maxZ: number };
+  rings: Array<{ kind: number; points: Array<[number, number]> }>;
+  segments: Array<{ x0: number; z0: number; x1: number; z1: number; kind: number }>;
+  toSVG(opts?: SliceLayerOptions): string;
+  toPNG(opts?: SliceLayerOptions): Uint8Array;
+}
+
+export interface SliceReport {
+  ok: boolean;
+  layerCount: number;
+  layerHeightMm: number;
+  nozzleWidthMm: number;
+  lineWidthMm: number;
+  wallLoops: number;
+  topLayers: number;
+  bottomLayers: number;
+  infillPct: number;
+  infillPattern: 'rectilinear' | 'grid';
+  filamentDiameterMm: number;
+  overhangDeg: number;
+  supportDensityPct: number;
+  printSpeedMmS: number;
+  autoOriented: boolean;
+  heightMm: number;
+  minY: number;
+  maxY: number;
+  volumeMm3: { part: number; walls: number; skin: number; infill: number; support: number; total: number };
+  massG: { total: number; walls: number; skin: number; infill: number; support: number };
+  filamentLengthM: number;
+  timeMin: { total: number; walls: number; skin: number; infill: number; support: number; overhead: number };
+  supportProjectedAreaMm2: number;
+  minWallThicknessMm: number | null;
+  thinWallLayerCount: number;
+  thinWallSegmentCount: number;
+  thinWallLayers: Array<{ part?: string; partIndex?: number; layerIndex: number; yMm: number; minWallMm: number; sampleXZ: [number, number]; hits: number }>;
+  warnings: string[];
+  hints: string[];
+  parts: Array<Record<string, unknown>>;
+  sliceLayer(opts?: SliceLayerOptions): SliceLayerResult | null;
+  toLayerSVG(opts?: SliceLayerOptions): string;
+  toLayerPNG(opts?: SliceLayerOptions): Uint8Array;
+}
+
 export interface PrintBedOptions {
   bedW?: number;
   bedD?: number;
@@ -224,6 +343,8 @@ export interface PrintBedOptions {
   margin?: number;
   autoOrient?: boolean;
   allowRotate?: boolean;
+  maxOverhangDeg?: number;
+  bedYTol?: number;
   title?: string;
 }
 
@@ -236,6 +357,16 @@ export interface PrintBedPlacement {
   height: number;
   rotated: boolean;
   flipped: boolean;
+  orientation?: {
+    downDir: [number, number, number];
+    tiltDeg: number;
+    bedContactAreaMm2: number;
+    overhangAreaMm2: number;
+    supportVolumeMm3: number;
+    supportSavedPct: number;
+    hullFacets: number;
+    candidatesEvaluated: number;
+  };
   name: string;
 }
 
@@ -251,6 +382,7 @@ export interface PrintBedResult {
   nest: SheetNestResult;
   toSTL(plateIdx?: number): Uint8Array;
   to3MF(plateIdx?: number): Uint8Array;
+  slice(opts?: SliceOptions & { plateIdx?: number }): SliceReport;
 }
 
 export type SolidBooleanOp = 'union' | 'subtract' | 'difference' | 'intersect' | 'intersection';
@@ -279,11 +411,20 @@ export interface Solid {
   rotateY(deg: number): Solid;
   rotateZ(deg: number): Solid;
   scale(sx: number, sy?: number, sz?: number): Solid;
+  transform3x3(mat9: ArrayLike<number>): Solid;
   /** Watertight, coplanar-safe 3D Solid Boolean CSG in zero-import blood_poly.wasm. */
   boolean(op: SolidBooleanOp | 0 | 1 | 2, other: Solid, meta?: SolidMeta | null): Solid;
   union(other: Solid, meta?: SolidMeta | null): Solid;
   subtract(other: Solid, meta?: SolidMeta | null): Solid;
   intersect(other: Solid, meta?: SolidMeta | null): Solid;
+  /** Closed outward-CCW 3D convex hull via Blood-native Quickhull. */
+  convexHull(meta?: SolidMeta | null): Solid;
+  /** Multi-axis Quickhull resting-facet print auto-orientation minimizing supports & overhangs. */
+  autoOrient(opts?: { maxOverhangDeg?: number; bedYTol?: number }): AutoOrientResult;
+  /** Full 2.5D horizontal mesh slicer estimating walls, skins, sparse infill, supports, mass & time. */
+  slice(opts?: SliceOptions): SliceReport;
+  /** Extract single horizontal layer Y toolpaths (contours, wall loops, hatch, thin-wall hits). */
+  sliceLayer(opts?: SliceLayerOptions): SliceLayerResult;
   validate(): MeshReport;
   analyzeOverhangs(maxOverhangDeg?: number, bedYTol?: number): DfmReport;
   analyzeMoldDraft(pullDir?: [number, number, number], minDraftDeg?: number): DfmReport;
@@ -514,6 +655,12 @@ export interface AssemblyReport {
   toPrintBed(opts?: PrintBedOptions): PrintBedResult;
   /** Ready-to-fabricate shop build packet Markdown (`README_SHOP.md`). */
   toShopMarkdown(): string;
+  /** 2.5D mesh slice report (prefers merged printParts when present). */
+  slice(opts?: SliceOptions): SliceReport;
+  /** Headless 2.5D layer preview SVG. */
+  toLayerSVG(opts?: SliceLayerOptions): string;
+  /** Blood-rasterized 2.5D layer preview PNG. */
+  toLayerPNG(opts?: SliceLayerOptions): Uint8Array;
   /** Ejected runnable ESM codemode script (present on declarative builds). */
   toCodemode?(): string;
   /** Normalized declarative design spec (present on declarative builds). */
@@ -661,6 +808,7 @@ export interface RenderApi {
   deflateRaw(data: Uint8Array | string): Uint8Array;
   zlibCompress(data: Uint8Array | string): Uint8Array;
   encodePngRgb(rgb: Uint8Array, width: number, height: number): Uint8Array;
+  renderCanvasPng(width: number, height: number, ops: number[] | Int32Array, textStr?: string): Uint8Array;
   zipPack(entries: Array<{ name: string; data: Uint8Array | string }>): Uint8Array;
   packStudioScene(recipeRes: AssemblyReport, visualMode: string, feaExag?: number, opts?: { copy?: boolean }): {
     verts: Float32Array;
@@ -734,6 +882,9 @@ export interface Forge {
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
   renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintPngOptions): Uint8Array;
   renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
+  slice(target: Solid | Solid[] | AssemblyReport | PrintBedResult, opts?: SliceOptions): SliceReport;
+  renderSliceLayerSVG(layerData: SliceLayerResult, opts?: SliceLayerOptions): string;
+  renderSliceLayerPNG(layerData: SliceLayerResult, opts?: SliceLayerOptions): Uint8Array;
   packForPrintBed(parts: Solid | Array<Solid | { solid: Solid; name?: string }>, opts?: PrintBedOptions): PrintBedResult;
   /** Declarative human-unit builder (enclosure | workbench | trailer | planter | fountain | frame | assembly). */
   design(spec: DesignSpec): AssemblyReport;
@@ -761,6 +912,9 @@ export function patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>):
 export function specToCodemode(spec: DesignSpec): string;
 export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec): Promise<OptimizeResult>;
 export function renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
+export function sliceSolid(forge: Forge, target: Solid | Solid[] | AssemblyReport | PrintBedResult, opts?: SliceOptions): SliceReport;
+export function renderSliceLayerSVG(layerData: SliceLayerResult, opts?: SliceLayerOptions): string;
+export function renderSliceLayerPNG(layerData: SliceLayerResult, opts?: SliceLayerOptions, renderApi?: RenderApi | null): Uint8Array;
 
 export function exportDXF(
   source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,
