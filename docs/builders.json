@@ -1,0 +1,669 @@
+{
+  "version": "0.10.0",
+  "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
+  "builders": {
+    "enclosure": {
+      "description": "3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Electronics Enclosure"
+        },
+        "length": {
+          "type": "length",
+          "default": 110
+        },
+        "width": {
+          "type": "length",
+          "default": 76
+        },
+        "height": {
+          "type": "length",
+          "default": 36,
+          "note": "Body height only; total outer height = height + lidThickness + lidGap."
+        },
+        "wall": {
+          "type": "length",
+          "default": 2.6
+        },
+        "floor": {
+          "type": "length",
+          "default": "max(2.4, wall)"
+        },
+        "cornerR": {
+          "type": "length",
+          "default": 6,
+          "note": "Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction)."
+        },
+        "edgeChamfer": {
+          "type": "length",
+          "default": 0,
+          "note": "Optional 3D edge chamfer (mm) applied to both display and printParts."
+        },
+        "edgeFillet": {
+          "type": "length",
+          "default": 0,
+          "note": "Optional 3D edge fillet radius (mm) applied to both display and printParts."
+        },
+        "material": {
+          "type": "MaterialId",
+          "default": "pla"
+        },
+        "bodyColor": {
+          "type": "[r,g,b] | \"#rrggbb\"",
+          "default": "material.color",
+          "note": "Optional body color override (0-1 or 0-255 RGB array, or hex string)."
+        },
+        "lidMaterial": {
+          "type": "MaterialId",
+          "default": "petg"
+        },
+        "lidColor": {
+          "type": "[r,g,b] | \"#rrggbb\"",
+          "default": "lidMaterial.color",
+          "note": "Optional lid color override (0-1 or 0-255 RGB array, or hex string)."
+        },
+        "lidType": {
+          "type": "'recessed' | 'flat' | 'none'",
+          "default": "recessed"
+        },
+        "lidThickness": {
+          "type": "length",
+          "default": 3
+        },
+        "lidClearance": {
+          "type": "length",
+          "default": 0.35
+        },
+        "lidGap": {
+          "type": "length",
+          "default": 0
+        },
+        "mountingEars": {
+          "type": "boolean",
+          "default": false
+        },
+        "earHoleDia": {
+          "type": "length",
+          "default": 4.4
+        },
+        "bosses": {
+          "type": "'corners' | false | Array<{x,z,h?}>",
+          "default": "corners",
+          "note": "Default \"corners\" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5)."
+        },
+        "bossScrew": {
+          "type": "'M2.5' | 'M3' | 'M4'",
+          "default": "M3"
+        },
+        "cutouts": {
+          "type": "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>",
+          "default": [],
+          "note": "Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y. Side faces: x=0 centered, y=0 at floor top. Top: (x,y)->(X,Z)."
+        },
+        "bedW": {
+          "type": "length",
+          "default": 250
+        },
+        "bedD": {
+          "type": "length",
+          "default": 210
+        },
+        "strictInterference": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "example": {
+        "kind": "enclosure",
+        "title": "Pi 5 Case",
+        "length": 95,
+        "width": 65,
+        "height": 32,
+        "bossScrew": "M2.5",
+        "mountingEars": true,
+        "cutouts": [
+          {
+            "face": "front",
+            "type": "roundedRect",
+            "x": -16,
+            "y": 8,
+            "w": 10,
+            "h": 4.2,
+            "r": 1.5
+          },
+          {
+            "face": "front",
+            "type": "roundedRect",
+            "x": 6,
+            "y": 8,
+            "w": 7.5,
+            "h": 3.8,
+            "r": 1.2
+          },
+          {
+            "face": "left",
+            "type": "slot",
+            "x": 0,
+            "y": 15,
+            "len": 22,
+            "width": 3
+          },
+          {
+            "face": "top",
+            "type": "circle",
+            "x": 0,
+            "y": 0,
+            "r": 14
+          }
+        ]
+      }
+    },
+    "workbench": {
+      "description": "Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & shelf, 3D FEA (L/360 deflection + racking), per-section 1D lumber cut-lists, and real 2D sheet-goods nesting.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Workshop Bench"
+        },
+        "length": {
+          "type": "length",
+          "default": 1524
+        },
+        "depth": {
+          "type": "length",
+          "default": 610
+        },
+        "height": {
+          "type": "length",
+          "default": 865
+        },
+        "load": {
+          "type": "force",
+          "default": 1800
+        },
+        "racking": {
+          "type": "force",
+          "default": 450
+        },
+        "topPlies": {
+          "type": "number",
+          "default": 2
+        },
+        "plyThickness": {
+          "type": "length",
+          "default": 19.05
+        },
+        "legSection": {
+          "type": "SectionId",
+          "default": "lumber_4x4"
+        },
+        "apronSection": {
+          "type": "SectionId",
+          "default": "lumber_2x4"
+        },
+        "lowerShelf": {
+          "type": "boolean",
+          "default": true
+        },
+        "shelfHeight": {
+          "type": "length",
+          "default": 200
+        },
+        "lumberStockLen": {
+          "type": "length",
+          "default": 2438
+        },
+        "sheetW": {
+          "type": "length",
+          "default": 2440
+        },
+        "sheetH": {
+          "type": "length",
+          "default": 1220
+        },
+        "kerf": {
+          "type": "length",
+          "default": 3.2
+        },
+        "sheetMargin": {
+          "type": "length",
+          "default": 6
+        },
+        "combos": {
+          "type": "Array<{name, factors}> | Record<string, number|Record<string, number>>",
+          "default": "{ Live: 1.0, Rack: 1.0 }"
+        },
+        "joints": {
+          "type": "Array<JointSpec>",
+          "default": "2 leg-apron carriage bolt checks"
+        },
+        "minSafetyFactor": {
+          "type": "number",
+          "default": 2
+        },
+        "minBucklingSF": {
+          "type": "number",
+          "default": "minSafetyFactor"
+        },
+        "minJointSF": {
+          "type": "number",
+          "default": 1
+        },
+        "enforceL360": {
+          "type": "boolean",
+          "default": true
+        },
+        "strictInterference": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "example": {
+        "kind": "workbench",
+        "length": "5 ft",
+        "depth": "24 in",
+        "height": "34 in",
+        "load": "400 lbf",
+        "racking": "100 lbf"
+      }
+    },
+    "trailer": {
+      "description": "Welded HSS steel utility trailer frame with mitered A-frame tongue, 3D FEA under dynamic road factor, real CG & tongue-weight % solver, and per-section 20 ft tube cut-lists.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Welded Trailer FEA"
+        },
+        "deckLength": {
+          "type": "length",
+          "default": 2438
+        },
+        "deckWidth": {
+          "type": "length",
+          "default": 1524
+        },
+        "tongueLength": {
+          "type": "length",
+          "default": 1150
+        },
+        "axleOffsetPct": {
+          "type": "number",
+          "default": 63
+        },
+        "payload": {
+          "type": "mass",
+          "default": 1134
+        },
+        "dynFactor": {
+          "type": "number",
+          "default": 1.5
+        },
+        "railSection": {
+          "type": "SectionId",
+          "default": "rhs_2x3x0120"
+        },
+        "crossSection": {
+          "type": "SectionId",
+          "default": "shs_2x2x0120"
+        },
+        "material": {
+          "type": "MaterialId",
+          "default": "steel_a500b"
+        },
+        "steelStockLen": {
+          "type": "length",
+          "default": 6096
+        },
+        "kerf": {
+          "type": "length",
+          "default": 3.2
+        },
+        "combos": {
+          "type": "Array<{name, factors}> | Record<string, number|Record<string, number>>",
+          "default": "{ Dead: 1.0, Payload: dynFactor }"
+        },
+        "joints": {
+          "type": "Array<JointSpec>",
+          "default": "3 fillet weld checks (tongue_L, tongue_R, cross_0)"
+        },
+        "minSafetyFactor": {
+          "type": "number",
+          "default": 1.5
+        },
+        "minBucklingSF": {
+          "type": "number",
+          "default": "minSafetyFactor"
+        },
+        "minJointSF": {
+          "type": "number",
+          "default": 1
+        },
+        "targetTongueMinPct": {
+          "type": "number",
+          "default": 10
+        },
+        "targetTongueMaxPct": {
+          "type": "number",
+          "default": 15
+        }
+      },
+      "example": {
+        "kind": "trailer",
+        "deckLength": "8 ft",
+        "deckWidth": "5 ft",
+        "payload": "3000 lb",
+        "axleOffsetPct": 63
+      }
+    },
+    "planter": {
+      "description": "Raised lumber planter box with non-overlapping slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, and per-section 1D stock cut-lists.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Cedar Planter Box"
+        },
+        "length": {
+          "type": "length",
+          "default": 1200,
+          "note": "Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall)."
+        },
+        "width": {
+          "type": "length",
+          "default": 500,
+          "note": "Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall)."
+        },
+        "height": {
+          "type": "length",
+          "default": 480
+        },
+        "material": {
+          "type": "MaterialId",
+          "default": "cedar_western_red"
+        },
+        "postSection": {
+          "type": "SectionId",
+          "default": "lumber_4x4"
+        },
+        "slatSection": {
+          "type": "SectionId",
+          "default": "lumber_1x6",
+          "note": "Auto-selects 2.5\" screws (1x) or 3\" screws (2x); rips slats to fit height cleanly when needed."
+        },
+        "capSection": {
+          "type": "SectionId",
+          "default": "lumber_2x4",
+          "note": "Mitered 45° top cap overhangs +14 mm/side (+28 mm overall)."
+        },
+        "stockLen": {
+          "type": "length",
+          "default": 2438
+        },
+        "kerf": {
+          "type": "length",
+          "default": 3.2
+        },
+        "minSafetyFactor": {
+          "type": "number",
+          "default": 1.5
+        }
+      },
+      "example": {
+        "kind": "planter",
+        "length": "4 ft",
+        "width": "20 in",
+        "height": "19 in"
+      }
+    },
+    "fountain": {
+      "description": "Cast-concrete revolved garden fountain basin with optional pedestal tier, 2-part split casting mold (revolved or 3D boolean cavity), and mold-draft / undercut DFM.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Cement Fountain + Mold"
+        },
+        "basinRadius": {
+          "type": "length",
+          "default": 210
+        },
+        "basinHeight": {
+          "type": "length",
+          "default": 175
+        },
+        "wallThick": {
+          "type": "length",
+          "default": 28
+        },
+        "draftDeg": {
+          "type": "angle",
+          "default": 6
+        },
+        "includePedestal": {
+          "type": "boolean",
+          "default": true
+        },
+        "includeMold": {
+          "type": "boolean",
+          "default": true
+        },
+        "moldMode": {
+          "type": "'revolve' | 'boolean'",
+          "default": "revolve",
+          "note": "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right."
+        },
+        "moldGap": {
+          "type": "length",
+          "default": 70
+        }
+      },
+      "example": {
+        "kind": "fountain",
+        "basinRadius": "8.5 in",
+        "basinHeight": "7 in",
+        "draftDeg": 6
+      }
+    },
+    "frame": {
+      "description": "General declarative 3D structural frame with auto-generated watertight beam solids, FEA solver, and per-section 1D stock cut-lists.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Structural Frame"
+        },
+        "nodes": {
+          "type": "Record<string, [x, y, z]>",
+          "default": {}
+        },
+        "supports": {
+          "type": "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>",
+          "default": {}
+        },
+        "material": {
+          "type": "MaterialId",
+          "default": "steel_a500b"
+        },
+        "section": {
+          "type": "SectionId",
+          "default": "rhs_2x3x0120"
+        },
+        "members": {
+          "type": "Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>",
+          "default": [],
+          "note": "rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines."
+        },
+        "loads": {
+          "type": "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>",
+          "default": []
+        },
+        "addSelfWeight": {
+          "type": "boolean",
+          "default": false
+        },
+        "combo": {
+          "type": "Record<string, number>",
+          "default": {
+            "Default": 1
+          }
+        },
+        "combos": {
+          "type": "Array<{name, factors}> | Record<string, Record<string, number>>",
+          "default": null
+        },
+        "joints": {
+          "type": "Array<{label?, type:\"weld\"|\"bolt\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>",
+          "default": null,
+          "note": "b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo."
+        },
+        "stockLen": {
+          "type": "length",
+          "default": 6096
+        },
+        "kerf": {
+          "type": "length",
+          "default": 3.2
+        },
+        "minSafetyFactor": {
+          "type": "number",
+          "default": 1.5
+        },
+        "minBucklingSF": {
+          "type": "number",
+          "default": "minSafetyFactor"
+        },
+        "minJointSF": {
+          "type": "number",
+          "default": 1
+        }
+      },
+      "example": {
+        "kind": "frame",
+        "title": "Steel Gantry",
+        "nodes": {
+          "BL": [
+            0,
+            0,
+            0
+          ],
+          "BR": [
+            2000,
+            0,
+            0
+          ],
+          "TL": [
+            0,
+            1500,
+            0
+          ],
+          "TR": [
+            2000,
+            1500,
+            0
+          ]
+        },
+        "supports": {
+          "BL": "fixed",
+          "BR": "fixed"
+        },
+        "members": [
+          {
+            "name": "col_L",
+            "ni": "BL",
+            "nj": "TL"
+          },
+          {
+            "name": "col_R",
+            "ni": "BR",
+            "nj": "TR"
+          },
+          {
+            "name": "beam",
+            "ni": "TL",
+            "nj": "TR"
+          }
+        ],
+        "loads": [
+          {
+            "kind": "memberPoint",
+            "target": "beam",
+            "dir": "FY",
+            "mag": "-500 lbf",
+            "x": 1000
+          }
+        ]
+      }
+    },
+    "assembly": {
+      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.",
+      "params": {
+        "title": {
+          "type": "string",
+          "default": "Custom Assembly"
+        },
+        "domain": {
+          "type": "DomainKind",
+          "default": "generic"
+        },
+        "parts": {
+          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>",
+          "default": [],
+          "note": "Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:[\"top\"|\"bottom\"|\"front\"|\"back\"|\"left\"|\"right\"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating)."
+        },
+        "cutList": {
+          "type": "{items, stockLen, kerf?}",
+          "default": null
+        },
+        "sheetNest": {
+          "type": "{items, sheetW, sheetH, kerf?, margin?, allowRotate?}",
+          "default": null
+        },
+        "polyNest": {
+          "type": "{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}",
+          "default": null
+        },
+        "bom": {
+          "type": "Array<{item, qty, note?}>",
+          "default": []
+        },
+        "checkInterference": {
+          "type": "boolean",
+          "default": true
+        },
+        "strictInterference": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "example": {
+        "kind": "assembly",
+        "domain": "3d_print",
+        "title": "Bracket Pair",
+        "parts": [
+          {
+            "name": "base",
+            "shape": "box",
+            "sx": 80,
+            "sy": 6,
+            "sz": 40,
+            "restOnFloor": 0
+          },
+          {
+            "name": "rib",
+            "shape": "wallWithCutouts",
+            "w": 60,
+            "h": 30,
+            "t": 6,
+            "cutouts": [
+              {
+                "type": "circle",
+                "x": 0,
+                "y": 15,
+                "r": 6
+              }
+            ],
+            "placeOnTopOf": "base"
+          }
+        ]
+      }
+    }
+  }
+}

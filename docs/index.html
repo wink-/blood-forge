@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Zero-import Blood WASM + WebGPU physical-world CAD, 3D FEA, DFM, 2.5D slicer, and constraint auto-solver for AI agents." />
+  <link rel="alternate" type="text/plain" title="llms.txt (Agent Reference)" href="./llms.txt" />
+  <link rel="alternate" type="text/markdown" title="SKILL.md (Agent Skill)" href="./SKILL.md" />
+  <link rel="alternate" type="application/json" title="Builder JSON Schemas" href="./builders.json" />
   <title>Blood Forge — Codemode Blood WASM + WebGPU Builder</title>
 </head>
 <body>
@@ -10733,18 +10737,19 @@ async function mountStudio({ forge, recipes, wasmInfo }) {
     :root { --bg:#0b0e14; --panel:#111620; --panel2:#161d2a; --line:#232c3d; --ink:#e8eef7; --muted:#8c9ab0; --cyan:#38bdf8; --amber:#f97316; --ok:#22c55e; --bad:#ef4444; }
     * { box-sizing:border-box; margin:0; padding:0; }
     html,body,#app { height:100%; width:100%; background:var(--bg); color:var(--ink); font:12px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif; overflow:hidden; }
-    .shell { display:grid; grid-template-rows:46px 1fr; height:100vh; }
-    .topbar { display:flex; align-items:center; justify-content:space-between; padding:0 12px; background:#0d121b; border-bottom:1px solid var(--line); gap:8px; }
-    .brand { display:flex; align-items:center; gap:8px; font-weight:700; letter-spacing:0.04em; font-size:13px; white-space:nowrap; }
+    .shell { display:grid; grid-template-rows:46px 1fr; height:100vh; width:100%; max-width:100vw; overflow:hidden; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; padding:0 10px; background:#0d121b; border-bottom:1px solid var(--line); gap:8px; min-width:0; overflow:hidden; }
+    .brand { display:flex; align-items:center; gap:7px; font-weight:700; letter-spacing:0.04em; font-size:12.5px; white-space:nowrap; flex-shrink:0; }
     .brand-dot { width:10px; height:10px; border-radius:2px; background:linear-gradient(135deg,var(--amber),var(--cyan)); }
-    .recipes { display:flex; gap:5px; overflow-x:auto; }
-    .rbtn { background:var(--panel2); border:1px solid var(--line); color:var(--muted); padding:5px 10px; border-radius:5px; cursor:pointer; font-size:11px; font-weight:600; white-space:nowrap; transition:all .15s; }
+    .recipes { display:flex; gap:4px; flex:1 1 auto; min-width:0; overflow-x:auto; scrollbar-width:none; }
+    .recipes::-webkit-scrollbar { display:none; }
+    .rbtn { background:var(--panel2); border:1px solid var(--line); color:var(--muted); padding:5px 7px; border-radius:5px; cursor:pointer; font-size:10.5px; font-weight:600; white-space:nowrap; transition:all .15s; flex-shrink:0; }
     .rbtn:hover { color:var(--ink); border-color:#3a4a66; }
     .rbtn.active { background:rgba(56,189,248,0.14); border-color:var(--cyan); color:#fff; }
-    .badges { display:flex; gap:6px; align-items:center; white-space:nowrap; }
-    .badge { font:600 10px/1 ui-monospace,monospace; padding:4px 7px; border-radius:4px; border:1px solid var(--line); background:var(--panel); color:var(--muted); }
+    .badges { display:flex; gap:4px; align-items:center; white-space:nowrap; flex-shrink:0; }
+    .badge { font:600 9.5px/1 ui-monospace,monospace; padding:4px 5px; border-radius:4px; border:1px solid var(--line); background:var(--panel); color:var(--muted); }
     .badge.gpu { color:#4ade80; border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.08); }
-    .workspace { display:grid; grid-template-columns:270px 1fr 310px; min-height:0; height:100%; }
+    .workspace { display:grid; grid-template-columns:270px 1fr 310px; min-height:0; min-width:0; height:100%; overflow:hidden; }
     .side { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; overflow:hidden; }
     .side.right { border-right:none; border-left:1px solid var(--line); }
     .sec { padding:10px 12px; border-bottom:1px solid var(--line); }
@@ -10810,9 +10815,12 @@ async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.7.0</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.10.0</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
+          <a class="badge" href="./llms.txt" target="_blank" rel="noopener" style="text-decoration:none;color:var(--cyan)" title="Agent reference (llms.txt)">llms.txt</a>
+          <a class="badge" href="./SKILL.md" target="_blank" rel="noopener" style="text-decoration:none;color:var(--cyan)" title="Agent skill (SKILL.md)">SKILL.md</a>
+          <a class="badge" href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener" style="text-decoration:none;color:var(--ink)" title="GitHub repository &amp; agent setup">GitHub</a>
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
           <span class="badge">${esc(wasmInfo)}</span>
         </div>

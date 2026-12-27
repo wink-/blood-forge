@@ -1,5 +1,7 @@
 # blood-forge v0.10.0 — Agent-Native Physical Engineering Reference
 
+Live URLs: Studio https://wink-.github.io/blood-forge/ | llms.txt https://wink-.github.io/blood-forge/llms.txt | SKILL.md https://wink-.github.io/blood-forge/SKILL.md | builders.json https://wink-.github.io/blood-forge/builders.json | types.d.ts https://wink-.github.io/blood-forge/types.d.ts
+
 Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **Parametric 3D Chamfer/Fillet/Shell Modifiers** + 2.5D Mesh Slicer & Quickhull 3D Auto-Orientation + Irregular Polygon Nesting, Kerf/Dogbone DXF + 3D Structural FEA (Euler Buckling, Weld/Bolt Joints, Multi-Combo LU Envelopes, Batch Sweep) + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/**Blood-Native Slicer `.3MF`** Engine powered by `195.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` v104 + `blood_stiff.wasm` v101 + `blood_render.wasm` v102, `56` exports, `0` imports). Works identically in Node 20+, browsers, and Workers.
 
 ## Fast Path: Declarative Human-Unit Specs (v0.10.0)
@@ -18,7 +20,7 @@ Prefer declarative JSON specs over hand-writing codemode scripts for standard bu
 - **Goal-Driven WASM Constraint Auto-Solver (`forge.optimize(target, goalSpec)`):**
   - Automatically accelerated via `blood_stiff.wasm` batch `sweep()` (`6–9×` faster on `trailer`, `workbench`, and `frame` specs, including `trailer` with `minJointSF`; pass `useWasmSweep: false` to opt out).
   - Strictly validates keys (throws with suggestions e.g. `maxCuredWeightKg` → `maxWeightKg`). Accepts `goals`/`constraints`: `ok`, `minSafetyFactor`, `minBucklingSF`, `minJointSF`, `maxDeflectionMm`, `tongueWeightRange: [lo, hi]`, `maxSheets`, `maxSticks`, `maxWeightKg`, `maxMassG`, `zeroInterference`, `zeroUndercuts`, `zeroShallowDraft`, `minDraftDeg`, `fitsSinglePrintPlate`; plus top-level `lock` (hold dims fixed), `title` (CLI `--title`), `search`, `objective`, `direction`, `maxEvaluations`.
-  - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, changedParams, warnings, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`. Failed CLI `--optimize` exits `1` (`ok: false`) and skips writing deliverables.
+  - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, changedParams, warnings, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`. Failed CLI `--optimize` exits `1` (`ok: false`) and skips writing deliverables; passing `--optimize` writes `optimization` and `diff` into `<slug>.report.json`.
   - Cold-start eval harness: `npm run eval:llm` (`scripts/eval_llm_coldstart.mjs`, supports `openai`/`anthropic`/`gemini`/`ollama` and offline `--replay`).
 
 ## Zero-Dep Stdio MCP Server v0.10.0 (`bin/blood-forge-mcp.mjs`)
@@ -39,10 +41,10 @@ Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newl
 
 ## CLI v0.10.0 (`bin/blood-forge.mjs`)
 ```bash
-node bin/blood-forge.mjs builders [kind]
+node bin/blood-forge.mjs builders [kind] # pass kind for compact single schema
 node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"maxSheets":1,"minSafetyFactor":2},"objective":"waste"}' --out-dir ./out --out-name bench --packet
 node bin/blood-forge.mjs design --spec enc.json --packet --3mf --print-bed --slicer all --wall-loops 4 --infill 25 --out-dir ./out --out-name enc
-node bin/blood-forge.mjs design --spec bench.json --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --out-dir ./out --out-name bench
+node bin/blood-forge.mjs design --spec bench.json --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --out-dir ./out --out-name bench # --kerf offsets CUT outward by kerf/2 per side
 node bin/blood-forge.mjs design --spec enc.json --view back --section-pct 55 --color-by part --detail fast --out-dir ./out --out-name check --png
 node bin/blood-forge.mjs design --spec enc.json --slice --layer-svg --layer-png --layer-pct 40 --nozzle 0.4 --layer-height 0.2 --infill 20 --auto-orient --out-dir ./out --out-name enc
 node bin/blood-forge.mjs design --spec enc.json --json

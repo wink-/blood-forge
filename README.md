@@ -2,8 +2,8 @@
 
 **Agent-native physical-world CAD + 3D Structural FEA + DFM + Cut-List + Constraint Auto-Solver + 2× SSAA Render/DEFLATE Engine powered by zero-import Blood `v0.0.23` WebAssembly and WebGPU.**
 
-Live Studio: **https://wink-.github.io/blood-forge/**
-Roadmap: [**ROADMAP.md**](ROADMAP.md)
+**Live WebGPU Studio:** https://wink-.github.io/blood-forge/
+**For AI Agents:** [`llms.txt`](llms.txt) ([live](https://wink-.github.io/blood-forge/llms.txt)) · [`SKILL.md`](SKILL.md) ([live](https://wink-.github.io/blood-forge/SKILL.md)) · [`AGENTS.md`](AGENTS.md) · [`builders.json`](https://wink-.github.io/blood-forge/builders.json) · [`sdk/index.d.ts`](sdk/index.d.ts) ([live](https://wink-.github.io/blood-forge/types.d.ts)) · [`ROADMAP.md`](ROADMAP.md)
 
 `blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`195.6 KB`** gzip-9 **combined**, `0` imports, `56` exports), paired with a zero-dependency TypeScript/ESM SDK, watertight 3D Solid Boolean CSG, **parametric 3D chamfer/fillet/shell modifiers**, Blood-native 2.5D mesh slicing & Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, R12 DXF emission, Euler column buckling, weld/bolt joint checks, multi-combo LU load envelopes, batch sweep optimization (`6–9×` faster), declarative human-unit builders, crease-outlined blueprint PNGs, **Blood-native slicer `.3MF` exports (Bambu/Prusa/Orca)**, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.10.0 server, a cross-model cold-start LLM eval harness (`npm run eval:llm`), and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
 
@@ -33,7 +33,78 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 | :---: |
 | ![Workshop Bench Sheet Nest](docs/assets/sheet-nest-bench.svg) |
 
-*Real carpentry math:* two `1524 × 610 mm` laminated benchtop plies plus a `3.2 mm` saw kerf and `6 mm` edge trims exceed `1220 mm` (`1235.2 > 1220`), so the Workshop Bench truthfully reports **2 sheets (`60.7%` waste)** instead of a hardcoded 1-sheet estimate — and `forge.optimize` automatically finds a **`1484 × 602 mm` 1-sheet bench** in `~27.7 ms` (`60` evals) via `blood_stiff.wasm` batch sweep!
+*Real carpentry math:* two `1524 × 610 mm` laminated benchtop plies plus a `3.2 mm` saw kerf and `6 mm` edge trims exceed `1220 mm` (`1235.2 > 1220`), so the Workshop Bench truthfully reports **2 sheets (`60.7%` waste)** instead of a hardcoded 1-sheet estimate — and `forge.optimize` automatically finds a **`1484 × 602 mm` 1-sheet bench** (or keeps the exact `5 ft × 24 in` footprint by dropping to `topPlies: 1` when you pass `lock: ["length", "depth"]`) in `23–47 ms` via `blood_stiff.wasm` batch sweep!
+
+---
+
+## Use `blood-forge` With Your AI Agent
+
+`blood-forge` has **zero runtime npm dependencies** — no `npm install` required, just **Node.js 20+**.
+
+### 1. One-Time Clone
+
+```bash
+git clone https://github.com/wink-/blood-forge.git
+# Optional: verify all 26 suites locally
+cd blood-forge && npm test
+```
+
+### 2. Connect Your Selected Agent
+
+| Agent | How to connect |
+| :--- | :--- |
+| **Claude Code** | `claude mcp add blood-forge -- node /absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs` *(optional: copy [`SKILL.md`](SKILL.md) to `.claude/skills/blood-forge/SKILL.md`)* |
+| **Claude Desktop / Cursor / Windsurf / VS Code / Cline** | Add the `mcpServers` JSON block below to your client's MCP config |
+| **OpenAI Codex CLI** | Add the `[mcp_servers.blood-forge]` TOML block below to `~/.codex/config.toml` *(Codex also auto-reads [`AGENTS.md`](AGENTS.md) inside the repo)* |
+| **Antigravity / Skill-enabled agents** | Install [`SKILL.md`](SKILL.md) as a skill, or attach the repo / MCP server |
+| **Any agent without MCP (CLI or web-fetch)** | Point it to https://wink-.github.io/blood-forge/llms.txt (or run `node bin/blood-forge.mjs design --help`, `builders <kind>`, `docs`, `skill`) |
+
+**Claude Desktop / Cursor / Windsurf / VS Code / Cline (MCP JSON):**
+
+```json
+{
+  "mcpServers": {
+    "blood-forge": {
+      "command": "node",
+      "args": ["/absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs"]
+    }
+  }
+}
+```
+
+**OpenAI Codex CLI (`~/.codex/config.toml`):**
+
+```toml
+[mcp_servers.blood-forge]
+command = "node"
+args = ["/absolute/path/to/blood-forge/bin/blood-forge-mcp.mjs"]
+```
+
+**Zero-MCP prompt prefix (for chat or shell agents):**
+
+> Use `blood-forge` to build and verify this part. Read https://wink-.github.io/blood-forge/llms.txt (or run `node bin/blood-forge.mjs design --help` and `node bin/blood-forge.mjs builders <kind>`). Export a full shop packet (`--packet`) and visually inspect the generated blueprint PNG before replying.
+
+### 3. Copy-Paste Human Prompt Examples
+
+Once connected, just describe what you want to build in plain English and natural units:
+
+1. **3D-Printed Enclosure + Follow-Up Edit (`enclosure`)**
+   > "Design a 3D-printed Raspberry Pi 5 enclosure (`95 × 65 × 32 mm` body) in charcoal PLA with an orange PETG recessed lid, `1.5 mm` edge chamfers, M2.5 mounting standoffs (`58 × 49 mm`, `5 mm` tall), USB-C/HDMI front cutouts, side vent slots, and a top fan hole. Slice it at `0.2 mm` layer height with `4` wall loops and export a full shop packet including a dual-color `.3mf` and a `sectionPct: 55` inspection PNG."
+
+2. **Garage Workbench — 1-Sheet Fixed Footprint + CNC DXF (`workbench`)**
+   > "Build a `5 ft × 24 in × 34 in` garage workbench rated for `400 lbf` vertical load and `100 lbf` racking load. Optimize it to fit on **1** `4×8 ft` plywood sheet with `SF >= 2.0`, strictly **lock** the `5 ft × 24 in` tabletop footprint so it doesn't shrink, minimize waste, title it `'Garage Bench v2 — 1-Sheet Fixed Footprint'`, and export a shop packet plus a `3.2 mm` kerf-compensated DXF."
+
+3. **Welded Steel Utility Trailer — FEA & Tongue Weight (`trailer`)**
+   > "Design a welded `5×8 ft` steel utility trailer frame for a `2,500 lb` payload. Optimize it for minimum steel mass with yield `SF >= 2.5`, fillet weld `SF >= 2.0`, and tongue weight between `11%` and `13%`. Export the shop packet (`README_SHOP.md`, `20 ft` tube cut-list, FEA blueprint PNG, `.3mf`, `.stl`)."
+
+4. **Cast-Concrete Garden Fountain + 2-Part Mold (`fountain`)**
+   > "Create a cast-concrete garden fountain basin with an `8 in` radius, `1 in` wall thickness, and `2°` draft — show me why `2°` fails DFM. Then optimize it to `<= 15 kg` cured weight with `>= 3°` draft, zero undercuts, and zero shallow-draft triangles while keeping the exact `8 in` radius and `1 in` wall thickness locked. Title it `'Garden Fountain v2 — Ready to Cast'` and export the packet with a `mold_draft` PNG."
+
+5. **Cedar Planter Box — Cut-List & Wet-Soil FEA (`planter`)**
+   > "Design a western red cedar raised planter box `4 ft` long × `20 in` wide × `22 in` tall using `2×6` slats and mitered `45°` `2×4` top caps. Check wet-soil structural deflection and interferences, give me the per-section `8 ft` lumber cut-list (with rip-cut notes if slats are ripped), screw count, and shop packet."
+
+6. **Custom Structural Frame or Multi-Plate 3D-Printed Bracket (`frame` / `assembly`)**
+   > "Using `blood-forge`, design a `2.4 m` wide × `2.0 m` tall welded HSS steel hoist gantry carrying a `12 kN` vertical lift load plus `3.5 kN` lateral sway load across two load combinations (`LC1_Lift`, `LC2_Lift_Plus_Sway`) with knee fillet weld checks (`minJointSF >= 2.0`). Show the governing combo in `README_SHOP.md` and an FEA-colored blueprint PNG."
 
 ---
 
@@ -46,35 +117,22 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 | `blood_render.wasm` | **v102 (`0` lint findings):** SoA-packed banded 2× SSAA Z-buffer (`9.69 MB` peak RAM) + vertex pre-projection + incremental edge stepping + Y-axis section cuts + Blood-native FEA/DFM risk colormaps + CAD silhouette/crease outlines, bit-packed 5×7 font & HUD interpreter, 2D canvas rasterizer, CRC-32, Adler-32, LUT-accelerated RFC 1951 DEFLATE, Zlib, fast 2-way Sub/Up PNG RGB, **Blood-native slicer `.3MF` XML + DEFLATE archive builder (`render_pack_3mf`, Bambu/Prusa/Orca multi-plate & colorgroup, up to `10.4×` smaller)**, and zero-copy/`copy:true` WebGPU packer | `93,262 B` | **`84,578 B`** | **`34.1 KB`** | **`0`** | `16` |
 | **Combined** | Full CAD + 3D Boolean CSG + 3D Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull 3D + 2D Fab/CNC/Nest/DXF + 3D FEA (Buckling/Joints/Envelopes/Sweep) + DFM + Interference + Banded 2× SSAA Render + DEFLATE/PNG/Slicer-3MF + GPU Packer | `533,014 B` | **`487,048 B`** | **`195.6 KB`** | **`0`** | `56` |
 
-Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`1204.6 KB`** (`1,233,735 B`) total, zero external network dependencies.
+Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three base64 WASM kernels + SDK + 5 recipes + shaders): **`1226.3 KB`** (`1,256,034 B`) total, zero external network dependencies.
 
 ---
 
-## Agent-Native Platform (v0.10.0 — v0.11.0 Pre-Release Gate Passed)
+## Agent-Native Platform (v0.10.0 — v0.11.2 Verified)
 
 Designed so AI agents prefer calling `blood-forge` directly over writing raw geometry code — with instant codemode ejection whenever custom logic is needed:
 
-- **7 Declarative Human-Unit Builders (`sdk/builders.mjs`, `sdk/units.mjs`)** — `enclosure` (optional pre-union `edgeChamfer`/`edgeFillet`, custom `bodyColor`/`lidColor`, dual-extruder `slicerMeta`), `workbench` (per-section `cutListsBySection`, default carriage-bolt joint checks), `trailer` (default fillet weld checks, optional `combos`), `planter` (per-section `cutListsBySection`, flush 45° top-cap miters, non-overlapping slats), `fountain` (single-pull positive-draft + `moldMode: 'boolean'`), `frame` (`combos`, `joints` checked across all combos with per-joint `governingCombo` vs `summary.governingJointCombo`, `effectiveLengthK`, `minBucklingSF`, `minJointSF`, per-section `cutListsBySection`), and `assembly` (`shape: 'boolean'`, `chamfer`/`fillet`/`shell` applied **before** inline booleans with 0-edge/0-thickness warnings, `extruder`/`plate`/`wallLoops`/`infillPct`/`support`/`slicerMeta`, `polyNest`). Unknown keys trigger Levenshtein suggestions.
+- **7 Declarative Human-Unit Builders (`sdk/builders.mjs`, `sdk/units.mjs`)** — `enclosure` (optional pre-union `edgeChamfer`/`edgeFillet`, custom `bodyColor`/`lidColor`, dual-extruder `slicerMeta`), `workbench` (per-section `cutListsBySection`, default carriage-bolt joint checks), `trailer` (default fillet weld checks, optional `combos`), `planter` (per-section `cutListsBySection`, flush 45° top-cap miters, non-overlapping slats, `slatRipHeightMm` + rip notes), `fountain` (single-pull positive-draft + `moldMode: 'boolean'`, `basinRadiusMm`/`basinHeightMm`/`wallThickMm`, `174° each / 6° parting gap`), `frame` (`combos`, `joints` checked across all combos with per-joint `governingCombo` vs `summary.governingJointCombo`, `effectiveLengthK`, `minBucklingSF`, `minJointSF`, per-section `cutListsBySection`), and `assembly` (`shape: 'boolean'`, `chamfer`/`fillet`/`shell` applied **before** inline booleans with 0-edge/0-thickness warnings, `extruder`/`plate`/`wallLoops`/`infillPct`/`support`/`slicerMeta`, `polyNest`). Unknown keys trigger Levenshtein suggestions.
 - **Parametric 3D Modifiers & Slicer-Native `.3MF` (`sdk/poly.mjs`, `sdk/export_3mf.mjs`, `sdk/print_bed.mjs`)** — `Solid.chamfer()`, `Solid.fillet()` (incl. shared-profile Case 2 multi-segment fillets), `Solid.shell()` (all `edgeFilter` modes, open faces, outward, custom dirs, clamping), `Solid.withSlicerMeta()` (preserved with `modifierInfo` across booleans & metadata updates), `packForPrintBed(..., { respectPlates: true })`, and 100% Blood-native `export3MF()` emitting Core + `<m:colorgroup>` + `<basematerials>` + `<metadatagroup>` + RFC 4122 `p:UUID`s + sparse `triColors` + Bambu/Orca `model_settings.config` + Prusa `Slic3r_PE_model.config` + `slice_info.config`, plus multi-plate plate-local `bed.to3MF(opts)`.
-- **Batch-Sweep WASM Constraint Auto-Solver (`sdk/optimize.mjs`)** — `forge.optimize()` parses human-unit strings (`parseLengthMm`) and accelerates `trailer` (including `minJointSF`), `workbench` (including `objective: 'sheets'`), and `frame` searches using `blood_stiff.wasm` `sweep()` (**`7.7×` trailer / `8.9×` workbench speedup**; `33–41 ms` for 80–93 trailer evals, `27.7 ms` for 60 workbench evals; `200`-variant sweep in `17.6–30.7 ms`).
-- **Polygon-Aware Nesting, Kerf/Dogbone Reliefs & Blood R12 DXF (`sdk/poly.mjs`, `sdk/export_dxf.mjs`, `sdk/print_bed.mjs`)** — `CrossSection.kerfCompensate()` / `addDogbones()` (also applied to rectangular `SheetNestResult` DXF cutouts), `Solid.footprint2D()`, `forge.nestPolygons()` (interlocking L-brackets **`49.0%–49.7%` efficiency gain** vs MaxRects AABB, hole nesting), and `packForPrintBed()` defaulting to `packingMode: 'polygon'`.
+- **Batch-Sweep WASM Constraint Auto-Solver (`sdk/optimize.mjs`)** — `forge.optimize()` strictly validates goal/option keys, supports `lock`, `title`, `minDraftDeg`, `zeroShallowDraft`, `changedParams`, and envelope-change `warnings`, parses human-unit strings (`parseLengthMm`), and accelerates `trailer` (including `minJointSF`), `workbench` (including `objective: 'sheets'` and locked dims), and `frame` searches using `blood_stiff.wasm` `sweep()` (**`6–9×` speedup**).
+- **Polygon-Aware Nesting, Kerf/Dogbone Reliefs & Blood R12 DXF (`sdk/poly.mjs`, `sdk/export_dxf.mjs`, `sdk/print_bed.mjs`)** — `CrossSection.kerfCompensate()` / `addDogbones()` (also applied to rectangular `SheetNestResult` DXF cutouts, with R12 `999` kerf/dogbone header comments), `Solid.footprint2D()`, `forge.nestPolygons()` (interlocking L-brackets **`49.0%–49.7%` efficiency gain** vs MaxRects AABB, hole nesting), and `packForPrintBed()` defaulting to `packingMode: 'polygon'`.
 - **2.5D Mesh Slicer & Quickhull 3D Auto-Orientation (`sdk/slicer.mjs`)** — `solid.convexHull()`, `solid.autoOrient()`, `solid.slice()`, `solid.sliceLayer()`, `report.slice()`, `report.toLayerSVG()`, and Blood-native `report.toLayerPNG()`.
-- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — includes Euler buckling SF, `### Load Combination Envelopes`, `### Joint Checks (Weld Throat / Bolt Shear & Bearing)` (with `Combo` column on multi-combo frames), `## 3D Print Slice Estimate (2.5D)`, `.stl`, slicer-native DEFLATE `.3mf`, `.blueprint.svg/.png`, Blood-native R12 `AC1009` `.dxf`, `.sheet-nest.svg`, and multi-plate polygon-packed `_bed.3mf/.stl`.
-- **Stateful Zero-Dep Stdio MCP v0.10.0 Server (`bin/blood-forge-mcp.mjs`)** — 4 resources, 1 prompt, and 10 tools (`get_catalog` incl. `welds`/`bolts`, `inspect_build('fea')` incl. `buckling`/`joints`/`envelopes`, `optimize_design` incl. `sweepStats`, `export_artifacts` incl. `slicer`/`wallLoops`/`designer`/`description`/`kerf`/`toolRadius`/`dogbone`).
-- **WebGPU Studio v0.10.0 (`web/webgpu_studio.js`)** — Analysis tab color-codes `minBucklingSF`/`minJointSF` with Load Envelopes & Joint Checks sections; exposes `nestPolygons`, kerf/dogbone `exportDXF`, and slicer-native `export3MF(opts)` on `window.__BLOOD_FORGE_API__` & `postMessage`.
-
-### MCP Client Configuration
-
-```json
-{
-  "mcpServers": {
-    "blood-forge": {
-      "command": "node",
-      "args": ["/path/to/blood-forge/bin/blood-forge-mcp.mjs"]
-    }
-  }
-}
-```
+- **Shop-Ready Build Packets (`sdk/packet.mjs` — `README_SHOP.md`)** — includes Euler buckling SF (`N/A` note for tension-only sentinel `999`), `### Load Combination Envelopes`, `### Joint Checks (Weld Throat / Bolt Shear & Bearing)` (`Spec` + `Combo` cols, AWS D1.1 `0.6·FEXX` note), `## 3D Print Slice Estimate (2.5D)` (with per-plate breakdown), `.stl`, slicer-native DEFLATE `.3mf`, `.blueprint.svg/.png`, Blood-native R12 `AC1009` `.dxf`, `.sheet-nest.svg`, `<slug>.report.json` (with `optimization` & `diff`), and multi-plate polygon-packed `_bed.3mf/.stl`.
+- **Stateful Zero-Dep Stdio MCP v0.10.0 Server (`bin/blood-forge-mcp.mjs`)** — 4 resources, 1 prompt, and 10 tools (`get_catalog` incl. `welds`/`bolts`, `inspect_build('fea')` incl. `buckling`/`joints`/`envelopes`, `optimize_design` incl. `lock`/`title`/`changedParams`/`warnings`/`sweepStats`, `export_artifacts` incl. `slicer`/`wallLoops`/`designer`/`description`/`kerf`/`toolRadius`/`dogbone`).
+- **WebGPU Studio v0.10.0 (`web/webgpu_studio.js`)** — Analysis tab color-codes `minBucklingSF`/`minJointSF` with Load Envelopes & Joint Checks sections; links directly to `llms.txt` / `SKILL.md` / `GitHub`; exposes `nestPolygons`, kerf/dogbone `exportDXF`, and slicer-native `export3MF(opts)` on `window.__BLOOD_FORGE_API__` & `postMessage`.
 
 ### CLI Quick Commands (v0.10.0)
 
