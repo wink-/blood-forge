@@ -4,11 +4,11 @@ import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg } from './units.
 import { renderShopMarkdown } from './packet.mjs';
 
 export const BUILDER_SCHEMAS = {
-  version: '0.6.1',
+  version: '0.7.0',
   unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
   builders: {
     enclosure: {
-      description: '3D-printed electronics enclosure with optional wall/top cutouts, screw bosses, recessed/flat lid, mounting ears, print-bed fit check, and strict 0-interference verification.',
+      description: '3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, single-manifold boolean-unioned printParts, and strict 0-interference verification.',
       params: {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
@@ -16,7 +16,7 @@ export const BUILDER_SCHEMAS = {
         height: { type: 'length', default: 36 },
         wall: { type: 'length', default: 2.6 },
         floor: { type: 'length', default: 'max(2.4, wall)' },
-        cornerR: { type: 'length', default: 6, note: 'Applied when there are no side cutouts; front/back/left/right cutouts use square 4-wall construction (cornerRApplied=0).' },
+        cornerR: { type: 'length', default: 6, note: 'Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction).' },
         material: { type: 'MaterialId', default: 'pla' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
         lidType: { type: "'recessed' | 'flat' | 'none'", default: 'recessed' },
@@ -113,7 +113,7 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'planter', length: '4 ft', width: '20 in', height: '19 in' },
     },
     fountain: {
-      description: 'Cast-concrete revolved garden fountain basin with optional pedestal tier, 2-part split casting mold, and mold-draft / undercut DFM.',
+      description: 'Cast-concrete revolved garden fountain basin with optional pedestal tier, 2-part split casting mold (revolved or 3D boolean cavity), and mold-draft / undercut DFM.',
       params: {
         title: { type: 'string', default: 'Cement Fountain + Mold' },
         basinRadius: { type: 'length', default: 210 },
@@ -122,6 +122,7 @@ export const BUILDER_SCHEMAS = {
         draftDeg: { type: 'angle', default: 6 },
         includePedestal: { type: 'boolean', default: true },
         includeMold: { type: 'boolean', default: true },
+        moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right." },
         moldGap: { type: 'length', default: 70 },
       },
       example: { kind: 'fountain', basinRadius: '8.5 in', basinHeight: '7 in', draftDeg: 6 },
@@ -156,11 +157,11 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, placement helpers, optional frame/cutList/sheetNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), placement helpers, optional frame/cutList/sheetNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
-        parts: { type: 'Array<{name, shape, ...dims, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
+        parts: { type: 'Array<{name, shape, ...dims, toolOnly?, op?, base?, tools?, subtract?, unionWith?, intersectWith?, restOnFloor?, placeOnTopOf?, align?, rotate?, translate?, allowFloating?, allowOverlap?, exportable?}>', default: [] },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
@@ -402,9 +403,10 @@ function _bdBuildEnclosure(forge, raw) {
   const hasSideCutouts = frontCuts.length + backCuts.length + leftCuts.length + rightCuts.length > 0;
 
   const wallH = Math.max(4, H - floorT);
-  const outerCS = hasSideCutouts
-    ? CrossSection.rect(L, W, true)
-    : CrossSection.roundedRect(L, W, R, 6, true);
+  const useFourWalls = hasSideCutouts && R <= 1e-4;
+  const outerCS = R > 1e-4
+    ? CrossSection.roundedRect(L, W, R, 6, true)
+    : CrossSection.rect(L, W, true);
   const innerCS = outerCS.offset(-t, 'miter', 2.5, 6);
   if (innerCS.isEmpty()) {
     throw new Error(`Enclosure wall thickness (${t} mm) collapses interior of ${L}×${W} mm shell.`);
@@ -419,8 +421,8 @@ function _bdBuildEnclosure(forge, raw) {
   asm.add(floor);
   bodySolids.push(floor);
 
-  if (hasSideCutouts) {
-    // Strictly flush, zero-overlap 4-wall construction supporting cutouts on any vertical face.
+  if (useFourWalls) {
+    // Explicit square-corner fast path: flush 4-wall construction supporting cutouts on any vertical face.
     const frontWall = Solid.wallWithCutouts(L, wallH, t, frontCuts, {
       name: 'front_wall', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     }).placeOnTopOf(floor).align({ maxZ: W * 0.5, centerX: 0 });
@@ -437,20 +439,41 @@ function _bdBuildEnclosure(forge, raw) {
     asm.addMany([frontWall, backWall, leftWall, rightWall]);
     bodySolids.push(frontWall, backWall, leftWall, rightWall);
   } else {
-    const walls = outerCS.subtract(innerCS).extrude(wallH).placeOnTopOf(floor).withMeta({
+    let walls = outerCS.subtract(innerCS).extrude(wallH).placeOnTopOf(floor).withMeta({
       name: 'enclosure_walls', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
     });
+    if (hasSideCutouts) {
+      const padOut = 2.0;
+      const padIn = Math.min(t + 2.0, Math.min(L, W) * 0.25);
+      const punchDepth = t + padOut + padIn;
+      const punches = [];
+      for (const c of frontCuts) {
+        punches.push(_bdCutoutCrossSection(CrossSection, c).extrude(punchDepth).rotateX(90).translate(0, floorT, W * 0.5 - t - padIn));
+      }
+      for (const c of backCuts) {
+        punches.push(_bdCutoutCrossSection(CrossSection, c).extrude(punchDepth).rotateX(90).translate(0, floorT, -W * 0.5 - padOut));
+      }
+      for (const c of leftCuts) {
+        punches.push(_bdCutoutCrossSection(CrossSection, c).extrude(punchDepth).rotateX(90).rotateY(90).translate(-L * 0.5 - padOut, floorT, 0));
+      }
+      for (const c of rightCuts) {
+        punches.push(_bdCutoutCrossSection(CrossSection, c).extrude(punchDepth).rotateX(90).rotateY(90).translate(L * 0.5 - t - padIn, floorT, 0));
+      }
+      walls = Solid.subtractAll(walls, punches, {
+        name: 'enclosure_walls', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
+      });
+    }
     asm.add(walls);
     bodySolids.push(walls);
   }
 
-  // Internal PCB standoff bosses placed clear of walls AND recessed lid registration lip.
+  // Internal PCB standoff bosses placed clear of walls, corner fillets, AND recessed lid registration lip.
   const lipThick = 1.8;
   const lipDrop = 2.4;
   const bossSpec = raw.bosses === undefined ? 'corners' : raw.bosses;
   let bossPositions = [];
   if (bossSpec === 'corners') {
-    const safeInset = t + (lidType === 'recessed' ? (lidClear + lipThick + 1.5) : 1.0) + bossDims.od * 0.5;
+    const safeInset = t + (lidType === 'recessed' ? (lidClear + lipThick + 1.5) : 1.0) + bossDims.od * 0.5 + Math.max(0, (R - t) * 0.3);
     const bx = Math.max(0, L * 0.5 - safeInset);
     const bz = Math.max(0, W * 0.5 - safeInset);
     if (bx > bossDims.od * 0.5 && bz > bossDims.od * 0.5) {
@@ -472,9 +495,9 @@ function _bdBuildEnclosure(forge, raw) {
     });
   }
 
-  // Optional mounting ears flush against ±X exterior faces on Y=0 (zero overlap), body-material colored.
+  // Optional mounting ears flush against ±X exterior flat span on Y=0 (zero overlap), body-material colored.
   const earW = 16;
-  const earD = Math.min(20, Math.max(12, W * 0.35));
+  const earD = Math.min(20, Math.max(10, Math.min(W * 0.35, W - 2 * R > 10 ? W - 2 * R : W * 0.35)));
   if (mountingEars) {
     const earShape = CrossSection.roundedRect(earW, earD, Math.min(4, earD * 0.25), 4, true)
       .subtract(CrossSection.circle(earHoleDia * 0.5, 16));
@@ -555,10 +578,11 @@ function _bdBuildEnclosure(forge, raw) {
   const bodyFilM = ((bodyVolCm3 * 1000) / filAreaMm2) / 1000;
   const lidFilM = ((lidVolCm3 * 1000) / filAreaMm2) / 1000;
   const filM = bodyFilM + lidFilM;
-  const appliedCornerR = hasSideCutouts ? 0 : R;
+  const appliedCornerR = R;
 
   report.metrics.wallMm = _bdRound(t, 2);
   report.metrics.cornerRApplied = _bdRound(appliedCornerR, 2);
+  report.metrics.printPartsBooleanUnioned = true;
   report.metrics.bodyMassG = _bdRound(bodyMassG, 1);
   report.metrics.lidMassG = _bdRound(lidMassG, 1);
   report.metrics.estimatedMassG = _bdRound(massG, 1);
@@ -571,13 +595,13 @@ function _bdBuildEnclosure(forge, raw) {
     report.bom[1].qty = `${lidMassG.toFixed(0)} g (${lidFilM.toFixed(1)} m)`;
   }
 
-  // Merge logical printable sub-assemblies so bed packers arrange 2 slice-ready bodies instead of loose walls/bosses.
+  // Boolean-union logical printable sub-assemblies into true single-manifold shells with zero internal seam walls.
   report.printParts = [
-    Solid.merge(bodySolids, { name: 'enclosure_body', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name }),
+    Solid.unionAll(bodySolids, { name: 'enclosure_body', color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name }),
   ];
   if (lidSolids.length > 0) {
     report.printParts.push(
-      Solid.merge(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name }),
+      Solid.unionAll(lidSolids, { name: 'enclosure_lid_assembly', color: lidMat.color, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name }),
     );
   }
 
@@ -1120,6 +1144,7 @@ function _bdBuildFountain(forge, raw) {
   const draftRad = (draftDeg * Math.PI) / 180;
   const includePedestal = raw.includePedestal !== false;
   const includeMold = raw.includeMold !== false;
+  const moldMode = String(raw.moldMode || 'revolve').toLowerCase() === 'boolean' ? 'boolean' : 'revolve';
   const moldGap = Math.max(0, _bdNumLen(raw.moldGap, 70));
   const title = raw.title || 'Cement Fountain + Mold';
 
@@ -1158,17 +1183,39 @@ function _bdBuildFountain(forge, raw) {
 
   let moldHalfLiters = 0;
   if (includeMold) {
-    const moldWall = 18;
-    const moldProf = [
-      [rFoot, 0], [rFoot + moldWall + 22, 0], [R + moldWall + 24, H],
-      [R, H], [R, H - 10], [R - 10, H - 24], [rFoot + 10, 18],
-    ];
-    const moldLeft = CrossSection.from(moldProf).revolve(28, 174).rotateY(3).translate(0, 0, -moldGap).withMeta({
-      name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
-    });
-    const moldRight = CrossSection.from(moldProf).revolve(28, 174).rotateY(183).translate(0, 0, moldGap).withMeta({
-      name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
-    });
+    let moldLeft;
+    let moldRight;
+    if (moldMode === 'boolean') {
+      const flaskR = R + 24;
+      const flask = Solid.cylinder(H, flaskR, flaskR, 32, false);
+      // Subtract the filled exterior basin contour to form a pure 2-part outer pour mold (no inner core).
+      const outerHull = CrossSection.from([
+        [0, 0], [rFoot, 0], [rFoot + 10, 18], [R - 10, H - 24], [R, H - 10], [R, H], [0, H],
+      ]).revolve(32, 360);
+      const cavityShell = flask.subtract(outerHull);
+      const halfSpan = flaskR * 2.6;
+      const halfDepth = flaskR * 1.3;
+      const leftBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, -halfDepth * 0.5 - 0.5);
+      const rightBox = Solid.box(halfSpan, H + 4, halfDepth, true).translate(0, H * 0.5, halfDepth * 0.5 + 0.5);
+      moldLeft = cavityShell.intersect(leftBox).translate(0, 0, -moldGap).withMeta({
+        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      });
+      moldRight = cavityShell.intersect(rightBox).translate(0, 0, moldGap).withMeta({
+        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      });
+    } else {
+      const moldWall = 18;
+      const moldProf = [
+        [rFoot, 0], [rFoot + moldWall + 22, 0], [R + moldWall + 24, H],
+        [R, H], [R, H - 10], [R - 10, H - 24], [rFoot + 10, 18],
+      ];
+      moldLeft = CrossSection.from(moldProf).revolve(28, 174).rotateY(3).translate(0, 0, -moldGap).withMeta({
+        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      });
+      moldRight = CrossSection.from(moldProf).revolve(28, 174).rotateY(183).translate(0, 0, moldGap).withMeta({
+        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      });
+    }
     moldHalfLiters = moldLeft.validate().volumeLiters;
     asm.add(moldLeft, { allowFloating: moldGap > 0 });
     asm.add(moldRight, { allowFloating: moldGap > 0 });
@@ -1178,7 +1225,7 @@ function _bdBuildFountain(forge, raw) {
   const bags60lb = Math.ceil(curedKg / 27.2);
   asm.withBom([
     { item: '4000 psi Concrete Mix (60 lb bags)', qty: `${bags60lb}`, note: `${concreteLiters.toFixed(1)} L / ${curedKg.toFixed(1)} kg cured` },
-    ...(includeMold ? [{ item: 'Mold Shell (2 halves, 174° split)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
+    ...(includeMold ? [{ item: moldMode === 'boolean' ? 'Mold Shell (2 halves, 3D boolean cavity)' : 'Mold Shell (2 halves, 174° split)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
     { item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' },
     { item: 'Silicone Mold Release Spray', qty: '1 can', note: 'Apply 2 coats before pour' },
   ]);
@@ -1196,6 +1243,7 @@ function _bdBuildFountain(forge, raw) {
   report.metrics.moldHalfLiters = _bdRound(moldHalfLiters, 2);
   report.metrics.premix60lbBags = bags60lb;
   report.metrics.appliedDraftDeg = _bdRound(draftDeg, 1);
+  report.metrics.moldMode = moldMode;
 
   const normSpec = {
     kind: 'fountain',
@@ -1206,6 +1254,7 @@ function _bdBuildFountain(forge, raw) {
     draftDeg: _bdRound(draftDeg, 1),
     includePedestal,
     includeMold,
+    moldMode,
     moldGap: _bdRound(moldGap, 1),
   };
   return _bdAttachHelpers(report, normSpec);
@@ -1344,6 +1393,33 @@ function _bdBuildAssembly(forge, raw) {
       const p0 = p.p0.map((v) => _bdNumLen(v, 0));
       const p1 = p.p1.map((v) => _bdNumLen(v, 0));
       s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, sec.b), _bdNumLen(p.h, sec.h), _bdNumLen(p.t, sec.t), 0, 0, meta);
+    } else if (sh === 'boolean') {
+      const op = String(p.op || 'union').toLowerCase();
+      const baseName = p.base ?? p.a;
+      if (!baseName || !solidMap.has(baseName)) {
+        throw new Error(`Boolean assembly part "${name}" references unknown base/a part "${baseName}".`);
+      }
+      const rawTools = p.tools !== undefined ? p.tools : p.b;
+      const toolNames = Array.isArray(rawTools) ? rawTools : (rawTools ? [rawTools] : []);
+      const toolSolids = toolNames.map((tn) => {
+        if (!solidMap.has(tn)) {
+          throw new Error(`Boolean assembly part "${name}" references unknown tool/b part "${tn}".`);
+        }
+        return solidMap.get(tn);
+      });
+      if (toolSolids.length === 0) {
+        s = solidMap.get(baseName).withMeta(meta);
+      } else if (op === 'union') {
+        s = Solid.unionAll([solidMap.get(baseName), ...toolSolids], meta);
+      } else if (op === 'subtract' || op === 'difference') {
+        s = Solid.subtractAll(solidMap.get(baseName), toolSolids, meta);
+      } else if (op === 'intersect' || op === 'intersection') {
+        let cur = solidMap.get(baseName);
+        for (const ts of toolSolids) cur = cur.intersect(ts);
+        s = cur.withMeta(meta);
+      } else {
+        throw new Error(`Unknown boolean op "${op}" on assembly part "${name}".`);
+      }
     } else {
       throw new Error(`Unknown assembly part shape "${sh}" on part "${name}".`);
     }
@@ -1367,7 +1443,31 @@ function _bdBuildAssembly(forge, raw) {
     if (Array.isArray(p.translate)) {
       s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
     }
+    if (p.subtract !== undefined) {
+      const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
+      const tools = list.map((tn) => {
+        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
+        return solidMap.get(tn);
+      });
+      s = Solid.subtractAll(s, tools, meta);
+    }
+    if (p.unionWith !== undefined) {
+      const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
+      const others = list.map((tn) => {
+        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
+        return solidMap.get(tn);
+      });
+      s = Solid.unionAll([s, ...others], meta);
+    }
+    if (p.intersectWith !== undefined) {
+      const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
+      for (const tn of list) {
+        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
+        s = s.intersect(solidMap.get(tn), meta);
+      }
+    }
     solidMap.set(name, s);
+    if (p.toolOnly === true) continue;
     asm.add(s, {
       allowFloating: p.allowFloating === true,
       allowOverlap: p.allowOverlap === true,

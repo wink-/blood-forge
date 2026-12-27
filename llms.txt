@@ -1,19 +1,19 @@
-# blood-forge v0.6.1 — Agent-Native Physical Engineering Reference
+# blood-forge v0.7.0 — Agent-Native Physical Engineering Reference
 
-Zero-dependency physical-world CAD + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `78.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
+Zero-dependency physical-world CAD + 3D Solid Boolean CSG + 3D Structural FEA + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/DEFLATE Engine powered by `98.1 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` + `blood_stiff.wasm` + `blood_render.wasm`, `versions.poly === 101`, `versions.render === 101`). Works identically in Node 20+, browsers, and Workers.
 
-## Fast Path: Declarative Human-Unit Specs (v0.6.1)
+## Fast Path: Declarative Human-Unit Specs (v0.7.0)
 
 Prefer declarative JSON specs over hand-writing codemode scripts for standard builds — agents specify intent in natural units (`"5' 6\""`, `"60 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), iterate via `patchSpec` / `patch_design`, auto-solve constraints via `optimize` / `optimize_design`, and eject to runnable codemode JS anytime with `specToCodemode()` / `report.toCodemode()`.
 
 - **7 Builder Kinds (`BUILDER_SCHEMAS` / `blood-forge://builders.json` / `blood-forge builders [kind]`):**
-  - `enclosure` — 3D-printed shell with wall/top cutouts (`x=0` centered, `y=0` floor top on side faces; `(x,y)->(X,Z)` on `top`), internal PCB standoff `bosses` (stop below recessed lid lip), body-colored `mountingEars`, split body/lid filament mass & BOM, merged slice-ready `report.printParts` (`enclosure_body` + `enclosure_lid_assembly`), honest `cornerRApplied` (`0` when side cutouts switch to 4-wall construction), print-bed fit check, and strict 0-interference verification.
+  - `enclosure` — 3D-printed shell with wall/top cutouts (`x=0` centered, `y=0` floor top on side faces; `(x,y)->(X,Z)` on `top`), **preserving rounded corners (`cornerR > 0`) WITH side cutouts via 3D boolean subtraction** (`cornerR: 0` keeps fast square 4-wall path), internal PCB standoff `bosses` (stop below recessed lid lip), body-colored `mountingEars`, split body/lid filament mass & BOM, **true single-manifold boolean-unioned `report.printParts`** (`enclosure_body` + `enclosure_lid_assembly`, `components === 1`, `openEdges === 0`), print-bed fit check, and strict 0-interference verification.
   - `workbench` — flush non-overlapping 4x4/2x4 timber frame, laminated plywood top & shelf, 3D FEA (`L/360` + racking), 1D lumber cut-list, and real 2D sheet-goods nesting.
   - `trailer` — welded HSS steel utility frame with true A-frame miter angle (`atan2(hw, tongueL)`), 3D FEA under dynamic road factor with real catalog section/material IDs, CG & tongue-weight % solver, continuous full-length side rails (`rail_L`, `rail_R`), strictly per-section 1D cut-lists (`cutListsBySection` + section-tagged sticks), per-section BOM, and `steelVolumeCm3`.
   - `planter` — raised lumber planter box with mitered 45° top cap rails, wet soil gravity + `K0` lateral pressure FEA, and 1D stock cut-list.
-  - `fountain` — cast-concrete revolved basin + optional pedestal tier, 2-part split casting mold, and draft/undercut DFM.
+  - `fountain` — cast-concrete revolved basin + optional pedestal tier, 2-part split casting mold (`moldMode: 'revolve' | 'boolean'`; `'boolean'` subtracts the filled exterior basin contour from a cylindrical flask and splits left/right), and draft/undercut DFM.
   - `frame` — general declarative 3D structural frame with auto-generated watertight beam solids, FEA solver, and 1D stock cut-list.
-  - `assembly` — general declarative multi-part CAD assembly (`box`, `cylinder`, `sphere`, `extrude`, `revolve`, `wallWithCutouts`, `beam`), placement helpers, optional `cutList` / `sheetNest` / `bom`.
+  - `assembly` — general declarative multi-part CAD assembly (`box`, `cylinder`, `sphere`, `extrude`, `revolve`, `wallWithCutouts`, `beam`, **`boolean`**), **`toolOnly`**, post-transform **`subtract` / `unionWith` / `intersectWith`**, placement helpers, optional `cutList` / `sheetNest` / `bom`.
 
 - **Goal-Driven WASM Constraint Auto-Solver (`forge.optimize(target, goalSpec)`):**
   - Targets: declarative `spec` (`{ kind, ... }`), `{ code, baseParams }`, or async `(params) => AssemblyReport`.
@@ -52,7 +52,7 @@ const pngCut = forge.renderBlueprintPNG(v2, { view: 'iso', sectionPct: 55, color
 const codemodeJs = opt.bestReport.toCodemode();
 ```
 
-## Zero-Dep Stdio MCP Server v0.6.1 (`bin/blood-forge-mcp.mjs`)
+## Zero-Dep Stdio MCP Server v0.7.0 (`bin/blood-forge-mcp.mjs`)
 Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newline-delimited JSON-RPC 2.0 on stdio (stdout pure JSON, logs/user `console.log` redirected to stderr):
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object` (guides agents through `design` → `patch_design` → `optimize_design` → `inspect_build` → `export_artifacts({ packet: true })`)
@@ -66,9 +66,9 @@ Start via `node bin/blood-forge-mcp.mjs` (or `npx blood-forge-mcp`). Speaks newl
   - `build_and_verify` — execute raw ESM codemode script (backwards-compatible power layer)
   - `diff_builds` — semantic diff across reports or cached IDs (incl. `sheetNestDelta` & `interferenceDelta`)
   - `check_interference` — standalone BVH + Möller 1997 3D collision check
-  - `export_artifacts` — write `.stl`, DEFLATE `.3mf` (`7.9×` smaller), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, `.dxf`, `.report.json`, `.codemode.mjs`, `README_SHOP.md`, and `_bed.3mf`/`_bed.stl` (using merged `report.printParts` when present). Pass `{ packet: true }` to write the full shop-ready fabrication bundle in one call.
+  - `export_artifacts` — write `.stl`, DEFLATE `.3mf` (`7.9×` smaller), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, `.dxf`, `.report.json`, `.codemode.mjs`, `README_SHOP.md`, and `_bed.3mf`/`_bed.stl` (using boolean-unioned `report.printParts` when present). Pass `{ packet: true }` to write the full shop-ready fabrication bundle in one call.
 
-## CLI v0.6.1 (`bin/blood-forge.mjs`)
+## CLI v0.7.0 (`bin/blood-forge.mjs`)
 ```bash
 node bin/blood-forge.mjs builders [kind]   # List all 7 declarative schemas or inspect 1 kind
 node bin/blood-forge.mjs design --spec spec.json --optimize '{"goals":{"maxSheets":1,"minSafetyFactor":2}}' --out-dir ./out --out-name bench --packet
@@ -84,7 +84,7 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 2. **Units & Colors:** `mm`, `N`, `N/mm` (dist loads), `MPa` (`N/mm²`), `kg`, `kg/mm³`. `color` is normalized linear RGB `[0..1, 0..1, 0..1]`.
 3. **2D → 3D:** `CrossSection.extrude(h)` maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` on `Y ∈ [0, h]`. `CrossSection.revolve(segs, deg)` lathes `(r >= 0, y)` around `+Y`.
 4. **Placement:** `Solid.box()` defaults to `centered = true`; `Solid.cylinder()` and `extrude()` sit on `Y = 0`. Always use `.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf(other, gap)`, or `.align({ ... })`. `assembly().verify()` flags detached parts with AABB gap > `floatingTolMm` (default `1.5 mm`; pass `{ allowFloating: true }` for intentionally exploded parts).
-5. **Booleans:** 2D `CrossSection` only (`union` / `subtract` / `intersect`). Check `.isEmpty()` after aggressive inward offsets. For vertical walls with horizontal openings (USB-C ports, vents, windows), use **`Solid.wallWithCutouts(w, h, t, cutouts, meta)`**.
+5. **2D & 3D Booleans:** Both 2D `CrossSection` (`union` / `subtract` / `intersect`) and watertight coplanar-safe **3D `Solid` Booleans** (`solid.union(other)`, `solid.subtract(other)`, `solid.intersect(other)`, `solid.boolean(op, other, meta)`, `solid.isEmpty()`, `Solid.unionAll(solids, meta)`, `Solid.subtractAll(base, cutters, meta)`) run inside zero-import `blood_poly.wasm` (`v101`). Check `.isEmpty()` after aggressive offsets/subtractions. For flat vertical walls with horizontal openings, `Solid.wallWithCutouts(w, h, t, cutouts, meta)` remains a fast 2D-extrude shortcut.
 6. **FEA (`FrameModel`):** Does **not** auto-apply gravity self-weight — add `Dead` distributed loads if needed (`-sec.a * mat.rho * 9.81` N/mm). `addMemberDistLoad(mem, dir, w1, w2, x1=0, x2=null, caseName)` (`N/mm`, negative `FY` downward). Name solids identically to FEA member IDs for per-member von Mises stress colors in Blueprint `ISO` and Studio FEA view. Default `minSafetyFactor = 1.5`. Mutate sections iteratively with `.setSection(alias, sectionId)` / `.setMemberSection(memName, secAlias)` / `.setMaterial(alias, matId)`.
 7. **1D Cut-List & 2D Sheet Nesting:** `withCutList(items, stockLen, kerf=3.2)` packs 1D outer lengths (`0 < length <= stockLen`); `forge.nestSheets(items, sheetW, sheetH, { kerf=3.2, margin=5, allowRotate=true })` packs 2D rectangles with MaxRects BSSF, saw kerf, edge margins, and per-item `allowRotate` grain-lock.
 8. **3D Interference Detection:** `solidA.intersects(solidB, tol=0.15)` runs AABB reject, flat BVH, strict-interior Möller 1997 tri–tri checks, and 3-ray containment voting in `blood_poly.wasm`. Pass `{ checkInterference: true }` or `{ strictInterference: true }` to `verify()` (use `{ allowOverlap: true }` for intentional joinery overlap).

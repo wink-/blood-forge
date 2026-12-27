@@ -192,7 +192,7 @@ const rpc = (method, params = {}) => new Promise((res, rej) => {
 
 try {
   const init = await rpc('initialize', { protocolVersion: '2024-11-05' });
-  assert.equal(init.serverInfo.version, '0.6.1');
+  assert.equal(init.serverInfo.version, '0.7.0');
   assert.ok(init.capabilities.prompts);
 
   const prList = await rpc('prompts/list');
@@ -237,8 +237,8 @@ try {
   assert.ok(inspCm.content[0].text.includes('export async function build'));
   const inspMd = await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'pi_v2', section: 'shopMarkdown' } });
   assert.ok(inspMd.content[0].text.includes('Shop Build Packet'));
-  const inspPart = await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'pi_v2', section: 'part', partName: 'front_wall' } });
-  assert.equal(JSON.parse(inspPart.content[0].text).part.name, 'front_wall');
+  const inspPart = await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'pi_v2', section: 'part', partName: 'enclosure_walls' } });
+  assert.equal(JSON.parse(inspPart.content[0].text).part.name, 'enclosure_walls');
   const inspView = await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'trailer_opt', section: 'view', view: 'iso' } });
   assertValidRgbPng(Buffer.from(inspView.content[0].data, 'base64'), 1200, 800);
 
@@ -289,7 +289,10 @@ try {
       assert.ok(dec <= 2, `print_bed placement ${k}=${s} has >2 decimal places`);
     }
   }
-  assert.equal(encRep.metrics.cornerRApplied, 0, 'Side cutouts must honestly report cornerRApplied=0');
+  assert.equal(encRep.metrics.cornerRApplied, 6, 'v0.7.0 3D boolean CSG preserves cornerR=6 with side cutouts');
+  const encBodyReport = encRep.printParts[0].validate();
+  assert.equal(encBodyReport.isManifold, true, 'Boolean-unioned enclosure_body must be strictly manifold');
+  assert.equal(encBodyReport.components, 1, 'Boolean-unioned enclosure_body must be a single component');
   assert.ok(encRep.metrics.bodyMassG > 0 && encRep.metrics.lidMassG > 0, 'Enclosure should split body and lid mass');
   assert.ok(encRep.bom.some((b) => b.item.includes('Body')) && encRep.bom.some((b) => b.item.includes('Lid')), 'BOM should separate body and lid filament');
   const earL = encRep.parts.find((p) => p.solid.name === 'mount_ear_l')?.solid;

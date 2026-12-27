@@ -253,6 +253,8 @@ export interface PrintBedResult {
   to3MF(plateIdx?: number): Uint8Array;
 }
 
+export type SolidBooleanOp = 'union' | 'subtract' | 'difference' | 'intersect' | 'intersection';
+
 export interface Solid {
   readonly verts: Float64Array;
   readonly tris: Uint32Array;
@@ -262,6 +264,7 @@ export interface Solid {
   readonly metalness: number;
   readonly material: string;
   withMeta(meta: SolidMeta): Solid;
+  isEmpty(): boolean;
   bbox(): BoundingBox;
   /** Translates vertically so min.y equals `y` (default 0). */
   restOnFloor(y?: number): Solid;
@@ -276,6 +279,11 @@ export interface Solid {
   rotateY(deg: number): Solid;
   rotateZ(deg: number): Solid;
   scale(sx: number, sy?: number, sz?: number): Solid;
+  /** Watertight, coplanar-safe 3D Solid Boolean CSG in zero-import blood_poly.wasm. */
+  boolean(op: SolidBooleanOp | 0 | 1 | 2, other: Solid, meta?: SolidMeta | null): Solid;
+  union(other: Solid, meta?: SolidMeta | null): Solid;
+  subtract(other: Solid, meta?: SolidMeta | null): Solid;
+  intersect(other: Solid, meta?: SolidMeta | null): Solid;
   validate(): MeshReport;
   analyzeOverhangs(maxOverhangDeg?: number, bedYTol?: number): DfmReport;
   analyzeMoldDraft(pullDir?: [number, number, number], minDraftDeg?: number): DfmReport;
@@ -523,6 +531,48 @@ export interface BuilderSchemaEntry {
   example: Record<string, unknown>;
 }
 
+export interface FountainSpec {
+  kind: 'fountain';
+  title?: string;
+  basinRadius?: LengthInput;
+  basinHeight?: LengthInput;
+  wallThick?: LengthInput;
+  draftDeg?: AngleInput;
+  includePedestal?: boolean;
+  includeMold?: boolean;
+  moldMode?: 'revolve' | 'boolean';
+  moldGap?: LengthInput;
+  [key: string]: unknown;
+}
+
+export interface AssemblyPartSpec {
+  name?: string;
+  shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean';
+  material?: MaterialId | string;
+  color?: [number, number, number];
+  roughness?: number;
+  metalness?: number;
+  toolOnly?: boolean;
+  op?: SolidBooleanOp;
+  base?: string;
+  tools?: string | string[];
+  a?: string;
+  b?: string;
+  subtract?: string | string[];
+  unionWith?: string | string[];
+  intersectWith?: string | string[];
+  restOnFloor?: boolean | LengthInput;
+  placeOnTopOf?: string;
+  gap?: LengthInput;
+  align?: Record<string, LengthInput>;
+  rotate?: [AngleInput, AngleInput, AngleInput];
+  translate?: [LengthInput, LengthInput, LengthInput];
+  allowFloating?: boolean;
+  allowOverlap?: boolean;
+  exportable?: boolean;
+  [key: string]: unknown;
+}
+
 export interface DesignSpec {
   kind: 'enclosure' | 'workbench' | 'trailer' | 'planter' | 'fountain' | 'frame' | 'assembly';
   title?: string;
@@ -652,6 +702,10 @@ export interface Forge {
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
     wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
     merge(solids: Solid[], meta?: SolidMeta): Solid;
+    /** Balanced pairwise 3D boolean union of solids into watertight manifold shell(s). */
+    unionAll(solids: Solid[], meta?: SolidMeta): Solid;
+    /** Sequentially subtracts cutter solids from base, skipping AABB-disjoint cutters. */
+    subtractAll(base: Solid, cutters: Solid[], meta?: SolidMeta | null): Solid;
   };
   FrameModel: new () => FrameModel;
   Catalog: {

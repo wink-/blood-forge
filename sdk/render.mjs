@@ -1,4 +1,4 @@
-// JS API wrapping zero-import Blood `blood_render.wasm` (v0.6.1):
+// JS API wrapping zero-import Blood `blood_render.wasm` (v0.7.0):
 //   - RFC 1951 hash-chain LZ77 DEFLATE (LUT), RFC 1950 Zlib, IEEE CRC-32, Adler-32
 //   - Fast 2-way Sub/Up PNG RGB encoder & DEFLATE-compressed PKZIP (.3MF) packer
 //   - Banded 2x SSAA Z-buffer with section cuts, Blood-native FEA/DFM colormaps & CAD outlines

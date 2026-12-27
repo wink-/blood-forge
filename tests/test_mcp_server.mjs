@@ -112,7 +112,7 @@ try {
   // 1. Initialize + notification + ping
   const init = await client.request('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '1.0' } });
   assert.equal(init.serverInfo.name, 'blood-forge');
-  assert.equal(init.serverInfo.version, '0.6.1');
+  assert.equal(init.serverInfo.version, '0.7.0');
   assert.ok(init.capabilities.tools && init.capabilities.resources);
   client.notify('notifications/initialized');
   const ping = await client.request('ping');

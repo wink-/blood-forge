@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.6.1.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.7.0.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -19,7 +19,7 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.6.1' };
+const SERVER_INFO = { name: 'blood-forge', version: '0.7.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +56,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), and exporting a physical object with blood-forge v0.6.1.',
+    description: 'Guide an AI agent through designing, patching, optimizing, visually checking (9 views, section cuts, DFM heatmaps), and exporting a physical object with blood-forge v0.7.0.',
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -796,7 +796,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.6.1 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }) or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
+            text: `Use blood-forge v0.7.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas.\n2. Call design({ spec }) — returns JSON report + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "view", view: "back" | "left" | "bottom" | "iso_back", sectionPct: 55, colorBy: "overhang" | "mold_draft" | "part", detail: "fast" }) or "codemode" as needed, then export_artifacts({ outDir, packet: true }).`,
           },
         }],
       });

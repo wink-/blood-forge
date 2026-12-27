@@ -303,6 +303,39 @@ export function createPolyApi(ex) {
       }
       return new Solid(verts, tris, meta);
     }
+    static unionAll(solids, meta = {}) {
+      let layer = (solids || []).filter((s) => s && s.tris && s.tris.length > 0);
+      if (layer.length === 0) return new Solid(new Float64Array(0), new Uint32Array(0), meta);
+      if (layer.length === 1) return layer[0].withMeta(meta);
+      while (layer.length > 1) {
+        const next = [];
+        for (let i = 0; i < layer.length; i += 2) {
+          if (i + 1 < layer.length) next.push(layer[i].union(layer[i + 1]));
+          else next.push(layer[i]);
+        }
+        layer = next;
+      }
+      return layer[0].withMeta(meta);
+    }
+    static subtractAll(base, cutters, meta = null) {
+      if (!base || !base.verts || !base.tris) {
+        throw new Error('Solid.subtractAll expects a base Solid instance.');
+      }
+      let cur = base;
+      const list = (cutters || []).filter((c) => c && c.tris && c.tris.length > 0);
+      for (const cutter of list) {
+        if (cur.isEmpty()) break;
+        const a = cur.bbox();
+        const b = cutter.bbox();
+        if (a.max[0] < b.min[0] - 1e-4 || b.max[0] < a.min[0] - 1e-4 ||
+            a.max[1] < b.min[1] - 1e-4 || b.max[1] < a.min[1] - 1e-4 ||
+            a.max[2] < b.min[2] - 1e-4 || b.max[2] < a.min[2] - 1e-4) {
+          continue;
+        }
+        cur = cur.subtract(cutter);
+      }
+      return meta ? cur.withMeta(meta) : cur.withMeta(base);
+    }
     static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}) {
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
       const len = Math.hypot(dx, dy, dz);
@@ -466,6 +499,43 @@ export function createPolyApi(ex) {
         for (let i = 0; i < t.length; i += 3) { const tmp = t[i + 1]; t[i + 1] = t[i + 2]; t[i + 2] = tmp; }
       }
       return new Solid(v, t, this);
+    }
+    isEmpty() {
+      return !this.tris || this.tris.length === 0;
+    }
+    boolean(op, other, meta = null) {
+      if (!other || !other.verts || !other.tris) {
+        throw new Error('Solid.boolean expects another Solid instance.');
+      }
+      let opCode;
+      if (op === 0 || op === 'union') opCode = 0;
+      else if (op === 1 || op === 'subtract' || op === 'difference') opCode = 1;
+      else if (op === 2 || op === 'intersect' || op === 'intersection') opCode = 2;
+      else throw new Error(`Unknown Solid boolean op "${op}". Use union, subtract, or intersect.`);
+      const initV = Math.max(4096 * 3, (this.verts.length + other.verts.length) * 2);
+      const initT = Math.max(8192 * 3, (this.tris.length + other.tris.length) * 2);
+      const out = callMeshOut((a, outV, outT, counts) => {
+        const va = a.f64In(this.verts);
+        const ta = a.u32In(this.tris);
+        const vb = a.f64In(other.verts);
+        const tb = a.u32In(other.tris);
+        return ex.poly_boolean_3d(
+          opCode,
+          va.ptr, va.len, ta.ptr, ta.len,
+          vb.ptr, vb.len, tb.ptr, tb.len,
+          outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+        );
+      }, initV, initT);
+      return out.withMeta(meta || this);
+    }
+    union(other, meta = null) {
+      return this.boolean(0, other, meta);
+    }
+    subtract(other, meta = null) {
+      return this.boolean(1, other, meta);
+    }
+    intersect(other, meta = null) {
+      return this.boolean(2, other, meta);
     }
     validate() {
       return withArena(ex, (a) => {

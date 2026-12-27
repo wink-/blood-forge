@@ -307,6 +307,7 @@ export async function build(forge, params = {}) {
         const fastPng = Array.from(window.__BLOOD_FORGE_API__.getBlueprintPNG({ view: 'back', sectionPct: 50, colorBy: 'part', detail: 'fast' }));
         return { versions, mfBytes, zeroCopy, retainedVertsView, fastPng };
     }""")
+    assert v06_res["versions"]["poly"] == 101, f"Unexpected poly kernel version: {v06_res['versions']}"
     assert v06_res["versions"]["render"] == 101, f"Unexpected render kernel version: {v06_res['versions']}"
     assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
     assert v06_res["retainedVertsView"] is False, "state.meshData must drop raw WASM verts view after GPU upload"

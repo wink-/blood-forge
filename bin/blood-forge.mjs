@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Agent-friendly CLI for blood-forge v0.6.1.
+// Agent-friendly CLI for blood-forge v0.7.0.
 // Usage:
 //   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
@@ -357,7 +357,7 @@ if (cmd === 'run') {
   }
 }
 
-console.log(`blood-forge CLI v0.6.1 (zero-import Blood WASM CAD + 3D FEA + Banded Render/DEFLATE + Constraint Optimizer)
+console.log(`blood-forge CLI v0.7.0 (zero-import Blood WASM CAD + 3D FEA + Banded Render/DEFLATE + Constraint Optimizer)
 Commands:
   blood-forge catalog | builders | types | docs | skill
   blood-forge diff <before.json> <after.json>

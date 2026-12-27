@@ -1,4 +1,4 @@
-// Thin JS orchestration over zero-import Blood `blood_render.wasm` (v0.6.1) for dimensioned SVG & PNG blueprints.
+// Thin JS orchestration over zero-import Blood `blood_render.wasm` (v0.7.0) for dimensioned SVG & PNG blueprints.
 // All banded 2x SSAA Z-buffer rasterization, section cuts, FEA/DFM colormaps, CAD crease/silhouette outlines,
 // bitmap text, HUD drawing, 2-way PNG filtering, CRC-32, Adler-32, and RFC 1951 DEFLATE run inside Blood WASM.
 // All private helpers use the `_BP_`/`_bp` prefix for pack_studio.mjs concatenation safety.

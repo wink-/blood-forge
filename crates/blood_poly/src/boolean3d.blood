@@ -1,0 +1,1861 @@
+// Watertight, coplanar-safe 3D Solid Boolean CSG in pure zero-import Blood.
+// Operations: 0u32 = UNION, 1u32 = SUBTRACT (A - B), 2u32 = INTERSECT.
+// Pipeline:
+//   1. Global spatial-hash vertex pool (shared IDs across A and B, zero drift).
+//   2. BVH-accelerated transverse + coplanar triangle-triangle intersection discovery.
+//   3. Two-pass conformal edge-split propagation (identical split IDs on twin edges => 0 T-junctions).
+//   4. Per-triangle 2D local triangulation + cavity re-triangulation for constrained segments.
+//   5. BVH coplanar-face + 5-ray parity classification & Boolean truth table.
+//   6. Cyclic duplicate / canceling opposite-face removal + dense vertex compaction.
+namespace blood_poly
+
+const B3D_NIL: u32 = 0xFFFF_FFFFu32
+const B3D_CLASS_OUT: i32 = 0i32
+const B3D_CLASS_IN: i32 = 1i32
+const B3D_CLASS_COP_SAME: i32 = 2i32
+const B3D_CLASS_COP_OPP: i32 = 3i32
+
+// Struct-of-arrays global vertex pool with 3D spatial hash linked-list buckets.
+priv struct B3dPool {
+    vx: Vec<f64>,
+    vy: Vec<f64>,
+    vz: Vec<f64>,
+    next: Vec<u32>,
+    grid: Map<u64, u32>,
+    weld_eps: f64,
+    inv_cell: f64,
+}
+
+// Flat linked-list arena mapping triangle index -> constraint segments (u, v) and isolated points (v).
+priv struct B3dConstraints {
+    seg_head: Vec<u32>,
+    seg_a: Vec<u32>,
+    seg_b: Vec<u32>,
+    seg_next: Vec<u32>,
+    pt_head: Vec<u32>,
+    pt_v: Vec<u32>,
+    pt_next: Vec<u32>,
+    touched: Vec<bool>,
+}
+
+// Flat linked-list arena mapping undirected edge key -> split vertex IDs.
+priv struct B3dEdgeSplits {
+    head: Map<u64, u32>,
+    val: Vec<u32>,
+    next: Vec<u32>,
+}
+
+// Local 2D constrained triangulation state for a single subdivided triangle.
+priv struct B3dLocalTri {
+    gids: Vec<u32>,
+    px: Vec<f64>,
+    py: Vec<f64>,
+    t0: Vec<u32>,
+    t1: Vec<u32>,
+    t2: Vec<u32>,
+    alive: Vec<bool>,
+    orient_eps: f64,
+}
+
+priv fn b3d_edge_key(a: u32, b: u32) -> u64 {
+    (a.to_u64() << 32u64) | b.to_u64()
+}
+
+priv fn b3d_undir_key(a: u32, b: u32) -> u64 {
+    if a < b { b3d_edge_key(a, b) } else { b3d_edge_key(b, a) }
+}
+
+priv fn b3d_floor_i64(x: f64) -> i64 {
+    let i: i64 = x.to_i64()
+    if i.to_f64() > x { i - 1i64 } else { i }
+}
+
+@overflow(wrap)
+priv fn b3d_cell_hash(ix: i64, iy: i64, iz: i64) -> u64 {
+    let hx: u64 = ix.to_u64() * 0x9E37_79B9_7F4A_7C15u64
+    let hy: u64 = iy.to_u64() * 0xBF58_476D_1CE4_E5B9u64
+    let hz: u64 = iz.to_u64() * 0x94D0_49BB_1331_11EBu64
+    let h: u64 = hx ^ hy ^ hz
+    h = (h ^ (h >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    h = (h ^ (h >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    h ^ (h >> 31u64)
+}
+
+priv fn b3d_is_finite(x: f64) -> bool {
+    x == x && std.f64.abs(x) < std.f64.INFINITY
+}
+
+priv fn b3d_pool_new(weld_eps: f64) -> B3dPool {
+    B3dPool {
+        vx: [], vy: [], vz: [], next: [],
+        grid: Map.new(),
+        weld_eps: weld_eps,
+        inv_cell: 1.0 / (2.0 * weld_eps),
+    }
+}
+
+priv fn b3d_weld(mut pool: B3dPool, x: f64, y: f64, z: f64) -> u32 {
+    let eps2: f64 = pool.weld_eps * pool.weld_eps
+    let ix: i64 = b3d_floor_i64(x * pool.inv_cell)
+    let iy: i64 = b3d_floor_i64(y * pool.inv_cell)
+    let iz: i64 = b3d_floor_i64(z * pool.inv_cell)
+
+    let best_id: u32 = B3D_NIL
+    let best_d2: f64 = eps2
+    for dx in -1i64..=1i64 {
+        for dy in -1i64..=1i64 {
+            for dz in -1i64..=1i64 {
+                let h: u64 = b3d_cell_hash(ix + dx, iy + dy, iz + dz)
+                let cur: u32 = pool.grid.lookup(h) ?? B3D_NIL
+                while cur != B3D_NIL {
+                    let ci: u64 = cur.to_u64()
+                    let ex: f64 = pool.vx[ci] - x
+                    let ey: f64 = pool.vy[ci] - y
+                    let ez: f64 = pool.vz[ci] - z
+                    let d2: f64 = ex * ex + ey * ey + ez * ez
+                    if d2 <= best_d2 {
+                        best_d2 = d2
+                        best_id = cur
+                    }
+                    cur = pool.next[ci]
+                }
+            }
+        }
+    }
+    if best_id != B3D_NIL { return best_id }
+
+    let id: u32 = pool.vx.len().to_u32()
+    let ch: u64 = b3d_cell_hash(ix, iy, iz)
+    let head: u32 = pool.grid.lookup(ch) ?? B3D_NIL
+    pool.vx.push(x)
+    pool.vy.push(y)
+    pool.vz.push(z)
+    pool.next.push(head)
+    pool.grid.insert(ch, id)
+    id
+}
+
+priv fn b3d_edge_plane_raw(
+    pool: B3dPool,
+    a: u32, da: f64, b: u32, db: f64,
+    idx: u64,
+    mut out_pts: [f64],
+    mut out_ids: [u32],
+) {
+    // Canonical vertex ordering ensures twin edges compute bit-identical intersection points.
+    let u: u32 = a
+    let du: f64 = da
+    let v: u32 = b
+    let dv: f64 = db
+    if u > v {
+        u = b
+        du = db
+        v = a
+        dv = da
+    }
+    let denom: f64 = du - dv
+    let t: f64 = if std.f64.abs(denom) > 1e-30 {
+        std.f64.clamp(du / denom, 0.0, 1.0)
+    } else {
+        0.5
+    }
+    let ui: u64 = u.to_u64()
+    let vi: u64 = v.to_u64()
+    out_pts[idx * 3] = pool.vx[ui] + t * (pool.vx[vi] - pool.vx[ui])
+    out_pts[idx * 3 + 1] = pool.vy[ui] + t * (pool.vy[vi] - pool.vy[ui])
+    out_pts[idx * 3 + 2] = pool.vz[ui] + t * (pool.vz[vi] - pool.vz[ui])
+    out_ids[idx] = B3D_NIL
+}
+
+priv fn b3d_constraints_new(nt: u64) -> B3dConstraints {
+    let seg_head: Vec<u32> = []
+    let pt_head: Vec<u32> = []
+    let touched: Vec<bool> = []
+    for _ in 0..nt {
+        seg_head.push(B3D_NIL)
+        pt_head.push(B3D_NIL)
+        touched.push(false)
+    }
+    B3dConstraints {
+        seg_head: seg_head, seg_a: [], seg_b: [], seg_next: [],
+        pt_head: pt_head, pt_v: [], pt_next: [],
+        touched: touched,
+    }
+}
+
+priv fn b3d_add_pt(mut c: B3dConstraints, ti: u64, v: u32) {
+    let cur: u32 = c.pt_head[ti]
+    while cur != B3D_NIL {
+        if c.pt_v[cur.to_u64()] == v { return }
+        cur = c.pt_next[cur.to_u64()]
+    }
+    let idx: u32 = c.pt_v.len().to_u32()
+    c.pt_v.push(v)
+    c.pt_next.push(c.pt_head[ti])
+    c.pt_head[ti] = idx
+    c.touched[ti] = true
+}
+
+priv fn b3d_add_seg(mut c: B3dConstraints, ti: u64, a_in: u32, b_in: u32) {
+    if a_in == b_in {
+        b3d_add_pt(mut c, ti, a_in)
+        return
+    }
+    let a: u32 = if a_in < b_in { a_in } else { b_in }
+    let b: u32 = if a_in < b_in { b_in } else { a_in }
+    let cur: u32 = c.seg_head[ti]
+    while cur != B3D_NIL {
+        let ci: u64 = cur.to_u64()
+        if c.seg_a[ci] == a && c.seg_b[ci] == b { return }
+        cur = c.seg_next[ci]
+    }
+    let idx: u32 = c.seg_a.len().to_u32()
+    c.seg_a.push(a)
+    c.seg_b.push(b)
+    c.seg_next.push(c.seg_head[ti])
+    c.seg_head[ti] = idx
+    c.touched[ti] = true
+}
+
+priv fn b3d_splits_new() -> B3dEdgeSplits {
+    B3dEdgeSplits { head: Map.new(), val: [], next: [] }
+}
+
+priv fn b3d_add_edge_split(mut es: B3dEdgeSplits, ea: u32, eb: u32, v: u32) {
+    if v == ea || v == eb { return }
+    let k: u64 = b3d_undir_key(ea, eb)
+    let cur: u32 = es.head.lookup(k) ?? B3D_NIL
+    while cur != B3D_NIL {
+        if es.val[cur.to_u64()] == v { return }
+        cur = es.next[cur.to_u64()]
+    }
+    let idx: u32 = es.val.len().to_u32()
+    es.val.push(v)
+    es.next.push(es.head.lookup(k) ?? B3D_NIL)
+    es.head.insert(k, idx)
+}
+
+// Right-handed dominant 2D projection mode for unit normal (nx, ny, nz).
+// Guarantees 3D CCW triangle projects to positive 2D orient2d.
+priv fn b3d_proj_mode(nx: f64, ny: f64, nz: f64) -> u32 {
+    let ax: f64 = std.f64.abs(nx)
+    let ay: f64 = std.f64.abs(ny)
+    let az: f64 = std.f64.abs(nz)
+    if ax >= ay && ax >= az {
+        if nx >= 0.0 { 0u32 } else { 1u32 }
+    } else if ay >= az {
+        if ny >= 0.0 { 2u32 } else { 3u32 }
+    } else {
+        if nz >= 0.0 { 4u32 } else { 5u32 }
+    }
+}
+
+priv fn b3d_proj_u(mode: u32, x: f64, y: f64, z: f64) -> f64 {
+    if mode == 0u32 { y }
+    else if mode == 1u32 { z }
+    else if mode == 2u32 { z }
+    else if mode == 3u32 { x }
+    else if mode == 4u32 { x }
+    else { y }
+}
+
+priv fn b3d_proj_v(mode: u32, x: f64, y: f64, z: f64) -> f64 {
+    if mode == 0u32 { z }
+    else if mode == 1u32 { y }
+    else if mode == 2u32 { x }
+    else if mode == 3u32 { z }
+    else if mode == 4u32 { y }
+    else { x }
+}
+
+priv fn b3d_orient2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+// Signed distance from point (px,py) to directed line (ax,ay)->(bx,by) (positive = left side).
+priv fn b3d_line_dist(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    let ex: f64 = bx - ax
+    let ey: f64 = by - ay
+    let elen: f64 = std.f64.sqrt(ex * ex + ey * ey)
+    if elen <= 1e-30 { return 0.0 }
+    (ex * (py - ay) - ey * (px - ax)) / elen
+}
+
+// Clips 3D segment (p0->p1) against CCW 2D triangle (a0,a1,a2) in projection `mode`.
+// Returns (ok, s0, s1) with 0 <= s0 <= s1 <= 1.
+priv fn b3d_clip_edge_to_tri(
+    mode: u32,
+    p0x: f64, p0y: f64, p0z: f64,
+    p1x: f64, p1y: f64, p1z: f64,
+    a0x: f64, a0y: f64, a1x: f64, a1y: f64, a2x: f64, a2y: f64,
+    tol: f64,
+) -> (bool, f64, f64) {
+    let u0: f64 = b3d_proj_u(mode, p0x, p0y, p0z)
+    let v0: f64 = b3d_proj_v(mode, p0x, p0y, p0z)
+    let u1: f64 = b3d_proj_u(mode, p1x, p1y, p1z)
+    let v1: f64 = b3d_proj_v(mode, p1x, p1y, p1z)
+
+    let s0: f64 = 0.0
+    let s1: f64 = 1.0
+
+    // Edge 0: a0 -> a1
+    let d0: f64 = b3d_line_dist(a0x, a0y, a1x, a1y, u0, v0)
+    let d1: f64 = b3d_line_dist(a0x, a0y, a1x, a1y, u1, v1)
+    if d0 < -tol && d1 < -tol { return (false, 0.0, 0.0) }
+    if d0 < -tol && d1 >= -tol {
+        let dd: f64 = d1 - d0
+        if dd > 1e-18 { s0 = std.f64.max(s0, -d0 / dd) }
+    } else if d0 >= -tol && d1 < -tol {
+        let dd: f64 = d0 - d1
+        if dd > 1e-18 { s1 = std.f64.min(s1, d0 / dd) }
+    }
+
+    // Edge 1: a1 -> a2
+    d0 = b3d_line_dist(a1x, a1y, a2x, a2y, u0, v0)
+    d1 = b3d_line_dist(a1x, a1y, a2x, a2y, u1, v1)
+    if d0 < -tol && d1 < -tol { return (false, 0.0, 0.0) }
+    if d0 < -tol && d1 >= -tol {
+        let dd: f64 = d1 - d0
+        if dd > 1e-18 { s0 = std.f64.max(s0, -d0 / dd) }
+    } else if d0 >= -tol && d1 < -tol {
+        let dd: f64 = d0 - d1
+        if dd > 1e-18 { s1 = std.f64.min(s1, d0 / dd) }
+    }
+
+    // Edge 2: a2 -> a0
+    d0 = b3d_line_dist(a2x, a2y, a0x, a0y, u0, v0)
+    d1 = b3d_line_dist(a2x, a2y, a0x, a0y, u1, v1)
+    if d0 < -tol && d1 < -tol { return (false, 0.0, 0.0) }
+    if d0 < -tol && d1 >= -tol {
+        let dd: f64 = d1 - d0
+        if dd > 1e-18 { s0 = std.f64.max(s0, -d0 / dd) }
+    } else if d0 >= -tol && d1 < -tol {
+        let dd: f64 = d0 - d1
+        if dd > 1e-18 { s1 = std.f64.min(s1, d0 / dd) }
+    }
+
+    if s1 < s0 - 1e-9 { return (false, 0.0, 0.0) }
+    if s1 < s0 {
+        let sm: f64 = 0.5 * (s0 + s1)
+        return (true, std.f64.clamp(sm, 0.0, 1.0), std.f64.clamp(sm, 0.0, 1.0))
+    }
+    (true, std.f64.clamp(s0, 0.0, 1.0), std.f64.clamp(s1, 0.0, 1.0))
+}
+
+priv fn b3d_record_coplanar_edge(
+    mut pool: B3dPool,
+    mut cons: B3dConstraints,
+    ti: u64,
+    mode: u32,
+    eu: u32,
+    ev: u32,
+    a0x: f64, a0y: f64, a1x: f64, a1y: f64, a2x: f64, a2y: f64,
+    tol: f64,
+) {
+    let ui: u64 = eu.to_u64()
+    let vi: u64 = ev.to_u64()
+    let p0x: f64 = pool.vx[ui]
+    let p0y: f64 = pool.vy[ui]
+    let p0z: f64 = pool.vz[ui]
+    let p1x: f64 = pool.vx[vi]
+    let p1y: f64 = pool.vy[vi]
+    let p1z: f64 = pool.vz[vi]
+    let (ok, s0, s1) = b3d_clip_edge_to_tri(mode, p0x, p0y, p0z, p1x, p1y, p1z, a0x, a0y, a1x, a1y, a2x, a2y, tol)
+    if !ok { return }
+
+    let dx: f64 = p1x - p0x
+    let dy: f64 = p1y - p0y
+    let dz: f64 = p1z - p0z
+    let elen: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    let vp0: u32 = if s0 * elen <= pool.weld_eps {
+        eu
+    } else if (1.0 - s0) * elen <= pool.weld_eps {
+        ev
+    } else {
+        b3d_weld(mut pool, p0x + s0 * dx, p0y + s0 * dy, p0z + s0 * dz)
+    }
+    let vp1: u32 = if s1 * elen <= pool.weld_eps {
+        eu
+    } else if (1.0 - s1) * elen <= pool.weld_eps {
+        ev
+    } else {
+        b3d_weld(mut pool, p0x + s1 * dx, p0y + s1 * dy, p0z + s1 * dz)
+    }
+    b3d_add_seg(mut cons, ti, vp0, vp1)
+}
+
+priv fn b3d_set_cut_vert(pool: B3dPool, idx: u64, v: u32, mut out_pts: [f64], mut out_ids: [u32]) {
+    let vi: u64 = v.to_u64()
+    out_pts[idx * 3] = pool.vx[vi]
+    out_pts[idx * 3 + 1] = pool.vy[vi]
+    out_pts[idx * 3 + 2] = pool.vz[vi]
+    out_ids[idx] = v
+}
+
+// Finds exact intersection endpoints (0, 1, or 2) of triangle (u0,u1,u2) with a plane without welding.
+// Signed distances s0, s1, s2 must already have |s| <= plane_eps snapped to 0.0.
+// Writes 6 f64s into out_pts and 2 optional vertex IDs (or B3D_NIL) into out_ids.
+priv fn b3d_tri_plane_cut_raw(
+    pool: B3dPool,
+    u0: u32, u1: u32, u2: u32,
+    s0: f64, s1: f64, s2: f64,
+    mut out_pts: [f64],
+    mut out_ids: [u32],
+) -> bool {
+    let z0: bool = s0 == 0.0
+    let z1: bool = s1 == 0.0
+    let z2: bool = s2 == 0.0
+    let zc: i32 = (if z0 { 1i32 } else { 0i32 }) + (if z1 { 1i32 } else { 0i32 }) + (if z2 { 1i32 } else { 0i32 })
+    if zc == 2i32 {
+        if !z0 {
+            b3d_set_cut_vert(pool, 0, u1, mut out_pts, mut out_ids)
+            b3d_set_cut_vert(pool, 1, u2, mut out_pts, mut out_ids)
+            return true
+        }
+        if !z1 {
+            b3d_set_cut_vert(pool, 0, u2, mut out_pts, mut out_ids)
+            b3d_set_cut_vert(pool, 1, u0, mut out_pts, mut out_ids)
+            return true
+        }
+        b3d_set_cut_vert(pool, 0, u0, mut out_pts, mut out_ids)
+        b3d_set_cut_vert(pool, 1, u1, mut out_pts, mut out_ids)
+        return true
+    }
+    if zc == 1i32 {
+        if z0 {
+            b3d_set_cut_vert(pool, 0, u0, mut out_pts, mut out_ids)
+            if (s1 > 0.0) != (s2 > 0.0) {
+                b3d_edge_plane_raw(pool, u1, s1, u2, s2, 1, mut out_pts, mut out_ids)
+            } else {
+                b3d_set_cut_vert(pool, 1, u0, mut out_pts, mut out_ids)
+            }
+            return true
+        }
+        if z1 {
+            b3d_set_cut_vert(pool, 0, u1, mut out_pts, mut out_ids)
+            if (s0 > 0.0) != (s2 > 0.0) {
+                b3d_edge_plane_raw(pool, u0, s0, u2, s2, 1, mut out_pts, mut out_ids)
+            } else {
+                b3d_set_cut_vert(pool, 1, u1, mut out_pts, mut out_ids)
+            }
+            return true
+        }
+        b3d_set_cut_vert(pool, 0, u2, mut out_pts, mut out_ids)
+        if (s0 > 0.0) != (s1 > 0.0) {
+            b3d_edge_plane_raw(pool, u0, s0, u1, s1, 1, mut out_pts, mut out_ids)
+        } else {
+            b3d_set_cut_vert(pool, 1, u2, mut out_pts, mut out_ids)
+        }
+        return true
+    }
+    if zc == 3i32 { return false }
+
+    // No vertices on plane: one lone vertex on one side, two on the other.
+    let p0: bool = s0 > 0.0
+    let p1: bool = s1 > 0.0
+    let p2: bool = s2 > 0.0
+    if p0 != p1 && p0 != p2 {
+        b3d_edge_plane_raw(pool, u0, s0, u1, s1, 0, mut out_pts, mut out_ids)
+        b3d_edge_plane_raw(pool, u0, s0, u2, s2, 1, mut out_pts, mut out_ids)
+        return true
+    }
+    if p1 != p0 && p1 != p2 {
+        b3d_edge_plane_raw(pool, u1, s1, u0, s0, 0, mut out_pts, mut out_ids)
+        b3d_edge_plane_raw(pool, u1, s1, u2, s2, 1, mut out_pts, mut out_ids)
+        return true
+    }
+    b3d_edge_plane_raw(pool, u2, s2, u0, s0, 0, mut out_pts, mut out_ids)
+    b3d_edge_plane_raw(pool, u2, s2, u1, s1, 1, mut out_pts, mut out_ids)
+    true
+}
+
+// Checks if 3D point p lies strictly inside segment (a,b) within edge_eps.
+// Returns (hit, s) with 0 < s < 1.
+priv fn b3d_pt_on_seg3(
+    pool: B3dPool, p: u32, a: u32, b: u32, edge_eps: f64,
+) -> (bool, f64) {
+    if p == a || p == b { return (false, 0.0) }
+    let pi: u64 = p.to_u64()
+    let ai: u64 = a.to_u64()
+    let bi: u64 = b.to_u64()
+    let ex: f64 = pool.vx[bi] - pool.vx[ai]
+    let ey: f64 = pool.vy[bi] - pool.vy[ai]
+    let ez: f64 = pool.vz[bi] - pool.vz[ai]
+    let len2: f64 = ex * ex + ey * ey + ez * ez
+    if len2 <= 1e-24 { return (false, 0.0) }
+    let wx: f64 = pool.vx[pi] - pool.vx[ai]
+    let wy: f64 = pool.vy[pi] - pool.vy[ai]
+    let wz: f64 = pool.vz[pi] - pool.vz[ai]
+    let s: f64 = (wx * ex + wy * ey + wz * ez) / len2
+    if s <= 0.0 || s >= 1.0 { return (false, 0.0) }
+    let rx: f64 = wx - s * ex
+    let ry: f64 = wy - s * ey
+    let rz: f64 = wz - s * ez
+    let d2: f64 = rx * rx + ry * ry + rz * rz
+    if d2 > edge_eps * edge_eps { return (false, 0.0) }
+    let elen: f64 = std.f64.sqrt(len2)
+    if s * elen <= pool.weld_eps || (1.0 - s) * elen <= pool.weld_eps {
+        return (false, 0.0)
+    }
+    (true, s)
+}
+
+priv fn b3d_add_unique_u32(mut arr: Vec<u32>, v: u32) {
+    for i in 0..arr.len() {
+        if arr[i] == v { return }
+    }
+    arr.push(v)
+}
+
+priv fn b3d_find_local_gid(gids: [u32], gid: u32) -> u32 {
+    for i in 0..gids.len() {
+        if gids[i] == gid { return i.to_u32() }
+    }
+    B3D_NIL
+}
+
+priv fn b3d_add_local_seg(mut sa: Vec<u32>, mut sb: Vec<u32>, a_in: u32, b_in: u32) {
+    if a_in == b_in { return }
+    let a: u32 = if a_in < b_in { a_in } else { b_in }
+    let b: u32 = if a_in < b_in { b_in } else { a_in }
+    for i in 0..sa.len() {
+        if sa[i] == a && sb[i] == b { return }
+    }
+    sa.push(a)
+    sb.push(b)
+}
+
+// 2D strict proper intersection test of segments (p0,p1) and (q0,q1).
+// Returns (hit, s_on_p) with 0 < s < 1.
+priv fn b3d_seg2_proper_hit(
+    ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+    orient_eps: f64,
+) -> (bool, f64) {
+    let o1: f64 = b3d_orient2d(ax, ay, bx, by, cx, cy)
+    let o2: f64 = b3d_orient2d(ax, ay, bx, by, dx, dy)
+    let o3: f64 = b3d_orient2d(cx, cy, dx, dy, ax, ay)
+    let o4: f64 = b3d_orient2d(cx, cy, dx, dy, bx, by)
+    let s12: bool = (o1 > orient_eps && o2 < -orient_eps) || (o1 < -orient_eps && o2 > orient_eps)
+    let s34: bool = (o3 > orient_eps && o4 < -orient_eps) || (o3 < -orient_eps && o4 > orient_eps)
+    if !s12 || !s34 { return (false, 0.0) }
+    let denom: f64 = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
+    if std.f64.abs(denom) <= 1e-30 { return (false, 0.0) }
+    let s: f64 = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom
+    if s <= 1e-9 || s >= 1.0 - 1e-9 { return (false, 0.0) }
+    (true, s)
+}
+
+// Exact strict sign test for cavity collection (no gap with collinearity check).
+priv fn b3d_seg2_proper_hit_exact(
+    ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+) -> bool {
+    let o1: f64 = b3d_orient2d(ax, ay, bx, by, cx, cy)
+    let o2: f64 = b3d_orient2d(ax, ay, bx, by, dx, dy)
+    let o3: f64 = b3d_orient2d(cx, cy, dx, dy, ax, ay)
+    let o4: f64 = b3d_orient2d(cx, cy, dx, dy, bx, by)
+    let s12: bool = (o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)
+    let s34: bool = (o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0)
+    s12 && s34
+}
+
+// Pass 1 for one triangle: resolve crossing/touching constraint segments into a clean PSLG,
+// record any vertices on boundary edges into `edge_splits`, and write refined segments back.
+priv fn b3d_pass1_tri(
+    mut pool: B3dPool,
+    mut cons: B3dConstraints,
+    mut es: B3dEdgeSplits,
+    ti: u64,
+    v0: u32, v1: u32, v2: u32,
+    edge_eps: f64,
+) {
+    if !cons.touched[ti] { return }
+    let p0x: f64 = pool.vx[v0.to_u64()]
+    let p0y: f64 = pool.vy[v0.to_u64()]
+    let p0z: f64 = pool.vz[v0.to_u64()]
+    let p1x: f64 = pool.vx[v1.to_u64()]
+    let p1y: f64 = pool.vy[v1.to_u64()]
+    let p1z: f64 = pool.vz[v1.to_u64()]
+    let p2x: f64 = pool.vx[v2.to_u64()]
+    let p2y: f64 = pool.vy[v2.to_u64()]
+    let p2z: f64 = pool.vz[v2.to_u64()]
+    let e1x: f64 = p1x - p0x
+    let e1y: f64 = p1y - p0y
+    let e1z: f64 = p1z - p0z
+    let e2x: f64 = p2x - p0x
+    let e2y: f64 = p2y - p0y
+    let e2z: f64 = p2z - p0z
+    let nx: f64 = e1y * e2z - e1z * e2y
+    let ny: f64 = e1z * e2x - e1x * e2z
+    let nz: f64 = e1x * e2y - e1y * e2x
+    let mode: u32 = b3d_proj_mode(nx, ny, nz)
+    let area2: f64 = std.f64.abs(b3d_orient2d(
+        b3d_proj_u(mode, p0x, p0y, p0z), b3d_proj_v(mode, p0x, p0y, p0z),
+        b3d_proj_u(mode, p1x, p1y, p1z), b3d_proj_v(mode, p1x, p1y, p1z),
+        b3d_proj_u(mode, p2x, p2y, p2z), b3d_proj_v(mode, p2x, p2y, p2z),
+    ))
+    let o_eps: f64 = std.f64.max(1e-18, area2 * 1e-12)
+
+    let gverts: Vec<u32> = [v0, v1, v2]
+    let pcur: u32 = cons.pt_head[ti]
+    while pcur != B3D_NIL {
+        b3d_add_unique_u32(mut gverts, cons.pt_v[pcur.to_u64()])
+        pcur = cons.pt_next[pcur.to_u64()]
+    }
+    let sa: Vec<u32> = []
+    let sb: Vec<u32> = []
+    let scur: u32 = cons.seg_head[ti]
+    while scur != B3D_NIL {
+        let a: u32 = cons.seg_a[scur.to_u64()]
+        let b: u32 = cons.seg_b[scur.to_u64()]
+        b3d_add_unique_u32(mut gverts, a)
+        b3d_add_unique_u32(mut gverts, b)
+        b3d_add_local_seg(mut sa, mut sb, a, b)
+        scur = cons.seg_next[scur.to_u64()]
+    }
+
+    // Bounded fixed-point PSLG refinement: split crossing segments and segments passing through vertices.
+    let iter: u32 = 0u32
+    while iter < 512u32 {
+        let changed: bool = false
+        // 1. Proper pairwise segment crossings
+        let nseg: u64 = sa.len()
+        let i: u64 = 0
+        while i < nseg {
+            let ai: u32 = sa[i]
+            let bi: u32 = sb[i]
+            if ai == bi { i += 1; continue }
+            let ax: f64 = b3d_proj_u(mode, pool.vx[ai.to_u64()], pool.vy[ai.to_u64()], pool.vz[ai.to_u64()])
+            let ay: f64 = b3d_proj_v(mode, pool.vx[ai.to_u64()], pool.vy[ai.to_u64()], pool.vz[ai.to_u64()])
+            let bx: f64 = b3d_proj_u(mode, pool.vx[bi.to_u64()], pool.vy[bi.to_u64()], pool.vz[bi.to_u64()])
+            let by: f64 = b3d_proj_v(mode, pool.vx[bi.to_u64()], pool.vy[bi.to_u64()], pool.vz[bi.to_u64()])
+            let j: u64 = i + 1
+            while j < nseg {
+                let ci: u32 = sa[j]
+                let di: u32 = sb[j]
+                if ci == di || ci == ai || ci == bi || di == ai || di == bi {
+                    j += 1
+                    continue
+                }
+                let cx: f64 = b3d_proj_u(mode, pool.vx[ci.to_u64()], pool.vy[ci.to_u64()], pool.vz[ci.to_u64()])
+                let cy: f64 = b3d_proj_v(mode, pool.vx[ci.to_u64()], pool.vy[ci.to_u64()], pool.vz[ci.to_u64()])
+                let dx: f64 = b3d_proj_u(mode, pool.vx[di.to_u64()], pool.vy[di.to_u64()], pool.vz[di.to_u64()])
+                let dy: f64 = b3d_proj_v(mode, pool.vx[di.to_u64()], pool.vy[di.to_u64()], pool.vz[di.to_u64()])
+                let (hit, s) = b3d_seg2_proper_hit(ax, ay, bx, by, cx, cy, dx, dy, o_eps)
+                if hit {
+                    let au: u64 = ai.to_u64()
+                    let bu: u64 = bi.to_u64()
+                    let px: f64 = pool.vx[au] + s * (pool.vx[bu] - pool.vx[au])
+                    let py: f64 = pool.vy[au] + s * (pool.vy[bu] - pool.vy[au])
+                    let pz: f64 = pool.vz[au] + s * (pool.vz[bu] - pool.vz[au])
+                    let mid: u32 = b3d_weld(mut pool, px, py, pz)
+                    b3d_add_unique_u32(mut gverts, mid)
+                    if mid != ai && mid != bi && mid != ci && mid != di {
+                        sa[i] = ai
+                        sb[i] = mid
+                        sa[j] = ci
+                        sb[j] = mid
+                        b3d_add_local_seg(mut sa, mut sb, mid, bi)
+                        b3d_add_local_seg(mut sa, mut sb, mid, di)
+                        changed = true
+                        break
+                    }
+                }
+                j += 1
+            }
+            if changed { break }
+            i += 1
+        }
+        if !changed {
+            // 2. Vertices lying on interior of segments
+            let k: u64 = 0
+            while k < sa.len() {
+                let ai: u32 = sa[k]
+                let bi: u32 = sb[k]
+                let split_v: u32 = B3D_NIL
+                for vi in 0..gverts.len() {
+                    let w: u32 = gverts[vi]
+                    let (on, _) = b3d_pt_on_seg3(pool, w, ai, bi, edge_eps)
+                    if on {
+                        split_v = w
+                        break
+                    }
+                }
+                if split_v != B3D_NIL {
+                    sa[k] = ai
+                    sb[k] = split_v
+                    b3d_add_local_seg(mut sa, mut sb, split_v, bi)
+                    changed = true
+                    break
+                }
+                k += 1
+            }
+        }
+        if !changed { break }
+        iter += 1u32
+    }
+
+    // Register any non-corner vertex lying on a triangle boundary edge in global edge_splits.
+    for vi in 3..gverts.len() {
+        let w: u32 = gverts[vi]
+        let (on0, _) = b3d_pt_on_seg3(pool, w, v0, v1, edge_eps)
+        if on0 { b3d_add_edge_split(mut es, v0, v1, w) }
+        let (on1, _) = b3d_pt_on_seg3(pool, w, v1, v2, edge_eps)
+        if on1 { b3d_add_edge_split(mut es, v1, v2, w) }
+        let (on2, _) = b3d_pt_on_seg3(pool, w, v2, v0, edge_eps)
+        if on2 { b3d_add_edge_split(mut es, v2, v0, w) }
+    }
+
+    // Replace triangle's constraint segment & point lists with refined versions.
+    cons.seg_head[ti] = B3D_NIL
+    for i in 0..sa.len() {
+        b3d_add_seg(mut cons, ti, sa[i], sb[i])
+    }
+    cons.pt_head[ti] = B3D_NIL
+    for vi in 3..gverts.len() {
+        b3d_add_pt(mut cons, ti, gverts[vi])
+    }
+}
+
+priv fn b3d_sort_edge_verts(pool: B3dPool, ea: u32, eb: u32, mut verts: Vec<u32>) {
+    let n: u64 = verts.len()
+    if n <= 1 { return }
+    let ax: f64 = pool.vx[ea.to_u64()]
+    let ay: f64 = pool.vy[ea.to_u64()]
+    let az: f64 = pool.vz[ea.to_u64()]
+    let ex: f64 = pool.vx[eb.to_u64()] - ax
+    let ey: f64 = pool.vy[eb.to_u64()] - ay
+    let ez: f64 = pool.vz[eb.to_u64()] - az
+    let i: u64 = 1
+    while i < n {
+        let key: u32 = verts[i]
+        let ki: u64 = key.to_u64()
+        let kt: f64 = (pool.vx[ki] - ax) * ex + (pool.vy[ki] - ay) * ey + (pool.vz[ki] - az) * ez
+        let j: u64 = i
+        while j > 0 {
+            let prev: u32 = verts[j - 1]
+            let pi: u64 = prev.to_u64()
+            let pt: f64 = (pool.vx[pi] - ax) * ex + (pool.vy[pi] - ay) * ey + (pool.vz[pi] - az) * ez
+            if pt <= kt { break }
+            verts[j] = prev
+            j -= 1
+        }
+        verts[j] = key
+        i += 1
+    }
+}
+
+priv fn b3d_collect_edge_splits(es: B3dEdgeSplits, pool: B3dPool, ea: u32, eb: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let cur: u32 = es.head.lookup(b3d_undir_key(ea, eb)) ?? B3D_NIL
+    while cur != B3D_NIL {
+        b3d_add_unique_u32(mut out, es.val[cur.to_u64()])
+        cur = es.next[cur.to_u64()]
+    }
+    b3d_sort_edge_verts(pool, ea, eb, mut out)
+    out
+}
+
+priv fn b3d_lt_add_tri(mut lt: B3dLocalTri, a: u32, b: u32, c: u32) {
+    if a == b || b == c || c == a { return }
+    lt.t0.push(a)
+    lt.t1.push(b)
+    lt.t2.push(c)
+    lt.alive.push(true)
+}
+
+priv fn b3d_lt_has_dir_edge(lt: B3dLocalTri, u: u32, v: u32) -> bool {
+    for i in 0..lt.t0.len() {
+        if !lt.alive[i] { continue }
+        let a: u32 = lt.t0[i]
+        let b: u32 = lt.t1[i]
+        let c: u32 = lt.t2[i]
+        if (a == u && b == v) || (b == u && c == v) || (c == u && a == v) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn b3d_lt_has_edge(lt: B3dLocalTri, u: u32, v: u32) -> bool {
+    b3d_lt_has_dir_edge(lt, u, v) || b3d_lt_has_dir_edge(lt, v, u)
+}
+
+// Subdivides the unique triangle containing directed boundary edge (ea -> eb)
+// by fanning from its opposite vertex through `mids` (ordered ea -> eb).
+priv fn b3d_lt_split_boundary(mut lt: B3dLocalTri, ea: u32, eb: u32, mids: [u32]) {
+    if mids.len() == 0 { return }
+    let n: u64 = lt.t0.len()
+    for i in 0..n {
+        if !lt.alive[i] { continue }
+        let a: u32 = lt.t0[i]
+        let b: u32 = lt.t1[i]
+        let c: u32 = lt.t2[i]
+        let opp: u32 = B3D_NIL
+        if a == ea && b == eb { opp = c }
+        else if b == ea && c == eb { opp = a }
+        else if c == ea && a == eb { opp = b }
+        if opp != B3D_NIL {
+            lt.alive[i] = false
+            let prev: u32 = ea
+            for k in 0..mids.len() {
+                b3d_lt_add_tri(mut lt, prev, mids[k], opp)
+                prev = mids[k]
+            }
+            b3d_lt_add_tri(mut lt, prev, eb, opp)
+            return
+        }
+    }
+}
+
+priv fn b3d_lt_insert_interior_pt(mut lt: B3dLocalTri, p: u32) {
+    let x: f64 = lt.px[p.to_u64()]
+    let y: f64 = lt.py[p.to_u64()]
+    let eps: f64 = lt.orient_eps
+    let n: u64 = lt.t0.len()
+    let best_i: u64 = n
+    let best_viol: f64 = std.f64.INFINITY
+    let found_idx: u64 = n
+
+    for i in 0..n {
+        if !lt.alive[i] { continue }
+        let a: u32 = lt.t0[i]
+        let b: u32 = lt.t1[i]
+        let c: u32 = lt.t2[i]
+        if a == p || b == p || c == p { return }
+        let o0: f64 = b3d_orient2d(lt.px[a.to_u64()], lt.py[a.to_u64()], lt.px[b.to_u64()], lt.py[b.to_u64()], x, y)
+        let o1: f64 = b3d_orient2d(lt.px[b.to_u64()], lt.py[b.to_u64()], lt.px[c.to_u64()], lt.py[c.to_u64()], x, y)
+        let o2: f64 = b3d_orient2d(lt.px[c.to_u64()], lt.py[c.to_u64()], lt.px[a.to_u64()], lt.py[a.to_u64()], x, y)
+        if o0 >= -eps && o1 >= -eps && o2 >= -eps {
+            found_idx = i
+            break
+        }
+        let v0: f64 = if o0 < 0.0 { -o0 } else { 0.0 }
+        let v1: f64 = if o1 < 0.0 { -o1 } else { 0.0 }
+        let v2: f64 = if o2 < 0.0 { -o2 } else { 0.0 }
+        let viol: f64 = v0 + v1 + v2
+        if viol < best_viol {
+            best_viol = viol
+            best_i = i
+        }
+    }
+
+    let i: u64 = if found_idx < n { found_idx } else { best_i }
+    if i >= n { return }
+    let a: u32 = lt.t0[i]
+    let b: u32 = lt.t1[i]
+    let c: u32 = lt.t2[i]
+    let o0: f64 = b3d_orient2d(lt.px[a.to_u64()], lt.py[a.to_u64()], lt.px[b.to_u64()], lt.py[b.to_u64()], x, y)
+    let o1: f64 = b3d_orient2d(lt.px[b.to_u64()], lt.py[b.to_u64()], lt.px[c.to_u64()], lt.py[c.to_u64()], x, y)
+    let o2: f64 = b3d_orient2d(lt.px[c.to_u64()], lt.py[c.to_u64()], lt.px[a.to_u64()], lt.py[a.to_u64()], x, y)
+
+    // Check if p lies on one of the 3 edges (split both adjacent triangles 1->2).
+    let on_e: u32 = B3D_NIL
+    let ea: u32 = 0u32
+    let eb: u32 = 0u32
+    let oc: u32 = 0u32
+    if std.f64.abs(o0) <= eps { on_e = 0u32; ea = a; eb = b; oc = c }
+    else if std.f64.abs(o1) <= eps { on_e = 1u32; ea = b; eb = c; oc = a }
+    else if std.f64.abs(o2) <= eps { on_e = 2u32; ea = c; eb = a; oc = b }
+
+    lt.alive[i] = false
+    if on_e != B3D_NIL {
+        b3d_lt_add_tri(mut lt, ea, p, oc)
+        b3d_lt_add_tri(mut lt, p, eb, oc)
+        // Split twin triangle sharing (eb -> ea) if present.
+        for j in 0..n {
+            if j == i || !lt.alive[j] { continue }
+            let ta: u32 = lt.t0[j]
+            let tb: u32 = lt.t1[j]
+            let tc: u32 = lt.t2[j]
+            let twin_opp: u32 = B3D_NIL
+            if ta == eb && tb == ea { twin_opp = tc }
+            else if tb == eb && tc == ea { twin_opp = ta }
+            else if tc == eb && ta == ea { twin_opp = tb }
+            if twin_opp != B3D_NIL {
+                lt.alive[j] = false
+                b3d_lt_add_tri(mut lt, eb, p, twin_opp)
+                b3d_lt_add_tri(mut lt, p, ea, twin_opp)
+                break
+            }
+        }
+    } else {
+        b3d_lt_add_tri(mut lt, a, b, p)
+        b3d_lt_add_tri(mut lt, b, c, p)
+        b3d_lt_add_tri(mut lt, c, a, p)
+    }
+}
+
+priv fn b3d_lt_find_dir_edge(lt: B3dLocalTri, u: u32, v: u32) -> (u64, u32) {
+    let n: u64 = lt.t0.len()
+    for i in 0..n {
+        if !lt.alive[i] { continue }
+        let a: u32 = lt.t0[i]
+        let b: u32 = lt.t1[i]
+        let c: u32 = lt.t2[i]
+        if a == u && b == v { return (i, c) }
+        if b == u && c == v { return (i, a) }
+        if c == u && a == v { return (i, b) }
+    }
+    (n, B3D_NIL)
+}
+
+// Enforces constraint edge (u_in, v_in) in local triangulation via Sloan 1993 edge-flips.
+// Preserves exact vertex set, CCW orientation, and all previously enforced non-crossing edges.
+priv fn b3d_lt_enforce_seg(mut lt: B3dLocalTri, u_in: u32, v_in: u32) {
+    let qu: Vec<u32> = [u_in]
+    let qv: Vec<u32> = [v_in]
+    let eps: f64 = lt.orient_eps
+    let tries: u64 = 0
+
+    while qu.len() > 0 && tries < 256 {
+        tries += 1
+        let u: u32 = qu.pop() ?? 0u32
+        let v: u32 = qv.pop() ?? 0u32
+        if u == v || b3d_lt_has_edge(lt, u, v) { continue }
+
+        let ux: f64 = lt.px[u.to_u64()]
+        let uy: f64 = lt.py[u.to_u64()]
+        let vx: f64 = lt.px[v.to_u64()]
+        let vy: f64 = lt.py[v.to_u64()]
+        let dx: f64 = vx - ux
+        let dy: f64 = vy - uy
+        let len2: f64 = dx * dx + dy * dy
+        if len2 <= 1e-24 { continue }
+
+        // If segment passes collinearly through any local vertex w, split into (u, w) and (w, v).
+        let split_w: u32 = B3D_NIL
+        let best_s: f64 = 2.0
+        for wi in 0..lt.gids.len() {
+            let w: u32 = wi.to_u32()
+            if w == u || w == v { continue }
+            let wx: f64 = lt.px[wi]
+            let wy: f64 = lt.py[wi]
+            let s: f64 = ((wx - ux) * dx + (wy - uy) * dy) / len2
+            if s <= 1e-9 || s >= 1.0 - 1e-9 { continue }
+            if std.f64.abs(b3d_orient2d(ux, uy, vx, vy, wx, wy)) <= eps {
+                if s < best_s {
+                    best_s = s
+                    split_w = w
+                }
+            }
+        }
+        if split_w != B3D_NIL {
+            qu.push(split_w)
+            qv.push(v)
+            qu.push(u)
+            qv.push(split_w)
+            continue
+        }
+
+        // Collect all unique undirected alive edges strictly crossed by (u, v).
+        let qa: Vec<u32> = []
+        let qb: Vec<u32> = []
+        let seen: Map<u64, u32> = Map.new()
+        let n: u64 = lt.t0.len()
+        for i in 0..n {
+            if !lt.alive[i] { continue }
+            let ea_arr: [u32; 3] = [lt.t0[i], lt.t1[i], lt.t2[i]]
+            let eb_arr: [u32; 3] = [lt.t1[i], lt.t2[i], lt.t0[i]]
+            for ek in 0..3 {
+                let e0: u32 = ea_arr[ek]
+                let e1: u32 = eb_arr[ek]
+                if e0 == u || e0 == v || e1 == u || e1 == v { continue }
+                let lo: u32 = if e0 < e1 { e0 } else { e1 }
+                let hi: u32 = if e0 < e1 { e1 } else { e0 }
+                let key: u64 = b3d_edge_key(lo, hi)
+                if (seen.lookup(key) ?? 0u32) != 0u32 { continue }
+                if b3d_seg2_proper_hit_exact(
+                    ux, uy, vx, vy,
+                    lt.px[lo.to_u64()], lt.py[lo.to_u64()],
+                    lt.px[hi.to_u64()], lt.py[hi.to_u64()],
+                ) {
+                    seen.insert(key, 1u32)
+                    qa.push(lo)
+                    qb.push(hi)
+                }
+            }
+        }
+
+        let q_head: u64 = 0
+        let stall: u64 = 0
+        let flips: u32 = 0u32
+        while q_head < qa.len() && stall < (qa.len() - q_head) + 4 && flips < 2048u32 {
+            let ea: u32 = qa[q_head]
+            let eb: u32 = qb[q_head]
+            q_head += 1
+            let (i1, c) = b3d_lt_find_dir_edge(lt, ea, eb)
+            let (i2, d) = b3d_lt_find_dir_edge(lt, eb, ea)
+            if c == B3D_NIL || d == B3D_NIL { continue }
+
+            let cx: f64 = lt.px[c.to_u64()]
+            let cy: f64 = lt.py[c.to_u64()]
+            let dx_q: f64 = lt.px[d.to_u64()]
+            let dy_q: f64 = lt.py[d.to_u64()]
+            let eax: f64 = lt.px[ea.to_u64()]
+            let eay: f64 = lt.py[ea.to_u64()]
+            let ebx: f64 = lt.px[eb.to_u64()]
+            let eby: f64 = lt.py[eb.to_u64()]
+            if b3d_orient2d(cx, cy, dx_q, dy_q, ebx, eby) > 0.0 &&
+               b3d_orient2d(dx_q, dy_q, cx, cy, eax, eay) > 0.0 {
+                lt.alive[i1] = false
+                lt.alive[i2] = false
+                b3d_lt_add_tri(mut lt, c, d, eb)
+                b3d_lt_add_tri(mut lt, d, c, ea)
+                flips += 1u32
+                stall = 0
+                if c != u && c != v && d != u && d != v &&
+                   b3d_seg2_proper_hit_exact(ux, uy, vx, vy, cx, cy, dx_q, dy_q) {
+                    let lo: u32 = if c < d { c } else { d }
+                    let hi: u32 = if c < d { d } else { c }
+                    qa.push(lo)
+                    qb.push(hi)
+                }
+            } else {
+                qa.push(ea)
+                qb.push(eb)
+                stall += 1
+            }
+        }
+    }
+}
+
+
+// Pass 2: subdivides all triangles of one mesh using refined constraints + global edge_splits.
+priv fn b3d_pass2_mesh(
+    pool: B3dPool,
+    tv0: [u32], tv1: [u32], tv2: [u32],
+    cons: B3dConstraints,
+    es: B3dEdgeSplits,
+    edge_eps: f64,
+    mut out_v0: Vec<u32>,
+    mut out_v1: Vec<u32>,
+    mut out_v2: Vec<u32>,
+) {
+    let nt: u64 = tv0.len()
+    for t in 0..nt {
+        let v0: u32 = tv0[t]
+        let v1: u32 = tv1[t]
+        let v2: u32 = tv2[t]
+        let s01: Vec<u32> = b3d_collect_edge_splits(es, pool, v0, v1)
+        let s12: Vec<u32> = b3d_collect_edge_splits(es, pool, v1, v2)
+        let s20: Vec<u32> = b3d_collect_edge_splits(es, pool, v2, v0)
+        if !cons.touched[t] && s01.len() == 0 && s12.len() == 0 && s20.len() == 0 {
+            out_v0.push(v0)
+            out_v1.push(v1)
+            out_v2.push(v2)
+            continue
+        }
+
+        let p0x: f64 = pool.vx[v0.to_u64()]
+        let p0y: f64 = pool.vy[v0.to_u64()]
+        let p0z: f64 = pool.vz[v0.to_u64()]
+        let p1x: f64 = pool.vx[v1.to_u64()]
+        let p1y: f64 = pool.vy[v1.to_u64()]
+        let p1z: f64 = pool.vz[v1.to_u64()]
+        let p2x: f64 = pool.vx[v2.to_u64()]
+        let p2y: f64 = pool.vy[v2.to_u64()]
+        let p2z: f64 = pool.vz[v2.to_u64()]
+        let e1x: f64 = p1x - p0x
+        let e1y: f64 = p1y - p0y
+        let e1z: f64 = p1z - p0z
+        let e2x: f64 = p2x - p0x
+        let e2y: f64 = p2y - p0y
+        let e2z: f64 = p2z - p0z
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        let mode: u32 = b3d_proj_mode(nx, ny, nz)
+
+        let q0x: f64 = b3d_proj_u(mode, p0x, p0y, p0z)
+        let q0y: f64 = b3d_proj_v(mode, p0x, p0y, p0z)
+        let q1x: f64 = b3d_proj_u(mode, p1x, p1y, p1z)
+        let q1y: f64 = b3d_proj_v(mode, p1x, p1y, p1z)
+        let q2x: f64 = b3d_proj_u(mode, p2x, p2y, p2z)
+        let q2y: f64 = b3d_proj_v(mode, p2x, p2y, p2z)
+        let area2: f64 = std.f64.abs(b3d_orient2d(q0x, q0y, q1x, q1y, q2x, q2y))
+        let o_eps: f64 = std.f64.max(1e-18, area2 * 1e-12)
+
+        let lt: B3dLocalTri = B3dLocalTri {
+            gids: [v0, v1, v2],
+            px: [q0x, q1x, q2x],
+            py: [q0y, q1y, q2y],
+            t0: [0u32], t1: [1u32], t2: [2u32],
+            alive: [true],
+            orient_eps: o_eps,
+        }
+
+        // Add boundary split vertices projected strictly onto their 2D boundary edges.
+        let l01: Vec<u32> = []
+        for k in 0..s01.len() {
+            let gid: u32 = s01[k]
+            let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
+            if existing != B3D_NIL { continue }
+            let (_, s) = b3d_pt_on_seg3(pool, gid, v0, v1, edge_eps * 2.0)
+            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let lid: u32 = lt.gids.len().to_u32()
+            lt.gids.push(gid)
+            lt.px.push(q0x + ss * (q1x - q0x))
+            lt.py.push(q0y + ss * (q1y - q0y))
+            l01.push(lid)
+        }
+        let l12: Vec<u32> = []
+        for k in 0..s12.len() {
+            let gid: u32 = s12[k]
+            let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
+            if existing != B3D_NIL { continue }
+            let (_, s) = b3d_pt_on_seg3(pool, gid, v1, v2, edge_eps * 2.0)
+            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let lid: u32 = lt.gids.len().to_u32()
+            lt.gids.push(gid)
+            lt.px.push(q1x + ss * (q2x - q1x))
+            lt.py.push(q1y + ss * (q2y - q1y))
+            l12.push(lid)
+        }
+        let l20: Vec<u32> = []
+        for k in 0..s20.len() {
+            let gid: u32 = s20[k]
+            let existing: u32 = b3d_find_local_gid(lt.gids.view_of(), gid)
+            if existing != B3D_NIL { continue }
+            let (_, s) = b3d_pt_on_seg3(pool, gid, v2, v0, edge_eps * 2.0)
+            let ss: f64 = std.f64.clamp(s, 1e-9, 1.0 - 1e-9)
+            let lid: u32 = lt.gids.len().to_u32()
+            lt.gids.push(gid)
+            lt.px.push(q2x + ss * (q0x - q2x))
+            lt.py.push(q2y + ss * (q0y - q2y))
+            l20.push(lid)
+        }
+
+        // Subdivide the 3 outer boundary edges (guaranteed zero extra boundary Steiner points).
+        b3d_lt_split_boundary(mut lt, 0u32, 1u32, l01.view_of())
+        b3d_lt_split_boundary(mut lt, 1u32, 2u32, l12.view_of())
+        b3d_lt_split_boundary(mut lt, 2u32, 0u32, l20.view_of())
+
+        // Add strictly interior vertices and insert them into the triangulation.
+        let pcur: u32 = cons.pt_head[t]
+        while pcur != B3D_NIL {
+            let gid: u32 = cons.pt_v[pcur.to_u64()]
+            if b3d_find_local_gid(lt.gids.view_of(), gid) == B3D_NIL {
+                let gi: u64 = gid.to_u64()
+                let ux: f64 = b3d_proj_u(mode, pool.vx[gi], pool.vy[gi], pool.vz[gi])
+                let uy: f64 = b3d_proj_v(mode, pool.vx[gi], pool.vy[gi], pool.vz[gi])
+                // Ensure vertex truly lies inside triangle (skip any vertex sitting outside boundary edge).
+                if b3d_orient2d(q0x, q0y, q1x, q1y, ux, uy) > o_eps &&
+                   b3d_orient2d(q1x, q1y, q2x, q2y, ux, uy) > o_eps &&
+                   b3d_orient2d(q2x, q2y, q0x, q0y, ux, uy) > o_eps {
+                    let lid: u32 = lt.gids.len().to_u32()
+                    lt.gids.push(gid)
+                    lt.px.push(ux)
+                    lt.py.push(uy)
+                    b3d_lt_insert_interior_pt(mut lt, lid)
+                }
+            }
+            pcur = cons.pt_next[pcur.to_u64()]
+        }
+
+        // Enforce all constraint segments whose endpoints exist in local vertex table.
+        let scur: u32 = cons.seg_head[t]
+        while scur != B3D_NIL {
+            let ga: u32 = cons.seg_a[scur.to_u64()]
+            let gb: u32 = cons.seg_b[scur.to_u64()]
+            let la: u32 = b3d_find_local_gid(lt.gids.view_of(), ga)
+            let lb: u32 = b3d_find_local_gid(lt.gids.view_of(), gb)
+            if la != B3D_NIL && lb != B3D_NIL && la != lb {
+                b3d_lt_enforce_seg(mut lt, la, lb)
+            }
+            scur = cons.seg_next[scur.to_u64()]
+        }
+
+        for i in 0..lt.t0.len() {
+            if !lt.alive[i] { continue }
+            out_v0.push(lt.gids[lt.t0[i].to_u64()])
+            out_v1.push(lt.gids[lt.t1[i].to_u64()])
+            out_v2.push(lt.gids[lt.t2[i].to_u64()])
+        }
+    }
+}
+
+// Classifies a sub-triangle centroid & unit normal against `other` mesh using BVH coplanar lookup
+// followed by a 5-ray normalized irrational-slope BVH parity vote.
+priv fn b3d_classify_tri(
+    pool: B3dPool,
+    v0: u32, v1: u32, v2: u32,
+    verts_orig: [f64],
+    bvh: ColBvh,
+    plane_eps: f64,
+    edge_eps: f64,
+    diag2: f64,
+) -> i32 {
+    if bvh.n_minx.len() == 0 { return B3D_CLASS_OUT }
+    let x0: f64 = pool.vx[v0.to_u64()]
+    let y0: f64 = pool.vy[v0.to_u64()]
+    let z0: f64 = pool.vz[v0.to_u64()]
+    let x1: f64 = pool.vx[v1.to_u64()]
+    let y1: f64 = pool.vy[v1.to_u64()]
+    let z1: f64 = pool.vz[v1.to_u64()]
+    let x2: f64 = pool.vx[v2.to_u64()]
+    let y2: f64 = pool.vy[v2.to_u64()]
+    let z2: f64 = pool.vz[v2.to_u64()]
+
+    let e1x: f64 = x1 - x0
+    let e1y: f64 = y1 - y0
+    let e1z: f64 = z1 - z0
+    let e2x: f64 = x2 - x0
+    let e2y: f64 = y2 - y0
+    let e2z: f64 = z2 - z0
+    let nx: f64 = e1y * e2z - e1z * e2y
+    let ny: f64 = e1z * e2x - e1x * e2z
+    let nz: f64 = e1x * e2y - e1y * e2x
+    let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+    if nlen <= 1e-12 * diag2 { return -1i32 }
+    nx /= nlen
+    ny /= nlen
+    nz /= nlen
+
+    let cx: f64 = (x0 + x1 + x2) / 3.0
+    let cy: f64 = (y0 + y1 + y2) / 3.0
+    let cz: f64 = (z0 + z1 + z2) / 3.0
+
+    // Fast root AABB reject.
+    if cx < bvh.n_minx[0] - plane_eps || cx > bvh.n_maxx[0] + plane_eps ||
+       cy < bvh.n_miny[0] - plane_eps || cy > bvh.n_maxy[0] + plane_eps ||
+       cz < bvh.n_minz[0] - plane_eps || cz > bvh.n_maxz[0] + plane_eps {
+        return B3D_CLASS_OUT
+    }
+
+    // Check coplanar overlap via BVH leaf search.
+    let stack: Vec<u32> = [0u32]
+    while stack.len() > 0 {
+        let ni: u64 = (stack.pop() ?? 0u32).to_u64()
+        if cx < bvh.n_minx[ni] - plane_eps || cx > bvh.n_maxx[ni] + plane_eps ||
+           cy < bvh.n_miny[ni] - plane_eps || cy > bvh.n_maxy[ni] + plane_eps ||
+           cz < bvh.n_minz[ni] - plane_eps || cz > bvh.n_maxz[ni] + plane_eps {
+            continue
+        }
+        let cnt: u64 = bvh.n_count[ni].to_u64()
+        if cnt > 0 {
+            let start: u64 = bvh.n_start[ni].to_u64()
+            for k in start..(start + cnt) {
+                let tb: u64 = bvh.order[k].to_u64()
+                if cx < bvh.t_minx[tb] - plane_eps || cx > bvh.t_maxx[tb] + plane_eps ||
+                   cy < bvh.t_miny[tb] - plane_eps || cy > bvh.t_maxy[tb] + plane_eps ||
+                   cz < bvh.t_minz[tb] - plane_eps || cz > bvh.t_maxz[tb] + plane_eps {
+                    continue
+                }
+                let nbx: f64 = bvh.t_nx[tb]
+                let nby: f64 = bvh.t_ny[tb]
+                let nbz: f64 = bvh.t_nz[tb]
+                let nd: f64 = nx * nbx + ny * nby + nz * nbz
+                if std.f64.abs(nd) <= 0.999 { continue }
+                let pd: f64 = nbx * cx + nby * cy + nbz * cz - bvh.t_pd[tb]
+                if std.f64.abs(pd) > plane_eps { continue }
+
+                let bi0: u64 = bvh.t_i0[tb].to_u64()
+                let bi1: u64 = bvh.t_i1[tb].to_u64()
+                let bi2: u64 = bvh.t_i2[tb].to_u64()
+                let mode: u32 = b3d_proj_mode(nbx, nby, nbz)
+                let a0x: f64 = b3d_proj_u(mode, verts_orig[bi0 * 3], verts_orig[bi0 * 3 + 1], verts_orig[bi0 * 3 + 2])
+                let a0y: f64 = b3d_proj_v(mode, verts_orig[bi0 * 3], verts_orig[bi0 * 3 + 1], verts_orig[bi0 * 3 + 2])
+                let a1x: f64 = b3d_proj_u(mode, verts_orig[bi1 * 3], verts_orig[bi1 * 3 + 1], verts_orig[bi1 * 3 + 2])
+                let a1y: f64 = b3d_proj_v(mode, verts_orig[bi1 * 3], verts_orig[bi1 * 3 + 1], verts_orig[bi1 * 3 + 2])
+                let a2x: f64 = b3d_proj_u(mode, verts_orig[bi2 * 3], verts_orig[bi2 * 3 + 1], verts_orig[bi2 * 3 + 2])
+                let a2y: f64 = b3d_proj_v(mode, verts_orig[bi2 * 3], verts_orig[bi2 * 3 + 1], verts_orig[bi2 * 3 + 2])
+                let cu: f64 = b3d_proj_u(mode, cx, cy, cz)
+                let cv: f64 = b3d_proj_v(mode, cx, cy, cz)
+                if b3d_line_dist(a0x, a0y, a1x, a1y, cu, cv) >= -edge_eps &&
+                   b3d_line_dist(a1x, a1y, a2x, a2y, cu, cv) >= -edge_eps &&
+                   b3d_line_dist(a2x, a2y, a0x, a0y, cu, cv) >= -edge_eps {
+                    return if nd > 0.0 { B3D_CLASS_COP_SAME } else { B3D_CLASS_COP_OPP }
+                }
+            }
+        } else {
+            stack.push(bvh.n_left[ni])
+            stack.push(bvh.n_right[ni])
+        }
+    }
+
+    // 5-ray BVH parity vote with normalized irrational slopes covering all 3 axes.
+    let rx: [f64; 5] = [1.0, -0.219, 0.193, -1.0, 0.281]
+    let ry: [f64; 5] = [0.137, 1.0, -0.247, 0.311, -1.0]
+    let rz: [f64; 5] = [0.271, 0.183, 1.0, -0.173, -0.149]
+
+    let attempt: u32 = 0u32
+    let px: f64 = cx
+    let py: f64 = cy
+    let pz: f64 = cz
+    while attempt < 2u32 {
+        let valid_votes: i32 = 0i32
+        let inside_votes: i32 = 0i32
+        for ri in 0..5 {
+            let dlen: f64 = std.f64.sqrt(rx[ri] * rx[ri] + ry[ri] * ry[ri] + rz[ri] * rz[ri])
+            let r: i32 = col_bvh_ray_parity(px, py, pz, rx[ri] / dlen, ry[ri] / dlen, rz[ri] / dlen, verts_orig, bvh)
+            if r >= 0i32 {
+                valid_votes += 1i32
+                inside_votes += r
+            }
+        }
+        if valid_votes > 0i32 {
+            return if inside_votes * 2i32 > valid_votes { B3D_CLASS_IN } else { B3D_CLASS_OUT }
+        }
+        px = 0.43 * x0 + 0.31 * x1 + 0.26 * x2
+        py = 0.43 * y0 + 0.31 * y1 + 0.26 * y2
+        pz = 0.43 * z0 + 0.31 * z1 + 0.26 * z2
+        attempt += 1u32
+    }
+    B3D_CLASS_OUT
+}
+
+priv fn b3d_emit_final(
+    mut f0: Vec<u32>, mut f1: Vec<u32>, mut f2: Vec<u32>, mut falive: Vec<bool>,
+    mut tri_map: Map<u64, u32>, mut tri_next: Vec<u32>,
+    a_in: u32, b_in: u32, c_in: u32,
+) {
+    if a_in == b_in || b_in == c_in || c_in == a_in { return }
+    // Rotate so smallest vertex index is first.
+    let a: u32 = a_in
+    let b: u32 = b_in
+    let c: u32 = c_in
+    if b < a && b < c {
+        a = b_in; b = c_in; c = a_in
+    } else if c < a && c < b {
+        a = c_in; b = a_in; c = b_in
+    }
+    let key: u64 = b3d_edge_key(a, if b < c { b } else { c })
+    let cur: u32 = tri_map.lookup(key) ?? B3D_NIL
+    while cur != B3D_NIL {
+        let ci: u64 = cur.to_u64()
+        if falive[ci] && f0[ci] == a {
+            if f1[ci] == b && f2[ci] == c {
+                // Identical duplicate triangle.
+                return
+            }
+            if f1[ci] == c && f2[ci] == b {
+                // Canceling opposite-wound pair.
+                falive[ci] = false
+                return
+            }
+        }
+        cur = tri_next[ci]
+    }
+    let idx: u32 = f0.len().to_u32()
+    f0.push(a)
+    f1.push(b)
+    f2.push(c)
+    falive.push(true)
+    tri_next.push(tri_map.lookup(key) ?? B3D_NIL)
+    tri_map.insert(key, idx)
+}
+
+priv fn b3d_clone_mesh(verts: [f64], tris: [u32]) -> Mesh {
+    let ov: Vec<f64> = []
+    let ot: Vec<u32> = []
+    for i in 0..verts.len() { ov.push(verts[i]) }
+    for i in 0..tris.len() { ot.push(tris[i]) }
+    Mesh { verts: ov, tris: ot }
+}
+
+priv fn b3d_compact_mesh(pool: B3dPool, f0: [u32], f1: [u32], f2: [u32], falive: [bool]) -> Mesh {
+    let nv: u64 = pool.vx.len()
+    let remap: Vec<u32> = []
+    for _ in 0..nv { remap.push(B3D_NIL) }
+    let out_v: Vec<f64> = []
+    let out_t: Vec<u32> = []
+    for i in 0..f0.len() {
+        if !falive[i] { continue }
+        let g0: u32 = f0[i]
+        let g1: u32 = f1[i]
+        let g2: u32 = f2[i]
+        let n0: u32 = remap[g0.to_u64()]
+        if n0 == B3D_NIL {
+            n0 = (out_v.len() / 3).to_u32()
+            remap[g0.to_u64()] = n0
+            out_v.push(pool.vx[g0.to_u64()])
+            out_v.push(pool.vy[g0.to_u64()])
+            out_v.push(pool.vz[g0.to_u64()])
+        }
+        let n1: u32 = remap[g1.to_u64()]
+        if n1 == B3D_NIL {
+            n1 = (out_v.len() / 3).to_u32()
+            remap[g1.to_u64()] = n1
+            out_v.push(pool.vx[g1.to_u64()])
+            out_v.push(pool.vy[g1.to_u64()])
+            out_v.push(pool.vz[g1.to_u64()])
+        }
+        let n2: u32 = remap[g2.to_u64()]
+        if n2 == B3D_NIL {
+            n2 = (out_v.len() / 3).to_u32()
+            remap[g2.to_u64()] = n2
+            out_v.push(pool.vx[g2.to_u64()])
+            out_v.push(pool.vy[g2.to_u64()])
+            out_v.push(pool.vz[g2.to_u64()])
+        }
+        out_t.push(n0)
+        out_t.push(n1)
+        out_t.push(n2)
+    }
+    Mesh { verts: out_v, tris: out_t }
+}
+
+// Performs 3D Solid Boolean CSG between two closed, outward-CCW manifold meshes.
+// op: 0u32 = UNION, 1u32 = SUBTRACT (A - B), 2u32 = INTERSECT.
+pub fn solid_boolean_3d(
+    op: u32,
+    verts_a: [f64],
+    tris_a: [u32],
+    verts_b: [f64],
+    tris_b: [u32],
+) -> Mesh {
+    if op > 2u32 { return mesh_empty() }
+    if verts_a.len() % 3 != 0 || tris_a.len() % 3 != 0 || verts_b.len() % 3 != 0 || tris_b.len() % 3 != 0 {
+        return mesh_empty()
+    }
+    let nva: u64 = verts_a.len() / 3
+    let nta: u64 = tris_a.len() / 3
+    let nvb: u64 = verts_b.len() / 3
+    let ntb: u64 = tris_b.len() / 3
+    let a_empty: bool = nva < 3 || nta == 0
+    let b_empty: bool = nvb < 3 || ntb == 0
+    if a_empty && b_empty { return mesh_empty() }
+    if a_empty {
+        return if op == 0u32 { b3d_clone_mesh(verts_b, tris_b) } else { mesh_empty() }
+    }
+    if b_empty {
+        return if op == 2u32 { mesh_empty() } else { b3d_clone_mesh(verts_a, tris_a) }
+    }
+
+    // Compute per-operand and combined bounding boxes.
+    let minx: f64 = std.f64.INFINITY
+    let miny: f64 = std.f64.INFINITY
+    let minz: f64 = std.f64.INFINITY
+    let maxx: f64 = std.f64.NEG_INFINITY
+    let maxy: f64 = std.f64.NEG_INFINITY
+    let maxz: f64 = std.f64.NEG_INFINITY
+    let aminx: f64 = std.f64.INFINITY
+    let aminy: f64 = std.f64.INFINITY
+    let aminz: f64 = std.f64.INFINITY
+    let amaxx: f64 = std.f64.NEG_INFINITY
+    let amaxy: f64 = std.f64.NEG_INFINITY
+    let amaxz: f64 = std.f64.NEG_INFINITY
+    for i in 0..nva {
+        let x: f64 = verts_a[i * 3]
+        let y: f64 = verts_a[i * 3 + 1]
+        let z: f64 = verts_a[i * 3 + 2]
+        if !b3d_is_finite(x) || !b3d_is_finite(y) || !b3d_is_finite(z) { return mesh_empty() }
+        if x < aminx { aminx = x }
+        if y < aminy { aminy = y }
+        if z < aminz { aminz = z }
+        if x > amaxx { amaxx = x }
+        if y > amaxy { amaxy = y }
+        if z > amaxz { amaxz = z }
+    }
+    let bminx: f64 = std.f64.INFINITY
+    let bminy: f64 = std.f64.INFINITY
+    let bminz: f64 = std.f64.INFINITY
+    let bmaxx: f64 = std.f64.NEG_INFINITY
+    let bmaxy: f64 = std.f64.NEG_INFINITY
+    let bmaxz: f64 = std.f64.NEG_INFINITY
+    for i in 0..nvb {
+        let x: f64 = verts_b[i * 3]
+        let y: f64 = verts_b[i * 3 + 1]
+        let z: f64 = verts_b[i * 3 + 2]
+        if !b3d_is_finite(x) || !b3d_is_finite(y) || !b3d_is_finite(z) { return mesh_empty() }
+        if x < bminx { bminx = x }
+        if y < bminy { bminy = y }
+        if z < bminz { bminz = z }
+        if x > bmaxx { bmaxx = x }
+        if y > bmaxy { bmaxy = y }
+        if z > bmaxz { bmaxz = z }
+    }
+    minx = std.f64.min(aminx, bminx)
+    miny = std.f64.min(aminy, bminy)
+    minz = std.f64.min(aminz, bminz)
+    maxx = std.f64.max(amaxx, bmaxx)
+    maxy = std.f64.max(amaxy, bmaxy)
+    maxz = std.f64.max(amaxz, bmaxz)
+
+    let dx_bb: f64 = maxx - minx
+    let dy_bb: f64 = maxy - miny
+    let dz_bb: f64 = maxz - minz
+    let diag: f64 = std.f64.max(1.0, std.f64.sqrt(dx_bb * dx_bb + dy_bb * dy_bb + dz_bb * dz_bb))
+    let diag2: f64 = diag * diag
+    let weld_eps: f64 = std.f64.max(1e-6, diag * 1e-8)
+    let plane_eps: f64 = 4.0 * weld_eps
+    let edge_eps: f64 = 4.0 * weld_eps
+
+    // Fast disjoint-AABB reject.
+    if amaxx < bminx - plane_eps || bmaxx < aminx - plane_eps ||
+       amaxy < bminy - plane_eps || bmaxy < aminy - plane_eps ||
+       amaxz < bminz - plane_eps || bmaxz < aminz - plane_eps {
+        if op == 2u32 { return mesh_empty() }
+        if op == 1u32 { return b3d_clone_mesh(verts_a, tris_a) }
+        let uv: Vec<f64> = []
+        let ut: Vec<u32> = []
+        for i in 0..verts_a.len() { uv.push(verts_a[i]) }
+        for i in 0..tris_a.len() { ut.push(tris_a[i]) }
+        for i in 0..verts_b.len() { uv.push(verts_b[i]) }
+        let off: u32 = nva.to_u32()
+        for i in 0..tris_b.len() { ut.push(tris_b[i] + off) }
+        return Mesh { verts: uv, tris: ut }
+    }
+
+    // 1. Weld all input vertices into shared global pool.
+    let pool: B3dPool = b3d_pool_new(weld_eps)
+    let map_a: Vec<u32> = []
+    for i in 0..nva {
+        map_a.push(b3d_weld(mut pool, verts_a[i * 3], verts_a[i * 3 + 1], verts_a[i * 3 + 2]))
+    }
+    let map_b: Vec<u32> = []
+    for i in 0..nvb {
+        map_b.push(b3d_weld(mut pool, verts_b[i * 3], verts_b[i * 3 + 1], verts_b[i * 3 + 2]))
+    }
+
+    let ta0: Vec<u32> = []
+    let ta1: Vec<u32> = []
+    let ta2: Vec<u32> = []
+    let ta_flat: Vec<u32> = []
+    for t in 0..nta {
+        let i0: u64 = tris_a[t * 3].to_u64()
+        let i1: u64 = tris_a[t * 3 + 1].to_u64()
+        let i2: u64 = tris_a[t * 3 + 2].to_u64()
+        if i0 >= nva || i1 >= nva || i2 >= nva { continue }
+        let u0: u32 = map_a[i0]
+        let u1: u32 = map_a[i1]
+        let u2: u32 = map_a[i2]
+        if u0 == u1 || u1 == u2 || u2 == u0 { continue }
+        let e1x: f64 = pool.vx[u1.to_u64()] - pool.vx[u0.to_u64()]
+        let e1y: f64 = pool.vy[u1.to_u64()] - pool.vy[u0.to_u64()]
+        let e1z: f64 = pool.vz[u1.to_u64()] - pool.vz[u0.to_u64()]
+        let e2x: f64 = pool.vx[u2.to_u64()] - pool.vx[u0.to_u64()]
+        let e2y: f64 = pool.vy[u2.to_u64()] - pool.vy[u0.to_u64()]
+        let e2z: f64 = pool.vz[u2.to_u64()] - pool.vz[u0.to_u64()]
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        if nx * nx + ny * ny + nz * nz <= 1e-24 * diag2 * diag2 { continue }
+        ta0.push(u0); ta1.push(u1); ta2.push(u2)
+        ta_flat.push(u0); ta_flat.push(u1); ta_flat.push(u2)
+    }
+
+    let tb0: Vec<u32> = []
+    let tb1: Vec<u32> = []
+    let tb2: Vec<u32> = []
+    let tb_flat: Vec<u32> = []
+    for t in 0..ntb {
+        let i0: u64 = tris_b[t * 3].to_u64()
+        let i1: u64 = tris_b[t * 3 + 1].to_u64()
+        let i2: u64 = tris_b[t * 3 + 2].to_u64()
+        if i0 >= nvb || i1 >= nvb || i2 >= nvb { continue }
+        let u0: u32 = map_b[i0]
+        let u1: u32 = map_b[i1]
+        let u2: u32 = map_b[i2]
+        if u0 == u1 || u1 == u2 || u2 == u0 { continue }
+        let e1x: f64 = pool.vx[u1.to_u64()] - pool.vx[u0.to_u64()]
+        let e1y: f64 = pool.vy[u1.to_u64()] - pool.vy[u0.to_u64()]
+        let e1z: f64 = pool.vz[u1.to_u64()] - pool.vz[u0.to_u64()]
+        let e2x: f64 = pool.vx[u2.to_u64()] - pool.vx[u0.to_u64()]
+        let e2y: f64 = pool.vy[u2.to_u64()] - pool.vy[u0.to_u64()]
+        let e2z: f64 = pool.vz[u2.to_u64()] - pool.vz[u0.to_u64()]
+        let nx: f64 = e1y * e2z - e1z * e2y
+        let ny: f64 = e1z * e2x - e1x * e2z
+        let nz: f64 = e1x * e2y - e1y * e2x
+        if nx * nx + ny * ny + nz * nz <= 1e-24 * diag2 * diag2 { continue }
+        tb0.push(u0); tb1.push(u1); tb2.push(u2)
+        tb_flat.push(u0); tb_flat.push(u1); tb_flat.push(u2)
+    }
+
+    let c_nta: u64 = ta0.len()
+    let c_ntb: u64 = tb0.len()
+    if c_nta == 0 || c_ntb == 0 {
+        if c_nta == 0 && c_ntb == 0 { return mesh_empty() }
+        if c_nta == 0 { return if op == 0u32 { b3d_clone_mesh(verts_b, tris_b) } else { mesh_empty() } }
+        return if op == 2u32 { mesh_empty() } else { b3d_clone_mesh(verts_a, tris_a) }
+    }
+
+    // Immutable snapshot of welded original vertices for BVHs and ray classification.
+    let nv_orig: u64 = pool.vx.len()
+    let verts_orig: Vec<f64> = []
+    for i in 0..nv_orig {
+        verts_orig.push(pool.vx[i])
+        verts_orig.push(pool.vy[i])
+        verts_orig.push(pool.vz[i])
+    }
+    let bvh_a: ColBvh = col_build_bvh(verts_orig.view_of(), ta_flat.view_of(), nv_orig, c_nta)
+    let bvh_b: ColBvh = col_build_bvh(verts_orig.view_of(), tb_flat.view_of(), nv_orig, c_ntb)
+
+    // 2. BVH-accelerated triangle-triangle intersection discovery (coplanar + transverse).
+    let cons_a: B3dConstraints = b3d_constraints_new(c_nta)
+    let cons_b: B3dConstraints = b3d_constraints_new(c_ntb)
+    let stack: Vec<u32> = []
+
+    for ta in 0..c_nta {
+        let a0: u32 = ta0[ta]
+        let a1: u32 = ta1[ta]
+        let a2: u32 = ta2[ta]
+        let ax0: f64 = pool.vx[a0.to_u64()]
+        let ay0: f64 = pool.vy[a0.to_u64()]
+        let az0: f64 = pool.vz[a0.to_u64()]
+        let ax1: f64 = pool.vx[a1.to_u64()]
+        let ay1: f64 = pool.vy[a1.to_u64()]
+        let az1: f64 = pool.vz[a1.to_u64()]
+        let ax2: f64 = pool.vx[a2.to_u64()]
+        let ay2: f64 = pool.vy[a2.to_u64()]
+        let az2: f64 = pool.vz[a2.to_u64()]
+
+        let ta_minx: f64 = std.f64.min(ax0, std.f64.min(ax1, ax2)) - plane_eps
+        let ta_miny: f64 = std.f64.min(ay0, std.f64.min(ay1, ay2)) - plane_eps
+        let ta_minz: f64 = std.f64.min(az0, std.f64.min(az1, az2)) - plane_eps
+        let ta_maxx: f64 = std.f64.max(ax0, std.f64.max(ax1, ax2)) + plane_eps
+        let ta_maxy: f64 = std.f64.max(ay0, std.f64.max(ay1, ay2)) + plane_eps
+        let ta_maxz: f64 = std.f64.max(az0, std.f64.max(az1, az2)) + plane_eps
+
+        let e1x: f64 = ax1 - ax0
+        let e1y: f64 = ay1 - ay0
+        let e1z: f64 = az1 - az0
+        let e2x: f64 = ax2 - ax0
+        let e2y: f64 = ay2 - ay0
+        let e2z: f64 = az2 - az0
+        let nax: f64 = e1y * e2z - e1z * e2y
+        let nay: f64 = e1z * e2x - e1x * e2z
+        let naz: f64 = e1x * e2y - e1y * e2x
+        let na_len: f64 = std.f64.sqrt(nax * nax + nay * nay + naz * naz)
+        if na_len <= 1e-12 * diag2 { continue }
+        nax /= na_len
+        nay /= na_len
+        naz /= na_len
+        let pa_d: f64 = nax * ax0 + nay * ay0 + naz * az0
+
+        stack.clear()
+        stack.push(0u32)
+        while stack.len() > 0 {
+            let ni: u64 = (stack.pop() ?? 0u32).to_u64()
+            if ta_maxx < bvh_b.n_minx[ni] || bvh_b.n_maxx[ni] < ta_minx ||
+               ta_maxy < bvh_b.n_miny[ni] || bvh_b.n_maxy[ni] < ta_miny ||
+               ta_maxz < bvh_b.n_minz[ni] || bvh_b.n_maxz[ni] < ta_minz {
+                continue
+            }
+            let cnt: u64 = bvh_b.n_count[ni].to_u64()
+            if cnt > 0 {
+                let start: u64 = bvh_b.n_start[ni].to_u64()
+                for k in start..(start + cnt) {
+                    let tb: u64 = bvh_b.order[k].to_u64()
+                    if ta_maxx < bvh_b.t_minx[tb] || bvh_b.t_maxx[tb] < ta_minx ||
+                       ta_maxy < bvh_b.t_miny[tb] || bvh_b.t_maxy[tb] < ta_miny ||
+                       ta_maxz < bvh_b.t_minz[tb] || bvh_b.t_maxz[tb] < ta_minz {
+                        continue
+                    }
+
+                    let b0: u32 = tb0[tb]
+                    let b1: u32 = tb1[tb]
+                    let b2: u32 = tb2[tb]
+                    let nbx: f64 = bvh_b.t_nx[tb]
+                    let nby: f64 = bvh_b.t_ny[tb]
+                    let nbz: f64 = bvh_b.t_nz[tb]
+                    let pb_d: f64 = bvh_b.t_pd[tb]
+
+                    let sa0: f64 = nbx * ax0 + nby * ay0 + nbz * az0 - pb_d
+                    let sa1: f64 = nbx * ax1 + nby * ay1 + nbz * az1 - pb_d
+                    let sa2: f64 = nbx * ax2 + nby * ay2 + nbz * az2 - pb_d
+                    if std.f64.abs(sa0) <= plane_eps { sa0 = 0.0 }
+                    if std.f64.abs(sa1) <= plane_eps { sa1 = 0.0 }
+                    if std.f64.abs(sa2) <= plane_eps { sa2 = 0.0 }
+                    if (sa0 > 0.0 && sa1 > 0.0 && sa2 > 0.0) || (sa0 < 0.0 && sa1 < 0.0 && sa2 < 0.0) {
+                        continue
+                    }
+
+                    let bx0: f64 = pool.vx[b0.to_u64()]
+                    let by0: f64 = pool.vy[b0.to_u64()]
+                    let bz0: f64 = pool.vz[b0.to_u64()]
+                    let bx1: f64 = pool.vx[b1.to_u64()]
+                    let by1: f64 = pool.vy[b1.to_u64()]
+                    let bz1: f64 = pool.vz[b1.to_u64()]
+                    let bx2: f64 = pool.vx[b2.to_u64()]
+                    let by2: f64 = pool.vy[b2.to_u64()]
+                    let bz2: f64 = pool.vz[b2.to_u64()]
+
+                    let sb0: f64 = nax * bx0 + nay * by0 + naz * bz0 - pa_d
+                    let sb1: f64 = nax * bx1 + nay * by1 + naz * bz1 - pa_d
+                    let sb2: f64 = nax * bx2 + nay * by2 + naz * bz2 - pa_d
+                    if std.f64.abs(sb0) <= plane_eps { sb0 = 0.0 }
+                    if std.f64.abs(sb1) <= plane_eps { sb1 = 0.0 }
+                    if std.f64.abs(sb2) <= plane_eps { sb2 = 0.0 }
+                    if (sb0 > 0.0 && sb1 > 0.0 && sb2 > 0.0) || (sb0 < 0.0 && sb1 < 0.0 && sb2 < 0.0) {
+                        continue
+                    }
+
+                    let ndot: f64 = nax * nbx + nay * nby + naz * nbz
+                    if std.f64.abs(ndot) > 0.999999 && sa0 == 0.0 && sa1 == 0.0 && sa2 == 0.0 && sb0 == 0.0 && sb1 == 0.0 && sb2 == 0.0 {
+                        // Coplanar branch: clip each triangle's 3 edges against the other triangle in 2D.
+                        let mode_a: u32 = b3d_proj_mode(nax, nay, naz)
+                        let ua0: f64 = b3d_proj_u(mode_a, ax0, ay0, az0)
+                        let va0: f64 = b3d_proj_v(mode_a, ax0, ay0, az0)
+                        let ua1: f64 = b3d_proj_u(mode_a, ax1, ay1, az1)
+                        let va1: f64 = b3d_proj_v(mode_a, ax1, ay1, az1)
+                        let ua2: f64 = b3d_proj_u(mode_a, ax2, ay2, az2)
+                        let va2: f64 = b3d_proj_v(mode_a, ax2, ay2, az2)
+                        b3d_record_coplanar_edge(mut pool, mut cons_a, ta, mode_a, b0, b1, ua0, va0, ua1, va1, ua2, va2, edge_eps)
+                        b3d_record_coplanar_edge(mut pool, mut cons_a, ta, mode_a, b1, b2, ua0, va0, ua1, va1, ua2, va2, edge_eps)
+                        b3d_record_coplanar_edge(mut pool, mut cons_a, ta, mode_a, b2, b0, ua0, va0, ua1, va1, ua2, va2, edge_eps)
+
+                        let mode_b: u32 = b3d_proj_mode(nbx, nby, nbz)
+                        let ub0: f64 = b3d_proj_u(mode_b, bx0, by0, bz0)
+                        let vb0: f64 = b3d_proj_v(mode_b, bx0, by0, bz0)
+                        let ub1: f64 = b3d_proj_u(mode_b, bx1, by1, bz1)
+                        let vb1: f64 = b3d_proj_v(mode_b, bx1, by1, bz1)
+                        let ub2: f64 = b3d_proj_u(mode_b, bx2, by2, bz2)
+                        let vb2: f64 = b3d_proj_v(mode_b, bx2, by2, bz2)
+                        b3d_record_coplanar_edge(mut pool, mut cons_b, tb, mode_b, a0, a1, ub0, vb0, ub1, vb1, ub2, vb2, edge_eps)
+                        b3d_record_coplanar_edge(mut pool, mut cons_b, tb, mode_b, a1, a2, ub0, vb0, ub1, vb1, ub2, vb2, edge_eps)
+                        b3d_record_coplanar_edge(mut pool, mut cons_b, tb, mode_b, a2, a0, ub0, vb0, ub1, vb1, ub2, vb2, edge_eps)
+                        continue
+                    }
+
+                    // Transverse branch.
+                    let dx: f64 = nay * nbz - naz * nby
+                    let dy: f64 = naz * nbx - nax * nbz
+                    let dz: f64 = nax * nby - nay * nbx
+                    let d_len: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+                    if d_len <= 1e-9 { continue }
+                    let udx: f64 = dx / d_len
+                    let udy: f64 = dy / d_len
+                    let udz: f64 = dz / d_len
+
+                    let ca: [f64; 6] = [0.0; 6]
+                    let cia: [u32; 2] = [B3D_NIL; 2]
+                    let cb: [f64; 6] = [0.0; 6]
+                    let cib: [u32; 2] = [B3D_NIL; 2]
+                    let oka: bool = b3d_tri_plane_cut_raw(pool, a0, a1, a2, sa0, sa1, sa2, mut ca, mut cia)
+                    let okb: bool = b3d_tri_plane_cut_raw(pool, b0, b1, b2, sb0, sb1, sb2, mut cb, mut cib)
+                    if !oka || !okb { continue }
+
+                    let ax_0: f64 = ca[0]
+                    let ay_0: f64 = ca[1]
+                    let az_0: f64 = ca[2]
+                    let ai_0: u32 = cia[0]
+                    let ax_1: f64 = ca[3]
+                    let ay_1: f64 = ca[4]
+                    let az_1: f64 = ca[5]
+                    let ai_1: u32 = cia[1]
+                    let at0: f64 = ax_0 * udx + ay_0 * udy + az_0 * udz
+                    let at1: f64 = ax_1 * udx + ay_1 * udy + az_1 * udz
+                    if at0 > at1 {
+                        let tt: f64 = at0; at0 = at1; at1 = tt
+                        let tx: f64 = ax_0; ax_0 = ax_1; ax_1 = tx
+                        let ty: f64 = ay_0; ay_0 = ay_1; ay_1 = ty
+                        let tz: f64 = az_0; az_0 = az_1; az_1 = tz
+                        let ti_tmp: u32 = ai_0; ai_0 = ai_1; ai_1 = ti_tmp
+                    }
+
+                    let bx_0: f64 = cb[0]
+                    let by_0: f64 = cb[1]
+                    let bz_0: f64 = cb[2]
+                    let bi_0: u32 = cib[0]
+                    let bx_1: f64 = cb[3]
+                    let by_1: f64 = cb[4]
+                    let bz_1: f64 = cb[5]
+                    let bi_1: u32 = cib[1]
+                    let bt0: f64 = bx_0 * udx + by_0 * udy + bz_0 * udz
+                    let bt1: f64 = bx_1 * udx + by_1 * udy + bz_1 * udz
+                    if bt0 > bt1 {
+                        let tt: f64 = bt0; bt0 = bt1; bt1 = tt
+                        let tx: f64 = bx_0; bx_0 = bx_1; bx_1 = tx
+                        let ty: f64 = by_0; by_0 = by_1; by_1 = ty
+                        let tz: f64 = bz_0; bz_0 = bz_1; bz_1 = tz
+                        let ti_tmp: u32 = bi_0; bi_0 = bi_1; bi_1 = ti_tmp
+                    }
+
+                    let ov0: f64 = std.f64.max(at0, bt0)
+                    let ov1: f64 = std.f64.min(at1, bt1)
+                    if ov1 < ov0 - weld_eps { continue }
+
+                    let vlo: u32 = if at0 >= bt0 {
+                        if ai_0 != B3D_NIL { ai_0 } else { b3d_weld(mut pool, ax_0, ay_0, az_0) }
+                    } else {
+                        if bi_0 != B3D_NIL { bi_0 } else { b3d_weld(mut pool, bx_0, by_0, bz_0) }
+                    }
+                    let vhi: u32 = if at1 <= bt1 {
+                        if ai_1 != B3D_NIL { ai_1 } else { b3d_weld(mut pool, ax_1, ay_1, az_1) }
+                    } else {
+                        if bi_1 != B3D_NIL { bi_1 } else { b3d_weld(mut pool, bx_1, by_1, bz_1) }
+                    }
+                    b3d_add_seg(mut cons_a, ta, vlo, vhi)
+                    b3d_add_seg(mut cons_b, tb, vlo, vhi)
+                }
+            } else {
+                stack.push(bvh_b.n_left[ni])
+                stack.push(bvh_b.n_right[ni])
+            }
+        }
+    }
+
+    // 3. Two-pass conformal edge-split propagation per mesh (guarantees 0 T-junctions).
+    let es_a: B3dEdgeSplits = b3d_splits_new()
+    for t in 0..c_nta {
+        b3d_pass1_tri(mut pool, mut cons_a, mut es_a, t, ta0[t], ta1[t], ta2[t], edge_eps)
+    }
+    let es_b: B3dEdgeSplits = b3d_splits_new()
+    for t in 0..c_ntb {
+        b3d_pass1_tri(mut pool, mut cons_b, mut es_b, t, tb0[t], tb1[t], tb2[t], edge_eps)
+    }
+
+    // 4. Local 2D constrained triangulation per dirty triangle.
+    let sub_a0: Vec<u32> = []
+    let sub_a1: Vec<u32> = []
+    let sub_a2: Vec<u32> = []
+    b3d_pass2_mesh(pool, ta0.view_of(), ta1.view_of(), ta2.view_of(), cons_a, es_a, edge_eps, mut sub_a0, mut sub_a1, mut sub_a2)
+
+    let sub_b0: Vec<u32> = []
+    let sub_b1: Vec<u32> = []
+    let sub_b2: Vec<u32> = []
+    b3d_pass2_mesh(pool, tb0.view_of(), tb1.view_of(), tb2.view_of(), cons_b, es_b, edge_eps, mut sub_b0, mut sub_b1, mut sub_b2)
+
+    // 5. Classify sub-triangles & apply Boolean truth table.
+    let f0: Vec<u32> = []
+    let f1: Vec<u32> = []
+    let f2: Vec<u32> = []
+    let falive: Vec<bool> = []
+    let tri_map: Map<u64, u32> = Map.new()
+    let tri_next: Vec<u32> = []
+
+    for i in 0..sub_a0.len() {
+        let a: u32 = sub_a0[i]
+        let b: u32 = sub_a1[i]
+        let c: u32 = sub_a2[i]
+        let cls: i32 = b3d_classify_tri(pool, a, b, c, verts_orig.view_of(), bvh_b, plane_eps, edge_eps, diag2)
+        if cls < 0i32 { continue }
+        let keep: bool = false
+        if op == 0u32 {
+            keep = cls == B3D_CLASS_OUT || cls == B3D_CLASS_COP_SAME
+        } else if op == 1u32 {
+            keep = cls == B3D_CLASS_OUT || cls == B3D_CLASS_COP_OPP
+        } else {
+            keep = cls == B3D_CLASS_IN || cls == B3D_CLASS_COP_SAME
+        }
+        if keep {
+            b3d_emit_final(mut f0, mut f1, mut f2, mut falive, mut tri_map, mut tri_next, a, b, c)
+        }
+    }
+
+    for i in 0..sub_b0.len() {
+        let a: u32 = sub_b0[i]
+        let b: u32 = sub_b1[i]
+        let c: u32 = sub_b2[i]
+        let cls: i32 = b3d_classify_tri(pool, a, b, c, verts_orig.view_of(), bvh_a, plane_eps, edge_eps, diag2)
+        if cls < 0i32 { continue }
+        if op == 0u32 {
+            if cls == B3D_CLASS_OUT {
+                b3d_emit_final(mut f0, mut f1, mut f2, mut falive, mut tri_map, mut tri_next, a, b, c)
+            }
+        } else if op == 1u32 {
+            if cls == B3D_CLASS_IN {
+                b3d_emit_final(mut f0, mut f1, mut f2, mut falive, mut tri_map, mut tri_next, a, c, b)
+            }
+        } else {
+            if cls == B3D_CLASS_IN {
+                b3d_emit_final(mut f0, mut f1, mut f2, mut falive, mut tri_map, mut tri_next, a, b, c)
+            }
+        }
+    }
+
+    b3d_compact_mesh(pool, f0.view_of(), f1.view_of(), f2.view_of(), falive.view_of())
+}

@@ -303,3 +303,165 @@ test "interference detection BVH strict Moller 1997 and containment" {
     assert poly_check_interference(box10.verts.view_of(), box10.tris.view_of(), ov_b.view_of(), box10.tris.view_of(), 0.15, mut sum) == 1u32
 }
 
+priv fn test_csg_circle_ring(r: f64, segs: u32) -> CrossSection {
+    let xy: Vec<f64> = []
+    for i in 0..segs {
+        let ang: f64 = 2.0 * std.f64.PI * i.to_f64() / segs.to_f64()
+        xy.push(r * std.f64.cos(ang))
+        xy.push(r * std.f64.sin(ang))
+    }
+    CrossSection { xy: xy, offsets: [0u32] }
+}
+
+test "solid_boolean_3d overlapping boxes" {
+    let a: Mesh = solid_box(10.0, 10.0, 10.0, false)
+    let bv: Vec<f64> = test_translate_verts(a.verts.view_of(), 5.0, 5.0, 0.0)
+
+    let mu: Mesh = solid_boolean_3d(0u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+    assert ru.is_manifold
+    assert ru.open_edges == 0u32
+    assert ru.non_manifold_edges == 0u32
+    assert ru.components == 1u32
+    assert std.f64.abs(ru.volume - 1750.0) < 0.1
+
+    let ms: Mesh = solid_boolean_3d(1u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+    assert rs.is_manifold
+    assert rs.open_edges == 0u32
+    assert rs.non_manifold_edges == 0u32
+    assert rs.components == 1u32
+    assert std.f64.abs(rs.volume - 750.0) < 0.1
+
+    let mi: Mesh = solid_boolean_3d(2u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    let ri: MeshReport = validate_mesh(mi.verts.view_of(), mi.tris.view_of())
+    assert ri.is_manifold
+    assert ri.open_edges == 0u32
+    assert ri.non_manifold_edges == 0u32
+    assert ri.components == 1u32
+    assert std.f64.abs(ri.volume - 250.0) < 0.1
+}
+
+test "solid_boolean_3d flush touching boxes" {
+    let a: Mesh = solid_box(10.0, 10.0, 10.0, false)
+    let bv: Vec<f64> = test_translate_verts(a.verts.view_of(), 10.0, 0.0, 0.0)
+
+    let mu: Mesh = solid_boolean_3d(0u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+    assert ru.is_manifold
+    assert ru.open_edges == 0u32
+    assert ru.non_manifold_edges == 0u32
+    assert ru.components == 1u32
+    assert std.f64.abs(ru.volume - 2000.0) < 0.1
+
+    let ms: Mesh = solid_boolean_3d(1u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+    assert rs.is_manifold
+    assert rs.open_edges == 0u32
+    assert rs.non_manifold_edges == 0u32
+    assert std.f64.abs(rs.volume - 1000.0) < 0.1
+
+    let mi: Mesh = solid_boolean_3d(2u32, a.verts.view_of(), a.tris.view_of(), bv.view_of(), a.tris.view_of())
+    assert mi.tris.len() == 0
+}
+
+test "solid_boolean_3d coplanar step union subtract intersect" {
+    let base: Mesh = solid_box(20.0, 10.0, 10.0, false)
+    let step: Mesh = solid_box(10.0, 10.0, 10.0, false)
+    let step_v: Vec<f64> = test_translate_verts(step.verts.view_of(), 0.0, 10.0, 0.0)
+
+    let mu: Mesh = solid_boolean_3d(0u32, base.verts.view_of(), base.tris.view_of(), step_v.view_of(), step.tris.view_of())
+    let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+    assert ru.is_manifold
+    assert ru.open_edges == 0u32
+    assert ru.non_manifold_edges == 0u32
+    assert ru.components == 1u32
+    assert std.f64.abs(ru.volume - 3000.0) < 0.1
+
+    let notch: Mesh = solid_box(8.0, 6.0, 10.0, false)
+    let notch_v: Vec<f64> = test_translate_verts(notch.verts.view_of(), 6.0, 4.0, 0.0)
+    let ms: Mesh = solid_boolean_3d(1u32, base.verts.view_of(), base.tris.view_of(), notch_v.view_of(), notch.tris.view_of())
+    let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+    assert rs.is_manifold
+    assert rs.open_edges == 0u32
+    assert rs.non_manifold_edges == 0u32
+    assert std.f64.abs(rs.volume - (2000.0 - 480.0)) < 0.1
+
+    let mi: Mesh = solid_boolean_3d(2u32, base.verts.view_of(), base.tris.view_of(), notch_v.view_of(), notch.tris.view_of())
+    let ri: MeshReport = validate_mesh(mi.verts.view_of(), mi.tris.view_of())
+    assert ri.is_manifold
+    assert std.f64.abs(ri.volume - 480.0) < 0.1
+}
+
+test "solid_boolean_3d through hole genus 1" {
+    let outer: Mesh = solid_box(20.0, 20.0, 10.0, true)
+    let hole: Mesh = solid_box(8.0, 8.0, 20.0, true)
+    let ms: Mesh = solid_boolean_3d(1u32, outer.verts.view_of(), outer.tris.view_of(), hole.verts.view_of(), hole.tris.view_of())
+    let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+    assert rs.is_manifold
+    assert rs.open_edges == 0u32
+    assert rs.non_manifold_edges == 0u32
+    assert rs.components == 1u32
+    assert rs.genus == 1i32
+    assert rs.euler == 0i32
+    assert std.f64.abs(rs.volume - (4000.0 - 640.0)) < 0.1
+}
+
+test "solid_boolean_3d hollow boss fused flush on floor" {
+    let floor: Mesh = solid_box(40.0, 4.0, 40.0, true)
+    let floor_v: Vec<f64> = test_translate_verts(floor.verts.view_of(), 0.0, 2.0, 0.0)
+    let boss_outer: CrossSection = test_csg_circle_ring(5.0, 20u32)
+    let boss_inner: CrossSection = test_csg_circle_ring(2.0, 16u32)
+    let boss_cs: CrossSection = cs_boolean(1u32, boss_outer, boss_inner)
+    let boss: Mesh = solid_extrude(boss_cs, 12.0, 1u32, 0.0, 1.0, 1.0)
+    let boss_v: Vec<f64> = test_translate_verts(boss.verts.view_of(), 10.0, 4.0, 8.0)
+
+    let rb_in: MeshReport = validate_mesh(boss_v.view_of(), boss.tris.view_of())
+    let rf_in: MeshReport = validate_mesh(floor_v.view_of(), floor.tris.view_of())
+
+    let mu: Mesh = solid_boolean_3d(0u32, floor_v.view_of(), floor.tris.view_of(), boss_v.view_of(), boss.tris.view_of())
+    let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+    assert ru.is_manifold
+    assert ru.open_edges == 0u32
+    assert ru.non_manifold_edges == 0u32
+    assert ru.components == 1u32
+    assert std.f64.abs(ru.volume - (rf_in.volume + rb_in.volume)) < 0.5
+}
+
+test "solid_boolean_3d nested containment and disjoint" {
+    let big: Mesh = solid_box(20.0, 20.0, 20.0, true)
+    let small: Mesh = solid_box(8.0, 8.0, 8.0, true)
+
+    let mu: Mesh = solid_boolean_3d(0u32, big.verts.view_of(), big.tris.view_of(), small.verts.view_of(), small.tris.view_of())
+    let ru: MeshReport = validate_mesh(mu.verts.view_of(), mu.tris.view_of())
+    assert ru.is_manifold
+    assert std.f64.abs(ru.volume - 8000.0) < 0.1
+
+    let ms: Mesh = solid_boolean_3d(1u32, big.verts.view_of(), big.tris.view_of(), small.verts.view_of(), small.tris.view_of())
+    let rs: MeshReport = validate_mesh(ms.verts.view_of(), ms.tris.view_of())
+    assert rs.is_manifold
+    assert rs.components == 2u32
+    assert std.f64.abs(rs.volume - (8000.0 - 512.0)) < 0.1
+
+    let mi: Mesh = solid_boolean_3d(2u32, big.verts.view_of(), big.tris.view_of(), small.verts.view_of(), small.tris.view_of())
+    let ri: MeshReport = validate_mesh(mi.verts.view_of(), mi.tris.view_of())
+    assert ri.is_manifold
+    assert std.f64.abs(ri.volume - 512.0) < 0.1
+
+    let far_v: Vec<f64> = test_translate_verts(small.verts.view_of(), 50.0, 0.0, 0.0)
+    let du: Mesh = solid_boolean_3d(0u32, big.verts.view_of(), big.tris.view_of(), far_v.view_of(), small.tris.view_of())
+    let rdu: MeshReport = validate_mesh(du.verts.view_of(), du.tris.view_of())
+    assert rdu.is_manifold
+    assert rdu.components == 2u32
+    assert std.f64.abs(rdu.volume - 8512.0) < 0.1
+
+    let di: Mesh = solid_boolean_3d(2u32, big.verts.view_of(), big.tris.view_of(), far_v.view_of(), small.tris.view_of())
+    assert di.tris.len() == 0
+
+    let ds: Mesh = solid_boolean_3d(1u32, big.verts.view_of(), big.tris.view_of(), far_v.view_of(), small.tris.view_of())
+    let rds: MeshReport = validate_mesh(ds.verts.view_of(), ds.tris.view_of())
+    assert rds.is_manifold
+    assert std.f64.abs(rds.volume - 8000.0) < 0.1
+}
+
+

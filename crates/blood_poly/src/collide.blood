@@ -21,7 +21,7 @@ priv struct ColPt3 {
     ok: bool,
 }
 
-priv struct ColBvh {
+pub struct ColBvh {
     order: Vec<u32>,
     t_minx: Vec<f64>,
     t_miny: Vec<f64>,
@@ -143,7 +143,7 @@ priv fn col_push_node(mut bvh: ColBvh) -> u32 {
     idx
 }
 
-priv fn col_build_bvh(verts: [f64], tris: [u32], nv: u64, nt: u64) -> ColBvh {
+pub fn col_build_bvh(verts: [f64], tris: [u32], nv: u64, nt: u64) -> ColBvh {
     let bvh: ColBvh = ColBvh {
         order: [],
         t_minx: [], t_miny: [], t_minz: [],
@@ -507,6 +507,100 @@ priv fn col_point_in_mesh(
 
     if valid_votes == 0i32 { return false }
     inside_votes * 2i32 > valid_votes
+}
+
+// BVH-accelerated Möller-Trumbore ray-parity query.
+// Caller guarantees normalized (dx, dy, dz) with |dx|, |dy|, |dz| > 0.1.
+// Returns: 1 (inside), 0 (outside), -1 (ambiguous edge/vertex/grazing hit).
+pub fn col_bvh_ray_parity(
+    ox: f64, oy: f64, oz: f64,
+    dx: f64, dy: f64, dz: f64,
+    verts: [f64],
+    bvh: ColBvh,
+) -> i32 {
+    if bvh.n_minx.len() == 0 { return 0i32 }
+    let inv_dx: f64 = 1.0 / dx
+    let inv_dy: f64 = 1.0 / dy
+    let inv_dz: f64 = 1.0 / dz
+    let pad: f64 = 1e-9
+
+    let hits: i32 = 0i32
+    let stack: Vec<u32> = [0u32]
+    while stack.len() > 0 {
+        let ni: u64 = (stack.pop() ?? 0u32).to_u64()
+        let tx1: f64 = (bvh.n_minx[ni] - pad - ox) * inv_dx
+        let tx2: f64 = (bvh.n_maxx[ni] + pad - ox) * inv_dx
+        let tmin: f64 = std.f64.min(tx1, tx2)
+        let tmax: f64 = std.f64.max(tx1, tx2)
+        let ty1: f64 = (bvh.n_miny[ni] - pad - oy) * inv_dy
+        let ty2: f64 = (bvh.n_maxy[ni] + pad - oy) * inv_dy
+        tmin = std.f64.max(tmin, std.f64.min(ty1, ty2))
+        tmax = std.f64.min(tmax, std.f64.max(ty1, ty2))
+        let tz1: f64 = (bvh.n_minz[ni] - pad - oz) * inv_dz
+        let tz2: f64 = (bvh.n_maxz[ni] + pad - oz) * inv_dz
+        tmin = std.f64.max(tmin, std.f64.min(tz1, tz2))
+        tmax = std.f64.min(tmax, std.f64.max(tz1, tz2))
+        if tmax < 0.0 || tmax < tmin { continue }
+
+        let cnt: u64 = bvh.n_count[ni].to_u64()
+        if cnt > 0 {
+            let start: u64 = bvh.n_start[ni].to_u64()
+            for k in start..(start + cnt) {
+                let tb: u64 = bvh.order[k].to_u64()
+                let bi0: u64 = bvh.t_i0[tb].to_u64()
+                let bi1: u64 = bvh.t_i1[tb].to_u64()
+                let bi2: u64 = bvh.t_i2[tb].to_u64()
+                let v0x: f64 = verts[bi0 * 3]
+                let v0y: f64 = verts[bi0 * 3 + 1]
+                let v0z: f64 = verts[bi0 * 3 + 2]
+                let v1x: f64 = verts[bi1 * 3]
+                let v1y: f64 = verts[bi1 * 3 + 1]
+                let v1z: f64 = verts[bi1 * 3 + 2]
+                let v2x: f64 = verts[bi2 * 3]
+                let v2y: f64 = verts[bi2 * 3 + 1]
+                let v2z: f64 = verts[bi2 * 3 + 2]
+
+                let e1x: f64 = v1x - v0x
+                let e1y: f64 = v1y - v0y
+                let e1z: f64 = v1z - v0z
+                let e2x: f64 = v2x - v0x
+                let e2y: f64 = v2y - v0y
+                let e2z: f64 = v2z - v0z
+                let hx: f64 = dy * e2z - dz * e2y
+                let hy: f64 = dz * e2x - dx * e2z
+                let hz: f64 = dx * e2y - dy * e2x
+                let det: f64 = e1x * hx + e1y * hy + e1z * hz
+                if std.f64.abs(det) < 1e-12 {
+                    // Check if ray might lie coplanar and hit triangle along its plane?
+                    // Return ambiguous only if ray origin is within padded plane distance.
+                    let pd: f64 = bvh.t_nx[tb] * ox + bvh.t_ny[tb] * oy + bvh.t_nz[tb] * oz - bvh.t_pd[tb]
+                    if std.f64.abs(pd) < 1e-7 { return -1i32 }
+                    continue
+                }
+                let f: f64 = 1.0 / det
+                let sx: f64 = ox - v0x
+                let sy: f64 = oy - v0y
+                let sz: f64 = oz - v0z
+                let u: f64 = f * (sx * hx + sy * hy + sz * hz)
+                if u < -1e-9 || u > 1.0 + 1e-9 { continue }
+                let qx: f64 = sy * e1z - sz * e1y
+                let qy: f64 = sz * e1x - sx * e1z
+                let qz: f64 = sx * e1y - sy * e1x
+                let v: f64 = f * (dx * qx + dy * qy + dz * qz)
+                if v < -1e-9 || u + v > 1.0 + 1e-9 { continue }
+                let dist: f64 = f * (e2x * qx + e2y * qy + e2z * qz)
+                if dist <= 1e-9 { continue }
+                if u < 1e-9 || u > 1.0 - 1e-9 || v < 1e-9 || u + v > 1.0 - 1e-9 {
+                    return -1i32
+                }
+                hits = hits ^ 1i32
+            }
+        } else {
+            stack.push(bvh.n_left[ni])
+            stack.push(bvh.n_right[ni])
+        }
+    }
+    hits
 }
 
 // Checks mesh A against mesh B for strict-interior interference or enclosed containment.

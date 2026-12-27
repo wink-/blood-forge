@@ -21,19 +21,20 @@ Tracks the evolution of `blood-forge` into a fully **Blood-forward**, zero-impor
 
 ---
 
-## Item #2 — 3D Solid Boolean CSG in `blood_poly.wasm` (`Solid.union / subtract / intersect`) — **NEXT UP**
-- [ ] Implement `elalish/manifold`-inspired 3D mesh Boolean CSG inside `crates/blood_poly/src/`, reusing existing flat BVH + Möller 1997 triangle intersections (`collide.blood`), constrained retriangulation (`earcut.blood`), and winding/containment classification.
-- [ ] Expose `poly_boolean_3d` (0 WASM imports) and wire `Solid.union()`, `Solid.subtract()`, and `Solid.intersect()` in `sdk/poly.mjs` + `sdk/index.d.ts`.
-- [ ] Upgrade `sdk/builders.mjs` to unlock:
-  - Rounded enclosures (`cornerR > 0`) **with** side cutouts (removes current `cornerRApplied = 0` limitation).
-  - True single-manifold boolean-unioned `report.printParts` with zero internal seam walls.
-  - Arbitrary 3D cutouts, bolt holes, counterbores, and pockets across any face/angle.
-  - Direct 2-part casting mold cavity subtraction for `fountain` and custom cast parts.
-- [ ] **Verification:** watertight manifold invariants (`openEdges == 0`, `nonManifoldEdges == 0`, Euler characteristic & analytic volume checks) across primitive & builder matrices, `0` WASM imports.
+## Item #2 — 3D Solid Boolean CSG in `blood_poly.wasm` (`Solid.union / subtract / intersect`)
+- [x] **Shipped in v0.7.0 (`blood_poly.wasm` v101: `137,538 B` shaken / `56.3 KB` gz, `0` imports, `17` exports)**
+  - [x] Watertight, coplanar-safe 3D Solid Boolean CSG in `crates/blood_poly/src/boolean3d.blood`, reusing flat BVH + Möller-Trumbore ray parity (`collide.blood`), spatial-hash vertex welding, two-pass conformal edge-split propagation (0 T-junctions), **Sloan 1993 Constrained Edge-Flip** triangulation, and BVH coplanar + 5-ray parity classification.
+  - [x] Exposed `poly_boolean_3d` (`0` WASM imports, `poly_version = 101`) and wired `Solid.isEmpty()`, `boolean()`, `union()`, `subtract()`, `intersect()`, `Solid.unionAll()`, and `Solid.subtractAll()` in `sdk/poly.mjs` + `sdk/index.d.ts`.
+  - [x] Upgraded `sdk/builders.mjs`:
+    - Rounded enclosures (`cornerR > 0`) **with** side cutouts via 3D boolean subtraction (`cornerRApplied = R`; `cornerR: 0` keeps fast 4-wall path).
+    - True single-manifold boolean-unioned `report.printParts` (`enclosure_body`, `enclosure_lid_assembly` — `components === 1`, `openEdges === 0`, zero internal seam walls under bosses/ears/walls).
+    - Declarative `assembly` boolean CSG (`shape: 'boolean'`, `toolOnly`, `subtract`, `unionWith`, `intersectWith`).
+    - Optional 2-part boolean casting mold cavity subtraction for `fountain` (`moldMode: 'boolean'`).
+  - [x] **Verification:** `37/37` native Blood tests (incl. 5 boss-on-floor positions at `volErr = 0`), `tests/test_boolean_3d.mjs` (`5/5` passed — rounded 4-face enclosure `genus=6` in `125.8 ms`, boolean fountain `4.22 L` halves), visual PNG sign-off (`enc_all`, `enc_iso_back`, `enc_body_cut`, `fountain_bool_all`, `bracket_all`), `0` WASM imports.
 
 ---
 
-## Item #3 — 2.5D Mesh Slicer + Quickhull 3D Auto-Orientation in `blood_poly.wasm`
+## Item #3 — 2.5D Mesh Slicer + Quickhull 3D Auto-Orientation in `blood_poly.wasm` — **NEXT UP**
 - [ ] Blood-native 3D Quickhull resting-facet search replacing `sdk/print_bed.mjs`'s 2-way `0°`/`180°` flip heuristic with true multi-axis optimal print orientation (minimizing support volume and maximizing bed contact).
 - [ ] 2.5D horizontal contour slicer (reusing `cross_section.blood` offsetting & `earcut.blood`):
   - Real wall/perimeter, sparse infill, top/bottom skin, and support filament mass (`g`) and print-time (`min`) estimation.
