@@ -15,6 +15,7 @@ import { renderShopMarkdown } from './packet.mjs';
 import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
 import { optimizeDesign } from './optimize.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
+import { VERSION } from './version.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -29,6 +30,7 @@ export async function createForge(opts = {}) {
   const stiff = createStiffApi(stiffEx);
   const render = createRenderApi(renderEx);
   const forge = {
+    version: VERSION,
     versions: { poly: poly.version, stiff: stiff.version, render: render.version },
     units,
     BUILDER_SCHEMAS,
@@ -72,6 +74,7 @@ export async function createForge(opts = {}) {
 }
 
 export {
+  VERSION,
   Catalog,
   units,
   BUILDER_SCHEMAS,

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { VERSION } from '../sdk/version.mjs';
 import { inflateSync } from 'node:zlib';
 import { createForge } from '../sdk/index.mjs';
 
@@ -279,14 +280,14 @@ console.log('Running 5 Item #3 (blood_poly.wasm v102 2.5D Slicer + Quickhull 3D)
       capabilities: {},
       clientInfo: { name: 'dogfood-item3', version: '1.0' },
     });
-    assert.equal(init.serverInfo.version, '0.10.0', `Expected MCP 0.10.0, got ${init.serverInfo.version}`);
+    assert.equal(init.serverInfo.version, VERSION, `Expected MCP ${VERSION}, got ${init.serverInfo.version}`);
 
     const promptRes = await mcp.req('prompts/get', {
       name: 'design-physical-object',
       arguments: { goal: '3D-printed electronics enclosure with verified slicing' },
     });
     const promptTxt = promptRes.messages?.[0]?.content?.text || '';
-    assert.ok(promptTxt.includes('v0.10.0'), `Prompt text must reference v0.10.0: ${promptTxt}`);
+    assert.ok(promptTxt.includes(`v${VERSION}`), `Prompt text must reference v${VERSION}: ${promptTxt}`);
     assert.ok(promptTxt.includes('slice'), `Prompt text must mention slice inspection: ${promptTxt}`);
 
     // 1A: Thin-wall detection -> magenta viewport highlight -> patch repair -> 0 magenta

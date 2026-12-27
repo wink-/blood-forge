@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
@@ -359,7 +360,7 @@ class McpClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'blood-forge-eval-harness', version: '0.11.0' },
+      clientInfo: { name: 'blood-forge-eval-harness', version: VERSION },
     });
     this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
     const toolsRes = await this.request('tools/list', {});

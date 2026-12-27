@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { createForge, export3MF } from '../sdk/index.mjs';
+import { VERSION } from '../sdk/version.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -168,7 +169,7 @@ console.log('Running 5 Item #5 (blood_poly v104 + blood_render v102) dogfood tes
   const tmp1 = mkdtempSync(join(tmpdir(), 'bf-df5-1-'));
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'df5', version: '1.0' } });
-    assert.equal(init.serverInfo.version, '0.10.0');
+    assert.equal(init.serverInfo.version, VERSION);
 
     // Thin-walled shelled PLA housing (0.7mm triggers print warning / fragile shell) + PETG lid
     const badSpec = {
@@ -357,7 +358,7 @@ print(json.dumps({'plates': len(plates), 'parts': len(objs), 'minZ': round(min_z
   const tmp4 = mkdtempSync(join(tmpdir(), 'bf-df5-4-'));
   try {
     const helpOut = execFileSync(process.execPath, [resolve(ROOT, 'bin/blood-forge.mjs'), '--help'], { encoding: 'utf8' });
-    assert.ok(helpOut.includes('v0.10.0'), `CLI --help must mention v0.10.0`);
+    assert.ok(helpOut.includes(`v${VERSION}`), `CLI --help must mention v${VERSION}`);
 
     const hostileTitle = `Amp & <Bracket> "v2" 'test'`;
     const hostileName = `Flange <A&B> "1" 'x'`;

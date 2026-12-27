@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge v0.10.0.
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for blood-forge.
 // Speaks newline-delimited JSON-RPC on stdin/stdout; all logs go to stderr.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BUILDER_SCHEMAS,
   Catalog,
+  VERSION,
   compileCodemodeScript,
   createForge,
   diffReports,
@@ -19,7 +20,13 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_INFO = { name: 'blood-forge', version: '0.10.0' };
+let PKG_VERSION = VERSION;
+try {
+  PKG_VERSION = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version || PKG_VERSION;
+} catch {
+  // Fallback to sdk/version.mjs if package.json is unreadable
+}
+const SERVER_INFO = { name: 'blood-forge', version: PKG_VERSION };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 
 const RESOURCES = [
@@ -56,7 +63,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: 'Guide an AI agent through designing, applying 3D chamfer/fillet/shell modifiers, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting slicer-native multi-material/multi-plate .3MF with blood-forge v0.10.0.',
+    description: `Guide an AI agent through designing, applying 3D chamfer/fillet/shell modifiers, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting slicer-native multi-material/multi-plate .3MF with blood-forge v${PKG_VERSION}.`,
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -924,7 +931,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v0.10.0 to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas (incl. chamfer/fillet/shell & slicer metadata).\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
+            text: `Use blood-forge v${PKG_VERSION} to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas (incl. chamfer/fillet/shell & slicer metadata).\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
           },
         }],
       });

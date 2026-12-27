@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
@@ -112,7 +113,7 @@ try {
   // 1. Initialize + notification + ping
   const init = await client.request('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '1.0' } });
   assert.equal(init.serverInfo.name, 'blood-forge');
-  assert.equal(init.serverInfo.version, '0.10.0');
+  assert.equal(init.serverInfo.version, VERSION);
   assert.ok(init.capabilities.tools && init.capabilities.resources);
   client.notify('notifications/initialized');
   const ping = await client.request('ping');

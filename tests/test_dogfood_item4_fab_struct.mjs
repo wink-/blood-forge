@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createForge, Catalog, diffReports } from '../sdk/index.mjs';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = resolve(ROOT, 'bin/blood-forge.mjs');
@@ -65,7 +66,7 @@ console.log('Running 5 Item #4 (blood_poly v103 + blood_stiff v101) dogfood test
   const tmp1 = mkdtempSync(join(tmpdir(), 'bf-df4-1-'));
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'df4', version: '1.0' } });
-    assert.equal(init.serverInfo.version, '0.10.0');
+    assert.equal(init.serverInfo.version, VERSION);
 
     const catRes = await mcp.req('tools/call', { name: 'get_catalog', arguments: {} });
     const cat = JSON.parse(catRes.content[0].text);

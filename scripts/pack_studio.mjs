@@ -6,6 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILDER_SCHEMAS } from '../sdk/builders.mjs';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argArtIdx = process.argv.indexOf('--artifact');
@@ -13,6 +14,11 @@ const ARTIFACT_OUT = argArtIdx >= 0 ? process.argv[argArtIdx + 1] : '';
 
 function read(rel) {
   return readFileSync(resolve(ROOT, rel), 'utf8');
+}
+
+const pkgVersion = JSON.parse(read('package.json')).version;
+if (pkgVersion !== VERSION) {
+  throw new Error(`Version mismatch: package.json (${pkgVersion}) !== sdk/version.mjs (${VERSION})`);
 }
 
 function loadWasmB64(rel) {
@@ -45,6 +51,7 @@ const totalGzKb = ((polyWasm.gz + stiffWasm.gz + renderWasm.gz) / 1024).toFixed(
 const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
 
 const sdkCode = [
+  stripModule(read('sdk/version.mjs')),
   stripModule(read('sdk/wasm_loader.mjs')),
   stripModule(read('sdk/render.mjs')),
   stripModule(read('sdk/slicer.mjs')),

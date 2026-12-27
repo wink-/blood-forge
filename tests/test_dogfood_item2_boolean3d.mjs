@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { VERSION } from '../sdk/version.mjs';
 import { inflateSync } from 'node:zlib';
 import { compileCodemodeScript, createForge } from '../sdk/index.mjs';
 
@@ -292,7 +293,7 @@ console.log('Running 5 Item #2 (blood_poly.wasm v101 3D Boolean CSG) dogfood tes
   const mcp = new McpClient();
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.serverInfo.version, '0.10.0');
+    assert.equal(init.serverInfo.version, VERSION);
 
     const dRes = await mcp.req('tools/call', {
       name: 'design',

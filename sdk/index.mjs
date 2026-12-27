@@ -1,4 +1,5 @@
 export {
+  VERSION,
   createForge,
   Catalog,
   units,

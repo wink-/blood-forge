@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Agent-friendly CLI for blood-forge v0.10.0.
+// Agent-friendly CLI for blood-forge.
 // Usage:
 //   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BUILDER_SCHEMAS,
   Catalog,
+  VERSION,
   compileCodemodeScript,
   createForge,
   diffReports,
@@ -21,11 +22,11 @@ import {
 } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-let PKG_VERSION = '0.10.0';
+let PKG_VERSION = VERSION;
 try {
   PKG_VERSION = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version || PKG_VERSION;
 } catch {
-  // Fallback to default version string if package.json is unreadable
+  // Fallback to sdk/version.mjs if package.json is unreadable
 }
 const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
@@ -117,7 +118,7 @@ function printUsage(subcmd = 'help') {
   } else if (subcmd === 'mcp') {
     console.log('blood-forge mcp\n  Start the zero-dependency stdio JSON-RPC 2.0 MCP server (same as blood-forge-mcp).\n  Example: npx -y blood-forge mcp');
   } else {
-    console.log(`blood-forge CLI v0.10.0 (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
+    console.log(`blood-forge CLI v${PKG_VERSION} (zero-import Blood WASM CAD + 3D CSG/Chamfer/Fillet/Shell + 2.5D Slicer + Quickhull + 2D Fab/Nest + 3D FEA + Render/DEFLATE/Slicer-3MF)
 Commands:
   blood-forge mcp                                              Start stdio JSON-RPC 2.0 MCP server
   blood-forge catalog | builders [kind] (pass kind for compact single schema) | types | docs | skill

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { VERSION } from '../sdk/version.mjs';
 import { inflateSync } from 'node:zlib';
 import { createForge } from '../sdk/index.mjs';
 import * as r1 from '../examples/01_plastic_enclosure.mjs';
@@ -174,7 +175,7 @@ console.log('Running 5 Item #1 (blood_render.wasm v0.6.1) dogfood tests...');
   const mcp = new McpClient();
   try {
     const init = await mcp.req('initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(init.serverInfo.version, '0.10.0');
+    assert.equal(init.serverInfo.version, VERSION);
 
     const encSpec = {
       kind: 'enclosure',

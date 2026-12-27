@@ -1198,6 +1198,7 @@ export interface RenderApi {
 }
 
 export interface Forge {
+  version: string;
   versions: { poly: number; stiff: number; render: number };
   units: {
     parseLengthMm(val: LengthInput, fallback?: number): number;
@@ -1297,6 +1298,7 @@ export function createForge(opts?: {
 
 export function createRenderApi(exports: WebAssembly.Exports): RenderApi;
 
+export const VERSION: string;
 export const units: Forge['units'];
 export const BUILDER_SCHEMAS: Forge['BUILDER_SCHEMAS'];
 export function buildDesign(forge: Forge, spec: DesignSpec): AssemblyReport;

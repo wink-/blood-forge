@@ -3,12 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runMcpBenchmark } from '../scripts/benchmark_mcp.mjs';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BENCH_SCRIPT = resolve(ROOT, 'scripts/benchmark_mcp.mjs');
 
 function assertBenchmarkInvariants(report, label) {
-  assert.equal(report.serverVersion, '0.10.0', `${label}: serverVersion`);
+  assert.equal(report.serverVersion, VERSION, `${label}: serverVersion`);
   assert.equal(report.buildersCovered, 7, `${label}: buildersCovered`);
   assert.equal(report.schemaCoverageOk, true, `${label}: schemaCoverageOk (undocumented=${JSON.stringify(report.undocumentedKeys)})`);
   assert.equal(report.firstTryPassRate, 1.0, `${label}: firstTryPassRate (builders=${JSON.stringify(report.builders.filter((b) => !b.firstTryPass))})`);

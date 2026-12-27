@@ -1,9 +1,9 @@
 ---
 name: blood-forge
-description: Design declaratively in natural human units with watertight 3D Solid Boolean CSG, parametric 3D edge chamfer/fillet and hollow shelling, 2.5D mesh slicing, Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, and R12 DXF emission (blood_poly.wasm v104), 3D FEA with Euler buckling, weld/bolt joint checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.10.0.
+description: Design declaratively in natural human units with watertight 3D Solid Boolean CSG, parametric 3D edge chamfer/fillet and hollow shelling, 2.5D mesh slicing, Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, and R12 DXF emission (blood_poly.wasm v104), 3D FEA with Euler buckling, weld/bolt joint checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.11.2.
 ---
 
-# blood-forge Agent Skill (v0.10.0)
+# blood-forge Agent Skill (v0.11.2)
 
 Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exporting physical-world CAD parts, molds, CNC brackets/sheet layouts, timber/furniture builds, or welded steel frames.
 
@@ -37,8 +37,8 @@ Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exp
 ## Power Layer (Eject to Codemode Anytime)
 - Call `inspect_build({ buildId, section: 'codemode' })` or `report.toCodemode()` to eject any declarative design into a self-contained runnable ESM script preserving exact decimal defaults.
 - Run custom codemode scripts via MCP `build_and_verify` or CLI `node bin/blood-forge.mjs run script.mjs --out-dir ./out --out-name v1 --stl --3mf --slicer all --wall-loops 4 --svg --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --print-bed --slice --layer-svg --layer-png --json`. Do **not** `import` `blood-forge` in injected scripts (`forge` is passed directly).
-- Key v0.10.0 codemode APIs: `solid.chamfer(d, opts)`, `solid.fillet(r, opts)`, `solid.shell(t, opts)`, `solid.withSlicerMeta(meta)`, `forge.export3MF(parts, opts)`, `bed.to3MF(opts)`, `cs.kerfCompensate(kerf, { toolRadius, dogbone })`, `cs.addDogbones(toolRadius, mode)`, `solid.footprint2D(gridRes)`, `forge.nestPolygons(items, sheetW, sheetH, opts)`, `forge.poly.writeDXF2D(...)`, `fm.setMemberK(name, k)`, `fm.checkBuckling(res)`, `fm.checkJoints(res, jointSpecs)`, `fm.solveEnvelopes(combos)`, `fm.sweep(variants, opts)`, `asm.withJoints(jointSpecs)`.
+- Key codemode APIs: `solid.chamfer(d, opts)`, `solid.fillet(r, opts)`, `solid.shell(t, opts)`, `solid.withSlicerMeta(meta)`, `forge.export3MF(parts, opts)`, `bed.to3MF(opts)`, `cs.kerfCompensate(kerf, { toolRadius, dogbone })`, `cs.addDogbones(toolRadius, mode)`, `solid.footprint2D(gridRes)`, `forge.nestPolygons(items, sheetW, sheetH, opts)`, `forge.poly.writeDXF2D(...)`, `fm.setMemberK(name, k)`, `fm.checkBuckling(res)`, `fm.checkJoints(res, jointSpecs)`, `fm.solveEnvelopes(combos)`, `fm.sweep(variants, opts)`, `asm.withJoints(jointSpecs)`.
 
-## Interactive WebGPU Studio v0.10.0 & RPC Bridge
+## Interactive WebGPU Studio v0.11.2 & RPC Bridge
 - Open `docs/index.html` or https://wink-.github.io/blood-forge/.
 - Drive programmatically via `window.__BLOOD_FORGE_API__` or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')` including `getVersions` (`poly: 104`, `stiff: 101`, `render: 102`), `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `getBlueprintPNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, and `export3MF(opts)`.

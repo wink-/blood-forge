@@ -1,10 +1,10 @@
-# blood-forge v0.10.0 — Agent-Native Physical Engineering Reference
+# blood-forge v0.11.2 — Agent-Native Physical Engineering Reference
 
 Live URLs: Studio https://wink-.github.io/blood-forge/ | llms.txt https://wink-.github.io/blood-forge/llms.txt | SKILL.md https://wink-.github.io/blood-forge/SKILL.md | builders.json https://wink-.github.io/blood-forge/builders.json | types.d.ts https://wink-.github.io/blood-forge/types.d.ts
 
 Zero-dependency physical-world CAD + 3D Solid Boolean CSG + **Parametric 3D Chamfer/Fillet/Shell Modifiers** + 2.5D Mesh Slicer & Quickhull 3D Auto-Orientation + Irregular Polygon Nesting, Kerf/Dogbone DXF + 3D Structural FEA (Euler Buckling, Weld/Bolt Joints, Multi-Combo LU Envelopes, Batch Sweep) + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/**Blood-Native Slicer `.3MF`** Engine powered by `195.6 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` v104 + `blood_stiff.wasm` v101 + `blood_render.wasm` v102, `56` exports, `0` imports). Works identically in Node 20+, browsers, and Workers.
 
-## Fast Path: Declarative Human-Unit Specs (v0.10.0)
+## Fast Path: Declarative Human-Unit Specs (v0.11.2)
 
 Prefer declarative JSON specs over hand-writing codemode scripts for standard builds — agents specify intent in natural units (`"5' 6\""`, `"60 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`), iterate via `patchSpec` / `patch_design`, auto-solve constraints via `optimize` / `optimize_design`, and eject to runnable codemode JS anytime with `specToCodemode()` / `report.toCodemode()`.
 
@@ -23,7 +23,7 @@ Prefer declarative JSON specs over hand-writing codemode scripts for standard bu
   - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, changedParams, warnings, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`. Failed CLI `--optimize` exits `1` (`ok: false`) and skips writing deliverables; passing `--optimize` writes `optimization` and `diff` into `<slug>.report.json`.
   - Cold-start eval harness: `npm run eval:llm` (`scripts/eval_llm_coldstart.mjs`, supports `openai`/`anthropic`/`gemini`/`ollama` and offline `--replay`).
 
-## Zero-Dep Stdio MCP Server v0.10.0 (`bin/blood-forge-mcp.mjs`)
+## Zero-Dep Stdio MCP Server v0.11.2 (`bin/blood-forge-mcp.mjs`)
 Start via `npx -y blood-forge mcp` (or zero-clone pre-publish: `npx -y github:wink-/blood-forge mcp`, or local `node bin/blood-forge-mcp.mjs`). Speaks newline-delimited JSON-RPC 2.0 on stdio:
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object`
@@ -39,7 +39,7 @@ Start via `npx -y blood-forge mcp` (or zero-clone pre-publish: `npx -y github:wi
   - `check_interference` — standalone BVH + Möller 1997 3D collision check
   - `export_artifacts` — write `.stl`, Blood-native slicer `.3mf` (**`slicer: 'all'|'bambu'|'prusa'|'orca'|'core'`**, **`wallLoops`**, **`designer`**, **`description`**), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, Blood-native R12 `AC1009` `.dxf` (optional `kerf`, `toolRadius`, `dogbone`), `.report.json`, `.codemode.mjs`, `README_SHOP.md`, `.slice.json`, `.layer.svg`, `.layer.png`, and multi-plate polygon-packed `_bed.3mf`/`_bed.stl`. Pass `{ packet: true }` to emit the full shop packet.
 
-## CLI v0.10.0 (`bin/blood-forge.mjs`)
+## CLI v0.11.2 (`bin/blood-forge.mjs`)
 ```bash
 node bin/blood-forge.mjs mcp # start stdio JSON-RPC 2.0 MCP server (also: npx -y blood-forge mcp)
 node bin/blood-forge.mjs builders [kind] # pass kind for compact single schema
@@ -90,5 +90,5 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 - `report.toCodemode()`, `report.toSTL()`, `report.to3MF(opts)` (Blood-native Bambu/Prusa/Orca slicer `.3MF`, prefers `printParts`), `report.toDXF({ kerf, toolRadius, dogbone })`, `report.toSheetNestSVG()`, `report.toPrintBed({ packingMode })`.
 - `forge.packStudioScene(report, visualMode, feaExag, { copy })` — zero-copy `Float32Array` WebGPU buffer packer.
 
-## WebGPU Studio v0.10.0 Agent RPC Bridge
+## WebGPU Studio v0.11.2 Agent RPC Bridge
 In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions` -> `{ poly: 104, stiff: 101, render: 102 }`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, `exportSTL`, `export3MF(opts)`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')`.

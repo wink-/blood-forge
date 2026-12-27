@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { createForge } from '../sdk/index.mjs';
+import { VERSION } from '../sdk/version.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const forge = await createForge();
@@ -192,7 +193,7 @@ const rpc = (method, params = {}) => new Promise((res, rej) => {
 
 try {
   const init = await rpc('initialize', { protocolVersion: '2024-11-05' });
-  assert.equal(init.serverInfo.version, '0.10.0');
+  assert.equal(init.serverInfo.version, VERSION);
   assert.ok(init.capabilities.prompts);
 
   const prList = await rpc('prompts/list');

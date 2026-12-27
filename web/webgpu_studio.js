@@ -515,7 +515,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v0.10.0</span></div>
+        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v${esc(forge.version || '')}</span></div>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
           <a class="badge" href="./llms.txt" target="_blank" rel="noopener" style="text-decoration:none;color:var(--cyan)" title="Agent reference (llms.txt)">llms.txt</a>

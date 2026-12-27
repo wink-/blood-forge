@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { createForge } from '../sdk/index.mjs';
+import { BUILDER_SCHEMAS, VERSION, createForge } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = resolve(ROOT, 'bin/blood-forge.mjs');
@@ -787,15 +787,40 @@ const forge = await createForge();
   console.log(`  PASS  11. v0.11.2 --optimize guardrails (strict goals, lock fnt H=${optFntLock.bestSpec.basinHeight}mm / wb 1-sheet, skip fail artifacts, --title, Phase B polish)`);
 }
 
-// 12. Ship-readiness: --version / -v, `blood-forge mcp --help`, and `blood-forge mcp` stdio JSON-RPC 2.0
+// 12. Ship-readiness & version lockstep: package.json, VERSION, forge, schemas, CLI, MCP, and .3MF WASM metadata
 {
+  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, VERSION, `package.json (${pkg.version}) !== sdk/version.mjs (${VERSION})`);
+  assert.equal(forge.version, VERSION, `forge.version (${forge.version}) !== VERSION (${VERSION})`);
+  assert.equal(BUILDER_SCHEMAS.version, VERSION, `BUILDER_SCHEMAS.version (${BUILDER_SCHEMAS.version}) !== VERSION (${VERSION})`);
+
   const vLong = execFileSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' }).trim();
   const vShort = execFileSync(process.execPath, [CLI, '-v'], { encoding: 'utf8' }).trim();
-  assert.equal(vLong, '0.10.0', `Expected --version 0.10.0, got ${vLong}`);
-  assert.equal(vShort, '0.10.0', `Expected -v 0.10.0, got ${vShort}`);
+  assert.equal(vLong, VERSION, `Expected --version ${VERSION}, got ${vLong}`);
+  assert.equal(vShort, VERSION, `Expected -v ${VERSION}, got ${vShort}`);
+
+  const cliHelp = execFileSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' });
+  assert.ok(cliHelp.includes(`v${VERSION}`), `CLI --help must include v${VERSION}, got: ${cliHelp}`);
 
   const mcpHelp = execFileSync(process.execPath, [CLI, 'mcp', '--help'], { encoding: 'utf8' });
   assert.ok(mcpHelp.includes('JSON-RPC 2.0 MCP server'), `Expected MCP help description, got: ${mcpHelp}`);
+
+  const tmp3mf = mkdtempSync(join(tmpdir(), 'bf-ver-3mf-'));
+  try {
+    const mfPath = join(tmp3mf, 'version_check.3mf');
+    writeFileSync(mfPath, forge.export3MF([forge.Solid.box(20, 20, 20)], { title: 'VersionCheck', slicer: 'all' }));
+    execFileSync('python3', ['-c', `
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+ver = sys.argv[2]
+mdl = z.read('3D/3dmodel.model').decode('utf-8')
+si = z.read('Metadata/slice_info.config').decode('utf-8')
+assert f'blood-forge v{ver}' in mdl, f'Missing Application version v{ver} in 3dmodel.model'
+assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client-Version={ver} in slice_info.config'
+`, mfPath, VERSION]);
+  } finally {
+    rmSync(tmp3mf, { recursive: true, force: true });
+  }
 
   const { spawn } = await import('node:child_process');
   const mcpProc = spawn(process.execPath, [CLI, 'mcp'], { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -832,7 +857,7 @@ const forge = await createForge();
 
   try {
     const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test12', version: '1.0' } });
-    assert.equal(init.result?.serverInfo?.version, '0.10.0', `Unexpected serverInfo: ${JSON.stringify(init)}`);
+    assert.equal(init.result?.serverInfo?.version, VERSION, `Unexpected serverInfo: ${JSON.stringify(init)}`);
     mcpProc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
     const list = await rpc(2, 'tools/list');
     assert.ok((list.result?.tools?.length ?? 0) >= 10, `Expected >= 10 tools, got ${list.result?.tools?.length}`);
@@ -847,7 +872,7 @@ const forge = await createForge();
     mcpProc.stdin.end();
     await new Promise((res) => mcpProc.once('close', res));
   }
-  console.log('  PASS  12. Ship-readiness: --version/-v (0.10.0), mcp --help, and `blood-forge mcp` stdio JSON-RPC (3 clean lines, 10 tools)');
+  console.log(`  PASS  12. Ship-readiness & lockstep: pkg/VERSION/forge/schemas/CLI/MCP/.3MF (${VERSION}), mcp --help, and \`blood-forge mcp\` stdio JSON-RPC (3 clean lines, 10 tools)`);
 }
 
 console.log('\nALL 12 BLIND-EVAL REGRESSION TESTS PASSED!');
