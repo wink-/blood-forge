@@ -2,10 +2,10 @@
 set -euo pipefail
 
 export PATH="$HOME/.blood/bin:$PATH"
-export BLOOD_CC=clang-20
-export BLOOD_WASM_LD=wasm-ld-20
+export BLOOD_CC="${BLOOD_CC:-clang-20}"
+export BLOOD_WASM_LD="${BLOOD_WASM_LD:-wasm-ld-20}"
 
-WS="/home/antigravity/.local/bin/wasmshake"
+WS="${WASMSHAKE:-$(command -v wasmshake 2>/dev/null || echo "$HOME/.local/bin/wasmshake")}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 

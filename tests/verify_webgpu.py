@@ -13,7 +13,8 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parent.parent
 DOCS_DIR = ROOT / "docs"
 ASSETS_DIR = DOCS_DIR / "assets"
-ARTIFACT_HTML = Path("/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0/blood_forge_studio.html")
+_art_env = os.environ.get("BLOOD_FORGE_ARTIFACT_HTML", "").strip()
+ARTIFACT_HTML = Path(_art_env) if _art_env else (DOCS_DIR / "index.html").resolve()
 
 RECIPES = [
     ("plastic_enclosure", "pbr", "analysis", "hero-enclosure.png"),
@@ -443,7 +444,7 @@ async def main():
             )
             page = await browser.new_page(viewport={"width": 1280, "height": 760})
             await run_suite(page, f"http://127.0.0.1:{port}/index.html", capture_heroes=True)
-            await run_suite(page, ARTIFACT_HTML.as_uri(), capture_heroes=False)
+            await run_suite(page, ARTIFACT_HTML.resolve().as_uri(), capture_heroes=False)
             await browser.close()
     finally:
         httpd.shutdown()

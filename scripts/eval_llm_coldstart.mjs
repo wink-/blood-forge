@@ -466,10 +466,13 @@ async function callLiveProvider(cfg, tools, systemPrompt, messages) {
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: m.parts || [{ text: String(m.content || '') }],
     }));
-    const url = `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const url = `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': cfg.apiKey,
+      },
       body: JSON.stringify({ systemInstruction: { parts: [{ text: systemPrompt }] }, contents, tools: gemTools, generationConfig: { temperature: 0 } }),
     });
     if (!res.ok) throw new Error(`gemini HTTP ${res.status}: ${await res.text()}`);
