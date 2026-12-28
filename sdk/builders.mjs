@@ -166,6 +166,8 @@ export const BUILDER_SCHEMAS = {
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
+        maxDeflectionRatio: { type: 'number', default: 180, note: 'Advisory L/180 serviceability guideline; enforced (ok=false) when explicitly provided.' },
+        maxDeflectionMm: { type: 'length', default: null, note: 'Optional explicit deflection hard limit in mm.' },
       },
       example: {
         kind: 'frame',
@@ -186,9 +188,9 @@ export const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
+          note: 'shape:"extrude" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> rotate -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -1417,6 +1419,12 @@ function _bdBuildPlanter(forge, raw) {
     report.hints.push('Pass interiorDepth, set legClearance: 0, or increase height so the planting cavity contains soilDepth.');
     report.ok = false;
   }
+  const topOpeningW = Math.max(0, W + 28 - 2 * capW);
+  if (topOpeningW < Math.min(150, interiorW * 0.65) || topOpeningW < interiorW * 0.5) {
+    report.warnings.push(`Top cap "${capSecId}" (${capW.toFixed(1)} mm wide) leaves only ${topOpeningW.toFixed(1)} mm (${Math.round((topOpeningW / interiorW) * 100)}% of interior width) clear planting opening.`);
+    report.hints.push('Switch capSection to a narrower profile (e.g. "lumber_2x4" or "lumber_1x4") or increase planter width for practical planting access.');
+    if (topOpeningW <= 0) report.ok = false;
+  }
   const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
   report.cutListsBySection = plCuts.cutListsBySection;
   report.cutList = plCuts.cutList;
@@ -1426,6 +1434,7 @@ function _bdBuildPlanter(forge, raw) {
   report.metrics.soilDepthMm = _bdRound(soilH, 1);
   report.metrics.floorTopYMm = _bdRound(floorTopY, 1);
   report.metrics.legClearanceMm = _bdRound(legClearance, 1);
+  report.metrics.topOpeningWidthMm = _bdRound(topOpeningW, 1);
   report.metrics.soilVolumeLiters = _bdRound(soilVolLiters, 1);
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
   report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
@@ -1669,10 +1678,11 @@ function _bdBuildFrame(forge, raw) {
     const pA = nodeCoords[m.ni];
     const pB = nodeCoords[m.nj];
     if (!pA || !pB) throw new Error(`Frame member "${m.name}" references unknown node (${m.ni}, ${m.nj}).`);
-    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, m.rotationDeg || 0, m.releases || null, m.effectiveLengthK || 0);
+    const rotDeg = parseAngleDeg(m.rotationDeg, 0);
+    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, m.effectiveLengthK || 0);
     asm.add(Solid.beamBetween(pA, pB, sec.b, sec.h, sec.t, 0, 0, {
       name: m.name, color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.85, material: mat.name,
-    }), { allowOverlap: true });
+    }, rotDeg), { allowOverlap: true });
     const len = Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]);
     frameMassKg += sec.a * len * mat.rho;
     cuts.push({ label: m.name, length: Math.round(len), section: secKey });
@@ -1703,6 +1713,35 @@ function _bdBuildFrame(forge, raw) {
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
   });
+  let minNX = Infinity, minNY = Infinity, minNZ = Infinity;
+  let maxNX = -Infinity, maxNY = -Infinity, maxNZ = -Infinity;
+  for (const c of Object.values(nodeCoords)) {
+    if (c[0] < minNX) minNX = c[0]; if (c[0] > maxNX) maxNX = c[0];
+    if (c[1] < minNY) minNY = c[1]; if (c[1] > maxNY) maxNY = c[1];
+    if (c[2] < minNZ) minNZ = c[2]; if (c[2] > maxNZ) maxNZ = c[2];
+  }
+  const maxMemberLen = members.reduce((mx, m) => {
+    const pA = nodeCoords[m.ni], pB = nodeCoords[m.nj];
+    return pA && pB ? Math.max(mx, Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2])) : mx;
+  }, 0);
+  const refSpanMm = Math.max(
+    Number.isFinite(minNX) ? Math.max(maxNX - minNX, maxNY - minNY, maxNZ - minNZ) : 0,
+    maxMemberLen,
+    100,
+  );
+  const hasExplicitMm = raw.maxDeflectionMm !== undefined && raw.maxDeflectionMm !== null;
+  const hasExplicitRatio = raw.maxDeflectionRatio !== undefined && raw.maxDeflectionRatio !== null;
+  const hasExplicitDefl = hasExplicitMm || hasExplicitRatio;
+  const deflRatio = Math.max(10, Number(raw.maxDeflectionRatio ?? 180));
+  const deflLimitMm = hasExplicitMm ? _bdNumLen(raw.maxDeflectionMm, refSpanMm / deflRatio) : (refSpanMm / deflRatio);
+  if (report.fea?.ok) {
+    report.metrics.deflectionLimitMm = _bdRound(deflLimitMm, 2);
+    if (report.fea.summary.maxDisp > deflLimitMm) {
+      report.warnings.push(`Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${deflLimitMm.toFixed(2)} mm; span ${Math.round(refSpanMm)} mm).`);
+      report.hints.push('Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.');
+      if (hasExplicitDefl) report.ok = false;
+    }
+  }
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
   if (cuts.length > 0) {
     const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
@@ -1717,13 +1756,21 @@ function _bdBuildFrame(forge, raw) {
       note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf${secEntries.length === 1 ? `, ${frameMassKg.toFixed(1)} kg` : ''}`,
     }));
   }
-  return _bdAttachHelpers(report, { ...raw, kind: 'frame', title, material: defMatId, section: defSecId });
+  return _bdAttachHelpers(report, {
+    ...raw,
+    kind: 'frame',
+    title,
+    material: defMatId,
+    section: defSecId,
+    ...(hasExplicitRatio ? { maxDeflectionRatio: deflRatio } : {}),
+    ...(hasExplicitMm ? { maxDeflectionMm: _bdRound(deflLimitMm, 2) } : {}),
+  });
 }
 
 const _bdAssemblyPartKeys = new Set([
   'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
   'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
-  'cutouts', 'section', 'p0', 'p1', 'b', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
+  'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
@@ -1801,7 +1848,7 @@ function _bdBuildAssembly(forge, raw) {
       const sec = (p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 };
       const p0 = p.p0.map((v) => _bdNumLen(v, 0));
       const p1 = p.p1.map((v) => _bdNumLen(v, 0));
-      s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, sec.b), _bdNumLen(p.h, sec.h), _bdNumLen(p.t, sec.t), 0, 0, meta);
+      s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, sec.b), _bdNumLen(p.h, sec.h), _bdNumLen(p.t, sec.t), 0, 0, meta, parseAngleDeg(p.rotationDeg, 0));
     } else if (sh === 'boolean') {
       const op = String(p.op || 'union').toLowerCase();
       const baseName = p.base ?? p.a;
@@ -1838,20 +1885,6 @@ function _bdBuildAssembly(forge, raw) {
       if (p.rotate[1]) s = s.rotateY(parseAngleDeg(p.rotate[1], 0));
       if (p.rotate[2]) s = s.rotateZ(parseAngleDeg(p.rotate[2], 0));
     }
-    if (p.restOnFloor !== undefined && p.restOnFloor !== false) {
-      s = s.restOnFloor(p.restOnFloor === true ? 0 : _bdNumLen(p.restOnFloor, 0));
-    }
-    if (p.placeOnTopOf && solidMap.has(p.placeOnTopOf)) {
-      s = s.placeOnTopOf(solidMap.get(p.placeOnTopOf), _bdNumLen(p.gap, 0));
-    }
-    if (p.align && typeof p.align === 'object') {
-      const spec = {};
-      for (const [k, v] of Object.entries(p.align)) spec[k] = _bdNumLen(v, 0);
-      s = s.align(spec);
-    }
-    if (Array.isArray(p.translate)) {
-      s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
-    }
     if (p.chamfer !== undefined && p.chamfer !== false && p.chamfer !== null && typeof s.chamfer === 'function') {
       const chCfg = typeof p.chamfer === 'object' ? p.chamfer : { distance: p.chamfer };
       const chDist = _bdNumLen(chCfg.distance ?? chCfg.d, 0);
@@ -1881,6 +1914,20 @@ function _bdBuildAssembly(forge, raw) {
           modWarnings.push(`Part "${name}" shell(${shT}) applied 0 thickness${s.modifierInfo?.clamped ? ' (clamped)' : ''}.`);
         }
       }
+    }
+    if (p.restOnFloor !== undefined && p.restOnFloor !== false) {
+      s = s.restOnFloor(p.restOnFloor === true ? 0 : _bdNumLen(p.restOnFloor, 0));
+    }
+    if (p.placeOnTopOf && solidMap.has(p.placeOnTopOf)) {
+      s = s.placeOnTopOf(solidMap.get(p.placeOnTopOf), _bdNumLen(p.gap, 0));
+    }
+    if (p.align && typeof p.align === 'object') {
+      const spec = {};
+      for (const [k, v] of Object.entries(p.align)) spec[k] = _bdNumLen(v, 0);
+      s = s.align(spec);
+    }
+    if (Array.isArray(p.translate)) {
+      s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
     }
     if (p.subtract !== undefined) {
       const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];

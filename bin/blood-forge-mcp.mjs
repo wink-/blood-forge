@@ -838,12 +838,11 @@ async function callTool(name, rawArgs) {
     }
 
     let printBedSummary;
+    const explicitPrintBed = Boolean(wantPrintBed);
+    let printBedFailed = false;
     const solids = report.printParts?.length ? report.printParts : extractSolids(report);
     if (wantPacket && !wantPrintBed && solids.length > 0) {
-      wantPrintBed = report.domain === '3d_print' || solids.every((s) => {
-        const sz = s.bbox().size;
-        return Math.min(sz[0], sz[2]) <= 190 && Math.max(sz[0], sz[2]) <= 240;
-      });
+      wantPrintBed = report.domain === '3d_print';
     }
     if (wantPrintBed && solids.length > 0) {
       const bedOpts = {};
@@ -865,12 +864,15 @@ async function callTool(name, rawArgs) {
         }
         printBedSummary = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, partCount: bed.parts?.length ?? solids.length, placements: bed.placements || [] };
       } catch (err) {
+        const msg = String(err?.message || err);
         if (!wantPacket) throw err;
-        printBedSummary = { skipped: String(err?.message || err) };
+        printBedSummary = { ok: false, skipped: true, error: msg };
+        artifactNotes.push(`Print bed packing skipped: ${msg}`);
+        if (explicitPrintBed) printBedFailed = true;
       }
     }
 
-    const out = { ok: true, filesWritten };
+    const out = { ok: !printBedFailed, filesWritten };
     if (artifactNotes.length > 0) out.artifactNotes = artifactNotes;
     if (printBedSummary !== undefined) out.printBedSummary = printBedSummary;
     return jsonResult(out);

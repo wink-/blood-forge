@@ -2,12 +2,12 @@
 // uncovered by the v0.11.0 7-case blind cold-start subagent evaluation panel.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { BUILDER_SCHEMAS, VERSION, createForge, specToCodemode } from '../sdk/index.mjs';
+import { BUILDER_SCHEMAS, VERSION, createForge, specToCodemode, units } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = resolve(ROOT, 'bin/blood-forge.mjs');
@@ -1233,4 +1233,191 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  15. Eclectic dogfood fixes (hex colors, polyNest waste/SVG/floor-kit, part keys, camera fit, minDraftDeg, sliders, 88-eval trailer)`);
 }
 
-console.log('\nALL 15 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 16. Round 2 eclectic dogfood fixes (builds #6–#10): units rounding, planter cap warning & 2x6 optimize grid,
+//     frame rotationDeg 3D parity & L/180 deflection warning, assembly shell-before-seat ordering,
+//     overlap status badges, solid section-cut caps, and CLI print-bed domain gating / explicit failure reporting.
+{
+  // 16a. Exact unit rounding, planter 1857x699x384 parity, narrow cap warning, and 2x6 slats in optimize grid
+  assert.equal(units.parseLengthMm('24 in'), 609.6);
+  assert.equal(units.parseLengthMm('6 ft'), 1828.8);
+  const plSpec = {
+    kind: 'planter',
+    title: 'Balcony Privacy Planter',
+    length: '6 ft',
+    width: '14 in',
+    interiorDepth: '24 in',
+    soilDepth: '22 in',
+    legClearance: '2 in',
+    material: 'douglas_fir',
+    postSection: 'lumber_4x4',
+    slatSection: 'lumber_2x6',
+    capSection: 'lumber_2x6',
+  };
+  const plRaw = forge.design(plSpec);
+  const plNorm = forge.design(plRaw.spec);
+  assert.equal(plRaw.metrics.dimensionsMm, '1857 × 699 × 384', `CLI dims drifted: ${plRaw.metrics.dimensionsMm}`);
+  assert.equal(plNorm.metrics.dimensionsMm, '1857 × 699 × 384', `normSpec dims drifted: ${plNorm.metrics.dimensionsMm}`);
+  assert.ok(plRaw.toShopMarkdown().includes('699 mm'), 'README_SHOP.md should match 699 mm height');
+  const plSvg = plRaw.toBlueprintSVG({ detail: 'fast' });
+  assert.ok(plSvg.includes('1857 × 699 × 384'), 'Blueprint SVG should match 1857 × 699 × 384');
+  assert.ok(Math.abs(plRaw.metrics.topOpeningWidthMm - 104.2) < 0.5, `Expected topOpeningWidthMm ≈ 104.2, got ${plRaw.metrics.topOpeningWidthMm}`);
+  assert.ok(plRaw.warnings.some((w) => w.includes('clear planting opening')), `Expected narrow cap warning: ${JSON.stringify(plRaw.warnings)}`);
+  const plOpt = await forge.optimize(plSpec, { goals: { minSafetyFactor: 2.0 }, lock: ['length'] });
+  assert.ok(plOpt.topCandidates?.length >= 4 || plOpt.iterations >= 4, 'Expected planter optimize to sweep slat/cap grid');
+  assert.equal(plOpt.bestSpec.slatSection, 'lumber_2x6', `Expected planter optimize to retain/consider lumber_2x6 slats, got ${plOpt.bestSpec.slatSection}`);
+  const plLockOpt = await forge.optimize(plSpec, { goals: { minSafetyFactor: 2.0 }, lock: ['length', 'slatSection', 'capSection'] });
+  assert.equal(plLockOpt.iterations, 1, `Expected locked planter optimize to evaluate 1 candidate, got ${plLockOpt.iterations}`);
+
+  // 16b. Frame rotationDeg applies to 3D geometry and L/180 deflection warning triggers (advisory default, hard if explicit)
+  const mastSpec = {
+    kind: 'frame',
+    title: 'Rotated Cantilever',
+    material: 'al_6061_t6',
+    nodes: { BASE: [0, 0, 0], TOP: [0, 2000, 0], TIP: [1500, 2000, 0] },
+    supports: { BASE: 'fixed' },
+    members: [
+      { name: 'col', ni: 'BASE', nj: 'TOP', section: 'shs_2x2x0120' },
+      { name: 'boom', ni: 'TOP', nj: 'TIP', section: 'rhs_2x3x0120', rotationDeg: 45 },
+    ],
+    loads: [{ kind: 'nodal', target: 'TIP', dir: 'FY', mag: -2000 }],
+  };
+  const mast = forge.design(mastSpec);
+  const boomPart = mast.partsSummary.find((p) => p.name === 'boom');
+  assert.ok(boomPart && boomPart.watertight, 'Rotated boom solid must remain watertight');
+  assert.ok(Math.abs(boomPart.size[1] - 89.8) < 0.5 && Math.abs(boomPart.size[2] - 89.8) < 0.5, `Expected 45° rotated rhs_2x3x0120 AABB ≈ 89.8×89.8 mm, got ${JSON.stringify(boomPart.size)}`);
+  assert.ok(mast.metrics.deflectionLimitMm > 0, 'Expected deflectionLimitMm metric on frame');
+  assert.ok(mast.warnings.some((w) => w.includes('L/180 serviceability guideline')), `Expected L/180 warning: ${JSON.stringify(mast.warnings)}`);
+  const mastStrictDefl = forge.design({ ...mastSpec, maxDeflectionMm: 10 });
+  assert.equal(mastStrictDefl.ok, false, 'Expected explicit maxDeflectionMm violation to fail ok');
+  assert.ok(mastStrictDefl.warnings.some((w) => w.includes('exceeds limit (10.00 mm')), `Expected explicit limit warning: ${JSON.stringify(mastStrictDefl.warnings)}`);
+
+  // 16c. Assembly outward shell before placeOnTopOf seats cleanly; overlap badges & solid section caps work
+  const cupAsm = forge.design({
+    kind: 'assembly',
+    domain: 'wood',
+    title: 'Shell Seating Test',
+    parts: [
+      { name: 'base', shape: 'box', sx: 140, sy: 18, sz: 100, restOnFloor: 0, color: '#5c3a21' },
+      { name: 'cup', shape: 'cylinder', r: 22, h: 48, placeOnTopOf: 'base', translate: [0, 0, 0], shell: { thickness: 2.2, outward: true, openFaces: ['top'] }, color: '#334155' },
+    ],
+  });
+  const baseP = cupAsm.partsSummary.find((p) => p.name === 'base');
+  const cupP = cupAsm.partsSummary.find((p) => p.name === 'cup');
+  assert.ok(Math.abs(cupP.min[1] - baseP.max[1]) < 0.1, `Expected outward shell cup minY=${cupP.min[1]} seated on base maxY=${baseP.max[1]}`);
+  assert.equal(cupAsm.interferences.length, 0, `Expected 0 interferences for outward shell on base, got ${JSON.stringify(cupAsm.interferences)}`);
+
+  const ovAsm = forge.design({
+    kind: 'assembly',
+    domain: 'wood',
+    title: 'Overlap Badge Test',
+    strictInterference: false,
+    parts: [
+      { name: 'blk_a', shape: 'box', sx: 60, sy: 40, sz: 60, restOnFloor: 0, color: '#5c3a21' },
+      { name: 'blk_b', shape: 'box', sx: 40, sy: 40, sz: 40, restOnFloor: 0, translate: [30, 0, 0], color: '#334155' },
+    ],
+  });
+  assert.equal(ovAsm.ok, true);
+  assert.equal(ovAsm.interferences.length, 1);
+  assert.ok(ovAsm.toShopMarkdown().includes('PASS WITH WARNINGS (1 interference pair)'), 'Shop Markdown should flag interference in status line');
+  const ovSvg = ovAsm.toBlueprintSVG({ detail: 'fast' });
+  assert.ok(ovSvg.includes('CHECK (1 OVERLAP)') && ovSvg.includes('#fbbf24'), 'Blueprint SVG should show amber CHECK (1 OVERLAP) status');
+
+  const secPng = forge.renderBlueprintPNG(
+    { parts: [forge.Solid.box(60, 60, 60, true, { color: [0.3, 0.35, 0.45] }).restOnFloor(0)], domain: 'generic', ok: true },
+    { view: 'iso', sectionY: 30, detail: 'fast' },
+  );
+  const secBuf = Buffer.from(secPng);
+  const secIdat = [];
+  for (let off = 8; off + 8 <= secBuf.length; ) {
+    const len = secBuf.readUInt32BE(off);
+    const type = secBuf.toString('ascii', off + 4, off + 8);
+    if (type === 'IDAT') secIdat.push(secBuf.subarray(off + 8, off + 8 + len));
+    if (type === 'IEND') break;
+    off += 12 + len;
+  }
+  const secRaw = inflateSync(Buffer.concat(secIdat));
+  let capAmberPx = 0;
+  for (let y = 0; y < 640; y++) {
+    let row = secRaw.subarray(y * (960 * 3 + 1) + 1, (y + 1) * (960 * 3 + 1));
+    const ft = secRaw[y * (960 * 3 + 1)];
+    if (ft !== 0) continue; // Count exact filter-0 rows plus check below via full unfilter only if needed
+    for (let i = 0; i < row.length; i += 3) {
+      if (row[i] > 140 && row[i] > row[i + 1] + 35 && row[i + 1] > row[i + 2] + 20) capAmberPx++;
+    }
+  }
+  if (capAmberPx === 0) {
+    // Fallback full PNG row unfilter (Paeth/Up/Sub/Avg)
+    const stride = 960 * 3;
+    const prev = Buffer.alloc(stride);
+    const cur = Buffer.alloc(stride);
+    for (let y = 0; y < 640; y++) {
+      const f = secRaw[y * (stride + 1)];
+      const src = secRaw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+      for (let x = 0; x < stride; x++) {
+        const a = x >= 3 ? cur[x - 3] : 0;
+        const b = prev[x];
+        const c = x >= 3 ? prev[x - 3] : 0;
+        const pr = f === 1 ? a : f === 2 ? b : f === 3 ? ((a + b) >> 1) : f === 4 ? (() => { const p = a + b - c; const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; })() : 0;
+        cur[x] = (src[x] + pr) & 255;
+      }
+      for (let i = 0; i < stride; i += 3) {
+        if (cur[i] > 140 && cur[i] > cur[i + 1] + 35 && cur[i + 1] > cur[i + 2] + 20) capAmberPx++;
+      }
+      cur.copy(prev);
+    }
+  }
+  assert.ok(capAmberPx > 1500, `Expected solid filled amber section cap (>1500 px), got ${capAmberPx}`);
+
+  // 16d. CLI print-bed domain gating (no _bed on wood) and explicit --print-bed failure surfacing
+  const tmp16 = mkdtempSync(resolve(tmpdir(), 'bf-r2-cli-'));
+  try {
+    const cli = resolve(ROOT, 'bin/blood-forge.mjs');
+    const woodDir = resolve(tmp16, 'wood');
+    const woodSpec = resolve(tmp16, 'wood.json');
+    writeFileSync(woodSpec, JSON.stringify({
+      kind: 'assembly',
+      domain: 'wood',
+      title: 'Small Wood Coaster',
+      parts: [{ name: 'coaster', shape: 'box', sx: 90, sy: 10, sz: 90, restOnFloor: 0, material: 'douglas_fir' }],
+    }));
+    execFileSync(process.execPath, [cli, 'design', '--spec', woodSpec, '--out-dir', woodDir, '--out-name', 'coaster', '--packet'], { encoding: 'utf8' });
+    const woodFiles = readdirSync(woodDir);
+    assert.ok(!woodFiles.some((f) => f.includes('_bed.')), `Unexpected _bed artifact on wood domain: ${JSON.stringify(woodFiles)}`);
+
+    const bigSpec = resolve(tmp16, 'big_enc.json');
+    writeFileSync(bigSpec, JSON.stringify({
+      kind: 'enclosure',
+      title: 'Oversized Skiff',
+      length: 260,
+      width: 84,
+      height: 22,
+      wall: 1.8,
+      mountingEars: true,
+    }));
+    const bigDir1 = resolve(tmp16, 'big_explicit');
+    let explicitErr = null;
+    try {
+      execFileSync(process.execPath, [cli, 'design', '--spec', bigSpec, '--out-dir', bigDir1, '--out-name', 'skiff', '--packet', '--print-bed'], { encoding: 'utf8' });
+    } catch (e) {
+      explicitErr = e;
+    }
+    assert.ok(explicitErr && explicitErr.status === 1, `Expected exit 1 on explicit oversized --print-bed, got ${explicitErr?.status}`);
+    const rep1 = JSON.parse(readFileSync(resolve(bigDir1, 'skiff.report.json'), 'utf8'));
+    assert.equal(rep1.ok, false);
+    assert.equal(rep1.printBed?.ok, false);
+    assert.ok(rep1.warnings?.some((w) => w.includes('Print bed packing skipped')), `Missing print-bed warning in report.json: ${JSON.stringify(rep1.warnings)}`);
+
+    const bigDir2 = resolve(tmp16, 'big_auto');
+    const autoOut = execFileSync(process.execPath, [cli, 'design', '--spec', bigSpec, '--out-dir', bigDir2, '--out-name', 'skiff', '--packet'], { encoding: 'utf8' });
+    const rep2 = JSON.parse(autoOut);
+    assert.equal(rep2.ok, true, 'Auto packet bed packing on oversized 3d_print part should warn without failing exit code');
+    assert.equal(rep2.printBed?.ok, false);
+    assert.ok(rep2.warnings?.some((w) => w.includes('Print bed packing skipped')), `Missing print-bed warning on auto packet: ${JSON.stringify(rep2.warnings)}`);
+  } finally {
+    rmSync(tmp16, { recursive: true, force: true });
+  }
+
+  console.log(`  PASS  16. Round 2 fixes (units rounding, planter cap/2x6 opt, frame rotationDeg & L/180, shell seat, overlap badges, solid section caps, CLI print-bed)`);
+}
+
+console.log('\nALL 16 BLIND-EVAL REGRESSION TESTS PASSED!');

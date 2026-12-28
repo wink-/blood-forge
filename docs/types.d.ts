@@ -1224,7 +1224,7 @@ export interface Forge {
     cylinder(height: number, rBot: number, rTop?: number, segs?: number, centered?: boolean, meta?: SolidMeta): Solid;
     sphere(radius: number, segs?: number, stacks?: number, meta?: SolidMeta): Solid;
     miteredPrism(w: number, h: number, wallT: number, length: number, startDeg?: number, endDeg?: number, meta?: SolidMeta): Solid;
-    beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta): Solid;
+    beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta, rotationDeg?: number): Solid;
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
     wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
     merge(solids: Solid[], meta?: SolidMeta): Solid;

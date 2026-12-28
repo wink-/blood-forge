@@ -36,6 +36,10 @@ function _unParseFractionOrFloat(str) {
   return v;
 }
 
+function _unClean(n) {
+  return Number.isFinite(n) ? Number(n.toFixed(9)) : n;
+}
+
 export function parseLengthMm(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
@@ -51,7 +55,7 @@ export function parseLengthMm(val, fallback = 0) {
     const ft = Number(ftIn[1]);
     const inch = _unParseFractionOrFloat(ftIn[2]);
     const sign = ft < 0 || ftIn[1].startsWith('-') ? -1 : 1;
-    return ft * 304.8 + sign * inch * 25.4;
+    return _unClean(ft * 304.8 + sign * inch * 25.4);
   }
 
   // Single value (possibly fractional) with optional unit
@@ -62,10 +66,10 @@ export function parseLengthMm(val, fallback = 0) {
   const num = _unParseFractionOrFloat(m[1]);
   const unit = (m[2] || 'mm').toLowerCase();
   if (unit === 'mm') return num;
-  if (unit === 'cm') return num * 10;
-  if (unit === 'm') return num * 1000;
-  if (unit === 'in' || unit === 'inch' || unit === 'inches' || unit === '"') return num * 25.4;
-  if (unit === 'ft' || unit === 'foot' || unit === 'feet' || unit === "'") return num * 304.8;
+  if (unit === 'cm') return _unClean(num * 10);
+  if (unit === 'm') return _unClean(num * 1000);
+  if (unit === 'in' || unit === 'inch' || unit === 'inches' || unit === '"') return _unClean(num * 25.4);
+  if (unit === 'ft' || unit === 'foot' || unit === 'feet' || unit === "'") return _unClean(num * 304.8);
   throw new Error(`Unknown length unit "${m[2]}" in "${val}". Supported: mm, cm, m, in, ft, ', ".`);
 }
 

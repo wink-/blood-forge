@@ -395,7 +395,7 @@ export function createPolyApi(ex) {
       }
       return meta ? cur.withMeta(meta) : cur.withMeta(base);
     }
-    static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}) {
+    static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}, rotationDeg = 0) {
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
       const len = Math.hypot(dx, dy, dz);
       if (!(Number.isFinite(len) && len > 1e-6)) {
@@ -413,9 +413,19 @@ export function createPolyApi(ex) {
         const m = Math.hypot(vx, vy, vz);
         vx /= m; vy /= m; vz /= m;
       }
-      const wx = uy * vz - uz * vy;
-      const wy = uz * vx - ux * vz;
-      const wz = ux * vy - uy * vx;
+      let wx = uy * vz - uz * vy;
+      let wy = uz * vx - ux * vz;
+      let wz = ux * vy - uy * vx;
+      const rotDeg = Number(rotationDeg || meta?.rotationDeg || 0);
+      if (Math.abs(rotDeg) > 1e-12) {
+        const th = (rotDeg * Math.PI) / 180;
+        const c = Math.cos(th);
+        const sn = Math.sin(th);
+        const nvx = vx * c + wx * sn, nvy = vy * c + wy * sn, nvz = vz * c + wz * sn;
+        const nwx = wx * c - vx * sn, nwy = wy * c - vy * sn, nwz = wz * c - vz * sn;
+        vx = nvx; vy = nvy; vz = nvz;
+        wx = nwx; wy = nwy; wz = nwz;
+      }
       const mx = (p0[0] + p1[0]) * 0.5;
       const my = (p0[1] + p1[1]) * 0.5;
       const mz = (p0[2] + p1[2]) * 0.5;
@@ -1362,6 +1372,7 @@ export function createPolyApi(ex) {
     });
   };
 
+  Solid._earcut = earcut;
   const _polyApiRef = {
     version: ex.poly_version() >>> 0,
     memory: ex.memory,

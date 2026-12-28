@@ -8,7 +8,7 @@ function _pkEsc(s) {
 function _pkFmtMmIn(mm) {
   const n = Number(mm);
   if (!Number.isFinite(n)) return '—';
-  return `${Math.round(n)} mm (${(n / 25.4).toFixed(1)} in)`;
+  return `${Math.round(n + 1e-9)} mm (${(n / 25.4).toFixed(1)} in)`;
 }
 
 export function renderShopMarkdown(report, spec = null) {
@@ -17,11 +17,12 @@ export function renderShopMarkdown(report, spec = null) {
   const domain = r.domain || spec?.kind || 'generic';
   const ok = Boolean(r.ok);
   const metrics = r.metrics || {};
+  const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   const lines = [];
 
   lines.push(`# ${title} — Shop Build Packet`);
   lines.push('');
-  lines.push(`- **Status:** ${ok ? 'PASS' : 'CHECK WARNINGS'}`);
+  lines.push(`- **Status:** ${!ok ? 'CHECK WARNINGS' : (interCount > 0 ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})` : 'PASS')}`);
   lines.push(`- **Domain:** \`${domain}\``);
   lines.push(`- **Coordinate System:** Right-handed Y-up (\`+Y\` vertical, millimeters)`);
 
@@ -48,7 +49,6 @@ export function renderShopMarkdown(report, spec = null) {
   if (watertight !== null) {
     lines.push(`- **Watertight Manifold:** ${watertight ? 'YES (0 open edges)' : 'NO'}`);
   }
-  const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   lines.push(`- **3D Interference Pairs:** ${interCount === 0 ? '0 (Clear)' : `${interCount} (CHECK)`}`);
   lines.push('');
 

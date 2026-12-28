@@ -202,7 +202,112 @@ function _bpDimV(x, y0, y1, label) {
   ].join('');
 }
 
-export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
+function _bpRoundMm(n) {
+  return Math.round(Number(n) + 1e-9);
+}
+
+function _bpRingArea2D(pts) {
+  let sum = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    sum += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+  }
+  return sum * 0.5;
+}
+
+function _bpPointInRing2D(px, pz, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0], zi = pts[i][1];
+    const xj = pts[j][0], zj = pts[j][1];
+    const hit = ((zi > pz) !== (zj > pz)) && (px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-30) + xi);
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+function _bpBuildSectionCaps(parts, section, polyApi = null) {
+  if (!section || !section.enabled) return [];
+  const caps = [];
+  const yCap = section.y - 0.02;
+  for (const s of parts) {
+    const v = s.verts;
+    if (!v || v.length < 9 || typeof s.sliceLayer !== 'function') continue;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 1; i < v.length; i += 3) {
+      if (v[i] < minY) minY = v[i];
+      if (v[i] > maxY) maxY = v[i];
+    }
+    if (section.y <= minY + 1e-4 || section.y >= maxY - 1e-4) continue;
+    const earcutFn = polyApi?.earcut || s.constructor?._earcut;
+    if (typeof earcutFn !== 'function') continue;
+    try {
+      const ld = s.sliceLayer({ layerY: section.y, wallLoops: 0, infillPct: 0, isSolidSkin: false });
+      const rings = Array.isArray(ld?.rings) ? ld.rings : [];
+      const outers = rings
+        .filter((rg) => rg.kind === 0 && Array.isArray(rg.points) && rg.points.length >= 3)
+        .map((rg) => ({ pts: rg.points, area: Math.abs(_bpRingArea2D(rg.points)), holes: [] }))
+        .filter((o) => o.area > 1e-3);
+      if (outers.length === 0) continue;
+      const holes = rings.filter((rg) => rg.kind === 1 && Array.isArray(rg.points) && rg.points.length >= 3);
+      for (const h of holes) {
+        const hx = h.points[0][0], hz = h.points[0][1];
+        let best = null;
+        for (const o of outers) {
+          if (_bpPointInRing2D(hx, hz, o.pts) && (!best || o.area < best.area)) best = o;
+        }
+        if (best) best.holes.push(h.points);
+      }
+      const capVerts = [];
+      const capTris = [];
+      for (const o of outers) {
+        const coords = [];
+        const holeIndices = [];
+        const vOff = Math.floor(capVerts.length / 3);
+        for (const pt of o.pts) {
+          coords.push(pt[0], pt[1]);
+          capVerts.push(pt[0], yCap, pt[1]);
+        }
+        for (const hp of o.holes) {
+          holeIndices.push(Math.floor(coords.length / 2));
+          for (const pt of hp) {
+            coords.push(pt[0], pt[1]);
+            capVerts.push(pt[0], yCap, pt[1]);
+          }
+        }
+        const idx = earcutFn(coords, holeIndices.length > 0 ? holeIndices : null, 2);
+        for (let k = 0; k + 2 < idx.length; k += 3) {
+          const i0 = vOff + idx[k];
+          const i1 = vOff + idx[k + 1];
+          const i2 = vOff + idx[k + 2];
+          const x0 = capVerts[i0 * 3], z0 = capVerts[i0 * 3 + 2];
+          const x1 = capVerts[i1 * 3], z1 = capVerts[i1 * 3 + 2];
+          const x2 = capVerts[i2 * 3], z2 = capVerts[i2 * 3 + 2];
+          const crossY = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+          if (crossY < 0) capTris.push(i0, i2, i1);
+          else capTris.push(i0, i1, i2);
+        }
+      }
+      if (capTris.length === 0) continue;
+      const bc = s.color || [0.68, 0.72, 0.78];
+      const capColor = [
+        0.78 * 0.94 + 0.22 * bc[0],
+        0.78 * 0.54 + 0.22 * bc[1],
+        0.78 * 0.14 + 0.22 * bc[2],
+      ];
+      caps.push({
+        name: `${s.name || 'part'}__cutcap`,
+        verts: new Float64Array(capVerts),
+        tris: new Uint32Array(capTris),
+        color: capColor,
+      });
+    } catch {
+      // Skip parts whose slice contour fails cleanly without aborting the blueprint render.
+    }
+  }
+  return caps;
+}
+
+export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
   const entries = _bpExtractPartEntries(input);
   const parts = entries.map((e) => e.solid);
@@ -211,6 +316,10 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   const title = opts.title || input?.title || 'blood-forge Blueprint';
   const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
+  const nInter = Array.isArray(input?.interferences) ? input.interferences.length : 0;
+  const hasOverlapWarn = ok && nInter > 0;
+  const statusColor = !ok ? '#f87171' : (hasOverlapWarn ? '#fbbf24' : '#4ade80');
+  const statusLabel = !ok ? 'CHECK' : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : 'PASS');
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
@@ -219,6 +328,11 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   const section = _bpResolveSection(b, opts);
   const cutTag = section ? ` · CUT Y=${Math.round(section.y)}` : '';
   const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
+  const capParts = section ? _bpBuildSectionCaps(parts, section, polyApi || opts.polyApi || null) : [];
+  const renderParts = capParts.length > 0 ? [...parts, ...capParts] : parts;
+  const renderRisks = (riskArrays && capParts.length > 0)
+    ? [...riskArrays, ...capParts.map((c) => new Float32Array(Math.floor(c.verts.length / 3)))]
+    : riskArrays;
 
   const { feaByName, colorByFea } = _bpBuildFeaMap(input, parts, opts);
   const projs = _bpProjMatrices(opts);
@@ -237,8 +351,8 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
   const panelRes = typeof r.rasterPanelsPng === 'function'
-    ? r.rasterPanelsPng(parts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays })
-    : boxes.map((box) => r.rasterPanelPng(parts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays }));
+    ? r.rasterPanelsPng(renderParts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays: renderRisks })
+    : boxes.map((box) => r.rasterPanelPng(renderParts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays: renderRisks }));
 
   const panels = panelRes.map((p, idx) => {
     const box = boxes[idx];
@@ -249,12 +363,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
     };
   });
 
-  const dimsTop = _bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), `${Math.round(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, `${Math.round(b.sz)} mm`);
-  const dimsFront = _bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), `${Math.round(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${Math.round(b.sy)} mm`);
-  const dimsRight = _bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${Math.round(b.sz)} mm`)
-    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${Math.round(b.sy)} mm`);
+  const dimsTop = _bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
+    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, `${_bpRoundMm(b.sz)} mm`);
+  const dimsFront = _bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
+    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${_bpRoundMm(b.sy)} mm`);
+  const dimsRight = _bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${_bpRoundMm(b.sz)} mm`)
+    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${_bpRoundMm(b.sy)} mm`);
 
   const viewSvg = (box, content, dims = '') => `
     <g>
@@ -268,7 +382,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
     </g>`;
 
   const statPairs = [
-    ['ENVELOPE (mm)', `${Math.round(b.sx)} × ${Math.round(b.sy)} × ${Math.round(b.sz)}`],
+    ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`],
     ['PARTS / TRIS', `${parts.length} / ${totalTris}`],
   ];
   if (input?.fea?.ok && input.fea.summary) {
@@ -285,6 +399,9 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
     statPairs.push(['EST. MASS', `${input.metrics.estimatedMassG} g`]);
   } else if (input?.metrics?.curedWeightKg !== undefined) {
     statPairs.push(['CURED WT', `${input.metrics.curedWeightKg} kg`]);
+  }
+  if (nInter > 0) {
+    statPairs.push(['INTERFERE', `${nInter} pairs`]);
   }
   const cols = statPairs.slice(0, 5);
   const colW = (W - 24) / Math.max(1, cols.length);
@@ -305,7 +422,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null) {
   <rect width="${W}" height="${H}" fill="#0b0e14"/>
   <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="#253145"/>
   <text x="14" y="25" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700">${_bpEscXml(title)}</text>
-  <text x="${W - 16}" y="25" fill="${ok ? '#4ade80' : '#f87171'}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${ok ? 'PASS' : 'CHECK'} · Y-UP MM</text>
+  <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${statusLabel} · Y-UP MM</text>
   ${viewSvg(boxes[0], panels[0].svg, dimsTop)}
   ${viewSvg(boxes[1], panels[1].svg)}
   ${viewSvg(boxes[2], panels[2].svg, dimsFront)}
@@ -339,7 +456,7 @@ function _bpFitText(str, scale, maxW) {
 
 function _bpStatPairs(input, parts, b, totalTris) {
   const statPairs = [
-    ['ENVELOPE (MM)', `${Math.round(b.sx)}X${Math.round(b.sy)}X${Math.round(b.sz)}`],
+    ['ENVELOPE (MM)', `${_bpRoundMm(b.sx)}X${_bpRoundMm(b.sy)}X${_bpRoundMm(b.sz)}`],
     ['PARTS / TRIS', `${parts.length} / ${totalTris}`],
   ];
   if (input?.fea?.ok && input.fea.summary) {
@@ -366,7 +483,7 @@ function _bpStatPairs(input, parts, b, totalTris) {
   return statPairs.slice(0, 5);
 }
 
-export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
+export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
   const entries = _bpExtractPartEntries(input);
   const parts = entries.map((e) => e.solid);
@@ -375,6 +492,8 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
   const title = opts.title || input?.title || 'BLOOD-FORGE BLUEPRINT';
   const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
+  const nInter = Array.isArray(input?.interferences) ? input.interferences.length : 0;
+  const hasOverlapWarn = ok && nInter > 0;
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
@@ -385,6 +504,11 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
   const hasOrbit = opts.yawDeg !== undefined || opts.pitchDeg !== undefined;
   const viewMode = (opts.view || (hasOrbit ? 'orbit' : 'all')).toLowerCase();
   const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
+  const capParts = section ? _bpBuildSectionCaps(parts, section, polyApi || opts.polyApi || null) : [];
+  const renderParts = capParts.length > 0 ? [...parts, ...capParts] : parts;
+  const renderRisks = (riskArrays && capParts.length > 0)
+    ? [...riskArrays, ...capParts.map((c) => new Float32Array(Math.floor(c.verts.length / 3)))]
+    : riskArrays;
 
   const { feaByName, colorByFea } = _bpBuildFeaMap(input, parts, opts);
   const projs = _bpProjMatrices(opts);
@@ -395,12 +519,12 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
   const headerH = 38;
   const footerH = 74;
   const viewDefs = {
-    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.top, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
-    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.bottom, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sz)} MM`] },
-    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.front, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
-    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.back, fea: explicitFea, dims: [`${Math.round(b.sx)} MM`, `${Math.round(b.sy)} MM`] },
-    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.right, fea: explicitFea, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
-    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.left, fea: explicitFea, dims: [`${Math.round(b.sz)} MM`, `${Math.round(b.sy)} MM`] },
+    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.top, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
+    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.bottom, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
+    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.front, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.back, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.right, fea: explicitFea, dims: [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.left, fea: explicitFea, dims: [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
     iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
     iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
     orbit: {
@@ -443,11 +567,12 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
     };
 
     const borderCol = [37, 49, 69];
-    const okCol = ok ? [74, 222, 128] : [248, 113, 113];
+    const okCol = !ok ? [248, 113, 113] : (hasOverlapWarn ? [251, 191, 36] : [74, 222, 128]);
+    const statusLabel = !ok ? 'CHECK' : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : 'PASS');
     fillRect(0, 0, W, 3, okCol);
     strokeRect(0, 0, W, H, borderCol);
     drawText(14, 14, title, [241, 245, 249], 2, 0);
-    drawText(W - 16, 17, `${domain.toUpperCase()} - ${ok ? 'PASS' : 'CHECK'} - Y-UP MM`, okCol, 1, 2);
+    drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - Y-UP MM`, okCol, 1, 2);
 
     for (let i = 0; i < layout.length; i++) {
       const box = layout[i];
@@ -503,10 +628,10 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null) {
     return { ops, text };
   };
 
-  return r.renderBlueprintCompositePng(W, H, parts, layout, feaByName, buildHudOps, edges, 42, {
+  return r.renderBlueprintCompositePng(W, H, renderParts, layout, feaByName, buildHudOps, edges, 42, {
     section,
     colorMode,
     partColoring,
-    riskArrays,
+    riskArrays: renderRisks,
   });
 }

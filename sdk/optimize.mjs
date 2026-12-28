@@ -393,8 +393,14 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
     return cands;
   }
   if (kind === 'planter') {
-    const slats = ['lumber_1x4', 'lumber_1x6'];
-    const caps = ['lumber_2x4', 'lumber_2x6'];
+    const slats = lockedSet.has('slatSection')
+      ? [baseSpec.slatSection || 'lumber_1x6']
+      : ['lumber_1x4', 'lumber_1x6', 'lumber_2x4', 'lumber_2x6'];
+    if (baseSpec.slatSection && !slats.includes(baseSpec.slatSection)) slats.unshift(baseSpec.slatSection);
+    const caps = lockedSet.has('capSection')
+      ? [baseSpec.capSection || 'lumber_2x4']
+      : ['lumber_2x4', 'lumber_2x6'];
+    if (baseSpec.capSection && !caps.includes(baseSpec.capSection)) caps.unshift(baseSpec.capSection);
     const curL = parseLengthMm(baseSpec.length, 1200);
     const lengths = (constraints.maxSticks !== undefined && !lockedSet.has('length'))
       ? [curL, curL - 80, curL - 160, curL - 240].filter((x) => x >= 700)

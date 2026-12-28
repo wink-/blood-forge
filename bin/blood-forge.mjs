@@ -420,12 +420,11 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   }
 
   const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
-  let doBed = wantPrintBed;
+  const explicitPrintBed = Boolean(wantPrintBed);
+  let printBedFailed = false;
+  let doBed = explicitPrintBed;
   if (wantPacket && !doBed && bedParts.length > 0) {
-    doBed = res.domain === '3d_print' || bedParts.every((s) => {
-      const sz = s.bbox().size;
-      return Math.min(sz[0], sz[2]) <= 190 && Math.max(sz[0], sz[2]) <= 240;
-    });
+    doBed = res.domain === '3d_print';
   }
   if (doBed && bedParts.length > 0) {
     try {
@@ -444,7 +443,17 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       }
       summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, packingMode: bed.packingMode, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
     } catch (err) {
+      const msg = String(err?.message || err);
       if (!wantPacket) throw err;
+      summary.printBed = { ok: false, skipped: true, error: msg };
+      summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
+      const warnMsg = `Print bed packing skipped: ${msg}`;
+      if (!summary.warnings.includes(warnMsg)) summary.warnings.push(warnMsg);
+      artifactNotes.push(warnMsg);
+      if (explicitPrintBed) {
+        printBedFailed = true;
+        summary.ok = false;
+      }
     }
   }
   if (doJson && (wantPacket || opts.hasOutDir)) {
@@ -452,7 +461,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
     filesWritten.push(p);
   }
-  return { filesWritten, artifactNotes };
+  return { filesWritten, artifactNotes, printBedFailed };
 }
 
 if (cmd === 'catalog') {
@@ -542,6 +551,7 @@ if (cmd === 'design') {
     const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
     let filesWritten = [];
     let artifactNotes = [];
+    let printBedFailed = false;
     if (optMeta && !optMeta.metAllConstraints) {
       summary.ok = false;
       summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
@@ -552,7 +562,7 @@ if (cmd === 'design') {
         artifactNotes.push('Artifacts skipped: --optimize did not satisfy all constraints (metAllConstraints=false). Fix goals/search/lock and re-run to write deliverables.');
       }
     } else {
-      ({ filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
+      ({ filesWritten, artifactNotes, printBedFailed } = writeRequestedArtifacts(forge, res, summary, {
         outDir: outDirFlag || process.cwd(),
         hasOutDir: Boolean(outDirFlag),
         slug,
@@ -577,7 +587,7 @@ if (cmd === 'design') {
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
-    process.exit(res.ok && (!optMeta || optMeta.metAllConstraints) ? 0 : 1);
+    process.exit(!printBedFailed && res.ok && (!optMeta || optMeta.metAllConstraints) ? 0 : 1);
   } catch (err) {
     console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err) } }, null, 2));
     process.exit(1);
@@ -615,7 +625,7 @@ if (cmd === 'run') {
     const summary = serializeReport(res);
     const diffPath = flagVal('--diff');
     if (diffPath) summary.diff = diffReports(JSON.parse(readFileSync(resolve(diffPath), 'utf8')), summary);
-    const { filesWritten, artifactNotes } = writeRequestedArtifacts(forge, res, summary, {
+    const { filesWritten, artifactNotes, printBedFailed } = writeRequestedArtifacts(forge, res, summary, {
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
@@ -640,7 +650,7 @@ if (cmd === 'run') {
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    process.exit(!printBedFailed && res.ok ? 0 : 1);
   } catch (err) {
     console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err) } }, null, 2));
     process.exit(1);

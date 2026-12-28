@@ -487,7 +487,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           : null;
 
       const metrics = {
-        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(sx)} × ${Math.round(sy)} × ${Math.round(sz)}`,
+        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(sx + 1e-9)} × ${Math.round(sy + 1e-9)} × ${Math.round(sz + 1e-9)}`,
         partCount: entries.length,
         totalTris,
         volumeCm3: Number((totalVolMm3 / 1000).toFixed(2)),

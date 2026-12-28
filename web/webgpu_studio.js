@@ -492,6 +492,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     .kv .v.bad { color:#f87171; }
     .pill-status { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; font-weight:700; font-size:10.5px; margin-bottom:8px; }
     .pill-status.ok { background:rgba(34,197,94,0.14); color:#4ade80; border:1px solid rgba(34,197,94,0.4); }
+    .pill-status.warn { background:rgba(245,158,11,0.14); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); }
     .pill-status.bad { background:rgba(239,68,68,0.14); color:#f87171; border:1px solid rgba(239,68,68,0.4); }
     .gauge { margin:8px 0; }
     .gauge-track { position:relative; height:12px; background:#090c12; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
@@ -672,6 +673,21 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     renderer.render(u);
   }
 
+  function computeDefaultFeaExag(res) {
+    const maxDisp = res?.fea?.ok ? Number(res.fea.summary?.maxDisp || 0) : 0;
+    if (!(maxDisp > 1e-6)) return 18;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const p of (res.partsSummary || [])) {
+      if (p.min) { minX = Math.min(minX, p.min[0]); minY = Math.min(minY, p.min[1]); minZ = Math.min(minZ, p.min[2]); }
+      if (p.max) { maxX = Math.max(maxX, p.max[0]); maxY = Math.max(maxY, p.max[1]); maxZ = Math.max(maxZ, p.max[2]); }
+    }
+    const maxDim = Number.isFinite(minX)
+      ? Math.max(maxX - minX, maxY - minY, maxZ - minZ, 100)
+      : Math.max(res.camera?.dist ? res.camera.dist * 0.5 : 1000, 100);
+    return Math.max(1, Math.min(18, Math.floor((maxDim * 0.12) / maxDisp)));
+  }
+
   function rebuildMesh() {
     if (!state.res) return;
     const packed = forge.packStudioScene(state.res, state.activeMode, state.feaExag);
@@ -813,8 +829,12 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       }
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
       const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
-      const pillLabel = r.ok ? '✓ PASS · WATERTIGHT' : (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS');
-      body.innerHTML = `<div class="pill-status ${r.ok ? 'ok' : 'bad'}">${esc(pillLabel)}</div>${mRows}${balHtml}${envHtml}${jointHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
+      const nInter = Array.isArray(r.interferences) ? r.interferences.length : 0;
+      const pillCls = !r.ok ? 'bad' : (nInter > 0 ? 'warn' : 'ok');
+      const pillLabel = !r.ok
+        ? (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS')
+        : (nInter > 0 ? `⚠ PASS · ${nInter} OVERLAP${nInter === 1 ? '' : 'S'}` : '✓ PASS · WATERTIGHT');
+      body.innerHTML = `<div class="pill-status ${pillCls}">${esc(pillLabel)}</div>${mRows}${balHtml}${envHtml}${jointHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
       let html = '';
       if (r.cutList) {
@@ -949,7 +969,10 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       state.lastRunMs = Number(ms.toFixed(1));
       state.lastMetrics = res.metrics || null;
       document.getElementById('runTime').textContent = `${state.lastRunMs} ms`;
-      if (resetCam && res.camera) state.cam = { ...res.camera, target: [...res.camera.target] };
+      if (resetCam) {
+        if (res.camera) state.cam = { ...res.camera, target: [...res.camera.target] };
+        state.feaExag = computeDefaultFeaExag(res);
+      }
       rebuildMesh();
       renderInspector();
       return { ok: Boolean(res.ok), error: null, runMs: state.lastRunMs, report: serializeStudioReport(res) };
