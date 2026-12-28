@@ -149,25 +149,85 @@ function _bpResolveDims(opts = {}) {
   };
 }
 
+function _bpSolidAabb(s) {
+  const v = s?.verts;
+  if (!v || v.length < 3) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < v.length; i += 3) {
+    const x = v[i], y = v[i + 1], z = v[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return null;
+  return [minX, minY, minZ, maxX, maxY, maxZ];
+}
+
+function _bpPointToAabbDist2(px, py, pz, bb) {
+  const dx = px < bb[0] ? bb[0] - px : (px > bb[3] ? px - bb[3] : 0);
+  const dy = py < bb[1] ? bb[1] - py : (py > bb[4] ? py - bb[4] : 0);
+  const dz = pz < bb[2] ? bb[2] - pz : (pz > bb[5] ? pz - bb[5] : 0);
+  return dx * dx + dy * dy + dz * dz;
+}
+
 function _bpBuildFeaMap(input, parts, opts) {
   const hasFea = !!(input?.fea?.ok && input.fea.members?.length);
   let feaByName = null;
+  let matchedExactCount = 0;
   let matchedFeaCount = 0;
+  let feaLegendRight = 'YIELD';
   if (hasFea) {
     const maxU = Math.max(0.01, ...input.fea.members.map((m) => m.peakUtilization || 0));
     const scaleU = maxU < 0.25 ? 0.85 / maxU : 1.0;
+    feaLegendRight = scaleU > 1.0 ? `${Math.round((1 / scaleU) * 100)}% FY` : 'YIELD';
     feaByName = new Map();
     for (const m of input.fea.members) {
       feaByName.set(m.name, { util: Math.min(1, (m.peakUtilization || 0) * scaleU) });
     }
     for (const s of parts) {
-      if (feaByName.has(s.name)) matchedFeaCount++;
+      if (feaByName.has(s.name)) matchedExactCount++;
+    }
+    matchedFeaCount = matchedExactCount;
+    if (opts.colorBy === 'fea' && matchedExactCount === 0) {
+      const membersWithPos = input.fea.members.filter((m) => Array.isArray(m.stations) && m.stations.length > 0);
+      if (membersWithPos.length > 0) {
+        for (const s of parts) {
+          if (s.name === 'wet_soil_bed' || s.name === 'water_surface' || s.material === 'Wet Soil' || s.material === 'Water') {
+            continue;
+          }
+          const bb = _bpSolidAabb(s);
+          if (!bb) continue;
+          let nearMaxU = -1;
+          let bestDist2 = Infinity;
+          let bestU = 0;
+          for (const m of membersWithPos) {
+            let mDist2 = Infinity;
+            for (const st of m.stations) {
+              const p = st?.pos;
+              if (!p || p.length < 3) continue;
+              const d2 = _bpPointToAabbDist2(p[0], p[1], p[2], bb);
+              if (d2 < mDist2) mDist2 = d2;
+              if (mDist2 === 0) break;
+            }
+            const u = m.peakUtilization || 0;
+            if (mDist2 <= 1600 && u > nearMaxU) nearMaxU = u;
+            if (mDist2 < bestDist2 || (mDist2 === bestDist2 && u > bestU)) {
+              bestDist2 = mDist2;
+              bestU = u;
+            }
+          }
+          const chosenU = nearMaxU >= 0 ? nearMaxU : bestU;
+          feaByName.set(s.name, { util: Math.min(1, chosenU * scaleU) });
+          matchedFeaCount++;
+        }
+      }
     }
   }
   const colorByFea = opts.colorBy === 'fea'
     ? matchedFeaCount > 0
-    : (opts.colorBy === undefined && matchedFeaCount > 0);
-  return { feaByName, colorByFea };
+    : (opts.colorBy === undefined && matchedExactCount > 0);
+  return { feaByName, colorByFea, feaLegendRight };
 }
 
 function _bpColorSuffix(colorBy, useFea) {
@@ -319,11 +379,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const nInter = Array.isArray(input?.interferences) ? input.interferences.length : 0;
   const nWarn = Array.isArray(input?.warnings) ? input.warnings.length : 0;
   const hasOverlapWarn = ok && nInter > 0;
+  const reviewNotReady = ok && input?.review && input.review.readyToShip === false;
   const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
-  const statusColor = !ok ? '#f87171' : ((hasOverlapWarn || hasAdvisoryWarn) ? '#fbbf24' : '#4ade80');
+  const statusColor = !ok ? '#f87171' : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? '#fbbf24' : '#4ade80');
   const statusLabel = !ok
     ? 'CHECK'
-    : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS'));
+    : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (reviewNotReady ? 'NEEDS CHANGES' : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS')));
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
@@ -514,7 +575,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     ? [...riskArrays, ...capParts.map((c) => new Float32Array(Math.floor(c.verts.length / 3)))]
     : riskArrays;
 
-  const { feaByName, colorByFea } = _bpBuildFeaMap(input, parts, opts);
+  const { feaByName, colorByFea, feaLegendRight } = _bpBuildFeaMap(input, parts, opts);
   const projs = _bpProjMatrices(opts);
   const explicitFea = colorBy === 'fea' && colorByFea;
   const riskSuffix = _bpColorSuffix(colorBy, false);
@@ -571,12 +632,13 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     };
 
     const nWarn = Array.isArray(input?.warnings) ? input.warnings.length : 0;
+    const reviewNotReady = ok && input?.review && input.review.readyToShip === false;
     const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
     const borderCol = [37, 49, 69];
-    const okCol = !ok ? [248, 113, 113] : ((hasOverlapWarn || hasAdvisoryWarn) ? [251, 191, 36] : [74, 222, 128]);
+    const okCol = !ok ? [248, 113, 113] : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? [251, 191, 36] : [74, 222, 128]);
     const statusLabel = !ok
       ? 'CHECK'
-      : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS'));
+      : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (reviewNotReady ? 'NEEDS CHANGES' : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS')));
     fillRect(0, 0, W, 3, okCol);
     strokeRect(0, 0, W, H, borderCol);
     drawText(14, 14, title, [241, 245, 249], 2, 0);
@@ -593,13 +655,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
       if (box.legend && colorMode === 0 && box.fea) {
-        const lx = box.x + box.w - 166;
+        const rightW = _bpTextWidth(feaLegendRight, 1);
+        const boxW = Math.max(162, 124 + rightW);
+        const lx = box.x + box.w - boxW - 4;
         const ly = box.y + box.h - 22;
-        fillRect(lx - 6, ly - 5, 162, 20, [11, 14, 20]);
-        strokeRect(lx - 6, ly - 5, 162, 20, borderCol);
+        fillRect(lx - 6, ly - 5, boxW, 20, [11, 14, 20]);
+        strokeRect(lx - 6, ly - 5, boxW, 20, borderCol);
         drawText(lx, ly + 1, '0%', [148, 163, 184], 1, 0);
         ops.push(6, Math.round(lx + 18), Math.round(ly + 1), 90, 7);
-        drawText(lx + 114, ly + 1, 'YIELD', [248, 113, 113], 1, 0);
+        drawText(lx + 114, ly + 1, feaLegendRight, [248, 113, 113], 1, 0);
       } else if (box.legend && (colorMode === 1 || colorMode === 2)) {
         const isDraft = colorMode === 2;
         const leftLbl = isDraft ? 'DRAFT' : 'SAFE';

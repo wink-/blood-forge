@@ -1,10 +1,10 @@
-# blood-forge v0.12.0 — Agent-Native Physical Engineering Reference
+# blood-forge v0.12.1 — Agent-Native Physical Engineering Reference
 
 Live URLs: Studio https://wink-.github.io/blood-forge/ | llms.txt https://wink-.github.io/blood-forge/llms.txt | SKILL.md https://wink-.github.io/blood-forge/SKILL.md | builders.json https://wink-.github.io/blood-forge/builders.json | types.d.ts https://wink-.github.io/blood-forge/types.d.ts
 
 Zero-dependency physical-world CAD + **Closed-Loop Goal-Driven Review & Verification** + 3D Solid Boolean CSG + **Parametric 3D Chamfer/Fillet/Shell Modifiers** + 2.5D Mesh Slicer & Quickhull 3D Auto-Orientation + Irregular Polygon Nesting, Kerf/Dogbone DXF + 3D Structural FEA (Euler Buckling, Weld/Bolt Joints, Multi-Combo LU Envelopes, Batch Sweep) + DFM + 1D/2D Nesting + Interference + Constraint Auto-Solver + Banded 2× SSAA Render/**Blood-Native Slicer `.3MF`** Engine powered by `197.3 KB` gzip-9 zero-import Blood `wasm32` kernels (`blood_poly.wasm` v104 + `blood_stiff.wasm` v101 + `blood_render.wasm` v102, `56` exports, `0` imports). Works identically in Node 20+, browsers, and Workers.
 
-## Closed-Loop Goal-Driven Workflow (v0.12.0)
+## Closed-Loop Goal-Driven Workflow (v0.12.1)
 
 `Human request → Spec + Measurable goals → Build & review (readyToShip, goalChecks, recommendedViews) → Surgical patchSpec / patch_design OR WASM optimize (auto-inheriting goals) → Re-review (goalsFlipped, sliceDelta, slicerMetaDelta, feaConfigDelta) until readyToShip: true → Export Shop Packet (README_SHOP.md with Goal Acceptance Review, weld grade, DXF toolpath, Sheet Gap, per-part slicer overrides)`
 
@@ -22,7 +22,7 @@ Prefer declarative JSON specs in natural human units (`"5' 6\""`, `"60 in"`, `"3
   - `enclosure` — 3D-printed shell (`height` is body-only; total = `height + lidThickness + lidGap`) with wall/top/bottom cutouts (`front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y`; `x=0` centered, `y=0` floor top on side faces; `(x,y)->(X,Z)` on `top`/`bottom`; unknown faces warn), rounded corners (`cornerR > 0`) via 3D boolean CSG, optional **`edgeChamfer`/`edgeFillet`** (applied to **both** display and print meshes; emits an advisory warning without flipping `ok` when `edgeChamfer` leaves `<= 0.35 mm` vertical land on thin `floor`/`lid`) & **`bodyColor`/`lidColor`**, internal PCB standoff `bosses` (`'corners'` full-height, or `[{x,z,h?}]`), body-colored `mountingEars`, boolean-unioned dual-extruder `report.printParts`, print-bed fit check, and strict 0-interference verification.
   - `workbench` — flush non-overlapping 4x4/2x4 timber frame, laminated plywood top & shelf, 3D FEA (`L/360` + racking + Euler buckling + default carriage-bolt joint checks), per-section 1D lumber cut-lists (`cutListsBySection` + `stockLenMm`), and real 2D sheet-goods nesting (optional `sheetGap` for CNC endmill clearance without altering lumber cut-list `kerf`; kerf/dogbone DXF export with `checkDxfClearance()` and `999` warning comment).
   - `trailer` — welded HSS steel utility frame with true A-frame miter angle (`atan2(hw, tongueL)`), 3D FEA under dynamic road factor (plus optional multi-combo `combos` & default fillet weld checks with leg capped to rail wall thickness), CG & tongue-weight % solver, continuous full-length side rails (`rail_L`, `rail_R`), per-section 1D cut-lists (`cutListsBySection` + `stockLenMm`), per-section BOM, and `steelVolumeCm3`.
-  - `planter` — raised lumber planter box with optional `interiorDepth`, `soilDepth`, and `legClearance` (`0` for ground-contact), modeled floor cleats + actual `1×4` drainage slats, flush mitered 45° top cap rails, wet soil gravity + `K0` lateral pressure FEA, default `#10` SS screw joint checks, interference-checked non-overlapping slats (`3"` screws for `lumber_2x6`), and per-section 1D stock cut-lists (`cutListsBySection` + `stockLenMm`).
+  - `planter` — raised lumber planter box with optional `interiorDepth`, `soilDepth`, `legClearance` (`0` for ground-contact), `capJoinery: 'miter' | 'butt'` (`'butt'` for circular-saw builds), `capSection: 'none'` (omit top cap), `drainSection` (e.g. `'cedar_picket'` for single-stock builds), true rectangular corner posts (for `lumber_1x4`/`1x6`/`2x4`/`cedar_picket`), gapless drainage slats, notched `wet_soil_bed` (exact volume, 0 post overlap), 3-decimal `kerf`, wet soil gravity + `K0` lateral pressure FEA, default `#10` SS screw joint checks (auto-scaled `1-1/4"`/`1-5/8"`/`2.5"`/`3"`), and per-section 1D stock cut-lists (`cutListsBySection` + `stockLenMm`).
   - `fountain` — cast-concrete revolved basin + optional pedestal tier, single-pull positive-draft 2-part split casting mold (`moldMode: 'revolve' | 'boolean'`), and draft/undercut DFM (`draftDeg >= 3` yields `undercutTris=0`, `shallowDraftTris=0`).
   - `frame` — general declarative 3D structural frame with auto-generated watertight beam solids, `effectiveLengthK` (advisory warning when slender unbraced sway columns default to `K=1.0`), multi-combo `combos` (envelope-synced `feaHotspots`/`feaBuckling.hotspots` with `governingCombo`; unused loaded cases such as `addSelfWeight` `"Dead"` omitted from `combos` emit explicit warnings), `joints` (weld/bolt across all combos; AWS D1.1 nominal `0.6·FEXX`, `throatMm`/`legMm`/`pattern`, advisory warning when weld `legMm` exceeds HSS tube wall thickness, `README_SHOP.md` `Spec` + `Combo` cols), `minBucklingSF`, `minJointSF`, and centerline per-section `cutListsBySection` + `stockLenMm`.
   - `assembly` — general declarative multi-part CAD assembly (`box`, `cylinder`, `sphere`, `extrude`, `revolve`, `wallWithCutouts`, `beam`, `boolean`), `toolOnly`, **`chamfer` / `fillet` / `shell` before inline booleans** (`subtract`/`unionWith`/`intersectWith` take earlier part name string(s)), `partsSummary` exposing `modifierInfo`/`modifierHistory`/`slicerMeta`, floor-seated parts on distinct explicit `plate`s pass without floating, `slice().plates` breakdown, optional `cutList` / `sheetNest` / `polyNest` (supports `sheetGap`) / `bom`.
@@ -32,12 +32,12 @@ Prefer declarative JSON specs in natural human units (`"5' 6\""`, `"60 in"`, `"3
   - Returns `{ ok, metAllConstraints, iterations, elapsedMs, sweepStats, objective, direction, score, searchUsed, bestSpec, bestParams, changedParams, warnings, bestReport, startReport, diffFromStart, constraintChecks, topCandidates, explanation }`. Failed CLI `--optimize` exits `1` (`ok: false`) and skips writing deliverables; passing `--optimize` writes `optimization` and `diff` into `<slug>.report.json`.
   - Cold-start eval harness: `npm run eval:llm` (`scripts/eval_llm_coldstart.mjs`, supports `openai`/`anthropic`/`gemini`/`ollama` and offline `--replay`).
 
-## Zero-Dep Stdio MCP Server v0.12.0 (`bin/blood-forge-mcp.mjs`)
+## Zero-Dep Stdio MCP Server v0.12.1 (`bin/blood-forge-mcp.mjs`)
 Start via `npx -y blood-forge mcp` (zero clone, zero deps; or local `node bin/blood-forge-mcp.mjs`). Speaks newline-delimited JSON-RPC 2.0 on stdio:
 - **Resources (4):** `blood-forge://llms.txt`, `blood-forge://SKILL.md`, `blood-forge://types.d.ts`, `blood-forge://builders.json`
 - **Prompts (1):** `design-physical-object`
 - **Tools (10):**
-  - `get_catalog` — materials (incl. `tpu`), sections (`SHS`/`RHS`/lumber), `welds`, `bolts`, and unit conventions
+  - `get_catalog` — materials (incl. `tpu`), sections (`SHS`/`RHS`/lumber incl. `cedar_picket`), `welds`, `bolts`, and unit conventions
   - `get_docs` — `llms | skill | types | builders`
   - `design` — build from declarative human-unit `spec` + optional `goals` (returns report + `review` + labeled blueprint PNG)
   - `patch_design` — apply surgical patch (`updateParts`, `updateMembers`, `removeMembers`, `updateJoints`, `addJoints`, `removeJoints`, `updateCutouts`, `updateLoads`, `removeLoads`, `removeNodes`, plus add/remove) to cached `buildId`, auto-inherits `goals`, returns report + `review` + `diff` (`slicerMetaDelta`, `feaConfigDelta`, `sliceDelta`, `goalsFlipped`) + PNG
@@ -48,7 +48,7 @@ Start via `npx -y blood-forge mcp` (zero clone, zero deps; or local `node bin/bl
   - `check_interference` — standalone BVH + Möller 1997 3D collision check
   - `export_artifacts` — runs DXF clearance check before blueprint PNG rendering; writes `.stl`, Blood-native slicer `.3mf` (`slicer: 'all'|'bambu'|'prusa'|'orca'|'core'`, `wallLoops`, `designer`, `description`), `.blueprint.svg`, `.blueprint.png`, `.sheet-nest.svg`, Blood-native R12 `AC1009` `.dxf` (`kerf`, `toolRadius`, `dogbone`; warns via `checkDxfClearance()` and DXF `999` warning comment), `.report.json`, `.codemode.mjs`, `README_SHOP.md` (with Goal Acceptance Review, weld grade, `DXF Toolpath:`, `Sheet Gap:`, and `Per-Part Slicer Overrides:`), `.slice.json`, `.layer.svg`, `.layer.png`, and multi-plate polygon-packed `_bed.3mf`/`_bed.stl`.
 
-## CLI v0.12.0 (`bin/blood-forge.mjs`)
+## CLI v0.12.1 (`bin/blood-forge.mjs`)
 ```bash
 node bin/blood-forge.mjs mcp # start stdio JSON-RPC 2.0 MCP server (also: npx -y blood-forge mcp)
 node bin/blood-forge.mjs builders [kind] # pass kind for compact single schema
@@ -61,7 +61,7 @@ node bin/blood-forge.mjs design --spec enc.json --view back --section-pct 55 --c
 node bin/blood-forge.mjs design --spec enc.json --slice --layer-svg --layer-png --layer-pct 40 --nozzle 0.4 --layer-height 0.2 --infill 20 --auto-orient --out-dir ./out --out-name enc
 node bin/blood-forge.mjs design --spec enc.json --json
 node bin/blood-forge.mjs catalog | docs | skill | types
-node bin/blood-forge.mjs run my_build.mjs --out-dir ./out --out-name v1 --stl --3mf --slicer all --wall-loops 4 --svg --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --print-bed --slice --layer-svg --layer-png --json
+node bin/blood-forge.mjs run my_build.mjs --packet --out-dir ./out --out-name v1 --stl --3mf --slicer all --wall-loops 4 --svg --dxf --kerf 0.2 --tool-radius 3.175 --dogbone dogbone --print-bed --slice --layer-svg --layer-png --json # copies script to v1.codemode.mjs
 node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json # standalone --diff exits 2 hinting this command
 ```
 
@@ -87,7 +87,7 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json # standa
 
 ## Catalog Keys
 - **Materials (`MaterialId`):** `steel_a500b`, `steel_a36`, `al_6061_t6`, `cedar_western_red`, `douglas_fir`, `baltic_birch_ply`, `pla`, `petg`, `tpu`, `concrete_4000`, `silicone_mold`
-- **Sections (`SectionId`):** `rhs_2x3x0120`, `shs_2x2x0120`, `rhs_2x4x0120`, `shs_1_5x1_5x0120`, `shs_3x3x0188`, `shs_4x4x0250`, `rhs_2x6x0188`, `rhs_3x5x0188` (`SHS` for square hollow sections, `RHS` for rectangular), `lumber_1x4`, `lumber_1x6`, `lumber_2x4`, `lumber_2x6`, `lumber_4x4`, or `Catalog.sections.customRect(b, h, wallT)`
+- **Sections (`SectionId`):** `rhs_2x3x0120`, `shs_2x2x0120`, `rhs_2x4x0120`, `shs_1_5x1_5x0120`, `shs_3x3x0188`, `shs_4x4x0250`, `rhs_2x6x0188`, `rhs_3x5x0188` (`SHS` for square hollow sections, `RHS` for rectangular), `cedar_picket` (`5/8"×5-1/2"`), `lumber_1x4`, `lumber_1x6`, `lumber_2x4`, `lumber_2x6`, `lumber_4x4`, or `Catalog.sections.customRect(b, h, wallT)`
 - **Welds (`WeldGradeId`):** `er70s6`, `e7018`, `e6011`, `er4043`
 - **Bolts (`BoltGradeId`):** `grade_5`, `grade_8`, `a325`, `a307`, `class_8_8`, `class_10_9`
 - **Nodal load dirs:** `FX`, `FY`, `FZ`, `MX`, `MY`, `MZ`
@@ -95,12 +95,12 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json # standa
 - **Member dist load dirs:** `Fx`, `Fy`, `Fz`, `FX`, `FY`, `FZ`
 
 ## Outputs & Visual Self-Check (Zero Browser Needed)
-- `report.toBlueprintSVG(opts)` — 4-view SVG wrapping banded 2× SSAA Z-buffered inline PNG panels (amber `PASS (N WARN)` badge when advisory warnings exist).
-- `report.toBlueprintPNG({ view, colorBy, edges, detail, yawDeg, pitchDeg, sectionPct, sectionY })` — `blood_render.wasm` RGB PNG (`9.69 MB` peak WASM heap; `36.4 ms` fast `960×640`, `136.3 ms` `1200×800` 4-view).
+- `report.toBlueprintSVG(opts)` — 4-view SVG wrapping banded 2× SSAA Z-buffered inline PNG panels (amber `NEEDS CHANGES` when `review.readyToShip === false`, `PASS (N WARN)` on advisory warnings).
+- `report.toBlueprintPNG({ view, colorBy, edges, detail, yawDeg, pitchDeg, sectionPct, sectionY })` — `blood_render.wasm` RGB PNG (`9.69 MB` peak WASM heap; `36.4 ms` fast `960×640`, `136.3 ms` `1200×800` 4-view). Explicit `colorBy: 'fea'` falls back to spatial solid-to-member matching on assemblies & planters with honest `% FY` / `YIELD` legend scaling.
 - `report.slice(opts)`, `report.toLayerSVG(opts)`, `report.toLayerPNG(opts)` — 2.5D mesh slice estimate + per-part `slicerMeta` & floor-ledge top-skin accurate layer previews.
-- `report.toShopMarkdown()` — ready-to-fabricate `README_SHOP.md` packet (incl. `## Goal Acceptance Review`, `PASS (N WARNINGS)`, weld grade, `DXF Toolpath:`, `Sheet Gap:`, and `Per-Part Slicer Overrides:`).
+- `report.toShopMarkdown()` — ready-to-fabricate `README_SHOP.md` packet (incl. `## Goal Acceptance Review`, `NEEDS CHANGES` when goals unmet, `PASS (N WARNINGS)`, weld grade, `DXF Toolpath:`, `Sheet Gap:`, and `Per-Part Slicer Overrides:`).
 - `report.toCodemode()`, `report.toSTL()`, `report.to3MF(opts)` (Blood-native Bambu/Prusa/Orca slicer `.3MF`, prefers `printParts`), `report.toDXF({ kerf, toolRadius, dogbone })`, `report.toSheetNestSVG()`, `report.toPrintBed({ packingMode })`.
 - `forge.packStudioScene(report, visualMode, feaExag, { copy })` — zero-copy `Float32Array` WebGPU buffer packer.
 
-## WebGPU Studio v0.12.0 Agent RPC Bridge
+## WebGPU Studio v0.12.1 Agent RPC Bridge
 In `docs/index.html` or https://wink-.github.io/blood-forge/, agents can drive the viewport via `window.__BLOOD_FORGE_API__` (`getVersions` -> `{ poly: 104, stiff: 101, render: 102 }`, `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG`, `getSliceLayerPNG`, `setCode`, `getCode`, `setParam`, `setParams`, `getReport`, `getBlueprintSVG`, `getBlueprintPNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, `exportSTL`, `export3MF(opts)`, `getCatalog`, `listRecipes`, `selectRecipe`, `setMode`, `setTab`, `setCamera`, `run`, `resetCode`) or `window.postMessage({ source: 'blood-forge-agent', id, action, payload }, '*')`.

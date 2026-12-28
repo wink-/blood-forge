@@ -34,6 +34,7 @@ export type SectionId =
   | 'shs_4x4x0250'
   | 'rhs_2x6x0188'
   | 'rhs_3x5x0188'
+  | 'cedar_picket'
   | 'lumber_1x4'
   | 'lumber_1x6'
   | 'lumber_2x4'

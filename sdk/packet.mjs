@@ -19,13 +19,21 @@ export function renderShopMarkdown(report, spec = null) {
   const metrics = r.metrics || {};
   const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
+  const reviewNotReady = ok && r.review && r.review.readyToShip === false;
+  const failedGoalsCount = Array.isArray(r.review?.failedGoals)
+    ? r.review.failedGoals.length
+    : Array.isArray(r.review?.goalChecks)
+      ? r.review.goalChecks.filter((g) => (g.status ? g.status !== 'PASS' : !(g.pass ?? g.ok))).length
+      : 0;
   const statusLabel = !ok
     ? 'CHECK WARNINGS'
     : interCount > 0
       ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
-      : warnCount > 0
-        ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
-        : 'PASS';
+      : reviewNotReady
+        ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'goals unmet'})`
+        : warnCount > 0
+          ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
+          : 'PASS';
   const lines = [];
 
   lines.push(`# ${title} — Shop Build Packet`);

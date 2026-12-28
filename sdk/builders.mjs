@@ -122,7 +122,9 @@ export const BUILDER_SCHEMAS = {
         material: { type: 'MaterialId', default: 'cedar_western_red' },
         postSection: { type: 'SectionId', default: 'lumber_4x4' },
         slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
-        capSection: { type: 'SectionId', default: 'lumber_2x4', note: 'Mitered 45° top cap overhangs +14 mm/side (+28 mm overall).' },
+        capSection: { type: 'SectionId | "none"', default: 'lumber_2x4', note: 'Top cap profile (+14 mm/side overhang, +28 mm overall). Pass "none" to omit top cap rails.' },
+        capJoinery: { type: "'miter' | 'butt'", default: 'miter', note: "Use 'butt' for zero-miter 90° circular-saw top cap rails." },
+        drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket" for single-stock builds).' },
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
         joints: { type: 'Array<JointSpec>', default: '2 bottom-rail post fastener checks (#10 SS deck screws)' },
@@ -1221,7 +1223,7 @@ function _bdBuildWorkbench(forge, raw) {
     lumberStockLen: _bdRound(lumberStockLen, 1),
     sheetW: _bdRound(sheetW, 1),
     sheetH: _bdRound(sheetH, 1),
-    kerf: _bdRound(kerf, 2),
+    kerf: _bdRound(kerf, 3),
     ...(raw.sheetGap !== undefined && raw.sheetGap !== null ? { sheetGap: _bdRound(sheetSpacing, 2) } : {}),
     sheetMargin: _bdRound(sheetMargin, 1),
     ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
@@ -1440,7 +1442,7 @@ function _bdBuildTrailer(forge, raw) {
     crossSection: crossSecId,
     material: matId,
     steelStockLen: _bdRound(steelStockLen, 1),
-    kerf: _bdRound(kerf, 2),
+    kerf: _bdRound(kerf, 3),
     ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
@@ -1453,13 +1455,16 @@ function _bdBuildTrailer(forge, raw) {
 }
 
 function _bdBuildPlanter(forge, raw) {
-  const { Solid, FrameModel, Catalog } = forge;
+  const { CrossSection, Solid, FrameModel, Catalog } = forge;
   const L = _bdNumLen(raw.length, 1200);
   const W = _bdNumLen(raw.width, 500);
   const matId = raw.material || 'cedar_western_red';
   const postSecId = raw.postSection || 'lumber_4x4';
   const slatSecId = raw.slatSection || 'lumber_1x6';
-  const capSecId = raw.capSection || 'lumber_2x4';
+  const hasCap = raw.capSection !== 'none' && raw.capSection !== null && raw.capSection !== false;
+  const capSecId = hasCap ? (raw.capSection || 'lumber_2x4') : 'none';
+  const capJoinery = String(raw.capJoinery || 'miter').toLowerCase() === 'butt' ? 'butt' : 'miter';
+  const drainSecId = raw.drainSection || 'lumber_1x4';
   const stockLen = _bdNumLen(raw.stockLen, 2438);
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
@@ -1468,13 +1473,15 @@ function _bdBuildPlanter(forge, raw) {
   const cedar = Catalog.materials[matId] || Catalog.materials.cedar_western_red;
   const postSec = Catalog.sections[postSecId] || Catalog.sections.lumber_4x4;
   const slatSec = Catalog.sections[slatSecId] || Catalog.sections.lumber_1x6;
-  const capSec = Catalog.sections[capSecId] || Catalog.sections.lumber_2x4;
-  const drainSec = Catalog.sections.lumber_1x4;
-  const postW = Math.max(postSec.b, postSec.h);
+  const capSec = hasCap ? (Catalog.sections[capSecId] || Catalog.sections.lumber_2x4) : null;
+  const drainSec = Catalog.sections[drainSecId] || Catalog.sections.lumber_1x4;
+  const postThick = Math.min(postSec.b, postSec.h);
+  const postWide = Math.max(postSec.b, postSec.h);
+  const isRectPost = Math.abs(postSec.b - postSec.h) > 1e-3;
   const slatT = Math.min(slatSec.b, slatSec.h);
   const slatH = Math.max(slatSec.b, slatSec.h);
-  const capW = Math.max(capSec.b, capSec.h);
-  const capT = Math.min(capSec.b, capSec.h);
+  const capW = hasCap ? Math.max(capSec.b, capSec.h) : 0;
+  const capT = hasCap ? Math.min(capSec.b, capSec.h) : 0;
   const drainT = Math.min(drainSec.b, drainSec.h);
   const drainW = Math.max(drainSec.b, drainSec.h);
 
@@ -1491,18 +1498,40 @@ function _bdBuildPlanter(forge, raw) {
   const slatRows = Math.max(2, Math.ceil(availH / (slatH + 4)));
   const sh = Math.max(10, Math.min(slatH, (availH - reveal * (slatRows - 1)) / slatRows));
   const pitch = slatRows > 1 ? (availH - sh) / (slatRows - 1) : availH;
-  const hx = L * 0.5 - postW * 0.5;
-  const hz = W * 0.5 - postW * 0.5;
+
+  const interiorL = Math.max(60, L - 2 * slatT);
+  const interiorW = Math.max(60, W - 2 * slatT);
+  let postX, postZ, hx, hz, xPostInner, zPostInner, longSlatLen, shortSlatLen, postAlongZ;
+  if (!isRectPost) {
+    postX = postWide;
+    postZ = postWide;
+    hx = L * 0.5 - postX * 0.5;
+    hz = W * 0.5 - postZ * 0.5;
+    xPostInner = L * 0.5 - postX;
+    zPostInner = W * 0.5 - postZ;
+    longSlatLen = Math.max(50, L - 2 * postX);
+    shortSlatLen = Math.max(50, W - 2 * postZ);
+    postAlongZ = true;
+  } else {
+    postAlongZ = (interiorW - 2 * postWide) >= 40;
+    postX = postAlongZ ? postThick : postWide;
+    postZ = postAlongZ ? postWide : postThick;
+    hx = L * 0.5 - slatT - postX * 0.5;
+    hz = W * 0.5 - slatT - postZ * 0.5;
+    xPostInner = L * 0.5 - slatT - postX;
+    zPostInner = W * 0.5 - slatT - postZ;
+    longSlatLen = L;
+    shortSlatLen = interiorW;
+  }
 
   const asm = forge.assembly(title);
   const cuts = [];
   const ph = H - capT;
-  [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]].forEach(([x, z], idx) => {
-    asm.add(Solid.box(postW, ph, postW, true, { name: `post_${idx + 1}`, color: [0.58, 0.34, 0.19], roughness: 0.8, metalness: 0.0, material: cedar.name }).translate(x, ph * 0.5, z));
+  const postCoords = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+  postCoords.forEach(([x, z], idx) => {
+    asm.add(Solid.box(postX, ph, postZ, true, { name: `post_${idx + 1}`, color: [0.58, 0.34, 0.19], roughness: 0.8, metalness: 0.0, material: cedar.name }).translate(x, ph * 0.5, z));
     cuts.push({ label: `Post #${idx + 1}`, length: Math.round(ph), section: postSecId });
   });
-  const longSlatLen = Math.max(50, L - 2 * postW);
-  const shortSlatLen = Math.max(50, W - 2 * postW);
   for (let r = 0; r < slatRows; r++) {
     const yc = legClearance + r * pitch + sh * 0.5;
     for (const side of [-1, 1]) {
@@ -1512,32 +1541,78 @@ function _bdBuildPlanter(forge, raw) {
       cuts.push({ label: `End Slat R${r + 1}`, length: Math.round(shortSlatLen), section: slatSecId });
     }
   }
-  const interiorW = Math.max(60, W - 2 * slatT);
-  const actualCleatW = Math.min(drainW, Math.max(20, (longSlatLen - 10) * 0.5));
-  asm.add(Solid.box(actualCleatW, cleatT, interiorW, true, { name: 'floor_cleat_l', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(-(L * 0.5 - postW) + actualCleatW * 0.5, legClearance + cleatT * 0.5, 0));
-  asm.add(Solid.box(actualCleatW, cleatT, interiorW, true, { name: 'floor_cleat_r', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate((L * 0.5 - postW) - actualCleatW * 0.5, legClearance + cleatT * 0.5, 0));
-  cuts.push({ label: 'Floor Cleat (Left)', length: Math.round(interiorW), section: 'lumber_1x4' });
-  cuts.push({ label: 'Floor Cleat (Right)', length: Math.round(interiorW), section: 'lumber_1x4' });
 
-  const actualDrainW = Math.min(drainW, Math.max(20, interiorW - 4));
-  const nDeck = Math.max(1, Math.floor((interiorW - 4) / (actualDrainW + 6)));
-  const deckZSpan = nDeck > 1 ? Math.max(0, interiorW - actualDrainW - 8) : 0;
-  for (let i = 0; i < nDeck; i++) {
-    const z = nDeck === 1 ? 0 : (-deckZSpan * 0.5 + (deckZSpan * i) / (nDeck - 1));
-    asm.add(Solid.box(longSlatLen, drainT, actualDrainW, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, floorBottomY + drainT * 0.5, z));
-    cuts.push({ label: `Drainage Slat ${i + 1}`, length: Math.round(longSlatLen), section: 'lumber_1x4' });
+  let actualDrainW;
+  let nDeck;
+  if (!isRectPost || postAlongZ) {
+    const cleatLen = interiorW;
+    const cleatSpanX = Math.max(50, 2 * xPostInner);
+    const actualCleatW = Math.min(drainW, Math.max(20, (cleatSpanX - 10) * 0.5));
+    asm.add(Solid.box(actualCleatW, cleatT, cleatLen, true, { name: 'floor_cleat_l', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(-xPostInner + actualCleatW * 0.5, legClearance + cleatT * 0.5, 0));
+    asm.add(Solid.box(actualCleatW, cleatT, cleatLen, true, { name: 'floor_cleat_r', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(xPostInner - actualCleatW * 0.5, legClearance + cleatT * 0.5, 0));
+    cuts.push({ label: 'Floor Cleat (Left)', length: Math.round(cleatLen), section: drainSecId });
+    cuts.push({ label: 'Floor Cleat (Right)', length: Math.round(cleatLen), section: drainSecId });
+
+    actualDrainW = Math.min(drainW, Math.max(20, interiorW - 4));
+    nDeck = Math.max(1, Math.floor((interiorW + 2) / (actualDrainW + 4)));
+    const deckZSpan = nDeck > 1 ? Math.max(0, interiorW - actualDrainW - 8) : 0;
+    for (let i = 0; i < nDeck; i++) {
+      const z = nDeck === 1 ? 0 : (-deckZSpan * 0.5 + (deckZSpan * i) / (nDeck - 1));
+      const clearsPostsZ = Math.abs(z) + actualDrainW * 0.5 <= zPostInner - 0.5;
+      const dLen = clearsPostsZ ? interiorL : Math.max(50, 2 * xPostInner);
+      asm.add(Solid.box(dLen, drainT, actualDrainW, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, floorBottomY + drainT * 0.5, z));
+      cuts.push({ label: `Drainage Slat ${i + 1}`, length: Math.round(dLen), section: drainSecId });
+    }
+  } else {
+    const floorClearW = Math.max(40, interiorW - 2 * postZ);
+    const actualCleatW = Math.min(drainW, Math.max(20, (interiorL - 10) * 0.5));
+    asm.add(Solid.box(actualCleatW, cleatT, floorClearW, true, { name: 'floor_cleat_l', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(-(L * 0.5 - slatT - actualCleatW * 0.5), legClearance + cleatT * 0.5, 0));
+    asm.add(Solid.box(actualCleatW, cleatT, floorClearW, true, { name: 'floor_cleat_r', color: [0.48, 0.28, 0.16], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate((L * 0.5 - slatT - actualCleatW * 0.5), legClearance + cleatT * 0.5, 0));
+    cuts.push({ label: 'Floor Cleat (Left)', length: Math.round(floorClearW), section: drainSecId });
+    cuts.push({ label: 'Floor Cleat (Right)', length: Math.round(floorClearW), section: drainSecId });
+
+    actualDrainW = Math.min(drainW, Math.max(20, floorClearW - 4));
+    nDeck = Math.max(1, Math.floor((floorClearW + 2) / (actualDrainW + 4)));
+    if (nDeck === 1 && floorClearW - actualDrainW > 60) {
+      nDeck = 2;
+      actualDrainW = Math.max(20, (floorClearW - 10) * 0.5);
+    }
+    const deckZSpan = nDeck > 1 ? Math.max(0, floorClearW - actualDrainW - 4) : 0;
+    for (let i = 0; i < nDeck; i++) {
+      const z = nDeck === 1 ? 0 : (-deckZSpan * 0.5 + (deckZSpan * i) / (nDeck - 1));
+      asm.add(Solid.box(interiorL, drainT, actualDrainW, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, floorBottomY + drainT * 0.5, z));
+      cuts.push({ label: `Drainage Slat ${i + 1}`, length: Math.round(interiorL), section: drainSecId });
+    }
   }
-  const capLong = L + 28 - capW;
-  const capShort = W + 28 - capW;
-  const zCapOff = W * 0.5 + 14 - capW * 0.5;
-  const xCapOff = L * 0.5 + 14 - capW * 0.5;
-  asm.add(Solid.miteredPrism(capW, capT, 0, capLong, -45, 45, { name: 'cap_long_f', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, zCapOff), { allowOverlap: true });
-  asm.add(Solid.miteredPrism(capW, capT, 0, capLong, 45, -45, { name: 'cap_long_b', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, -zCapOff), { allowOverlap: true });
-  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, -45, 45, { name: 'cap_short_r', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
-  asm.add(Solid.miteredPrism(capW, capT, 0, capShort, 45, -45, { name: 'cap_short_l', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(-xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
-  for (let i = 0; i < 2; i++) {
-    cuts.push({ label: 'Top Rail (Long)', length: Math.round(L + 28), miterStart: 45, miterEnd: 45, section: capSecId });
-    cuts.push({ label: 'Top Rail (End)', length: Math.round(W + 28), miterStart: 45, miterEnd: 45, section: capSecId });
+
+  if (hasCap && capJoinery === 'miter') {
+    const capLong = L + 28 - capW;
+    const capShort = W + 28 - capW;
+    const zCapOff = W * 0.5 + 14 - capW * 0.5;
+    const xCapOff = L * 0.5 + 14 - capW * 0.5;
+    asm.add(Solid.miteredPrism(capW, capT, 0, capLong, -45, 45, { name: 'cap_long_f', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, zCapOff), { allowOverlap: true });
+    asm.add(Solid.miteredPrism(capW, capT, 0, capLong, 45, -45, { name: 'cap_long_b', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, -zCapOff), { allowOverlap: true });
+    asm.add(Solid.miteredPrism(capW, capT, 0, capShort, -45, 45, { name: 'cap_short_r', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
+    asm.add(Solid.miteredPrism(capW, capT, 0, capShort, 45, -45, { name: 'cap_short_l', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).rotateY(90).translate(-xCapOff, H - capT * 0.5, 0), { allowOverlap: true });
+    for (let i = 0; i < 2; i++) {
+      cuts.push({ label: 'Top Rail (Long)', length: Math.round(L + 28), miterStart: 45, miterEnd: 45, section: capSecId });
+      cuts.push({ label: 'Top Rail (End)', length: Math.round(W + 28), miterStart: 45, miterEnd: 45, section: capSecId });
+    }
+  } else if (hasCap && capJoinery === 'butt') {
+    const zCapOff = W * 0.5 + 14 - capW * 0.5;
+    const xCapOff = L * 0.5 + 14 - capW * 0.5;
+    const capLongButt = L + 28;
+    const capShortButt = W + 28 - 2 * capW;
+    asm.add(Solid.box(capLongButt, capT, capW, true, { name: 'cap_long_f', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, zCapOff));
+    asm.add(Solid.box(capLongButt, capT, capW, true, { name: 'cap_long_b', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(0, H - capT * 0.5, -zCapOff));
+    if (capShortButt > 2) {
+      asm.add(Solid.box(capW, capT, capShortButt, true, { name: 'cap_short_r', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(xCapOff, H - capT * 0.5, 0));
+      asm.add(Solid.box(capW, capT, capShortButt, true, { name: 'cap_short_l', color: [0.72, 0.45, 0.26], roughness: 0.7, metalness: 0.0, material: cedar.name }).translate(-xCapOff, H - capT * 0.5, 0));
+    }
+    for (let i = 0; i < 2; i++) {
+      cuts.push({ label: 'Top Rail (Long)', length: Math.round(capLongButt), miterStart: 0, miterEnd: 0, section: capSecId });
+      cuts.push({ label: 'Top Rail (End)', length: Math.round(Math.max(20, capShortButt)), miterStart: 0, miterEnd: 0, section: capSecId });
+    }
   }
 
   const cavityDepthMm = Math.max(0, H - floorTopY);
@@ -1546,14 +1621,24 @@ function _bdBuildPlanter(forge, raw) {
   const soilH = reqSoilH !== null ? Math.max(10, reqSoilH) : defaultSoilH;
   const soilL = Math.max(100, L - 2 * slatT - 4);
   const soilW = Math.max(100, W - 2 * slatT - 4);
-  const soilVolLiters = (soilL * soilW * soilH) / 1e6;
+  let soilCS = CrossSection.rect(soilL, soilW, true);
+  for (const [x, z] of postCoords) {
+    soilCS = soilCS.subtract(CrossSection.rect(postX + 4, postZ + 4, true).translate(x, z));
+  }
+  const soilSolid = !soilCS.isEmpty()
+    ? soilCS.extrude(soilH).translate(0, floorTopY, 0).withMeta({ name: 'wet_soil_bed', color: [0.24, 0.17, 0.12], roughness: 0.96, metalness: 0.0, material: 'Wet Soil' })
+    : Solid.box(soilL, soilH, soilW, true, { name: 'wet_soil_bed', color: [0.24, 0.17, 0.12], roughness: 0.96, metalness: 0.0, material: 'Wet Soil' }).translate(0, floorTopY + soilH * 0.5, 0);
+  const soilVerify = soilSolid.validate();
+  const soilVolLiters = soilVerify.volumeLiters > 0 ? soilVerify.volumeLiters : (soilL * soilW * soilH) / 1e6;
   const soilMassKg = soilVolLiters * 1.35;
   const soilWeightN = soilMassKg * 9.81;
-  asm.add(Solid.box(soilL, soilH, soilW, true, { name: 'wet_soil_bed', color: [0.24, 0.17, 0.12], roughness: 0.96, metalness: 0.0, material: 'Wet Soil' }).translate(0, floorTopY + soilH * 0.5, 0), { exportable: false, allowOverlap: true });
+  const soilOverflows = reqSoilH !== null && soilH > cavityDepthMm + 1e-3;
+  asm.add(soilSolid, { exportable: false, allowOverlap: soilOverflows });
 
   const fm = new FrameModel();
   const botRailY = Math.max(20, floorBottomY + drainT * 0.5);
-  const topY = H - capT * 0.5;
+  const topRailSecId = hasCap ? capSecId : slatSecId;
+  const topY = hasCap ? (H - capT * 0.5) : Math.max(botRailY + 20, H - sh * 0.5);
   fm.addNode('BL0', -hx, 0, -hz).defSupport('BL0', true, true, true, false, false, false);
   fm.addNode('BR0', hx, 0, -hz).defSupport('BR0', false, true, true, false, false, false);
   fm.addNode('FR0', hx, 0, hz).defSupport('FR0', false, true, false, false, false, false);
@@ -1563,16 +1648,16 @@ function _bdBuildPlanter(forge, raw) {
   fm.addMaterial(matId, matId);
   fm.addSection(postSecId, postSecId);
   if (slatSecId !== postSecId) fm.addSection(slatSecId, slatSecId);
-  if (capSecId !== postSecId && capSecId !== slatSecId) fm.addSection(capSecId, capSecId);
+  if (topRailSecId !== postSecId && topRailSecId !== slatSecId) fm.addSection(topRailSecId, topRailSecId);
   fm.addMember('P1a', 'BL0', 'BL1', matId, postSecId).addMember('P1b', 'BL1', 'BL2', matId, postSecId);
   fm.addMember('P2a', 'BR0', 'BR1', matId, postSecId).addMember('P2b', 'BR1', 'BR2', matId, postSecId);
   fm.addMember('P3a', 'FR0', 'FR1', matId, postSecId).addMember('P3b', 'FR1', 'FR2', matId, postSecId);
   fm.addMember('P4a', 'FL0', 'FL1', matId, postSecId).addMember('P4b', 'FL1', 'FL2', matId, postSecId);
   fm.addMember('DB', 'BL1', 'BR1', matId, slatSecId).addMember('DF', 'FL1', 'FR1', matId, slatSecId);
   fm.addMember('DL', 'BL1', 'FL1', matId, slatSecId).addMember('DR', 'BR1', 'FR1', matId, slatSecId);
-  fm.addMember('TB', 'BL2', 'BR2', matId, capSecId).addMember('TF', 'FL2', 'FR2', matId, capSecId);
-  fm.addMember('TL', 'BL2', 'FL2', matId, capSecId).addMember('TR', 'BR2', 'FR2', matId, capSecId);
-  const wSoil = -(soilWeightN * 0.5) / Math.max(100, L - postW);
+  fm.addMember('TB', 'BL2', 'BR2', matId, topRailSecId).addMember('TF', 'FL2', 'FR2', matId, topRailSecId);
+  fm.addMember('TL', 'BL2', 'FL2', matId, topRailSecId).addMember('TR', 'BR2', 'FR2', matId, topRailSecId);
+  const wSoil = -(soilWeightN * 0.5) / Math.max(100, 2 * hx);
   const wLat = 0.45 * 1350e-9 * 9.81 * (soilH * soilH * 0.5);
   fm.addMemberDistLoad('DB', 'FY', wSoil, wSoil, 0, null, 'Soil');
   fm.addMemberDistLoad('DF', 'FY', wSoil, wSoil, 0, null, 'Soil');
@@ -1595,15 +1680,15 @@ function _bdBuildPlanter(forge, raw) {
     report.warnings.push(`Explicit height (${H.toFixed(1)} mm) yields cavity depth ${cavityDepthMm.toFixed(1)} mm instead of requested interiorDepth (${reqInterior.toFixed(1)} mm).`);
     report.hints.push('Omit height when passing interiorDepth so overall height auto-sizes from floorTopY + interiorDepth.');
   }
-  if (reqSoilH !== null && soilH > cavityDepthMm + 1e-3) {
+  if (soilOverflows) {
     report.warnings.push(`Requested soilDepth (${soilH.toFixed(1)} mm) exceeds planting cavity depth (${cavityDepthMm.toFixed(1)} mm).`);
     report.hints.push('Pass interiorDepth, set legClearance: 0, or increase height so the planting cavity contains soilDepth.');
     report.ok = false;
   }
-  const topOpeningW = Math.max(0, W + 28 - 2 * capW);
-  if (topOpeningW < Math.min(150, interiorW * 0.65) || topOpeningW < interiorW * 0.5) {
+  const topOpeningW = hasCap ? Math.max(0, W + 28 - 2 * capW) : interiorW;
+  if (hasCap && (topOpeningW < Math.min(150, interiorW * 0.65) || topOpeningW < interiorW * 0.5)) {
     report.warnings.push(`Top cap "${capSecId}" (${capW.toFixed(1)} mm wide) leaves only ${topOpeningW.toFixed(1)} mm (${Math.round((topOpeningW / interiorW) * 100)}% of interior width) clear planting opening.`);
-    report.hints.push('Switch capSection to a narrower profile (e.g. "lumber_2x4" or "lumber_1x4") or increase planter width for practical planting access.');
+    report.hints.push('Switch capSection to a narrower profile (e.g. "lumber_2x4" or "lumber_1x4"), pass capSection: "none", or increase planter width for practical planting access.');
     if (topOpeningW <= 0) report.ok = false;
   }
   const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
@@ -1624,11 +1709,15 @@ function _bdBuildPlanter(forge, raw) {
   }
   const slatRipped = sh < slatH - 0.5;
   if (slatRipped) report.metrics.slatRipHeightMm = _bdRound(sh, 1);
-  const screwLenIn = slatT >= 30 ? '3"' : '2.5"';
+  const drainRipped = actualDrainW < drainW - 0.5;
+  if (drainRipped) report.metrics.drainRipWidthMm = _bdRound(actualDrainW, 1);
+  const maxEmbedMm = slatT + (isRectPost ? Math.min(postX, postZ) : postWide);
+  const screwLenIn = maxEmbedMm < 36 ? '1-1/4"' : (maxEmbedMm < 52 ? '1-5/8"' : (slatT >= 30 ? '3"' : '2.5"'));
   const plLumberBom = Object.entries(plCuts.cutListsBySection).map(([secId, cl]) => {
-    const ripNote = (secId === slatSecId && slatRipped)
-      ? `; rip slats from ${slatH.toFixed(1)} to ${sh.toFixed(1)} mm`
-      : '';
+    const ripParts = [];
+    if (secId === slatSecId && slatRipped) ripParts.push(`rip slats from ${slatH.toFixed(1)} to ${sh.toFixed(1)} mm`);
+    if (secId === drainSecId && drainRipped) ripParts.push(`rip drain slats from ${drainW.toFixed(1)} to ${actualDrainW.toFixed(1)} mm`);
+    const ripNote = ripParts.length ? `; ${ripParts.join('; ')}` : '';
     return {
       item: `${cedar.name} — ${secId} (${Math.round(stockLen)} mm stock)`,
       qty: `${cl.sticksUsed} board(s)`,
@@ -1654,8 +1743,10 @@ function _bdBuildPlanter(forge, raw) {
     postSection: postSecId,
     slatSection: slatSecId,
     capSection: capSecId,
+    ...(capJoinery !== 'miter' ? { capJoinery } : {}),
+    ...(drainSecId !== 'lumber_1x4' ? { drainSection: drainSecId } : {}),
     stockLen: _bdRound(stockLen, 1),
-    kerf: _bdRound(kerf, 2),
+    kerf: _bdRound(kerf, 3),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
     ...(raw.minBucklingSF !== undefined ? { minBucklingSF: raw.minBucklingSF } : {}),

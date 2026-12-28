@@ -1,5 +1,5 @@
 {
-  "version": "0.12.0",
+  "version": "0.12.1",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -412,9 +412,19 @@
           "note": "Auto-selects 2.5\" screws (1x) or 3\" screws (2x); rips slats to fit height cleanly when needed."
         },
         "capSection": {
-          "type": "SectionId",
+          "type": "SectionId | \"none\"",
           "default": "lumber_2x4",
-          "note": "Mitered 45° top cap overhangs +14 mm/side (+28 mm overall)."
+          "note": "Top cap profile (+14 mm/side overhang, +28 mm overall). Pass \"none\" to omit top cap rails."
+        },
+        "capJoinery": {
+          "type": "'miter' | 'butt'",
+          "default": "miter",
+          "note": "Use 'butt' for zero-miter 90° circular-saw top cap rails."
+        },
+        "drainSection": {
+          "type": "SectionId",
+          "default": "lumber_1x4",
+          "note": "Section used for floor ledger cleats and drainage slats (e.g. \"cedar_picket\" for single-stock builds)."
         },
         "stockLen": {
           "type": "length",

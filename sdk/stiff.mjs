@@ -56,6 +56,7 @@ export const Catalog = {
     rhs_2x6x0188: rectTube(50.8, 152.4, 4.76),
     rhs_3x5x0188: rectTube(76.2, 127.0, 4.76),
     // Dimensional lumber (actual dressed mm)
+    cedar_picket: rectTube(15.875, 139.7, 0),
     lumber_1x4: rectTube(19.05, 88.9, 0),
     lumber_1x6: rectTube(19.05, 139.7, 0),
     lumber_2x4: rectTube(38.1, 88.9, 0),

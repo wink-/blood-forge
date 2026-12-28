@@ -470,6 +470,18 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
     writeFileSync(p, res.toCodemode(), 'utf8');
     filesWritten.push(p);
+  } else if (doCodemode && sourceScriptPath && existsSync(sourceScriptPath)) {
+    const p = resolve(outDir, `${slug}.codemode.mjs`);
+    if (p === resolve(sourceScriptPath)) {
+      artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}".`);
+    } else {
+      writeFileSync(p, readFileSync(sourceScriptPath, 'utf8'), 'utf8');
+      filesWritten.push(p);
+    }
+  } else if (doCodemode && typeof opts.sourceCode === 'string' && opts.sourceCode.length > 0) {
+    const p = resolve(outDir, `${slug}.codemode.mjs`);
+    writeFileSync(p, opts.sourceCode, 'utf8');
+    filesWritten.push(p);
   }
   if (wantPacket) {
     if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
@@ -750,6 +762,7 @@ if (cmd === 'run') {
       hasOutDir: Boolean(outDirFlag),
       slug,
       sourceScriptPath: scriptPath ? resolve(scriptPath) : null,
+      sourceCode: evalCode || null,
       renderOpts: parseRenderOpts(),
       sliceOpts: parseSliceOpts(),
       dxfOpts,

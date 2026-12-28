@@ -2110,7 +2110,9 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   };
   const shopMd = forge.renderShopMarkdown(mdReport, wbGap19.spec);
   assert.ok(shopMd.includes('## Goal Acceptance Review'), 'Missing Goal Acceptance Review section');
-  assert.ok(/PASS \(\d+ WARNING/.test(shopMd), `Expected PASS (N WARNING badge in markdown: ${shopMd.slice(0, 400)}`);
+  assert.ok(/NEEDS CHANGES \(\d+ goal/.test(shopMd), `Expected NEEDS CHANGES badge in markdown when review.readyToShip=false: ${shopMd.slice(0, 400)}`);
+  const shopMdWarn = forge.renderShopMarkdown({ ...mdReport, review: wbGapRev }, wbGap19.spec);
+  assert.ok(/PASS \(\d+ WARNING/.test(shopMdWarn), `Expected PASS (N WARNING badge in markdown when readyToShip=true with advisory warning: ${shopMdWarn.slice(0, 400)}`);
   assert.ok(shopMd.includes('Sheet Gap:'), 'Missing Sheet Gap label');
   assert.ok(shopMd.includes('DXF Toolpath:'), 'Missing DXF Toolpath line');
   assert.ok(shopMd.includes('Per-Part Slicer Overrides:'), 'Missing Per-Part Slicer Overrides line');
@@ -2309,5 +2311,154 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  19. v0.12.0 closed loop & polish (goals/review, surgical patch, sliceDelta/goalsFlipped, per-part sliceLayer/floor-ledge skin, TPU/SHS/DXF/markdown, CLI, MCP)`);
 }
 
-console.log('\nALL 19 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 20. v0.12.1 strawberry-planter eval fixes: cedar_picket, rectangular posts, notched soil & gapless drain slats,
+//     butt-joint/none cap, 3-decimal kerf, spatial --color-by fea fallback, NEEDS CHANGES status, CLI run .codemode.mjs
+{
+  // 20a. Catalog.sections.cedar_picket (5/8" x 5-1/2")
+  const cpSec = forge.Catalog.sections.cedar_picket;
+  assert.ok(cpSec, 'Expected Catalog.sections.cedar_picket');
+  assert.ok(Math.abs(cpSec.b - 15.875) < 1e-4 && Math.abs(cpSec.h - 139.7) < 1e-4 && cpSec.t === 0, `Unexpected cedar_picket dims: ${JSON.stringify(cpSec)}`);
+
+  // 20b. Rectangular posts (lumber_1x4 and cedar_picket) + unified cedar_picket cut-list + screw sizing
+  const pl1x4 = forge.design({
+    kind: 'planter',
+    length: '36 in',
+    width: '18 in',
+    interiorDepth: '10 in',
+    soilDepth: '9 in',
+    legClearance: '2 in',
+    postSection: 'lumber_1x4',
+    slatSection: 'lumber_1x4',
+    capSection: 'lumber_1x4',
+    capJoinery: 'butt',
+  });
+  assert.equal(pl1x4.ok, true, `lumber_1x4 planter failed: ${pl1x4.warnings.join('; ')}`);
+  assert.equal(pl1x4.interferences.length, 0, `lumber_1x4 interferences: ${JSON.stringify(pl1x4.interferences)}`);
+  assert.equal(pl1x4.detachedParts.length, 0, `lumber_1x4 detached: ${JSON.stringify(pl1x4.detachedParts)}`);
+  const post1x4 = pl1x4.parts.find((p) => p.solid.name === 'post_1').solid.bbox();
+  const p14x = post1x4.max[0] - post1x4.min[0];
+  const p14z = post1x4.max[2] - post1x4.min[2];
+  assert.ok(Math.abs(Math.min(p14x, p14z) - 19.05) < 0.1 && Math.abs(Math.max(p14x, p14z) - 88.9) < 0.1, `Expected 19.05x88.9 rectangular lumber_1x4 post, got ${p14x}x${p14z}`);
+  assert.ok(pl1x4.bom.some((b) => b.item.includes('1-5/8" Stainless Deck Screws')), `Expected 1-5/8" screws for 1x4 post/slat, got: ${JSON.stringify(pl1x4.bom)}`);
+
+  const plStraw = forge.design({
+    kind: 'planter',
+    title: 'Cedar Picket Strawberry Planter',
+    length: '36 in',
+    width: '13 in',
+    interiorDepth: '10 in',
+    soilDepth: '9 in',
+    legClearance: '2 in',
+    postSection: 'cedar_picket',
+    slatSection: 'cedar_picket',
+    drainSection: 'cedar_picket',
+    capSection: 'cedar_picket',
+    capJoinery: 'butt',
+    stockLen: '6 ft',
+    kerf: '1/8 in',
+  });
+  assert.equal(plStraw.ok, true, `cedar_picket planter failed: ${plStraw.warnings.join('; ')}`);
+  assert.equal(plStraw.interferences.length, 0, `cedar_picket interferences: ${JSON.stringify(plStraw.interferences)}`);
+  assert.equal(plStraw.detachedParts.length, 0, `cedar_picket detached: ${JSON.stringify(plStraw.detachedParts)}`);
+  const postCp = plStraw.parts.find((p) => p.solid.name === 'post_1').solid.bbox();
+  const pcpx = postCp.max[0] - postCp.min[0];
+  const pcpz = postCp.max[2] - postCp.min[2];
+  assert.ok(Math.abs(Math.min(pcpx, pcpz) - 15.875) < 0.1 && Math.abs(Math.max(pcpx, pcpz) - 139.7) < 0.1, `Expected 15.875x139.7 rectangular cedar_picket post, got ${pcpx}x${pcpz}`);
+  assert.deepEqual(Object.keys(plStraw.cutListsBySection), ['cedar_picket'], `Expected unified cedar_picket cut-list, got ${Object.keys(plStraw.cutListsBySection)}`);
+  assert.ok(plStraw.bom.some((b) => b.item.includes('1-1/4" Stainless Deck Screws')), `Expected 1-1/4" screws for cedar_picket, got: ${JSON.stringify(plStraw.bom)}`);
+  assert.equal(plStraw.spec.kerf, 3.175, `Expected exact 3-decimal kerf 3.175, got ${plStraw.spec.kerf}`);
+  assert.equal(plStraw.spec.capJoinery, 'butt');
+  assert.equal(plStraw.spec.drainSection, 'cedar_picket');
+  assert.ok(plStraw.cutList.sticks.flatMap((s) => s.cuts).every((c) => (c.miterStart || 0) === 0 && (c.miterEnd || 0) === 0), 'capJoinery: butt must have 0 miters');
+
+  // 20c. Notched wet_soil_bed (0 overlap, exact reduced volume) & gapless center drain_slat on default 4x4 planter
+  const plDef = forge.design({ kind: 'planter', length: 1200, width: 500, height: 480 });
+  assert.equal(plDef.ok, true);
+  assert.equal(plDef.interferences.length, 0);
+  const soilSolid = plDef.parts.find((p) => p.solid.name === 'wet_soil_bed')?.solid;
+  assert.ok(soilSolid, 'Expected wet_soil_bed solid');
+  for (const p of plDef.parts.filter((x) => x.solid.name.startsWith('post_'))) {
+    assert.equal(soilSolid.intersects(p.solid, 0.15).collides, false, `wet_soil_bed must not overlap ${p.solid.name}`);
+  }
+  const soilBb = soilSolid.bbox();
+  const unnotchedL = ((soilBb.max[0] - soilBb.min[0]) * (soilBb.max[1] - soilBb.min[1]) * (soilBb.max[2] - soilBb.min[2])) / 1e6;
+  assert.ok(plDef.metrics.soilVolumeLiters < unnotchedL - 1.0, `Expected notched soilVolumeLiters (${plDef.metrics.soilVolumeLiters}) < un-notched (${unnotchedL.toFixed(1)})`);
+  const interiorLDef = 1200 - 2 * 19.05;
+  const maxDrainLen = Math.max(...plDef.parts.filter((p) => p.solid.name.startsWith('drain_slat_')).map((p) => {
+    const bb = p.solid.bbox();
+    return bb.max[0] - bb.min[0];
+  }));
+  assert.ok(Math.abs(maxDrainLen - interiorLDef) < 0.2, `Expected center drain_slat to span full interiorL (${interiorLDef.toFixed(1)}), got ${maxDrainLen.toFixed(1)}`);
+
+  // 20d. capSection: 'none' omits caps and round-trips cleanly
+  const plNoCap = forge.design({ kind: 'planter', length: '36 in', width: '13 in', interiorDepth: '10 in', soilDepth: '9 in', postSection: 'cedar_picket', slatSection: 'cedar_picket', drainSection: 'cedar_picket', capSection: 'none' });
+  assert.equal(plNoCap.ok, true, `capSection: none failed: ${plNoCap.warnings.join('; ')}`);
+  assert.equal(plNoCap.parts.some((p) => p.solid.name.startsWith('cap_')), false, 'capSection: none must omit cap solids');
+  assert.equal(plNoCap.spec.capSection, 'none');
+  const plNoCapRt = forge.design(plNoCap.spec);
+  assert.equal(plNoCapRt.ok, true);
+  assert.equal(plNoCapRt.parts.some((p) => p.solid.name.startsWith('cap_')), false);
+
+  // 20e. Spatial --color-by fea fallback on planter & codemode assembly + withFrame; default stays material
+  const plDefPng = decodePngRgb(forge.renderBlueprintPNG(plDef, { view: 'iso', detail: 'fast' }));
+  const plMatPng = decodePngRgb(forge.renderBlueprintPNG(plDef, { view: 'iso', colorBy: 'material', detail: 'fast' }));
+  const plFeaPng = decodePngRgb(forge.renderBlueprintPNG(plDef, { view: 'iso', colorBy: 'fea', detail: 'fast' }));
+  let plDefMatDiff = 0;
+  let plFeaMatDiff = 0;
+  for (let i = 0; i < plMatPng.rgb.length; i++) {
+    if (plDefPng.rgb[i] !== plMatPng.rgb[i]) plDefMatDiff++;
+    if (plFeaPng.rgb[i] !== plMatPng.rgb[i]) plFeaMatDiff++;
+  }
+  assert.equal(plDefMatDiff, 0, `Default planter blueprint must remain material-colored, diff=${plDefMatDiff}`);
+  assert.ok(plFeaMatDiff > 1000, `Expected spatial colorBy: 'fea' on planter to differ from material (>1000 bytes), got ${plFeaMatDiff}`);
+
+  const asmFea = forge.assembly('SpatialFeaTest');
+  asmFea.add(forge.Solid.box(40, 500, 40, true, { name: 'leg_left' }).translate(-300, 250, 0));
+  asmFea.add(forge.Solid.box(40, 500, 40, true, { name: 'leg_right' }).translate(300, 250, 0));
+  asmFea.add(forge.Solid.box(640, 40, 40, true, { name: 'top_deck' }).translate(0, 520, 0));
+  const fmSp = new forge.FrameModel();
+  fmSp.addNode('A', -300, 0, 0).defSupport('A', true, true, true, true, true, true);
+  fmSp.addNode('B', -300, 520, 0).addNode('C', 300, 520, 0);
+  fmSp.addNode('D', 300, 0, 0).defSupport('D', true, true, true, true, true, true);
+  fmSp.addMaterial('st', 'steel_a500b').addSection('sec', 'shs_2x2x0120');
+  fmSp.addMember('M1', 'A', 'B', 'st', 'sec').addMember('M2', 'B', 'C', 'st', 'sec').addMember('M3', 'C', 'D', 'st', 'sec');
+  fmSp.addMemberDistLoad('M2', 'FY', -5, -5, 0, null, 'Live');
+  asmFea.withFrame(fmSp, { Live: 1.0 }, 5);
+  const asmFeaRep = asmFea.verify('steel_frame');
+  const asmMatPng = decodePngRgb(forge.renderBlueprintPNG(asmFeaRep, { view: 'iso', colorBy: 'material', detail: 'fast' }));
+  const asmFeaPng = decodePngRgb(forge.renderBlueprintPNG(asmFeaRep, { view: 'iso', colorBy: 'fea', detail: 'fast' }));
+  let asmFeaDiff = 0;
+  for (let i = 0; i < asmMatPng.rgb.length; i++) {
+    if (asmFeaPng.rgb[i] !== asmMatPng.rgb[i]) asmFeaDiff++;
+  }
+  assert.ok(asmFeaDiff > 1000, `Expected spatial colorBy: 'fea' on mismatched assembly+withFrame to differ (>1000 bytes), got ${asmFeaDiff}`);
+
+  // 20f. README_SHOP.md & blueprint SVG show NEEDS CHANGES when ok=true but review.readyToShip=false
+  const ncRev = forge.buildReview(plDef, { maxSticks: 1 });
+  assert.equal(ncRev.readyToShip, false);
+  plDef.review = ncRev;
+  const ncMd = plDef.toShopMarkdown();
+  assert.ok(ncMd.includes('- **Status:** NEEDS CHANGES ('), `Expected NEEDS CHANGES status in README_SHOP.md, got: ${ncMd.slice(0, 260)}`);
+  const ncSvg = plDef.toBlueprintSVG({ detail: 'fast' });
+  assert.ok(ncSvg.includes('NEEDS CHANGES') && ncSvg.includes('#fbbf24'), `Expected amber NEEDS CHANGES in blueprint SVG, got: ${ncSvg.slice(0, 800)}`);
+
+  // 20g. CLI run <script.mjs> --packet copies <slug>.codemode.mjs into outDir
+  const tmp20 = mkdtempSync(join(tmpdir(), 'bf-v0121-run-'));
+  try {
+    const scriptFile = join(tmp20, 'mini.mjs');
+    const outDir20 = join(tmp20, 'out');
+    const srcText = `export async function build(forge) {\n  const asm = forge.assembly('MiniRun');\n  asm.add(forge.Solid.box(20, 20, 20, true, { name: 'cube' }).translate(0, 10, 0));\n  return asm.verify('3d_print');\n}\n`;
+    writeFileSync(scriptFile, srcText, 'utf8');
+    execFileSync(process.execPath, [CLI, 'run', scriptFile, '--packet', '--out-dir', outDir20, '--out-name', 'mini', '--detail', 'fast'], { stdio: 'pipe' });
+    const copied = join(outDir20, 'mini.codemode.mjs');
+    assert.ok(existsSync(copied), 'CLI run --packet must copy source script to <slug>.codemode.mjs');
+    assert.equal(readFileSync(copied, 'utf8'), srcText);
+  } finally {
+    rmSync(tmp20, { recursive: true, force: true });
+  }
+
+  console.log(`  PASS  20. v0.12.1 fixes (cedar_picket, rect posts, notched soil, gapless drains, butt/none cap, 3-dec kerf, spatial FEA, NEEDS CHANGES, run codemode copy)`);
+}
+
+console.log('\nALL 20 BLIND-EVAL REGRESSION TESTS PASSED!');
 
