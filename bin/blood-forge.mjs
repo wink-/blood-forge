@@ -196,8 +196,9 @@ function flagVal(name) {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
 }
 
-function makeHint(err) {
+function makeHint(err, cmdName = '') {
   const msg = String(err?.message || err || '');
+  if (err?.name === 'FileNotFound') return 'Verify the JSON file path exists, or pass inline JSON starting with `{`.';
   if (msg.includes("Cannot find package 'blood-forge'")) return 'Remove `import { createForge } from \'blood-forge\';` — `blood-forge run` injects `forge` directly into `export async function build(forge, params)`.';
   if (msg.includes('Unknown material')) return 'Run `node bin/blood-forge.mjs catalog` to list valid MaterialId keys.';
   if (msg.includes('Unknown section')) return 'Run `node bin/blood-forge.mjs catalog` to list valid SectionId keys or use Catalog.sections.customRect(b, h, t).';
@@ -205,13 +206,25 @@ function makeHint(err) {
   if (msg.includes('Unknown optimize') || msg.includes('Invalid optimize')) return 'Run `node bin/blood-forge.mjs design --help` to list valid optimize options and goal keys.';
   if (msg.includes('empty CrossSection')) return 'Check inward CrossSection.offset() delta — it exceeded half the narrowest wall thickness.';
   if (msg.includes('exceeds stockLen')) return 'Split the long member into shorter segments or pass a larger stockLen to optimizeCutList().';
-  if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') return 'Ensure your script is valid JS/ESM exporting `async function build(forge, params)`.';
+  if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') {
+    return cmdName === 'run'
+      ? 'Ensure your script is valid JS/ESM exporting `async function build(forge, params)`.'
+      : 'Check JSON syntax in --spec, --patch, --goals, or --optimize.';
+  }
   if (err?.name === 'RuntimeError' || msg.includes('unreachable') || msg.includes('RuntimeError')) return 'A Blood WASM kernel trapped on degenerate or extreme geometry. Check modifier parameters (chamfer/fillet/shell distance), valid watertight CrossSection/Solid inputs, and report a repro if valid geometry trapped.';
   return 'Run `node bin/blood-forge.mjs docs`, `builders`, or `types` for exact API conventions.';
 }
 
-function parseJsonArg(raw) {
-  return existsSync(resolve(raw)) ? JSON.parse(readFileSync(resolve(raw), 'utf8')) : JSON.parse(raw);
+function parseJsonArg(raw, label = 'argument') {
+  const s = String(raw ?? '').trim();
+  const abs = resolve(s);
+  if (existsSync(abs)) return JSON.parse(readFileSync(abs, 'utf8'));
+  if (!s.startsWith('{') && !s.startsWith('[')) {
+    const err = new Error(`JSON file not found for ${label}: "${raw}" (check the path, or pass inline JSON starting with '{').`);
+    err.name = 'FileNotFound';
+    throw err;
+  }
+  return JSON.parse(s);
 }
 
 function syncWarnings(res, summary) {
@@ -622,10 +635,10 @@ if (cmd === 'design') {
       console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--patch <file.json|JSON>] [--write-spec <file.json>] [--goals <file.json|JSON>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--sheet-nest-svg] [--cut-list-svg] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
       process.exit(2);
     }
-    let spec = parseJsonArg(specRaw);
+    let spec = parseJsonArg(specRaw, '--spec');
     const patchRaw = flagVal('--patch');
     if (patchRaw) {
-      const patchObj = parseJsonArg(patchRaw);
+      const patchObj = parseJsonArg(patchRaw, '--patch');
       spec = patchSpec(spec, patchObj);
     }
     const titleFlag = flagVal('--title');
@@ -644,9 +657,9 @@ if (cmd === 'design') {
       }
     }
     const goalsRaw = flagVal('--goals');
-    let goalsObj = goalsRaw ? parseJsonArg(goalsRaw) : null;
+    let goalsObj = goalsRaw ? parseJsonArg(goalsRaw, '--goals') : null;
     const diffPath = flagVal('--diff');
-    const prevReport = diffPath ? JSON.parse(readFileSync(resolve(diffPath), 'utf8')) : null;
+    const prevReport = diffPath ? parseJsonArg(diffPath, '--diff') : null;
     const dxfOpts = parseDxfOpts();
     const sliceOpts = parseSliceOpts();
     const bedOpts = parseBedOpts();
@@ -656,13 +669,13 @@ if (cmd === 'design') {
     let res;
     let optMeta = null;
     if (optRaw) {
-      const goal = parseJsonArg(optRaw);
+      const goal = parseJsonArg(optRaw, '--optimize');
       if (titleFlag && !goal.title) goal.title = titleFlag;
       const optGoals = goal.goals || goal.constraints;
       if (!goalsObj && optGoals && typeof optGoals === 'object' && !Array.isArray(optGoals) && Object.keys(optGoals).length > 0) {
         goalsObj = optGoals;
       }
-      const opt = await forge.optimize(spec, goal);
+      const opt = await forge.optimize(spec, goal, { sliceOpts, dxfOpts, bedOpts });
       res = opt.bestReport;
       optMeta = { ok: opt.ok, objective: opt.objective, direction: opt.direction, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
     } else {
@@ -671,12 +684,6 @@ if (cmd === 'design') {
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || spec.kind || 'design').replace(/[^a-z0-9_-]/gi, '_');
     const summary = serializeReport(res);
-    if (optMeta?.warnings?.length) {
-      summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
-      for (const w of optMeta.warnings) {
-        if (!summary.warnings.includes(w)) summary.warnings.push(w);
-      }
-    }
     if (args.includes('--dxf') || args.includes('--packet')) {
       applyDxfClearancePrecheck(res, summary, dxfOpts);
     }
@@ -685,6 +692,9 @@ if (cmd === 'design') {
       res.review = review;
       summary.review = review;
       syncWarnings(res, summary);
+    }
+    if (res.sliceSummary) {
+      summary.slice = stripSliceFns(res.sliceSummary);
     }
     if (prevReport) {
       const diffAfter = res.sliceSummary ? { ...summary, slice: stripSliceFns(res.sliceSummary) } : summary;
@@ -729,7 +739,7 @@ if (cmd === 'design') {
         wantCodemode: args.includes('--codemode'),
         wantJson: args.includes('--json'),
       }));
-      if (writeSpecPath && !printBedFailed && res.ok) {
+      if (writeSpecPath && !printBedFailed && res.ok && (!res.review || res.review.readyToShip)) {
         const absSpecPath = resolve(writeSpecPath);
         mkdirSync(dirname(absSpecPath), { recursive: true });
         writeFileSync(absSpecPath, JSON.stringify(res.spec || optMeta?.bestSpec || spec, null, 2), 'utf8');
@@ -741,7 +751,7 @@ if (cmd === 'design') {
     console.log(JSON.stringify(summary, null, 2));
     process.exit(!printBedFailed && res.ok && (!optMeta || optMeta.metAllConstraints) && (!res.review || res.review.readyToShip) ? 0 : 1);
   } catch (err) {
-    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err) } }, null, 2));
+    console.log(JSON.stringify({ ok: false, error: { name: err?.name || 'Error', message: String(err?.message || err), hint: makeHint(err, 'design') } }, null, 2));
     process.exit(1);
   }
 }

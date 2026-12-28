@@ -33,6 +33,8 @@ export const BUILDER_SCHEMAS = {
         bosses: { type: "'corners' | false | Array<{x,z,h?,insert?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?,insert?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
         bossScrew: { type: "'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6'", default: 'M3' },
         bossInsert: { type: 'boolean', default: false, note: 'When true, builds brass heat-set insert bosses via Solid.heatSetBoss(bossScrew, h).' },
+        bossMode: { type: "'standoff' | 'lid'", default: 'standoff', note: "'lid' extends bosses flush to lid underside (Y=H), drills aligned top lid clearance holes, and labels BOM as Lid Fasteners." },
+        lidCounterbore: { type: 'boolean', default: false, note: 'When bossMode is "lid" and lidThickness >= 2 mm, cuts screw-head counterbore pockets into top of lid.' },
         cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop', x, y, w?, h?, r?, len?, width?, rotDeg?, overhangDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z).' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
@@ -121,12 +123,12 @@ export const BUILDER_SCHEMAS = {
         soilDepth: { type: 'length', default: null, note: 'Optional wet soil depth for gravity + K0 lateral pressure FEA (defaults to cavity minus ~29 mm below cap). Fails ok=false if exceeding planting cavity.' },
         legClearance: { type: 'length', default: 40, note: 'Ground clearance below bottom wall slat and floor ledger cleats (set 0 for low-profile ground-contact box).' },
         material: { type: 'MaterialId', default: 'cedar_western_red' },
-        postSection: { type: 'SectionId', default: 'lumber_4x4' },
+        postSection: { type: 'SectionId', default: 'lumber_4x4', note: 'Rectangular posts orient wide face along Z when interiorW - 2*postWide >= 40 mm, else flip wide face along X to preserve drainage floor clearance.' },
         slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
         slatGap: { type: 'length', default: 3, note: 'Vertical gap/reveal between horizontal wall slats (mm; 0 for tight edge-to-edge).' },
         capSection: { type: 'SectionId | "none"', default: 'lumber_2x4', note: 'Top cap profile (+14 mm/side overhang, +28 mm overall). Pass "none" to omit top cap rails.' },
         capJoinery: { type: "'miter' | 'butt'", default: 'miter', note: "Use 'butt' for zero-miter 90° circular-saw top cap rails." },
-        drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket" for single-stock builds).' },
+        drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket", "lumber_1x2" for narrow boxes).' },
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
         joints: { type: 'Array<JointSpec>', default: '2 bottom-rail post fastener checks (#10 SS deck screws)' },
@@ -193,9 +195,9 @@ export const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> rotate -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
+          note: 'shape:"extrude" extrudes along +Y. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -713,8 +715,10 @@ function _bdBuildEnclosure(forge, raw) {
   const earHoleDia = Math.max(2.0, _bdNumLen(raw.earHoleDia, 4.4));
   const bossScrew = String(raw.bossScrew || 'M3').toUpperCase();
   const bossInsert = Boolean(raw.bossInsert);
+  const bossMode = String(raw.bossMode || 'standoff').toLowerCase() === 'lid' ? 'lid' : 'standoff';
+  const lidCounterbore = Boolean(raw.lidCounterbore);
   const bossFKey = bossScrew.toLowerCase().replace(/\./g, '_');
-  const bossF = Catalog.fasteners?.[bossFKey] || Catalog.fasteners?.m3 || { nominalMm: 3, tapDrillMm: 2.5, insertOdMm: 4.6 };
+  const bossF = Catalog.fasteners?.[bossFKey] || Catalog.fasteners?.m3 || { nominalMm: 3, clearanceMm: 3.4, headDiaMm: 5.8, headHeightMm: 3.2, tapDrillMm: 2.5, insertOdMm: 4.6 };
   const bossDims = bossInsert
     ? { od: bossF.insertOdMm + 3.6, id: bossF.insertOdMm }
     : (bossScrew === 'M2.5'
@@ -841,7 +845,7 @@ function _bdBuildEnclosure(forge, raw) {
     bodySolids.push(walls);
   }
 
-  // Internal PCB standoff bosses placed clear of walls, corner fillets, AND recessed lid registration lip.
+  // Internal standoff bosses (or full-height lid-screw bosses when bossMode === 'lid').
   const lipThick = 1.8;
   const lipDrop = 2.4;
   const bossSpec = raw.bosses === undefined ? 'corners' : raw.bosses;
@@ -862,9 +866,12 @@ function _bdBuildEnclosure(forge, raw) {
     ]);
   }
   const anyBossInsert = bossPositions.some((bp) => bp[3] ?? bossInsert);
+  const defaultBossH = bossMode === 'lid'
+    ? wallH
+    : Math.max(3, wallH - (lidType === 'recessed' ? (lipDrop + 1.2) : 0.6));
+  const allBossesFullHeight = bossPositions.length > 0 && bossPositions.every((bp) => (bp[2] ?? defaultBossH) >= wallH - 0.5);
   if (bossPositions.length > 0) {
     const bossCS = CrossSection.circle(bossDims.od * 0.5, 20).subtract(CrossSection.circle(bossDims.id * 0.5, 16));
-    const defaultBossH = Math.max(3, wallH - (lidType === 'recessed' ? (lipDrop + 1.2) : 0.6));
     bossPositions.forEach((bp, idx) => {
       const x = bp[0], z = bp[1], bh = bp[2] ?? defaultBossH;
       const useInsert = bp[3] ?? bossInsert;
@@ -883,29 +890,53 @@ function _bdBuildEnclosure(forge, raw) {
   const earW = 16;
   const earD = Math.min(20, Math.max(10, Math.min(W * 0.35, W - 2 * R > 10 ? W - 2 * R : W * 0.35)));
   if (mountingEars) {
-    const earShape = CrossSection.roundedRect(earW, earD, Math.min(4, earD * 0.25), 4, true)
+    const earR = Math.min(4, earD * 0.25);
+    const earShape = CrossSection.roundedRect(earW, earD, earR, 4, true)
       .subtract(CrossSection.circle(earHoleDia * 0.5, 16));
     const earThick = Math.max(2.6, Math.min(4.0, floorT));
     const earColor = Array.isArray(bodyCol)
       ? bodyCol.map((c) => Math.max(0.05, _bdRound(c * 0.85, 3)))
       : [0.20, 0.50, 0.74];
-    const earL = earShape.extrude(earThick).restOnFloor(0).align({ maxX: -L * 0.5, centerZ: 0 }).withMeta({
-      name: 'mount_ear_l', color: earColor, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
-    });
-    const earR = earShape.extrude(earThick).restOnFloor(0).align({ minX: L * 0.5, centerZ: 0 }).withMeta({
-      name: 'mount_ear_r', color: earColor, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
-    });
-    asm.addMany([earL, earR]);
-    bodySolids.push(earL, earR);
+    const earMetaL = { name: 'mount_ear_l', color: earColor, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name };
+    const earMetaR = { name: 'mount_ear_r', color: earColor, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name };
+    let earL = earShape.extrude(earThick).restOnFloor(0).align({ maxX: -L * 0.5, centerZ: 0 }).withMeta(earMetaL);
+    let earR_ = earShape.extrude(earThick).restOnFloor(0).align({ minX: L * 0.5, centerZ: 0 }).withMeta(earMetaR);
+    // Fill bottom bevel void so mounting ears remain solidly connected to the floor on layer 1.
+    if (edgeChamfer > 1e-6 || edgeFillet > 1e-6) {
+      const edgeModD = Math.max(edgeChamfer, edgeFillet);
+      const rootInset = Math.min(t, edgeModD + 0.4);
+      const bridgeH = Math.min(earThick, floorT, edgeModD + 0.5);
+      const bridgeZ = Math.max(4, Math.min(earD - 2 * earR, W - 2 * R - 1));
+      if (rootInset > 0.05 && bridgeH > 0.05 && bridgeZ > 2) {
+        const bridgeBoxL = Solid.box(rootInset + 1.0, bridgeH, bridgeZ, true).restOnFloor(0).align({ minX: -L * 0.5 - 1.0, centerZ: 0 });
+        const bridgeL = bridgeBoxL.subtract(floor);
+        if (!bridgeL.isEmpty()) earL = earL.union(bridgeL).withMeta(earMetaL);
+        const bridgeBoxR = Solid.box(rootInset + 1.0, bridgeH, bridgeZ, true).restOnFloor(0).align({ maxX: L * 0.5 + 1.0, centerZ: 0 });
+        const bridgeR = bridgeBoxR.subtract(floor);
+        if (!bridgeR.isEmpty()) earR_ = earR_.union(bridgeR).withMeta(earMetaR);
+      }
+    }
+    asm.addMany([earL, earR_]);
+    bodySolids.push(earL, earR_);
   }
 
-  // Optional lid (recessed lip or flat) with top-face cutouts.
+  // Optional lid (recessed lip or flat) with top-face cutouts (and aligned screw holes in bossMode: 'lid').
   let lidModInfo = null;
   let lidProfile = outerCS;
   for (const tc of topCuts) {
     // Note: extrude maps 2D (x, y) -> 3D (x, h, -y), so invert y to align with world +Z
     const hole = _bdCutoutCrossSection(CrossSection, { ...tc, y: -(tc.y || 0) });
     lidProfile = lidProfile.subtract(hole);
+  }
+  const lidScrewClearDia = bossF.clearanceMm ?? (bossF.nominalMm + 0.4);
+  if (bossMode === 'lid' && lidType !== 'none' && bossPositions.length > 0) {
+    for (const bp of bossPositions) {
+      const bx = bp[0], bz = bp[1];
+      const alreadyCut = topCuts.some((tc) => Math.hypot((tc.x || 0) - bx, (tc.y || 0) - bz) <= 2.0);
+      if (!alreadyCut) {
+        lidProfile = lidProfile.subtract(CrossSection.circle(lidScrewClearDia * 0.5, 20).translate(bx, -bz));
+      }
+    }
   }
   if (lidType !== 'none' && !lidProfile.isEmpty()) {
     let lidTop = lidProfile.extrude(lidThick).translate(0, H + lidGap, 0).withMeta({
@@ -914,6 +945,15 @@ function _bdBuildEnclosure(forge, raw) {
     if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
       lidTop = applyEncEdgeMod(lidTop, 'top');
       lidModInfo = lidTop.modifierInfo || null;
+    }
+    if (bossMode === 'lid' && lidCounterbore && lidThick >= 2.0 && bossPositions.length > 0) {
+      const cbR = (bossF.headDiaMm ?? (bossF.nominalMm * 1.9)) * 0.5;
+      const cbDepth = Math.min(bossF.headHeightMm ?? 2.0, Math.max(0.8, lidThick - 1.0));
+      const cbTools = bossPositions.map((bp) => Solid.cylinder(cbDepth + 0.6, cbR, cbR, 20, false).translate(bp[0], H + lidGap + lidThick - cbDepth, bp[1]));
+      lidTop = Solid.subtractAll(lidTop, cbTools, {
+        name: 'enclosure_lid', color: lidCol, roughness: lidMat.roughness ?? 0.32, metalness: lidMat.metalness ?? 0.04, material: lidMat.name,
+        ...(lidModInfo ? { modifierInfo: lidModInfo } : {}),
+      });
     }
     asm.add(lidTop, { allowFloating: lidGap > 0 });
     lidSolids.push(lidTop);
@@ -948,9 +988,17 @@ function _bdBuildEnclosure(forge, raw) {
     bom.push({ item: `${lidMat.name} Filament — Lid (${lidType}, 1.75 mm)`, qty: 'See est. mass', note: `${lidThick} mm thick, ${lidClear} mm clearance` });
   }
   if (bossPositions.length > 0) {
-    bom.push(anyBossInsert
-      ? { item: `${bossScrew} Brass Heat-Set Inserts & Machine Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal heat-set bosses (ID ${bossDims.id} mm), stop below lid lip` }
-      : { item: `${bossScrew} × 6–8 mm Self-Tapping Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal bosses (ID ${bossDims.id} mm), stop below lid lip` });
+    if (bossMode === 'lid') {
+      const cbTxt = (lidCounterbore && lidThick >= 2.0) ? ' + counterbores' : '';
+      bom.push(anyBossInsert
+        ? { item: `${bossScrew} Brass Heat-Set Inserts & Machine Screws (Lid Fasteners)`, qty: `${bossPositions.length}`, note: `Full-height lid bosses (ID ${bossDims.id} mm) with Ø${lidScrewClearDia} mm lid holes${cbTxt}` }
+        : { item: `${bossScrew} Self-Tapping Screws (Lid Fasteners)`, qty: `${bossPositions.length}`, note: `Full-height lid bosses (ID ${bossDims.id} mm) with Ø${lidScrewClearDia} mm lid holes${cbTxt}` });
+    } else {
+      const stopNote = allBossesFullHeight ? '' : ', stop below lid lip';
+      bom.push(anyBossInsert
+        ? { item: `${bossScrew} Brass Heat-Set Inserts & Machine Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal heat-set bosses (ID ${bossDims.id} mm)${stopNote}` }
+        : { item: `${bossScrew} × 6–8 mm Self-Tapping Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal bosses (ID ${bossDims.id} mm)${stopNote}` });
+    }
   }
   if (mountingEars) {
     bom.push({ item: `Mounting Hardware (Ø${earHoleDia} mm ears)`, qty: '2', note: 'Flush base flange ears' });
@@ -1049,6 +1097,8 @@ function _bdBuildEnclosure(forge, raw) {
     bosses: bossSpec,
     bossScrew,
     ...(bossInsert ? { bossInsert: true } : {}),
+    ...(bossMode === 'lid' ? { bossMode: 'lid' } : {}),
+    ...(lidCounterbore ? { lidCounterbore: true } : {}),
     cutouts,
     bedW: _bdRound(bedW, 1),
     bedD: _bdRound(bedD, 1),
@@ -1575,6 +1625,8 @@ function _bdBuildPlanter(forge, raw) {
 
   let actualDrainW;
   let nDeck;
+  let deckZSpan = 0;
+  let drainSideVoidMm = 0;
   if (!isRectPost || postAlongZ) {
     const cleatLen = interiorW;
     const cleatSpanX = Math.max(50, 2 * xPostInner);
@@ -1586,7 +1638,9 @@ function _bdBuildPlanter(forge, raw) {
 
     actualDrainW = Math.min(drainW, Math.max(20, interiorW - 4));
     nDeck = Math.max(1, Math.floor((interiorW + 2) / (actualDrainW + 4)));
-    const deckZSpan = nDeck > 1 ? Math.max(0, interiorW - actualDrainW - 8) : 0;
+    deckZSpan = nDeck > 1 ? Math.max(0, interiorW - actualDrainW - 8) : 0;
+    const drainCoveredZ = nDeck > 1 ? deckZSpan + actualDrainW : actualDrainW;
+    drainSideVoidMm = Math.max(0, (interiorW - drainCoveredZ) * 0.5);
     for (let i = 0; i < nDeck; i++) {
       const z = nDeck === 1 ? 0 : (-deckZSpan * 0.5 + (deckZSpan * i) / (nDeck - 1));
       const clearsPostsZ = Math.abs(z) + actualDrainW * 0.5 <= zPostInner - 0.5;
@@ -1608,7 +1662,9 @@ function _bdBuildPlanter(forge, raw) {
       nDeck = 2;
       actualDrainW = Math.max(20, (floorClearW - 10) * 0.5);
     }
-    const deckZSpan = nDeck > 1 ? Math.max(0, floorClearW - actualDrainW - 4) : 0;
+    deckZSpan = nDeck > 1 ? Math.max(0, floorClearW - actualDrainW - 4) : 0;
+    const drainCoveredZ = nDeck > 1 ? deckZSpan + actualDrainW : actualDrainW;
+    drainSideVoidMm = Math.max(0, (interiorW - drainCoveredZ) * 0.5);
     for (let i = 0; i < nDeck; i++) {
       const z = nDeck === 1 ? 0 : (-deckZSpan * 0.5 + (deckZSpan * i) / (nDeck - 1));
       asm.add(Solid.box(interiorL, drainT, actualDrainW, true, { name: `drain_slat_${i + 1}`, color: [0.54, 0.32, 0.18], roughness: 0.85, metalness: 0.0, material: cedar.name }).translate(0, floorBottomY + drainT * 0.5, z));
@@ -1718,13 +1774,26 @@ function _bdBuildPlanter(forge, raw) {
   }
   const topOpeningW = hasCap ? Math.max(0, W + 28 - 2 * capW) : interiorW;
   if (hasCap && (topOpeningW < Math.min(150, interiorW * 0.65) || topOpeningW < interiorW * 0.5)) {
+    const narrowerCaps = ['lumber_2x4', 'lumber_1x4', 'lumber_2x2', 'lumber_1x2'].filter((id) => {
+      const sec = Catalog.sections[id];
+      return id !== capSecId && sec && Math.max(sec.b, sec.h) < capW - 1;
+    });
+    const switchTxt = narrowerCaps.length > 0
+      ? `Switch capSection to a narrower profile (${narrowerCaps.map((id) => `"${id}"`).join(' or ')}), `
+      : '';
     report.warnings.push(`Top cap "${capSecId}" (${capW.toFixed(1)} mm wide) leaves only ${topOpeningW.toFixed(1)} mm (${Math.round((topOpeningW / interiorW) * 100)}% of interior width) clear planting opening.`);
-    report.hints.push('Switch capSection to a narrower profile (e.g. "lumber_2x4" or "lumber_1x4"), pass capSection: "none", or increase planter width for practical planting access.');
+    report.hints.push(`${switchTxt}pass capSection: "none", or increase planter width for practical planting access.`);
     if (topOpeningW <= 0) report.ok = false;
+  }
+  if (drainSideVoidMm > 28) {
+    report.warnings.push(`Drainage slats leave ${drainSideVoidMm.toFixed(1)} mm open side strips along each long wall — soil may sag through liner.`);
+    report.hints.push('Use a narrower drainSection (e.g. "lumber_1x2" or "lumber_1x4"), adjust planter width, or change postSection so multiple drainage slats cover the floor.');
   }
   const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
   report.cutListsBySection = plCuts.cutListsBySection;
   report.cutList = plCuts.cutList;
+  const woodVolMm3 = report.exportParts.reduce((acc, s) => acc + s.validate().volumeMm3, 0);
+  const woodMassKg = woodVolMm3 * (cedar.rho || 3.7e-7);
   report.metrics.sticksNeeded = plCuts.cutList.sticksUsed;
   report.metrics.stockLenMm = _bdRound(stockLen, 1);
   report.metrics.cutWastePct = _bdRound(plCuts.cutList.wastePct, 2);
@@ -1733,8 +1802,11 @@ function _bdBuildPlanter(forge, raw) {
   report.metrics.floorTopYMm = _bdRound(floorTopY, 1);
   report.metrics.legClearanceMm = _bdRound(legClearance, 1);
   report.metrics.topOpeningWidthMm = _bdRound(topOpeningW, 1);
+  report.metrics.drainSideVoidMm = _bdRound(drainSideVoidMm, 1);
   report.metrics.soilVolumeLiters = _bdRound(soilVolLiters, 1);
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
+  report.metrics.woodWeightKg = _bdRound(woodMassKg, 1);
+  report.metrics.totalLoadedWeightKg = _bdRound(woodMassKg + soilMassKg, 1);
   if (Math.abs(stockLen - 2438) <= 10) {
     report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
   }
@@ -1839,10 +1911,15 @@ function _bdBuildFountain(forge, raw) {
     concreteLiters += ped.validate().volumeLiters;
   }
 
+  const floorTopY = tw + 12;
+  const cavityDepthMm = Math.max(0, H - floorTopY);
   const waterR = Math.max(20, rTop - tw - 14);
-  asm.add(Solid.cylinder(4, waterR, waterR, 40, false, {
-    name: 'water_surface', color: [0.16, 0.58, 0.72], roughness: 0.08, metalness: 0.15, material: 'Water',
-  }).translate(0, H - 22, 0), { exportable: false, dfm: false });
+  if (cavityDepthMm >= 12) {
+    const waterY = Math.max(floorTopY + 1, H - Math.min(22, Math.max(6, cavityDepthMm * 0.3)));
+    asm.add(Solid.cylinder(4, waterR, waterR, 40, false, {
+      name: 'water_surface', color: [0.16, 0.58, 0.72], roughness: 0.08, metalness: 0.15, material: 'Water',
+    }).translate(0, waterY, 0), { exportable: false, dfm: false });
+  }
 
   let moldHalfLiters = 0;
   if (includeMold) {
@@ -1893,7 +1970,7 @@ function _bdBuildFountain(forge, raw) {
   asm.withBom([
     { item: '4000 psi Concrete Mix (60 lb bags)', qty: `${bags60lb}`, note: `${concreteLiters.toFixed(1)} L / ${curedKg.toFixed(1)} kg cured` },
     ...(includeMold ? [{ item: moldMode === 'boolean' ? 'Mold Shell (2 halves, 3D boolean cavity)' : 'Mold Shell (2 halves, 174° each / 6° parting gap)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
-    { item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' },
+    ...(includePedestal ? [{ item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' }] : []),
     { item: 'Silicone Mold Release Spray', qty: '1 can', note: 'Apply 2 coats before pour' },
   ]);
 
@@ -1904,9 +1981,15 @@ function _bdBuildFountain(forge, raw) {
     report.hints.push(`Increase draftDeg to >= ${minDraftDeg.toFixed(1)}° (typically 5–8° for sand/concrete casting).`);
     report.ok = false;
   }
+  if (cavityDepthMm < 18) {
+    report.warnings.push(`Basin cavity depth (${cavityDepthMm.toFixed(1)} mm = basinHeight ${H.toFixed(1)} - floor ${floorTopY.toFixed(1)}) is too shallow to hold water cleanly.`);
+    report.hints.push('Increase basinHeight or reduce wallThick so basinHeight - (wallThick + 12) >= 20 mm.');
+    if (cavityDepthMm < 12) report.ok = false;
+  }
   report.metrics.basinRadiusMm = _bdRound(R, 1);
   report.metrics.basinHeightMm = _bdRound(H, 1);
   report.metrics.wallThickMm = _bdRound(tw, 1);
+  report.metrics.cavityDepthMm = _bdRound(cavityDepthMm, 1);
   report.metrics.basinDiameterMm = _bdRound(R * 2, 0);
   report.metrics.totalHeightMm = _bdRound(includePedestal ? H * 1.46 : H, 0);
   report.metrics.concreteLiters = _bdRound(concreteLiters, 2);
@@ -2081,7 +2164,7 @@ const _bdAssemblyPartKeys = new Set([
   'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
   'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
   'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
-  'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'af', 'extraTop', 'extraBot', 'od', 'id',
+  'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'af', 'ceilingConeDeg', 'clearanceDia', 'extraTop', 'extraBot', 'od', 'id',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
@@ -2183,6 +2266,8 @@ function _bdBuildAssembly(forge, raw) {
       s = Solid.hexNutPocket(p.fastener || 'm3', p.depth !== undefined || p.height !== undefined || p.h !== undefined ? _bdNumLen(p.depth ?? p.height ?? p.h, 2.6) : undefined, {
         ...(p.af !== undefined ? { af: _bdNumLen(p.af, 5.7) } : {}),
         ...(p.rotationDeg !== undefined ? { rotDeg: parseAngleDeg(p.rotationDeg, 0) } : {}),
+        ...(p.ceilingConeDeg !== undefined ? { ceilingConeDeg: parseAngleDeg(p.ceilingConeDeg, 45) } : {}),
+        ...(p.clearanceDia !== undefined ? { clearanceDia: _bdNumLen(p.clearanceDia, 3.4) } : {}),
       }, meta);
     } else if (sh === 'beam') {
       const sec = (p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 };
@@ -2269,55 +2354,55 @@ function _bdBuildAssembly(forge, raw) {
     if (Array.isArray(p.translate)) {
       s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
     }
-    if (p.subtract !== undefined) {
-      const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
-      const tools = list.map((tn) => {
-        if (typeof tn !== 'string') {
-          throw new Error(`Assembly part "${name}" subtract expects part name string(s) referencing earlier parts (e.g. "bolt_hole"), not an inline object — define the cutter earlier in parts[] with toolOnly: true.`);
+    for (const bk of Object.keys(p)) {
+      if (bk === 'subtract' && p.subtract !== undefined) {
+        const list = Array.isArray(p.subtract) ? p.subtract : [p.subtract];
+        const tools = list.map((tn) => {
+          if (typeof tn !== 'string') {
+            throw new Error(`Assembly part "${name}" subtract expects part name string(s) referencing earlier parts (e.g. "bolt_hole"), not an inline object — define the cutter earlier in parts[] with toolOnly: true.`);
+          }
+          if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
+          return solidMap.get(tn);
+        });
+        const prevMod = s.modifierInfo;
+        const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+        s = Solid.subtractAll(s, tools, {
+          ...meta,
+          ...(prevMod ? { modifierInfo: prevMod } : {}),
+          modifierHistory: [...prevHist, { kind: 'boolean', op: 'subtract', tools: list }],
+        });
+      } else if (bk === 'unionWith' && p.unionWith !== undefined) {
+        const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
+        const others = list.map((tn) => {
+          if (typeof tn !== 'string') {
+            throw new Error(`Assembly part "${name}" unionWith expects part name string(s) referencing earlier parts, not an inline object.`);
+          }
+          if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
+          return solidMap.get(tn);
+        });
+        const prevMod = s.modifierInfo;
+        const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+        s = Solid.unionAll([s, ...others], {
+          ...meta,
+          ...(prevMod ? { modifierInfo: prevMod } : {}),
+          modifierHistory: [...prevHist, { kind: 'boolean', op: 'union', tools: list }],
+        });
+      } else if (bk === 'intersectWith' && p.intersectWith !== undefined) {
+        const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
+        const prevMod = s.modifierInfo;
+        const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
+        for (const tn of list) {
+          if (typeof tn !== 'string') {
+            throw new Error(`Assembly part "${name}" intersectWith expects part name string(s) referencing earlier parts, not an inline object.`);
+          }
+          if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
+          s = s.intersect(solidMap.get(tn), { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
         }
-        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" subtract references unknown part "${tn}".`);
-        return solidMap.get(tn);
-      });
-      const prevMod = s.modifierInfo;
-      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
-      s = Solid.subtractAll(s, tools, {
-        ...meta,
-        ...(prevMod ? { modifierInfo: prevMod } : {}),
-        modifierHistory: [...prevHist, { kind: 'boolean', op: 'subtract', tools: list }],
-      });
-    }
-    if (p.unionWith !== undefined) {
-      const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
-      const others = list.map((tn) => {
-        if (typeof tn !== 'string') {
-          throw new Error(`Assembly part "${name}" unionWith expects part name string(s) referencing earlier parts, not an inline object.`);
-        }
-        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" unionWith references unknown part "${tn}".`);
-        return solidMap.get(tn);
-      });
-      const prevMod = s.modifierInfo;
-      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
-      s = Solid.unionAll([s, ...others], {
-        ...meta,
-        ...(prevMod ? { modifierInfo: prevMod } : {}),
-        modifierHistory: [...prevHist, { kind: 'boolean', op: 'union', tools: list }],
-      });
-    }
-    if (p.intersectWith !== undefined) {
-      const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
-      const prevMod = s.modifierInfo;
-      const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
-      for (const tn of list) {
-        if (typeof tn !== 'string') {
-          throw new Error(`Assembly part "${name}" intersectWith expects part name string(s) referencing earlier parts, not an inline object.`);
-        }
-        if (!solidMap.has(tn)) throw new Error(`Assembly part "${name}" intersectWith references unknown part "${tn}".`);
-        s = s.intersect(solidMap.get(tn), { ...meta, ...(prevMod ? { modifierInfo: prevMod } : {}) });
+        s = s.withMeta({
+          ...(prevMod ? { modifierInfo: prevMod } : {}),
+          modifierHistory: [...prevHist, { kind: 'boolean', op: 'intersect', tools: list }],
+        });
       }
-      s = s.withMeta({
-        ...(prevMod ? { modifierInfo: prevMod } : {}),
-        modifierHistory: [...prevHist, { kind: 'boolean', op: 'intersect', tools: list }],
-      });
     }
     const smObj = { ...(p.slicerMeta && typeof p.slicerMeta === 'object' ? p.slicerMeta : {}) };
     if (p.extruder !== undefined) smObj.extruder = p.extruder;
@@ -2336,6 +2421,7 @@ function _bdBuildAssembly(forge, raw) {
       allowFloating: p.allowFloating === true || autoSheetFloor,
       allowOverlap: p.allowOverlap === true,
       exportable: p.exportable !== false,
+      ...(p.dfm !== undefined ? { dfm: p.dfm !== false } : {}),
     });
   }
 

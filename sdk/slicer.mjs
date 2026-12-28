@@ -658,7 +658,7 @@ export function renderSliceLayerPNG(layerData, opts = {}, renderApi = null) {
   const cells = [
     ['LAYER Y', `${Number(ld.yMm ?? 0).toFixed(2)} MM`],
     ['AREA', `${Number(ld.areaMm2 ?? 0).toFixed(1)} MM2`],
-    ['RINGS O/H', `${ld.outerRingCount ?? 0} / ${ld.holeRingCount ?? 0}`],
+    ['OUTER/HOLES', `${ld.outerRingCount ?? 0} / ${ld.holeRingCount ?? 0}`],
     ['HATCH LEN', `${Math.round(Number(ld.infillLengthMm ?? 0) + Number(ld.skinLengthMm ?? 0))} MM`],
     ['MIN WALL', `${minW} (${ld.thinWallHits || 0})`],
   ];

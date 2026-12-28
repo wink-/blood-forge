@@ -1,5 +1,5 @@
 {
-  "version": "0.13.0",
+  "version": "0.13.1",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -100,6 +100,16 @@
           "type": "boolean",
           "default": false,
           "note": "When true, builds brass heat-set insert bosses via Solid.heatSetBoss(bossScrew, h)."
+        },
+        "bossMode": {
+          "type": "'standoff' | 'lid'",
+          "default": "standoff",
+          "note": "'lid' extends bosses flush to lid underside (Y=H), drills aligned top lid clearance holes, and labels BOM as Lid Fasteners."
+        },
+        "lidCounterbore": {
+          "type": "boolean",
+          "default": false,
+          "note": "When bossMode is \"lid\" and lidThickness >= 2 mm, cuts screw-head counterbore pockets into top of lid."
         },
         "cutouts": {
           "type": "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop', x, y, w?, h?, r?, len?, width?, rotDeg?, overhangDeg?}>",
@@ -409,7 +419,8 @@
         },
         "postSection": {
           "type": "SectionId",
-          "default": "lumber_4x4"
+          "default": "lumber_4x4",
+          "note": "Rectangular posts orient wide face along Z when interiorW - 2*postWide >= 40 mm, else flip wide face along X to preserve drainage floor clearance."
         },
         "slatSection": {
           "type": "SectionId",
@@ -434,7 +445,7 @@
         "drainSection": {
           "type": "SectionId",
           "default": "lumber_1x4",
-          "note": "Section used for floor ledger cleats and drainage slats (e.g. \"cedar_picket\" for single-stock builds)."
+          "note": "Section used for floor ledger cleats and drainage slats (e.g. \"cedar_picket\", \"lumber_1x2\" for narrow boxes)."
         },
         "stockLen": {
           "type": "length",
@@ -673,9 +684,9 @@
           "default": "generic"
         },
         "parts": {
-          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>",
+          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> rotate -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating)."
+          "note": "shape:\"extrude\" extrudes along +Y. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating)."
         },
         "cutList": {
           "type": "{items, stockLen, kerf?}",

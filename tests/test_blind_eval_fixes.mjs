@@ -2707,5 +2707,277 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  21. v0.13.0 (bolt_bearing fix, 5 SHS, 12 fasteners, 3d_print mass/bed, CLI slice/opt, N/A buckling, slatGap, cut-list SVG, explode+callouts, bottom lum=${botMeanLum21.toFixed(1)}, teardrop/bossInsert/fasteners)`);
 }
 
-console.log('\nALL 21 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 22. v0.13.1 — 5-case blind vague-prompt eval P0/P1/P2 fixes
+{
+  const { Solid, Catalog } = forge;
+  const tmp22 = mkdtempSync(join(tmpdir(), 'bf-v0131-fixes-'));
+  try {
+    // 22a. CLI --optimize forwards slicer flags (--wall-loops, --infill, --bed-w, --bed-d) so optimization.ok matches review.readyToShip
+    const enc22Spec = { kind: 'enclosure', title: 'Opt Slicer Sync Box', length: 90, width: 64, height: 30, wall: 3.0, floor: 3.0, cornerR: 4, material: 'petg' };
+    const enc22Ref = forge.design(enc22Spec);
+    const refSlice22 = enc22Ref.slice({ autoOrient: true, wallLoops: 4, infillPct: 40 });
+    const refDefault22 = enc22Ref.slice({ autoOrient: true });
+    const tightCap22 = Math.ceil(Math.min(refSlice22.massG.total, refDefault22.massG.total)) + 15;
+    const out22a = execFileSync(process.execPath, [
+      CLI, 'design', '--spec', JSON.stringify(enc22Spec),
+      '--optimize', JSON.stringify({ goals: { maxFilamentG: tightCap22, zeroWarnings: true }, objective: 'filament' }),
+      '--wall-loops', '4', '--infill', '40', '--bed-w', '250', '--bed-d', '210',
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const j22a = JSON.parse(out22a);
+    assert.equal(j22a.optimization.metAllConstraints, true, `22a optimize failed: ${j22a.optimization.explanation}`);
+    assert.equal(j22a.optimization.ok, j22a.review.readyToShip, '22a optimization.ok must match review.readyToShip');
+    assert.equal(j22a.warnings.length, 0, `22a warnings must stay empty: ${JSON.stringify(j22a.warnings)}`);
+
+    // 22b. CLI --optimize + zeroWarnings: true does NOT contradict itself when default grid adjusts an envelope dimension
+    const pl22Spec = { kind: 'planter', title: 'Balcony Opt Planter', length: '36 in', width: '10 in', height: '11 in', postSection: 'lumber_1x4', slatSection: 'lumber_1x4', drainSection: 'lumber_1x4', capSection: 'none', slatGap: 0, stockLen: 2438 };
+    const out22b = execFileSync(process.execPath, [
+      CLI, 'design', '--spec', JSON.stringify(pl22Spec),
+      '--optimize', JSON.stringify({ goals: { ok: true, maxSticks: 4, zeroWarnings: true }, objective: 'waste' }),
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const j22b = JSON.parse(out22b);
+    assert.equal(j22b.optimization.metAllConstraints, true, `22b optimize failed: ${j22b.optimization.explanation}`);
+    assert.equal(j22b.review.readyToShip, true, `22b review.readyToShip contradicted optimize: ${JSON.stringify(j22b.review)}`);
+    assert.equal(j22b.warnings.length, 0, `22b live warnings must be empty: ${JSON.stringify(j22b.warnings)}`);
+    assert.ok(j22b.optimization.warnings.length > 0, '22b optimization.warnings must retain envelope adjustment advisory');
+
+    // 22c. assembly inline booleans execute in property declaration order (unionWith before subtract cuts through unioned wall)
+    const asmUnionSub = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'wing', shape: 'box', sx: 20, sy: 20, sz: 20, restOnFloor: 0, translate: [10, 0, 0], toolOnly: true },
+        { name: 'hole', shape: 'cylinder', h: 30, r: 4, restOnFloor: -2, translate: [10, 0, 0], toolOnly: true },
+        { name: 'body', shape: 'box', sx: 20, sy: 20, sz: 20, restOnFloor: 0, translate: [-10, 0, 0], unionWith: ['wing'], subtract: ['hole'] },
+      ],
+    });
+    const asmSubUnion = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'wing', shape: 'box', sx: 20, sy: 20, sz: 20, restOnFloor: 0, translate: [10, 0, 0], toolOnly: true },
+        { name: 'hole', shape: 'cylinder', h: 30, r: 4, restOnFloor: -2, translate: [10, 0, 0], toolOnly: true },
+        { name: 'body', shape: 'box', sx: 20, sy: 20, sz: 20, restOnFloor: 0, translate: [-10, 0, 0], subtract: ['hole'], unionWith: ['wing'] },
+      ],
+    });
+    assert.ok(asmUnionSub.metrics.volumeCm3 < asmSubUnion.metrics.volumeCm3 - 0.5, `unionWith-before-subtract must cut hole (${asmUnionSub.metrics.volumeCm3} vs ${asmSubUnion.metrics.volumeCm3})`);
+
+    // 22d. enclosure edgeChamfer + mountingEars keeps layer 1 as a single connected contour (no detached islands) + recommendViews includes layerY 0.2
+    const encEarCh = forge.design({
+      kind: 'enclosure',
+      title: 'Chamfer Ear Box',
+      length: 100,
+      width: 72,
+      height: 36,
+      wall: 2.6,
+      floor: 3.0,
+      cornerR: 4,
+      edgeChamfer: 1.0,
+      mountingEars: true,
+    });
+    assert.equal(encEarCh.ok, true, `22d enclosure failed: ${JSON.stringify(encEarCh.warnings)}`);
+    assert.equal(encEarCh.interferences.length, 0, `22d interferences: ${JSON.stringify(encEarCh.interferences)}`);
+    assert.equal(encEarCh.metrics.printPartsWatertight, true);
+    const l1 = encEarCh.printParts[0].sliceLayer({ layerY: 0.2 });
+    assert.equal(l1.outerRingCount, 1, `22d layer 0.2 must have 1 connected outer contour, got ${l1.outerRingCount}`);
+    const rv22d = forge.recommendViews(encEarCh);
+    assert.ok(rv22d.some((v) => v.section === 'layer' && Math.abs(v.layerY - 0.2) < 1e-6), '22d recommendViews must include layerY 0.2');
+
+    // 22e. enclosure bossMode: 'lid' + bossInsert + lidCounterbore
+    const encLid22 = forge.design({
+      kind: 'enclosure',
+      title: 'Lid Screw Box',
+      length: 100,
+      width: 72,
+      height: 34,
+      wall: 2.6,
+      floor: 2.6,
+      lidType: 'flat',
+      lidThickness: 4.0,
+      bossScrew: 'M3',
+      bossInsert: true,
+      bossMode: 'lid',
+      lidCounterbore: true,
+    });
+    assert.equal(encLid22.ok, true, `22e lid boss box failed: ${JSON.stringify(encLid22.warnings)}`);
+    assert.equal(encLid22.spec.bossMode, 'lid');
+    assert.equal(encLid22.spec.lidCounterbore, true);
+    const boss1 = encLid22.partsSummary.find((p) => p.name.startsWith('boss_'));
+    assert.ok(boss1 && Math.abs(boss1.max[1] - 34) < 0.2, `22e boss must reach Y=34, got ${boss1?.max?.[1]}`);
+    const lidPlain22 = forge.design({
+      kind: 'enclosure', length: 100, width: 72, height: 34, wall: 2.6, floor: 2.6, lidType: 'flat', lidThickness: 4.0, bossScrew: 'M3', bossInsert: true, bossMode: 'lid', lidCounterbore: false,
+    });
+    const lidVolCb = encLid22.partsSummary.find((p) => p.name === 'enclosure_lid').volumeCm3;
+    const lidVolPl = lidPlain22.partsSummary.find((p) => p.name === 'enclosure_lid').volumeCm3;
+    assert.ok(lidVolCb < lidVolPl - 0.05, `22e lid counterbores must cut volume (${lidVolCb} vs ${lidVolPl})`);
+    assert.ok(encLid22.bom.some((b) => b.item.includes('Lid Fasteners')), '22e BOM must label Lid Fasteners');
+    assert.ok(!encLid22.bom.some((b) => b.item.includes('PCB Standoffs')), '22e BOM must not say PCB Standoffs');
+
+    // 22f. planter lumber_1x2 / lumber_2x2, drain side void warning, cap hint excludes current capSection, totalLoadedWeightKg
+    assert.ok(Catalog.sections.lumber_1x2 && Catalog.sections.lumber_2x2, 'Catalog must include lumber_1x2 and lumber_2x2');
+    const plNarrow22 = forge.design({
+      kind: 'planter',
+      length: '36 in',
+      width: '10 in',
+      height: '12 in',
+      postSection: 'lumber_2x4',
+      slatSection: 'lumber_1x6',
+      drainSection: 'lumber_1x4',
+      capSection: 'lumber_2x4',
+    });
+    assert.ok(plNarrow22.warnings.some((w) => w.includes('open side strips')), `22f expected drain void warning: ${JSON.stringify(plNarrow22.warnings)}`);
+    const capHint22 = plNarrow22.hints.find((h) => h.includes('capSection')) || '';
+    assert.ok(!capHint22.includes('"lumber_2x4"'), `22f cap hint must not recommend current lumber_2x4: ${capHint22}`);
+    assert.ok(plNarrow22.metrics.totalLoadedWeightKg > plNarrow22.metrics.wetSoilWeightKg, '22f totalLoadedWeightKg must exceed wetSoilWeightKg');
+
+    // 22g. fountain shallow cavity check, conditional pump BOM, optimize searches basinHeight even with unlocked basinRadius
+    const fntShallow22 = forge.design({ kind: 'fountain', basinRadius: 200, basinHeight: 50, wallThick: 32, includePedestal: false });
+    assert.equal(fntShallow22.ok, false, '22g shallow pancake fountain must fail ok');
+    assert.ok(fntShallow22.warnings.some((w) => w.includes('cavity depth')), `22g missing cavity warning: ${JSON.stringify(fntShallow22.warnings)}`);
+    assert.ok(!fntShallow22.bom.some((b) => b.item.includes('Submersible')), '22g includePedestal:false must omit pump BOM');
+    const fntOpt22 = await forge.optimize(
+      { kind: 'fountain', basinRadius: 203.2, basinHeight: 152.4, wallThick: 28, includePedestal: false },
+      { goals: { maxWeightKg: 14, minDraftDeg: 6 }, objective: 'mass' },
+    );
+    assert.equal(fntOpt22.metAllConstraints, true, `22g fountain optimize failed: ${fntOpt22.explanation}`);
+    assert.ok(fntOpt22.bestReport.metrics.cavityDepthMm >= 18, `22g optimized fountain must preserve usable cavity depth: ${fntOpt22.bestReport.metrics.cavityDepthMm}`);
+
+    // 22h. co-plated assembly floating exemption & exportable:false isolation from dfm/volumeCm3/dimensionsMm
+    const asmCoPlate22 = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'part_a', shape: 'box', sx: 30, sy: 10, sz: 20, restOnFloor: 0, translate: [-40, 0, 0], plate: 1 },
+        { name: 'part_b', shape: 'box', sx: 30, sy: 10, sz: 20, restOnFloor: 0, translate: [40, 0, 0], plate: 1 },
+        { name: 'ref_big', shape: 'box', sx: 200, sy: 80, sz: 100, restOnFloor: 15, exportable: false, allowFloating: true, allowOverlap: true },
+      ],
+    });
+    assert.equal(asmCoPlate22.detachedParts.length, 0, `22h co-plated floor parts must not float: ${JSON.stringify(asmCoPlate22.detachedParts)}`);
+    assert.equal(asmCoPlate22.dfm.flaggedTris, 0, '22h exportable:false ref must be excluded from overhang DFM');
+    assert.ok(Math.abs(asmCoPlate22.metrics.volumeCm3 - 12.0) < 0.05, `22h volumeCm3 must exclude ref part (got ${asmCoPlate22.metrics.volumeCm3})`);
+    assert.equal(asmCoPlate22.metrics.dimensionsMm, '110 × 10 × 20', `22h dimensionsMm must exclude ref part (got ${asmCoPlate22.metrics.dimensionsMm})`);
+    const md22h = asmCoPlate22.toShopMarkdown();
+    assert.ok(md22h.includes('110 mm'), `22h README_SHOP envelope must exclude ref part: ${md22h.slice(0, 400)}`);
+
+    // 22i. hexNutPocket ceilingConeDeg watertight & 0 severe overhangs + dfm.byPart Y-range
+    const nutCone22 = Solid.hexNutPocket('m3', 2.6, { ceilingConeDeg: 40 });
+    const nutConeVal22 = nutCone22.validate();
+    assert.equal(nutConeVal22.isManifold, true, '22i hexNutPocket ceilingConeDeg must be manifold');
+    assert.ok(nutConeVal22.volumeMm3 > 0, `22i hexNutPocket ceilingConeDeg must have positive volume (got ${nutConeVal22.volumeMm3})`);
+    const hostCone22 = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'nut_c', shape: 'hexNutPocket', fastener: 'm3', depth: 3.1, ceilingConeDeg: 40, translate: [0, -0.5, 0], toolOnly: true },
+        { name: 'bolt_c', shape: 'cylinder', r: 1.7, h: 12, restOnFloor: -1, toolOnly: true },
+        { name: 'blk', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: 0, subtract: ['nut_c', 'bolt_c'] },
+      ],
+    });
+    assert.equal(hostCone22.ok, true, `22i bolt-through tapered pocket assembly failed: ${JSON.stringify(hostCone22.warnings)}`);
+    assert.ok(hostCone22.metrics.volumeCm3 < 4.0, `22i subtracted volume must be < 4.0 cm3 (got ${hostCone22.metrics.volumeCm3})`);
+    assert.equal(hostCone22.dfm.severeTris, 0, `22i tapered hexNutPocket must have 0 severe overhangs: ${JSON.stringify(hostCone22.dfm)}`);
+    assert.equal(hostCone22.dfm.flaggedTris, 0, `22i tapered hexNutPocket with bolt hole must have 0 flagged overhangs: ${JSON.stringify(hostCone22.dfm)}`);
+    const nutApex22 = Solid.hexNutPocket('m3', 2.6, { ceilingConeDeg: 40, clearanceDia: 0 });
+    const nutApexVal22 = nutApex22.validate();
+    assert.equal(nutApexVal22.isManifold, true, '22i blind apex hexNutPocket must be manifold');
+    assert.ok(nutApexVal22.volumeMm3 > 0, `22i blind apex hexNutPocket must have positive volume (got ${nutApexVal22.volumeMm3})`);
+    const hostApex22 = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'nut_a', shape: 'hexNutPocket', fastener: 'm3', depth: 3.1, ceilingConeDeg: 40, clearanceDia: 0, translate: [0, -0.5, 0], toolOnly: true },
+        { name: 'blk_a', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: 0, subtract: ['nut_a'] },
+      ],
+    });
+    assert.equal(hostApex22.ok, true, `22i blind apex pocket assembly failed: ${JSON.stringify(hostApex22.warnings)}`);
+    assert.ok(hostApex22.metrics.volumeCm3 < 4.0, `22i blind apex subtracted volume must be < 4.0 cm3 (got ${hostApex22.metrics.volumeCm3})`);
+    assert.equal(hostApex22.dfm.severeTris, 0, `22i blind apex hexNutPocket must have 0 severe overhangs: ${JSON.stringify(hostApex22.dfm)}`);
+    const ovAsm22 = forge.design({
+      kind: 'assembly',
+      domain: '3d_print',
+      parts: [
+        { name: 'top_lip', shape: 'box', sx: 30, sy: 10, sz: 20, restOnFloor: 10, translate: [15, 0, 0], toolOnly: true },
+        { name: 'shelf_part', shape: 'box', sx: 10, sy: 20, sz: 20, restOnFloor: 0, unionWith: ['top_lip'] },
+      ],
+    });
+    assert.ok(Array.isArray(ovAsm22.dfm.byPart) && ovAsm22.dfm.byPart[0].name === 'shelf_part', `22i dfm.byPart missing: ${JSON.stringify(ovAsm22.dfm)}`);
+    assert.ok(ovAsm22.toShopMarkdown().includes('shelf_part'), '22i README_SHOP must format dfm.byPart');
+
+    // 22j. FEA envelope heatmap, exploded callouts legend strip + README Parts Index + Load Envelopes buckling member pairing
+    const fr22 = forge.design({
+      kind: 'frame',
+      title: 'Combo Env Test',
+      nodes: { A: [0, 0, 0], B: [1000, 0, 0], C: [1000, 800, 0], D: [0, 800, 0] },
+      supports: { A: 'fixed', B: 'fixed' },
+      section: 'shs_1_5x1_5x0083',
+      members: [
+        { name: 'col_l', ni: 'A', nj: 'D' },
+        { name: 'col_r', ni: 'B', nj: 'C' },
+        { name: 'beam', ni: 'D', nj: 'C' },
+      ],
+      loads: [
+        { kind: 'memberPoint', target: 'beam', dir: 'FY', mag: '-1200 N', x: 500, caseName: 'Vert' },
+        { kind: 'nodal', target: 'D', dir: 'FX', mag: '1000 N', caseName: 'Lat' },
+      ],
+      combos: { VertOnly: { Vert: 1.0 }, LatOnly: { Lat: 1.0 }, Both: { Vert: 1.0, Lat: 1.0 } },
+    });
+    const frMd22 = fr22.toShopMarkdown();
+    assert.ok(frMd22.includes('Gov. Stress Member'), '22j Load Envelopes header must read Gov. Stress Member');
+    assert.ok(frMd22.includes('## Parts & Callout Index'), '22j README_SHOP must include Parts & Callout Index');
+    const frPng22 = fr22.toBlueprintPNG({ colorBy: 'fea', detail: 'fast', callouts: true });
+    assert.ok(frPng22.byteLength > 2000, '22j FEA envelope + 4-view callout PNG must render');
+    const frSvg22 = fr22.toBlueprintSVG({ callouts: true, explodePct: 20 });
+    assert.ok(frSvg22.includes('1:col_l'), '22j SVG callout legend strip must list 1:col_l');
+
+    // 22k. cut-list.svg US-shop printability: 3-dec kerf, inches inside wide block, rip header, conditional MITER CUT
+    const plButt22 = forge.design({
+      kind: 'planter',
+      title: 'Butt Cut List Test',
+      length: '36 in',
+      width: '14 in',
+      height: '12 in',
+      postSection: 'lumber_1x4',
+      slatSection: 'lumber_1x6',
+      drainSection: 'lumber_1x4',
+      capSection: 'none',
+      kerf: 3.175,
+    });
+    const clSvg22 = plButt22.toCutListSVG();
+    assert.ok(clSvg22.includes('3.175 mm kerf'), '22k cut-list must preserve 3-decimal kerf 3.175');
+    assert.ok(!clSvg22.includes('MITER CUT'), '22k 90°-only cut-list must hide MITER CUT legend');
+    assert.ok(/\d+mm \(\d+\.\d+&quot;\)/.test(clSvg22) || /\d+mm \(\d+\.\d+"\)/.test(clSvg22), '22k wide cut block must show inches');
+    if (plButt22.metrics.slatRipHeightMm) {
+      assert.ok(clSvg22.includes('rip slats to'), '22k header must show rip slats note when slats are ripped');
+    }
+
+    // 22l. CLI --spec missing.json returns FileNotFound, --json --diff populates sliceDelta.beforeMassG, layer PNG uses OUTER/HOLES, topCandidates deduped
+    let missingErr22 = null;
+    try {
+      execFileSync(process.execPath, [CLI, 'design', '--spec', join(tmp22, 'nope.json')], { encoding: 'utf8', stdio: 'pipe' });
+    } catch (e) {
+      missingErr22 = JSON.parse(e.stdout || '{}');
+    }
+    assert.equal(missingErr22?.error?.name, 'FileNotFound', `22l expected FileNotFound, got ${JSON.stringify(missingErr22)}`);
+    assert.ok(!String(missingErr22?.error?.hint || '').includes('async function build'), '22l must not emit misleading ESM hint');
+
+    const diffDir22 = join(tmp22, 'diff');
+    const r1Raw = execFileSync(process.execPath, [
+      CLI, 'design', '--spec', JSON.stringify(enc22Spec), '--slice', '--json', '--out-dir', diffDir22, '--out-name', 'v1',
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const r1Json = JSON.parse(r1Raw);
+    assert.ok(r1Json.slice?.massG?.total > 0, '22l v1 report must persist slice');
+    const r2Raw = execFileSync(process.execPath, [
+      CLI, 'design', '--spec', JSON.stringify({ ...enc22Spec, wall: 2.4 }), '--slice', '--diff', join(diffDir22, 'v1.report.json'),
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const r2Json = JSON.parse(r2Raw);
+    assert.ok(r2Json.diff?.sliceDelta?.beforeMassG > 0, `22l sliceDelta.beforeMassG must be non-null: ${JSON.stringify(r2Json.diff?.sliceDelta)}`);
+    const topSigs = new Set(j22b.optimization.topCandidates.map((c) => JSON.stringify([c.score, c.patch])));
+    assert.equal(topSigs.size, j22b.optimization.topCandidates.length, '22l topCandidates must be deduplicated');
+    assert.ok(readFileSync(resolve(ROOT, 'sdk/slicer.mjs'), 'utf8').includes('OUTER/HOLES'));
+  } finally {
+    rmSync(tmp22, { recursive: true, force: true });
+  }
+  console.log('  PASS  22. v0.13.1 (CLI opt slicer forward & zeroWarnings fix, inline boolean order, chamfer ear layer-1, bossMode:lid, planter drain void/cap hint/loaded wt/1x2/2x2, fountain cavity/pump/opt height, co-plate & exportable:false isolation, hexNutPocket ceilingConeDeg & dfm.byPart, ENV FEA/callouts legend, cut-list US printability, CLI FileNotFound & sliceDelta)');
+}
+
+console.log('\nALL 22 BLIND-EVAL REGRESSION TESTS PASSED!');
 

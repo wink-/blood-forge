@@ -27,7 +27,7 @@ function _opExpandRange(spec) {
   return [spec];
 }
 
-function _opExtractMetric(report, objective) {
+function _opExtractMetric(report, objective, evalOpts = {}) {
   const m = report?.metrics || {};
   if (objective === 'mass') {
     if (Number.isFinite(m.frameMassKg)) return m.frameMassKg;
@@ -46,10 +46,8 @@ function _opExtractMetric(report, objective) {
   if (objective === 'deflection') return Number(report?.fea?.summary?.maxDisp ?? m.maxDeflectionMm ?? Infinity);
   if (objective === 'safetyFactor') return Number(report?.fea?.summary?.minSafetyFactor ?? m.safetyFactor ?? 0);
   if (objective === 'filament') {
-    if (!Number.isFinite(report?.sliceSummary?.massG?.total) && typeof report?.slice === 'function') {
-      try { report.sliceSummary = report.slice({ autoOrient: true }); } catch { /* ignore */ }
-    }
-    if (Number.isFinite(report?.sliceSummary?.massG?.total)) return report.sliceSummary.massG.total;
+    const ss = _opEnsureSlice(report, evalOpts?.sliceOpts);
+    if (Number.isFinite(ss?.massG?.total)) return ss.massG.total;
     return Number(m.estimatedMassG ?? Infinity);
   }
   if (objective === 'volume') return Number(m.volumeCm3 ?? Infinity);
@@ -581,8 +579,12 @@ export function recommendViews(report) {
       }
     }
   }
-  if (report?.spec?.kind === 'enclosure' && Number(report.spec.edgeChamfer) > 0) {
-    pushRec({ section: 'layer', layerY: Number(report.spec.edgeChamfer), reason: 'Verify chamfer seam slice integrity' });
+  if (report?.spec?.kind === 'enclosure' && (Number(report.spec.edgeChamfer) > 0 || Number(report.spec.edgeFillet) > 0)) {
+    const seamY = Math.max(Number(report.spec.edgeChamfer) || 0, Number(report.spec.edgeFillet) || 0);
+    if (report.spec.mountingEars) {
+      pushRec({ section: 'layer', layerY: 0.2, reason: 'Verify layer-1 bed contact & mounting ear attachment' });
+    }
+    pushRec({ section: 'layer', layerY: seamY, reason: 'Verify chamfer/fillet seam slice integrity' });
   }
   const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
   if (Array.isArray(ss?.thinWallLayers) && ss.thinWallLayers.length > 0 && Number.isFinite(ss.thinWallLayers[0]?.yMm)) {
@@ -792,14 +794,18 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
       ? [curW]
       : [28, 24, 20];
     const hasLockedDim = constraints.maxWeightKg !== undefined && (lockedSet.has('basinRadius') || lockedSet.has('wallThick'));
+    const minWall = Math.min(...walls);
+    const minSafeH = Math.max(60, Math.ceil(minWall + 34));
     let heights = [curH];
     let pedestals = [curPed];
-    if (hasLockedDim) {
-      const minSafeH = Math.max(60, Math.ceil(curW + 42));
-      heights = !lockedSet.has('basinHeight')
-        ? [...new Set([curH, 150, 125, 105, 85, 70, minSafeH].filter((h) => h >= minSafeH && h <= curH + 1).map((v) => Math.round(v * 10) / 10))]
-        : [curH];
+    if (constraints.maxWeightKg !== undefined && !lockedSet.has('basinHeight')) {
+      const hRaw = hasLockedDim
+        ? [curH, 150, 125, 105, 85, 70, minSafeH]
+        : [curH, Math.round(curH * 0.78), Math.round(curH * 0.58), minSafeH];
+      heights = [...new Set(hRaw.filter((h) => h >= minSafeH && h <= curH + 1).map((v) => Math.round(v * 10) / 10))];
       if (heights.length === 0) heights = [curH];
+    }
+    if (hasLockedDim) {
       pedestals = (!lockedSet.has('includePedestal') && curPed) ? [true, false] : [curPed];
     }
     for (const d of drafts) {
@@ -1316,7 +1322,7 @@ function _opConstraintSpecPatch(kind, constraints, lockedSet) {
   return out;
 }
 
-export async function optimizeDesign(forge, target, goalSpec = {}) {
+export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   const t0 = performance.now();
   const { constraints, lockList, lockedSet } = _opValidateGoalSpec(goalSpec);
   const overrideTitle = (typeof goalSpec.title === 'string' && goalSpec.title.trim().length > 0) ? goalSpec.title.trim() : null;
@@ -1361,8 +1367,8 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
 
   const startEval = await evalFn({}, false);
   const startReport = startEval.report;
-  const startScore = _opExtractMetric(startReport, objective);
-  const startChecks = _opCheckConstraints(startReport, constraints);
+  const startScore = _opExtractMetric(startReport, objective, evalOpts);
+  const startChecks = _opCheckConstraints(startReport, constraints, evalOpts);
   const startMet = startChecks.every((c) => c.pass);
 
   const hasCustomSearch = Boolean(goalSpec.search && Object.keys(goalSpec.search).length > 0);
@@ -1473,9 +1479,9 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
         for (const fin of finalists) {
           try {
             const ev = await evalFn(fin.patch);
-            const checks = _opCheckConstraints(ev.report, constraints);
+            const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
             const metAll = checks.every((c) => c.pass);
-            const score = _opExtractMetric(ev.report, objective);
+            const score = _opExtractMetric(ev.report, objective, evalOpts);
             scored.push({ patch: fin.patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
             fullBuilds++;
             if (metAll) { foundFeasible = true; break; }
@@ -1503,10 +1509,10 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
             iterations += finePatches.length;
             if (fineRanked.length > 0) {
               const ev = await evalFn(fineRanked[0].patch);
-              const checks = _opCheckConstraints(ev.report, constraints);
+              const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
               scored.push({
                 patch: fineRanked[0].patch, spec: ev.spec, params: ev.params, report: ev.report,
-                score: _opExtractMetric(ev.report, objective), checks, metAll: checks.every((c) => c.pass),
+                score: _opExtractMetric(ev.report, objective, evalOpts), checks, metAll: checks.every((c) => c.pass),
               });
               fullBuilds++;
               scored.sort(cmp);
@@ -1523,9 +1529,9 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
       if (Object.keys(patch).length === 0) continue;
       try {
         const ev = await evalFn(patch);
-        const checks = _opCheckConstraints(ev.report, constraints);
+        const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
         const metAll = checks.every((c) => c.pass);
-        const score = _opExtractMetric(ev.report, objective);
+        const score = _opExtractMetric(ev.report, objective, evalOpts);
         scored.push({ patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
         iterations++;
         fullBuilds++;
@@ -1545,13 +1551,13 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
         const patch = { ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) };
         try {
           const ev = await evalFn(patch);
-          const checks = _opCheckConstraints(ev.report, constraints);
+          const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
           scored.push({
             patch,
             spec: ev.spec,
             params: ev.params,
             report: ev.report,
-            score: _opExtractMetric(ev.report, objective),
+            score: _opExtractMetric(ev.report, objective, evalOpts),
             checks,
             metAll: checks.every((c) => c.pass),
           });
@@ -1569,13 +1575,13 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   if (mode === 'spec' && Object.keys(constraintSpecPatch).length > 0) {
     if (Object.keys(best.patch || {}).length === 0) {
       const evPersisted = await evalFn(constraintSpecPatch, true);
-      const checksP = _opCheckConstraints(evPersisted.report, constraints);
+      const checksP = _opCheckConstraints(evPersisted.report, constraints, evalOpts);
       best = {
         patch: { ...constraintSpecPatch },
         spec: evPersisted.spec,
         params: evPersisted.params,
         report: evPersisted.report,
-        score: _opExtractMetric(evPersisted.report, objective),
+        score: _opExtractMetric(evPersisted.report, objective, evalOpts),
         checks: checksP,
         metAll: checksP.every((c) => c.pass),
       };
@@ -1594,6 +1600,19 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
       changedParams[k] = { from: fromVal, to: toVal };
     }
   }
+  let bestParamsOut = best.params;
+  if (mode === 'spec' && Object.keys(best.patch || {}).length === 0) {
+    const winSpec = best.report?.spec || best.spec || baseSpec || {};
+    const searchKeys = hasCustomSearch
+      ? Object.keys(goalSpec.search)
+      : [...new Set(rawCandidates.flatMap((c) => Object.keys(c || {})))];
+    if (searchKeys.length > 0) {
+      bestParamsOut = {};
+      for (const sk of searchKeys) {
+        if (winSpec[sk] !== undefined) bestParamsOut[sk] = winSpec[sk];
+      }
+    }
+  }
   const warnings = [];
   const dimChanges = Object.keys(changedParams).filter((k) => _opEnvelopeDimKeys.has(k) && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)));
   if (dimChanges.length > 0) {
@@ -1609,12 +1628,20 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   }
   const elapsedMs = Number((performance.now() - t0).toFixed(1));
   const diffFromStart = diffReports(startReport, best.report);
-  const topCandidates = scored.slice(0, 5).map((c) => ({
-    patch: c.patch,
-    score: Number.isFinite(c.score) ? Number(c.score.toFixed(3)) : null,
-    metAllConstraints: c.metAll,
-    failedConstraints: c.checks.filter((ck) => !ck.pass).map((ck) => ck.name),
-  }));
+  const seenTop = new Set();
+  const topCandidates = [];
+  for (const c of scored) {
+    const sig = JSON.stringify(c.report?.spec || c.spec || c.params || c.patch);
+    if (seenTop.has(sig)) continue;
+    seenTop.add(sig);
+    topCandidates.push({
+      patch: c.patch,
+      score: Number.isFinite(c.score) ? Number(c.score.toFixed(3)) : null,
+      metAllConstraints: c.metAll,
+      failedConstraints: c.checks.filter((ck) => !ck.pass).map((ck) => ck.name),
+    });
+    if (topCandidates.length >= 5) break;
+  }
 
   const truncNote = truncatedFrom ? ` (stride-sampled from ${truncatedFrom} grid candidates)` : '';
   const sweepNote = usedWasmSweep ? ` [WASM sweep: ${sweepEvaluated} in ${sweepMs} ms, ${fullBuilds} full builds]` : '';
@@ -1641,7 +1668,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     score: Number.isFinite(best.score) ? Number(best.score.toFixed(3)) : null,
     searchUsed,
     bestSpec: best.spec,
-    bestParams: best.params,
+    bestParams: bestParamsOut,
     changedParams,
     warnings,
     bestReport: best.report,

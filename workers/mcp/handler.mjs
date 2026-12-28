@@ -271,7 +271,7 @@ function _wmTools() {
   ];
 }
 
-export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, docs = {}, version = '0.13.0' }) {
+export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, docs = {}, version = '0.13.1' }) {
   const {
     createForge,
     Catalog,

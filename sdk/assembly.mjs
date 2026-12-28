@@ -26,7 +26,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       entries.push({
         solid: entryOpts.name ? solid.withMeta({ name: entryOpts.name }) : solid,
         exportable: entryOpts.exportable !== false,
-        dfm: entryOpts.dfm !== false,
+        dfm: entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (entryOpts.exportable !== false),
         allowFloating: entryOpts.allowFloating === true,
         allowOverlap: entryOpts.allowOverlap === true,
       });
@@ -77,6 +77,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const partsSummary = [];
       const partsWithDfm = [];
       const exportParts = [];
+      const overhangByPart = [];
       let totalVolMm3 = 0;
       let exportableVolMm3 = 0;
       let exportableMassG = 0;
@@ -86,6 +87,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let allManifold = entries.length > 0;
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let exMinX = Infinity, exMinY = Infinity, exMinZ = Infinity;
+      let exMaxX = -Infinity, exMaxY = -Infinity, exMaxZ = -Infinity;
 
       let flaggedOverhangTris = 0;
       let severeOverhangTris = 0;
@@ -125,6 +128,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           volumeCm3: r2(rep.volumeCm3),
           watertight: rep.isManifold,
           openEdges: rep.openEdges,
+          ...(e.exportable ? {} : { exportable: false }),
           ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
           ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
           ...(s.slicerMeta ? { slicerMeta: s.slicerMeta } : {}),
@@ -157,6 +161,27 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           flaggedOverhangTris += ov.flaggedTris;
           severeOverhangTris += ov.severeTris;
           worstOverhangDeg = Math.max(worstOverhangDeg, ov.worstAngleDeg);
+          if (ov.flaggedTris > 0) {
+            let ovMinY = Infinity;
+            let ovMaxY = -Infinity;
+            const vr = ov.vertRisk;
+            const sv = s.verts;
+            for (let vi = 0; vi < vr.length; vi++) {
+              if (vr[vi] > 0) {
+                const vy = sv[vi * 3 + 1];
+                if (vy < ovMinY) ovMinY = vy;
+                if (vy > ovMaxY) ovMaxY = vy;
+              }
+            }
+            overhangByPart.push({
+              name: s.name,
+              flaggedTris: ov.flaggedTris,
+              severeTris: ov.severeTris,
+              worstAngleDeg: r1(ov.worstAngleDeg),
+              minY: Number.isFinite(ovMinY) ? r1(ovMinY) : r1(bmin[1]),
+              maxY: Number.isFinite(ovMaxY) ? r1(ovMaxY) : r1(bmax[1]),
+            });
+          }
         }
         if (dr) {
           undercutTris += dr.undercutTris;
@@ -171,6 +196,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (e.exportable) {
           exportParts.push(s);
           exportableVolMm3 += rep.volumeMm3;
+          exMinX = Math.min(exMinX, bmin[0]);
+          exMinY = Math.min(exMinY, bmin[1]);
+          exMinZ = Math.min(exMinZ, bmin[2]);
+          exMaxX = Math.max(exMaxX, bmax[0]);
+          exMaxY = Math.max(exMaxY, bmax[1]);
+          exMaxZ = Math.max(exMaxZ, bmax[2]);
           const mKey = String(s.material || '').toLowerCase();
           const ftKey = String(s.slicerMeta?.filamentType || '').toLowerCase();
           const rho = matByName.get(mKey) ?? matByName.get(ftKey)
@@ -180,16 +211,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
 
       // Detect floating/detached parts using minimum 3D AABB gap distance.
-      // When multiple distinct explicit print plates exist, floor-seated parts are checked within their own plate.
+      // Floor-seated parts with an explicit print plate are exempt (co-plated or multi-plate).
       const detachedParts = [];
-      const distinctPlates = new Set(entries.map((e) => e.solid.slicerMeta?.plate).filter((p) => p !== undefined && p !== null));
-      const hasMultiPlate = distinctPlates.size > 1;
       if (entries.length > 1 && !thresholds.allowFloatingParts) {
         for (let i = 0; i < entries.length; i++) {
           if (entries[i].allowFloating) continue;
           const bi = partReports[i].bbox;
           const plateI = entries[i].solid.slicerMeta?.plate;
-          const floorOnOwnPlate = hasMultiPlate && plateI !== undefined && plateI !== null && Math.abs(bi.min[1]) <= 0.5;
+          const hasExplicitPlate = plateI !== undefined && plateI !== null;
+          if (hasExplicitPlate && Math.abs(bi.min[1]) <= 0.5) continue;
           let minGap = Infinity;
           let nearestPart = '';
           let checkedPeers = 0;
@@ -197,7 +227,6 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             if (i === j) continue;
             // Non-exportable visual/load proxies (e.g. wet_soil_bed, water_surface) must not hold up real structural parts.
             if (entries[i].exportable && !entries[j].exportable) continue;
-            if (floorOnOwnPlate && entries[j].solid.slicerMeta?.plate !== plateI) continue;
             checkedPeers++;
             const bj = partReports[j].bbox;
             const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
@@ -527,6 +556,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             flaggedTris: flaggedOverhangTris,
             severeTris: severeOverhangTris,
             worstAngleDeg: Number(worstOverhangDeg.toFixed(1)),
+            ...(overhangByPart.length > 0 ? { byPart: overhangByPart } : {}),
           }
         : (domain === 'cast_cement' || thresholds.checkDraft)
           ? {
@@ -538,11 +568,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
           : null;
 
+      const useExBounds = exportParts.length > 0 && Number.isFinite(exMinX);
+      const msx = useExBounds ? (exMaxX - exMinX) : sx;
+      const msy = useExBounds ? (exMaxY - exMinY) : sy;
+      const msz = useExBounds ? (exMaxZ - exMinZ) : sz;
       const metrics = {
-        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(sx + 1e-9)} × ${Math.round(sy + 1e-9)} × ${Math.round(sz + 1e-9)}`,
+        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(msx + 1e-9)} × ${Math.round(msy + 1e-9)} × ${Math.round(msz + 1e-9)}`,
         partCount: entries.length,
         totalTris,
-        volumeCm3: Number((totalVolMm3 / 1000).toFixed(2)),
+        volumeCm3: Number(((exportParts.length > 0 ? exportableVolMm3 : totalVolMm3) / 1000).toFixed(2)),
         watertight: allManifold,
         openEdges,
         nonManifoldEdges,
@@ -665,8 +699,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 }))
               : null,
             bom: report.bom,
-            warnings: report.warnings,
-            hints: report.hints,
+            warnings: [...report.warnings],
+            hints: [...report.hints],
           };
         },
         toSTL() {

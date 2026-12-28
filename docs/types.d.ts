@@ -1411,7 +1411,7 @@ export interface Forge {
     counterboreHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; headDia?: number; headDepth?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     countersinkHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; cskDia?: number; cskAngleDeg?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     heatSetBoss(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, height: number, opts?: { od?: number; id?: number; wallThick?: number; boreDepth?: number; through?: boolean; segs?: number }, meta?: SolidMeta): Solid;
-    hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number }, meta?: SolidMeta): Solid;
+    hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number; ceilingConeDeg?: number; clearanceDia?: number }, meta?: SolidMeta): Solid;
     beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta, rotationDeg?: number): Solid;
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
     wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
@@ -1475,7 +1475,7 @@ export interface Forge {
   patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
   specToCodemode(spec: DesignSpec): string;
   /** Goal-driven WASM constraint auto-solver. */
-  optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec): Promise<OptimizeResult>;
+  optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
   validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
   evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: { dxfOpts?: DxfExportOptions }): GoalEvalResult;
   recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];
@@ -1499,7 +1499,7 @@ export const BUILDER_SCHEMAS: Forge['BUILDER_SCHEMAS'];
 export function buildDesign(forge: Forge, spec: DesignSpec): AssemblyReport;
 export function patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
 export function specToCodemode(spec: DesignSpec): string;
-export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec): Promise<OptimizeResult>;
+export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
 export function validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
 export function evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: { dxfOpts?: DxfExportOptions }): GoalEvalResult;
 export function recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];

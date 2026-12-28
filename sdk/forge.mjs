@@ -65,7 +65,7 @@ export async function createForge(opts = {}) {
     design: (spec) => buildDesign(forge, spec),
     patchSpec,
     specToCodemode,
-    optimize: (target, goalSpec) => optimizeDesign(forge, target, goalSpec),
+    optimize: (target, goalSpec, evalOpts) => optimizeDesign(forge, target, goalSpec, evalOpts),
     validateGoals,
     evaluateGoals,
     recommendViews,

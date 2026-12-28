@@ -447,6 +447,68 @@ export function createPolyApi(ex, Catalog = null) {
       const d = Math.max(0.4, Number(depth ?? f.hexNutThickMm ?? 2.6));
       const rCorner = af / Math.sqrt(3);
       const rotRad = ((Number(opts.rotDeg ?? 0) || 0) * Math.PI) / 180;
+      const coneDegRaw = Number(opts.ceilingConeDeg ?? 0);
+      if (Number.isFinite(coneDegRaw) && coneDegRaw > 0) {
+        const angleDeg = Math.max(15, Math.min(65, coneDegRaw));
+        const clearanceDiaRaw = opts.clearanceDia !== undefined ? Number(opts.clearanceDia) : Number(f.clearanceMm ?? 3.4);
+        if (!(Number.isFinite(clearanceDiaRaw) && clearanceDiaRaw > 0)) {
+          // Blind tapered pocket to apex (all faces outward-wound for positive volume)
+          const coneH = Math.max(0.2, (af * 0.5) / Math.tan((angleDeg * Math.PI) / 180));
+          const verts = [];
+          for (let ring = 0; ring < 2; ring++) {
+            const y = ring === 0 ? 0 : d;
+            for (let i = 0; i < 6; i++) {
+              const a = rotRad + (i * Math.PI) / 3;
+              verts.push(rCorner * Math.cos(a), y, -rCorner * Math.sin(a));
+            }
+          }
+          verts.push(0, d + coneH, 0);
+          const tris = [];
+          // Bottom cap (normal -Y)
+          for (let i = 1; i < 5; i++) tris.push(0, i + 1, i);
+          // Side walls (outward radial)
+          for (let i = 0; i < 6; i++) {
+            const n = (i + 1) % 6;
+            tris.push(i, n, 6 + i, n, 6 + n, 6 + i);
+          }
+          // Cone cap (outward radial + +Y)
+          for (let i = 0; i < 6; i++) {
+            const n = (i + 1) % 6;
+            tris.push(6 + i, 6 + n, 12);
+          }
+          return new Solid(new Float64Array(verts), new Uint32Array(tris), meta);
+        }
+        const clearanceDia = Math.max(0.8, clearanceDiaRaw);
+        const rTopCorner = Math.max(0.25, Math.min(rCorner - 0.1, clearanceDia * 0.48));
+        const flatSpan = Math.max(0.05, (af * 0.5) - (rTopCorner * Math.cos(Math.PI / 6)));
+        const coneH = Math.max(0.2, flatSpan / Math.tan((angleDeg * Math.PI) / 180));
+        // Build closed outward-oriented 3-ring hex solid: 0..5 bottom (Y=0), 6..11 shoulder (Y=d), 12..17 top (Y=d+coneH)
+        const verts = [];
+        for (let ring = 0; ring < 3; ring++) {
+          const y = ring === 0 ? 0 : (ring === 1 ? d : d + coneH);
+          const rad = ring === 2 ? rTopCorner : rCorner;
+          for (let i = 0; i < 6; i++) {
+            const a = rotRad + (i * Math.PI) / 3;
+            verts.push(rad * Math.cos(a), y, -rad * Math.sin(a));
+          }
+        }
+        const tris = [];
+        // Bottom cap (normal -Y)
+        for (let i = 1; i < 5; i++) tris.push(0, i + 1, i);
+        // Side walls (0..5 -> 6..11): outward normal facing radially out
+        for (let i = 0; i < 6; i++) {
+          const n = (i + 1) % 6;
+          tris.push(i, n, 6 + i, n, 6 + n, 6 + i);
+        }
+        // Tapered ceiling frustum (6..11 -> 12..17): outward normal facing radially out and +Y
+        for (let i = 0; i < 6; i++) {
+          const n = (i + 1) % 6;
+          tris.push(6 + i, 6 + n, 12 + i, 6 + n, 12 + n, 12 + i);
+        }
+        // Top cap (normal +Y)
+        for (let i = 1; i < 5; i++) tris.push(12, 12 + i, 12 + i + 1);
+        return new Solid(new Float64Array(verts), new Uint32Array(tris), meta);
+      }
       const xy = [];
       for (let i = 0; i < 6; i++) {
         const a = rotRad + (i * Math.PI) / 3;

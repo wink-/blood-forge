@@ -155,9 +155,73 @@ function _bpApplyExplode(entries, opts = {}) {
   return { entries: outEntries, exploded: true, factor };
 }
 
-function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false) {
+function _bpPickVisibleSurfaceAnchor(s, bb, dir) {
+  const cx = (bb[0] + bb[3]) * 0.5;
+  const cy = (bb[1] + bb[4]) * 0.5;
+  const cz = (bb[2] + bb[5]) * 0.5;
+  const v = s?.verts;
+  const t = s?.tris;
+  if (!v || !t || t.length < 3 || !dir) return [cx, cy, cz];
+  const dx = dir[0], dy = dir[1], dz = dir[2];
+  const diag2 = Math.max(1e-3, (bb[3] - bb[0]) ** 2 + (bb[4] - bb[1]) ** 2 + (bb[5] - bb[2]) ** 2);
+  let bestScore = Infinity;
+  let bestPt = null;
+  let fallbackScore = Infinity;
+  let fallbackPt = null;
+  const stride = Math.max(1, Math.floor((t.length / 3) / 180)) * 3;
+  for (let i = 0; i + 2 < t.length; i += stride) {
+    const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
+    const x0 = v[i0], y0 = v[i0 + 1], z0 = v[i0 + 2];
+    const x1 = v[i1], y1 = v[i1 + 1], z1 = v[i1 + 2];
+    const x2 = v[i2], y2 = v[i2 + 1], z2 = v[i2 + 2];
+    const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+    const wx = x2 - x0, wy = y2 - y0, wz = z2 - z0;
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-8) continue;
+    const mx = (x0 + x1 + x2) / 3;
+    const my = (y0 + y1 + y2) / 3;
+    const mz = (z0 + z1 + z2) / 3;
+    const dist2 = ((mx - cx) ** 2 + (my - cy) ** 2 + (mz - cz) ** 2) / diag2;
+    const depthBias = -((mx - cx) * dx + (my - cy) * dy + (mz - cz) * dz) / Math.sqrt(diag2);
+    const sc = dist2 + 0.35 * depthBias;
+    if (sc < fallbackScore) {
+      fallbackScore = sc;
+      fallbackPt = [mx, my, mz];
+    }
+    const facing = (nx * dx + ny * dy + nz * dz) / nLen;
+    if (facing > 0.08 && sc < bestScore) {
+      bestScore = sc;
+      bestPt = [mx, my, mz];
+    }
+  }
+  return bestPt || fallbackPt || [cx, cy, cz];
+}
+
+function _bpCalloutLegendRows(callouts, maxCharsPerRow) {
+  if (!callouts || callouts.length === 0) return [];
+  const rows = [];
+  let cur = '';
+  for (const c of callouts) {
+    const shortName = c.name.length > 18 ? `${c.name.slice(0, 17)}…` : c.name;
+    const tok = `${c.num}:${shortName}`;
+    if (!cur) cur = tok;
+    else if (cur.length + 2 + tok.length <= maxCharsPerRow) cur += `  ${tok}`;
+    else {
+      rows.push(cur);
+      if (rows.length >= 2) break;
+      cur = tok;
+    }
+  }
+  if (cur && rows.length < 2) rows.push(cur);
+  return rows;
+}
+
+function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCallouts = 48) {
   const realParts = parts.filter((s) => s && !String(s.name || '').endsWith('__cutcap') && s.verts?.length >= 3);
-  const limited = realParts.slice(0, 24);
+  const limited = realParts.slice(0, Math.max(1, Math.round(maxCallouts || 48)));
   if (limited.length === 0) return [];
   const [m00, m01, m02, m10, m11, m12] = box.mat;
   let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
@@ -199,10 +263,8 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false) {
   limited.forEach((s, idx) => {
     const bb = _bpSolidAabb(s);
     if (!bb) return;
-    const cx = (bb[0] + bb[3]) * 0.5;
-    const cy = (bb[1] + bb[4]) * 0.5;
-    const cz = (bb[2] + bb[5]) * 0.5;
-    const [sx, sy] = projectPt(cx, cy, cz);
+    const [ax, ay, az] = _bpPickVisibleSurfaceAnchor(s, bb, box.dir);
+    const [sx, sy] = projectPt(ax, ay, az);
     const num = idx + 1;
     const rawName = String(s.name || `part_${num}`);
     const label = showNames
@@ -219,7 +281,7 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false) {
     const yMin = box.y + 26;
     const yMax = box.y + box.h - 28;
     const availH = Math.max(15, yMax - yMin);
-    const minStep = arr.length > 1 ? Math.min(16, Math.max(13, availH / (arr.length - 1))) : 16;
+    const minStep = arr.length > 1 ? Math.min(16, Math.max(11, availH / (arr.length - 1))) : 16;
     const ys = arr.map((it) => Math.max(yMin, Math.min(yMax, it.ty)));
     for (let i = 1; i < ys.length; i++) {
       if (ys[i] < ys[i - 1] + minStep) ys[i] = ys[i - 1] + minStep;
@@ -341,12 +403,28 @@ function _bpBuildFeaMap(input, parts, opts) {
   let matchedFeaCount = 0;
   let feaLegendRight = 'YIELD';
   if (hasFea) {
-    const maxU = Math.max(0.01, ...input.fea.members.map((m) => m.peakUtilization || 0));
+    const envMembers = input?.feaEnvelopes?.members || input?.fea?.envelopes?.members || null;
+    const envByName = Array.isArray(envMembers) && envMembers.length > 0
+      ? new Map(envMembers.map((em) => [em.name, em]))
+      : null;
+    const memberUtil = (m) => {
+      let u = m.peakUtilization || 0;
+      const em = envByName?.get(m.name);
+      if (em) {
+        const eu = m.fy > 0 && Number.isFinite(em.peakVmStress)
+          ? (em.peakVmStress / m.fy)
+          : (em.minSafetyFactor > 0 ? 1 / em.minSafetyFactor : 0);
+        if (eu > u) u = eu;
+      }
+      return u;
+    };
+    const maxU = Math.max(0.01, ...input.fea.members.map(memberUtil));
     const scaleU = maxU < 0.25 ? 0.85 / maxU : 1.0;
-    feaLegendRight = scaleU > 1.0 ? `${Math.round((1 / scaleU) * 100)}% FY` : 'YIELD';
+    const envTag = envByName ? ' ENV' : '';
+    feaLegendRight = (scaleU > 1.0 ? `${Math.round((1 / scaleU) * 100)}% FY` : 'YIELD') + envTag;
     feaByName = new Map();
     for (const m of input.fea.members) {
-      feaByName.set(m.name, { util: Math.min(1, (m.peakUtilization || 0) * scaleU) });
+      feaByName.set(m.name, { util: Math.min(1, memberUtil(m) * scaleU) });
     }
     for (const s of parts) {
       if (feaByName.has(s.name)) matchedExactCount++;
@@ -373,7 +451,7 @@ function _bpBuildFeaMap(input, parts, opts) {
               if (d2 < mDist2) mDist2 = d2;
               if (mDist2 === 0) break;
             }
-            const u = m.peakUtilization || 0;
+            const u = memberUtil(m);
             if (mDist2 <= 1600 && u > nearMaxU) nearMaxU = u;
             if (mDist2 < bestDist2 || (mDist2 === bestDist2 && u > bestU)) {
               bestDist2 = mDist2;
@@ -601,7 +679,19 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${_bpRoundMm(b.sy)} mm`));
   const dimsRight = exp.exploded ? '' : (_bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${_bpRoundMm(b.sz)} mm`)
     + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${_bpRoundMm(b.sy)} mm`));
-  const isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(_bpComputeCalloutLayout(renderParts, boxes[1], 42, false)) : '';
+  const isoCallouts = opts.callouts ? _bpComputeCalloutLayout(renderParts, boxes[1], 42, false) : [];
+  let isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(isoCallouts) : '';
+  if (opts.callouts && isoCallouts.length > 0) {
+    const legRows = _bpCalloutLegendRows(isoCallouts, Math.max(28, Math.floor((boxes[1].w - 24) / 5.4)));
+    if (legRows.length > 0) {
+      const stripH = legRows.length * 11 + 6;
+      const sy = boxes[1].y + boxes[1].h - stripH - 4;
+      isoCalloutsSvg += `<rect x="${_bpFmt(boxes[1].x + 6)}" y="${_bpFmt(sy)}" width="${_bpFmt(boxes[1].w - 12)}" height="${stripH}" rx="2" fill="#0b0e14" fill-opacity="0.92" stroke="#253145" stroke-width="0.8"/>`;
+      legRows.forEach((rowTxt, ri) => {
+        isoCalloutsSvg += `<text x="${_bpFmt(boxes[1].x + 12)}" y="${_bpFmt(sy + 11 + ri * 11)}" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.5">${_bpEscXml(rowTxt)}</text>`;
+      });
+    }
+  }
 
   const viewSvg = (box, content, dims = '') => `
     <g>
@@ -632,6 +722,9 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     statPairs.push(['EST. MASS', `${input.metrics.estimatedMassG} g`]);
   } else if (input?.metrics?.curedWeightKg !== undefined) {
     statPairs.push(['CURED WT', `${input.metrics.curedWeightKg} kg`]);
+  }
+  if (input?.review?.totalGoals > 0) {
+    statPairs.push(['GOALS', `${input.review.passedGoals}/${input.review.totalGoals} ${input.review.readyToShip ? 'READY' : 'CHK'}`]);
   }
   if (nInter > 0) {
     statPairs.push(['INTERFERE', `${nInter} pairs`]);
@@ -709,6 +802,9 @@ function _bpStatPairs(input, parts, b, totalTris) {
     statPairs.push(['EST MASS', `${input.metrics.estimatedMassG} G`]);
   } else if (input?.metrics?.curedWeightKg !== undefined) {
     statPairs.push(['CURED WT', `${input.metrics.curedWeightKg} KG`]);
+  }
+  if (input?.review?.totalGoals > 0) {
+    statPairs.push(['GOALS', `${input.review.passedGoals}/${input.review.totalGoals} ${input.review.readyToShip ? 'READY' : 'CHK'}`]);
   }
   if (Array.isArray(input?.interferences) && input.interferences.length > 0) {
     statPairs.push(['INTERFERE', `${input.interferences.length} PAIRS`]);
@@ -818,6 +914,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - Y-UP MM`, okCol, 1, 2);
 
     const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
+    let multiCallouts = null;
     for (let i = 0; i < layout.length; i++) {
       const box = layout[i];
       const rect = panelRects[i];
@@ -830,6 +927,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       }
       if (i === calloutPanelIdx) {
         const items = _bpComputeCalloutLayout(renderParts, box, 42, layout.length === 1);
+        if (layout.length > 1 && items.length > 0) multiCallouts = items;
         for (const c of items) {
           drawLine(c.ax, c.ay, c.tx, c.ty, [56, 189, 248]);
           fillRect(c.tx - 2, c.ty - 2, 5, 5, [56, 189, 248]);
@@ -864,6 +962,20 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       }
       fillRect(box.x + 6, box.y + 5, _bpTextWidth(box.label, 1) + 8, 13, [11, 14, 20]);
       drawText(box.x + 10, box.y + 8, box.label, [148, 163, 184], 1, 0);
+    }
+    // Compact callout index legend strip above footer for 4-view callout PNGs (avoids overlapping ISO FEA/DFM legend).
+    if (multiCallouts && multiCallouts.length > 0) {
+      const stripMaxChars = Math.max(40, Math.floor((W - 40) / 6));
+      const rows = _bpCalloutLegendRows(multiCallouts, stripMaxChars);
+      if (rows.length > 0) {
+        const stripH = rows.length * 10 + 6;
+        const sy = H - footerH - stripH - 4;
+        fillRect(12, sy, W - 24, stripH, [11, 14, 20]);
+        strokeRect(12, sy, W - 24, stripH, borderCol);
+        rows.forEach((rt, ri) => {
+          drawText(18, sy + 4 + ri * 10, rt, [203, 213, 225], 1, 0);
+        });
+      }
     }
 
     // Footer engineering stats table

@@ -42,11 +42,13 @@ export function renderShopMarkdown(report, spec = null) {
   lines.push(`- **Domain:** \`${domain}\``);
   lines.push(`- **Coordinate System:** Right-handed Y-up (\`+Y\` vertical, millimeters)`);
 
-  // Envelope summary (mm + in)
+  // Envelope summary (mm + in), excluding non-exportable reference parts when exportable parts exist.
   if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0) {
+    const envParts = r.partsSummary.filter((p) => p.exportable !== false);
+    const boundParts = envParts.length > 0 ? envParts : r.partsSummary;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (const p of r.partsSummary) {
+    for (const p of boundParts) {
       if (p.min) {
         minX = Math.min(minX, p.min[0]); minY = Math.min(minY, p.min[1]); minZ = Math.min(minZ, p.min[2]);
       }
@@ -105,6 +107,20 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('');
   }
 
+  // Parts & Callout Index (matches exploded blueprint callout numbering 1..N)
+  if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0 && r.partsSummary.length <= 60) {
+    lines.push('## Parts & Callout Index');
+    lines.push('');
+    lines.push('| # | Part | Material | Size (mm) | Vol (cm³) |');
+    lines.push('| ---: | --- | --- | --- | ---: |');
+    r.partsSummary.forEach((p, idx) => {
+      const sz = Array.isArray(p.size) ? p.size.map((n) => Number(n).toFixed(1)).join(' × ') : '—';
+      const refTag = p.exportable === false ? ' *(ref)*' : '';
+      lines.push(`| ${idx + 1} | \`${_pkEsc(p.name)}\`${refTag} | ${_pkEsc(p.material || 'generic')} | ${sz} | ${p.volumeCm3 !== undefined ? Number(p.volumeCm3).toFixed(2) : '—'} |`);
+    });
+    lines.push('');
+  }
+
   // Structural FEA
   if (r.fea) {
     lines.push('## Structural FEA Summary');
@@ -137,11 +153,13 @@ export function renderShopMarkdown(report, spec = null) {
         lines.push('');
         lines.push('### Load Combination Envelopes');
         lines.push('');
-        lines.push('| Load Combo | Max Disp (mm) | Peak σvM (MPa) | Min Yield SF | Min Buckling SF | Gov. Member |');
+        lines.push('| Load Combo | Max Disp (mm) | Peak σvM (MPa) | Min Yield SF | Min Buckling SF | Gov. Stress Member |');
         lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
         for (const c of env.combos) {
           const star = c.name === env.governingStressCombo ? ' ★' : '';
-          const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember) ? 'N/A (999)' : c.minBucklingSF.toFixed(2);
+          const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember)
+            ? 'N/A (999)'
+            : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`;
           lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${c.maxDisp.toFixed(2)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
         }
       }
@@ -201,7 +219,14 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('## Manufacturing (DFM) Check');
     lines.push('');
     for (const [k, v] of Object.entries(r.dfm)) {
-      lines.push(`- **${k}:** ${v}`);
+      if (k === 'byPart' && Array.isArray(v)) {
+        lines.push(`- **byPart:**`);
+        for (const bp of v) {
+          lines.push(`  - \`${_pkEsc(bp.name)}\`: ${bp.flaggedTris} flagged (${bp.severeTris} severe), worst ${bp.worstAngleDeg}°, Y=[${bp.minY}, ${bp.maxY}] mm`);
+        }
+      } else {
+        lines.push(`- **${k}:** ${v}`);
+      }
     }
     lines.push('');
   }

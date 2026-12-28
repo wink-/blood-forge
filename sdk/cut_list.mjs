@@ -198,7 +198,18 @@ export function renderCutListSVG(input, opts = {}) {
   parts.push(`  <rect x="0" y="0" width="${width}" height="3" fill="#38bdf8"/>`);
 
   // Header
-  const subTxt = `${data.sticksUsed} stick${data.sticksUsed === 1 ? '' : 's'} · ${data.wastePct.toFixed(1)}% waste · ${_clFmt(data.kerf, 2)} mm kerf · max stock ${_clFmtLen(maxStockLen, showInches)}`;
+  const ripNotes = [];
+  const slatRipMm = Number(input?.metrics?.slatRipHeightMm);
+  if (Number.isFinite(slatRipMm) && slatRipMm > 0) {
+    ripNotes.push(`rip slats to ${_clFmt(slatRipMm, 1)} mm${showInches ? ` (${(slatRipMm / 25.4).toFixed(1)}")` : ''}`);
+  }
+  const drainRipMm = Number(input?.metrics?.drainRipWidthMm);
+  if (Number.isFinite(drainRipMm) && drainRipMm > 0) {
+    ripNotes.push(`rip drains to ${_clFmt(drainRipMm, 1)} mm${showInches ? ` (${(drainRipMm / 25.4).toFixed(1)}")` : ''}`);
+  }
+  const ripSuffix = ripNotes.length > 0 ? ` · ${ripNotes.join(' · ')}` : '';
+  const kerfTxt = _clFmt(data.kerf, 3);
+  const subTxt = `${data.sticksUsed} stick${data.sticksUsed === 1 ? '' : 's'} · ${data.wastePct.toFixed(1)}% waste · ${kerfTxt} mm kerf · max stock ${_clFmtLen(maxStockLen, showInches)}${ripSuffix}`;
   parts.push(`  <text x="${padX}" y="27" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="16" font-weight="700">${_clEscXml(_clTruncate(title, Math.floor((width - 260) / 8)))}</text>`);
   parts.push(`  <text x="${padX}" y="45" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="11">${_clEscXml(subTxt)}</text>`);
   parts.push(`  <text x="${width - padX}" y="27" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">1D CUT DIAGRAM</text>`);
@@ -218,6 +229,8 @@ export function renderCutListSVG(input, opts = {}) {
     parts.push(`  <text x="${_clFmt(tx)}" y="${curY + 6}" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="${anchor}">${_clEscXml(lbl)}</text>`);
   }
   curY += rulerH;
+
+  const hasAnyMiter = data.sticks.some((st) => st.cuts.some((c) => Math.abs(c.miterStart) > 0.1 || Math.abs(c.miterEnd) > 0.1));
 
   // Stick rows grouped by section
   for (const g of groups) {
@@ -251,7 +264,7 @@ export function renderCutListSVG(input, opts = {}) {
         if (ci > 0 && data.kerf > 0) {
           const kx = innerX + cursorMm * pxPerMm;
           const kw = Math.max(1.4, data.kerf * pxPerMm);
-          parts.push(`  <rect x="${_clFmt(kx)}" y="${by + 1}" width="${_clFmt(kw)}" height="${barH - 2}" fill="#f59e0b" opacity="0.88"><title>Kerf: ${_clFmt(data.kerf, 2)} mm</title></rect>`);
+          parts.push(`  <rect x="${_clFmt(kx)}" y="${by + 1}" width="${_clFmt(kw)}" height="${barH - 2}" fill="#f59e0b" opacity="0.88"><title>Kerf: ${kerfTxt} mm</title></rect>`);
           cursorMm += data.kerf;
         }
         const cx = innerX + cursorMm * pxPerMm;
@@ -267,12 +280,15 @@ export function renderCutListSVG(input, opts = {}) {
         parts.push(`    <title>${_clEscXml(`${c.label}: ${_clFmtLen(c.length, showInches)}${miterTag}`)}</title>`);
         parts.push(`    <${shape.tag} ${shape.geom} fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
 
-        if (cw >= 56) {
-          const maxChars = Math.max(4, Math.floor((cw - 10) / 5.9));
+        if (cw >= 52) {
+          const maxChars = Math.max(4, Math.floor((cw - 8) / 5.4));
           const midX = cx + cw * 0.5;
           parts.push(`    <text x="${_clFmt(midX)}" y="${by + 16}" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">${_clEscXml(_clTruncate(c.label, maxChars))}</text>`);
-          const lenLine = `${Math.round(c.length)}mm${hasMiter ? ` ∠${_clFmt(c.miterStart, 0)}/${_clFmt(c.miterEnd, 0)}` : ''}`;
-          parts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${_clEscXml(_clTruncate(lenLine, maxChars + 2))}</text>`);
+          const baseLen = (showInches && cw >= 96)
+            ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")`
+            : `${Math.round(c.length)}mm`;
+          const lenLine = `${baseLen}${hasMiter ? ` ∠${_clFmt(c.miterStart, 0)}/${_clFmt(c.miterEnd, 0)}` : ''}`;
+          parts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${_clEscXml(_clTruncate(lenLine, maxChars + 4))}</text>`);
         } else if (cw >= 26) {
           const midX = cx + cw * 0.5;
           parts.push(`    <text x="${_clFmt(midX)}" y="${by + 22}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="8.5" text-anchor="middle">${Math.round(c.length)}</text>`);
@@ -303,16 +319,20 @@ export function renderCutListSVG(input, opts = {}) {
   const fy = height - footerH;
   parts.push(`  <rect x="${padX}" y="${fy}" width="${width - padX * 2}" height="${footerH - 10}" rx="4" fill="#101723" stroke="#1e293b"/>`);
   const ly = fy + 10;
-  const items = [
-    { x: padX + 12, label: 'CUT PIECE', swatch: `<rect x="${padX + 12}" y="${ly}" width="16" height="10" rx="2" fill="#17304d" stroke="#38bdf8"/>` },
-    { x: padX + 108, label: 'MITER CUT', swatch: `<polygon points="${padX + 112},${ly} ${padX + 124},${ly} ${padX + 128},${ly + 10} ${padX + 108},${ly + 10}" fill="#153e47" stroke="#22d3ee"/>` },
-    { x: padX + 206, label: `KERF (${_clFmt(data.kerf, 2)} MM)`, swatch: `<rect x="${padX + 206}" y="${ly}" width="6" height="10" fill="#f59e0b"/>` },
-    { x: padX + 340, label: 'OFFCUT / WASTE', swatch: `<rect x="${padX + 340}" y="${ly}" width="16" height="10" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-dasharray="2,2"/>` },
-  ];
+  const items = [];
+  let legX = padX + 12;
+  items.push({ x: legX, label: 'CUT PIECE', swatch: `<rect x="${legX}" y="${ly}" width="16" height="10" rx="2" fill="#17304d" stroke="#38bdf8"/>`, textOff: 22 });
+  legX += 96;
+  if (hasAnyMiter) {
+    items.push({ x: legX, label: 'MITER CUT', swatch: `<polygon points="${legX + 4},${ly} ${legX + 16},${ly} ${legX + 20},${ly + 10} ${legX},${ly + 10}" fill="#153e47" stroke="#22d3ee"/>`, textOff: 22 });
+    legX += 98;
+  }
+  items.push({ x: legX, label: `KERF (${kerfTxt} MM)`, swatch: `<rect x="${legX}" y="${ly}" width="6" height="10" fill="#f59e0b"/>`, textOff: 12 });
+  legX += 110 + kerfTxt.length * 6;
+  items.push({ x: legX, label: 'OFFCUT / WASTE', swatch: `<rect x="${legX}" y="${ly}" width="16" height="10" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-dasharray="2,2"/>`, textOff: 22 });
   for (const it of items) {
-    const textOff = it.label.startsWith('KERF') ? 12 : 22;
     parts.push(`  ${it.swatch}`);
-    parts.push(`  <text x="${it.x + textOff}" y="${ly + 8.5}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_clEscXml(it.label)}</text>`);
+    parts.push(`  <text x="${it.x + it.textOff}" y="${ly + 8.5}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_clEscXml(it.label)}</text>`);
   }
   parts.push(`  <text x="${width - padX - 10}" y="${ly + 8.5}" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="end">BLOOD-FORGE CUT-LIST</text>`);
   parts.push(`</svg>`);
