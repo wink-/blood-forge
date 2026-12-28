@@ -1,10 +1,11 @@
 // Regression tests covering all bugs, silent drops, schema gaps, and visual defects
 // uncovered by the v0.11.0 7-case blind cold-start subagent evaluation panel.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { BUILDER_SCHEMAS, VERSION, createForge, specToCodemode, units } from '../sdk/index.mjs';
@@ -1420,4 +1421,244 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  16. Round 2 fixes (units rounding, planter cap/2x6 opt, frame rotationDeg & L/180, shell seat, overlap badges, solid section caps, CLI print-bed)`);
 }
 
-console.log('\nALL 16 BLIND-EVAL REGRESSION TESTS PASSED!');
+// =========================================================================
+// 17. Round 3 eclectic dogfood fixes (P0 cycloid chamfer/fillet sliver trap,
+//     bottom enclosure cutouts + unknown face warn + 3-dec precision,
+//     addSelfWeight unused-case warning, custom stock metric gating,
+//     new HSS sections, maxFilamentG, MCP optimize PNG default + fea keys,
+//     CLI --patch/--write-spec, hole-aware sheetNest SVG labels)
+// =========================================================================
+{
+  const forge = await createForge();
+
+  // 17a. P0: 9-lobe 5-hole cycloid rotor chamfer (all & horizontal) + fillet + invalid edgeFilter
+  const N = 108, R = 48, e = 3.0, nLobes = 9;
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const t = (i / N) * Math.PI * 2;
+    const r = R + e * Math.sin(nLobes * t);
+    pts.push([r * Math.cos(t), r * Math.sin(t)]);
+  }
+  let rcs = forge.CrossSection.from(pts).subtract(forge.CrossSection.circle(12, 24));
+  for (let k = 0; k < 3; k++) {
+    const a = Math.PI / 4 + (k / 4) * Math.PI * 2;
+    rcs = rcs.subtract(forge.CrossSection.circle(4, 18).translate(24 * Math.cos(a), 24 * Math.sin(a)));
+  }
+  const rotor = rcs.extrude(22);
+  for (const [label, fn] of [
+    ['chamfer_all', () => rotor.chamfer(1.0)],
+    ['chamfer_horizontal', () => rotor.chamfer(1.0, { edgeFilter: 'horizontal' })],
+    ['fillet_horizontal', () => rotor.fillet(0.8, { segments: 3, edgeFilter: 'horizontal' })],
+  ]) {
+    const res = fn();
+    const val = res.validate();
+    assert.ok(res.modifierInfo?.edgesModified > 0, `${label}: expected edgesModified > 0`);
+    assert.equal(val.isManifold, true, `${label}: expected watertight manifold`);
+    assert.equal(val.openEdges, 0, `${label}: expected 0 openEdges`);
+    assert.equal(val.nonManifoldEdges, 0, `${label}: expected 0 nonManifoldEdges`);
+  }
+  assert.throws(() => rotor.chamfer(1.0, { edgeFilter: 'diagonal' }), /Unknown Solid\.chamfer edgeFilter/);
+
+  // 17b. Enclosure bottom cutouts, unknown face warning, and 3-decimal fractional inch precision
+  const encBase = forge.design({
+    kind: 'enclosure',
+    title: 'LoRa Pod Base',
+    length: '5 3/4 in',
+    width: '3 7/8 in',
+    height: '2 1/8 in',
+    wall: '1/8 in',
+    cornerR: 4,
+    lidType: 'recessed',
+    cutouts: [{ face: 'front', type: 'circle', x: 0, y: 12, r: 4 }],
+  });
+  const encBot = forge.design({
+    ...encBase.spec,
+    cutouts: [
+      { face: 'front', type: 'circle', x: 0, y: 12, r: 4 },
+      { face: 'bottom', type: 'circle', x: 0, y: 0, r: 8 },
+    ],
+  });
+  assert.ok(encBot.metrics.volumeCm3 < encBase.metrics.volumeCm3 - 0.5, `Expected bottom cutout to reduce volume (${encBot.metrics.volumeCm3} vs ${encBase.metrics.volumeCm3})`);
+  assert.equal(encBot.metrics.printPartsWatertight, true);
+  assert.equal(encBase.spec.length, 146.05);
+  assert.equal(encBase.spec.width, 98.425);
+  assert.equal(encBase.spec.height, 53.975);
+  assert.equal(encBase.spec.wall, 3.175);
+  const cmSrc = encBase.toCodemode();
+  assert.ok(cmSrc.includes('98.425') && cmSrc.includes('53.975'), 'specToCodemode should preserve 3-decimal mm');
+  const encBadFace = forge.design({
+    kind: 'enclosure',
+    length: 80, width: 60, height: 30,
+    cutouts: [{ face: 'side', type: 'circle', x: 0, y: 10, r: 3 }],
+  });
+  assert.ok(encBadFace.warnings.some((w) => w.includes('Unknown cutout face(s) [side]')), `Expected unknown face warning, got ${JSON.stringify(encBadFace.warnings)}`);
+
+  // 17c. Frame addSelfWeight unused-case warning & multi-combo union check
+  const frBase = {
+    kind: 'frame',
+    title: 'Mezzanine Self-Weight Test',
+    nodes: { A: [0, 0, 0], B: [0, 2000, 0], C: [2500, 2000, 0] },
+    supports: { A: 'fixed' },
+    members: [
+      { name: 'col', ni: 'A', nj: 'B', section: 'shs_3x3x0188' },
+      { name: 'beam', ni: 'B', nj: 'C', section: 'rhs_2x6x0188' },
+    ],
+    addSelfWeight: true,
+    loads: [
+      { kind: 'nodal', target: 'C', dir: 'FY', mag: -2000, caseName: 'Live' },
+    ],
+  };
+  // Omitting "Dead" from explicit combos must warn
+  const frWarn = forge.design({ ...frBase, combos: [{ name: 'LiveOnly', factors: { Live: 1.0 } }] });
+  assert.ok(frWarn.warnings.some((w) => w.includes('Dead') && w.includes('NOT included')), `Expected unused Dead warning, got ${JSON.stringify(frWarn.warnings)}`);
+  // Omitting combo/combos auto-includes Dead
+  const frAuto = forge.design(frBase);
+  assert.ok(!frAuto.warnings.some((w) => w.includes('NOT included')), `Auto combo should include Dead, got ${JSON.stringify(frAuto.warnings)}`);
+  // Multi-combo union (LC1 has Live, LC2 has Wind, both have Dead) must NOT falsely warn
+  const frUnion = forge.design({
+    ...frBase,
+    loads: [
+      { kind: 'nodal', target: 'C', dir: 'FY', mag: -2000, caseName: 'Live' },
+      { kind: 'nodal', target: 'B', dir: 'FX', mag: 800, caseName: 'Wind' },
+    ],
+    combos: [
+      { name: 'LC1', factors: { Dead: 1.2, Live: 1.6 } },
+      { name: 'LC2', factors: { Dead: 1.2, Wind: 1.0 } },
+    ],
+  });
+  assert.ok(!frUnion.warnings.some((w) => w.includes('NOT included')), `Multi-combo union should not warn, got ${JSON.stringify(frUnion.warnings)}`);
+
+  // 17d. New HSS catalog sections solve cleanly
+  for (const sec of ['shs_3x3x0188', 'shs_4x4x0250', 'rhs_2x6x0188', 'rhs_3x5x0188']) {
+    assert.ok(Boolean(forge.Catalog.sections[sec]), `Missing catalog section ${sec}`);
+  }
+
+  // 17e. Stock metric name gating (sticks20ftNeeded / boards8ftNeeded / sheets4x8Needed)
+  const tr24 = forge.design({ kind: 'trailer', deckLength: '12 ft', deckWidth: '5 ft', tongueLength: '4 ft', steelStockLen: '24 ft', railSection: 'rhs_2x4x0120' });
+  assert.equal(tr24.metrics.sticks20ftNeeded, undefined, '24 ft trailer should NOT emit sticks20ftNeeded');
+  assert.ok(tr24.metrics.sticksNeeded > 0 && Math.abs(tr24.metrics.stockLenMm - 7315.2) < 0.2);
+  const tr20 = forge.design({ kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft' });
+  assert.equal(tr20.metrics.sticks20ftNeeded, tr20.metrics.sticksNeeded);
+  const wb10 = forge.design({ kind: 'workbench', lumberStockLen: '10 ft', sheetW: 2500, sheetH: 1250 });
+  assert.equal(wb10.metrics.boards8ftNeeded, undefined);
+  assert.equal(wb10.metrics.sheets4x8Needed, undefined);
+  assert.ok(wb10.metrics.sticksNeeded > 0 && wb10.metrics.sheetsNeeded > 0);
+  const pl10 = forge.design({ kind: 'planter', length: '4 ft', width: '2 ft', height: '18 in', stockLen: '10 ft' });
+  assert.equal(pl10.metrics.boards8ftNeeded, undefined);
+  assert.ok(pl10.metrics.sticksNeeded > 0);
+
+  // 17f. maxFilamentG optimization goal (lazily slices)
+  const filOpt = await forge.optimize(
+    { kind: 'enclosure', length: '5 3/4 in', width: '3 7/8 in', height: '2 1/8 in', wall: 3.0, lidType: 'recessed' },
+    { goals: { maxFilamentG: 140 }, objective: 'filament' },
+  );
+  assert.equal(filOpt.metAllConstraints, true, `Expected maxFilamentG <= 140 to pass: ${filOpt.explanation}`);
+  assert.ok(filOpt.constraintChecks.some((c) => c.name === 'maxFilamentG' && c.pass));
+
+  // 17g. Hole-aware sheetNest SVG label placement
+  const sqOuter = [0, 0, 200, 0, 200, 200, 0, 200];
+  const centerHole = [70, 70, 130, 70, 130, 130, 70, 130];
+  const holeSvg = forge.renderSheetNestSVG({
+    sheetW: 400, sheetH: 400, sheetsUsed: 1, wastePct: 75,
+    sheets: [{
+      index: 0, wastePct: 75,
+      placements: [{
+        label: 'caddy_tray', x: 10, y: 10, width: 200, height: 200, rotated: false,
+        contours: {
+          offsets: [0, 4],
+          xy: [...sqOuter, ...centerHole].map((v, idx) => (idx % 2 === 0 ? v + 10 : v + 10)),
+        },
+      }],
+    }],
+  });
+  const txtMatch = holeSvg.match(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>caddy_tray<\/text>/);
+  assert.ok(txtMatch, 'Expected caddy_tray label in SVG');
+  // In the sheet view, bbox center would sit inside the 60x60 center hole; verify shifted away
+  const holeSvgNoHole = forge.renderSheetNestSVG({
+    sheetW: 400, sheetH: 400, sheetsUsed: 1, wastePct: 75,
+    sheets: [{ index: 0, wastePct: 75, placements: [{ label: 'caddy_tray', x: 10, y: 10, width: 200, height: 200, rotated: false }] }],
+  });
+  const baseMatch = holeSvgNoHole.match(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>caddy_tray<\/text>/);
+  assert.ok(baseMatch);
+  const shift = Math.hypot(Number(txtMatch[1]) - Number(baseMatch[1]), Number(txtMatch[2]) - Number(baseMatch[2]));
+  assert.ok(shift > 20, `Expected label to shift away from center hole (>20px), got ${shift.toFixed(1)}px`);
+
+  // 17h. CLI --patch & --write-spec + MCP optimize_design PNG omission & inspect_build fea clarity
+  const tmp17 = mkdtempSync(resolve(tmpdir(), 'bf-r3-cli-'));
+  try {
+    const cli = resolve(ROOT, 'bin/blood-forge.mjs');
+    const v1Spec = resolve(tmp17, 'v1.json');
+    const v2Spec = resolve(tmp17, 'v2.json');
+    writeFileSync(v1Spec, JSON.stringify({ kind: 'enclosure', length: 90, width: 60, height: 30, cutouts: [{ face: 'front', type: 'circle', x: 0, y: 10, r: 4 }] }));
+    const cliPatchOut = JSON.parse(execFileSync(process.execPath, [
+      cli, 'design', '--spec', v1Spec,
+      '--patch', JSON.stringify({ addCutouts: [{ face: 'bottom', type: 'circle', x: 0, y: 0, r: 7 }] }),
+      '--write-spec', v2Spec,
+      '--json',
+    ], { encoding: 'utf8' }));
+    assert.equal(cliPatchOut.ok, true);
+    const written = JSON.parse(readFileSync(v2Spec, 'utf8'));
+    assert.equal(written.cutouts.length, 2);
+    assert.equal(written.cutouts[1].face, 'bottom');
+
+    // MCP optimize_design default includeBlueprintPng: false & inspect_build fea fields
+    const mcpBin = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+    const proc = spawn(process.execPath, [mcpBin], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl = createInterface({ input: proc.stdout });
+    let nextId = 1;
+    const pending = new Map();
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.id !== undefined && pending.has(m.id)) {
+        pending.get(m.id)(m);
+        pending.delete(m.id);
+      }
+    });
+    const rpc = (method, params = {}) => new Promise((res, rej) => {
+      const id = nextId++;
+      const t = setTimeout(() => rej(new Error(`MCP timeout on ${method}`)), 30000);
+      pending.set(id, (msg) => {
+        clearTimeout(t);
+        if (msg.error) rej(new Error(msg.error.message));
+        else res(msg.result);
+      });
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'r3-test', version: '1.0' } });
+      const optRes = await rpc('tools/call', {
+        name: 'optimize_design',
+        arguments: {
+          spec: { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2800 lb', railSection: 'shs_1_5x1_5x0120' },
+          goals: { minSafetyFactor: 2.0 },
+          newBuildId: 'r3_opt',
+        },
+      });
+      assert.equal(optRes.content.length, 1, 'optimize_design should omit blueprint PNG by default');
+      const dFail = await rpc('tools/call', {
+        name: 'design',
+        arguments: {
+          spec: { kind: 'frame', nodes: { A: [0, 0, 0], B: [0, 2000, 0], C: [3000, 2000, 0] }, supports: { A: 'fixed' }, members: [{ name: 'c', ni: 'A', nj: 'B', section: 'shs_1_5x1_5x0120' }, { name: 'b', ni: 'B', nj: 'C', section: 'shs_1_5x1_5x0120' }], loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -5000, caseName: 'Live' }], minSafetyFactor: 3.0 },
+          buildId: 'r3_weak',
+          includeBlueprintPng: false,
+        },
+      });
+      assert.equal(JSON.parse(dFail.content[0].text).ok, false);
+      const feaInsp = JSON.parse((await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'r3_weak', section: 'fea' } })).content[0].text);
+      assert.equal(feaInsp.feaOk, true);
+      assert.equal(feaInsp.buildOk, false);
+      assert.ok(Array.isArray(feaInsp.buildWarnings) && feaInsp.buildWarnings.length > 0);
+    } finally {
+      rl.close();
+      proc.stdin.end();
+      proc.kill();
+    }
+  } finally {
+    rmSync(tmp17, { recursive: true, force: true });
+  }
+
+  console.log(`  PASS  17. Round 3 fixes (cycloid chamfer/fillet, bottom cutout/warn/3-dec, addSelfWeight warn, stock metric gating, HSS sections, maxFilamentG, CLI --patch, MCP opt/fea, nest label)`);
+}
+
+console.log('\nALL 17 BLIND-EVAL REGRESSION TESTS PASSED!');
+

@@ -3,7 +3,7 @@
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
-      "description": "3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.",
+      "description": "3D-printed electronics enclosure with optional wall/top/bottom cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.",
       "params": {
         "title": {
           "type": "string",
@@ -97,9 +97,9 @@
           "default": "M3"
         },
         "cutouts": {
-          "type": "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>",
+          "type": "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>",
           "default": [],
-          "note": "Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y. Side faces: x=0 centered, y=0 at floor top. Top: (x,y)->(X,Z)."
+          "note": "Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z)."
         },
         "bedW": {
           "type": "length",

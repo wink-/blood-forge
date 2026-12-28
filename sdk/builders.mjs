@@ -9,7 +9,7 @@ export const BUILDER_SCHEMAS = {
   unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
   builders: {
     enclosure: {
-      description: '3D-printed electronics enclosure with optional wall/top cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.',
+      description: '3D-printed electronics enclosure with optional wall/top/bottom cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.',
       params: {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
@@ -32,7 +32,7 @@ export const BUILDER_SCHEMAS = {
         earHoleDia: { type: 'length', default: 4.4 },
         bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
         bossScrew: { type: "'M2.5' | 'M3' | 'M4'", default: 'M3' },
-        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y. Side faces: x=0 centered, y=0 at floor top. Top: (x,y)->(X,Z).' },
+        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z).' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
         strictInterference: { type: 'boolean', default: true },
@@ -402,11 +402,11 @@ function _bdFitSliders(defaults, sliders) {
 function _bdDefaultSlidersForSpec(spec) {
   const k = spec.kind;
   if (k === 'enclosure') {
-    const L = _bdRound(parseLengthMm(spec.length, 110), 2);
-    const W = _bdRound(parseLengthMm(spec.width, 76), 2);
-    const H = _bdRound(parseLengthMm(spec.height, 36), 2);
-    const w = _bdRound(parseLengthMm(spec.wall, 2.6), 2);
-    const gap = _bdRound(parseLengthMm(spec.lidGap, 0), 2);
+    const L = _bdRound(parseLengthMm(spec.length, 110), 3);
+    const W = _bdRound(parseLengthMm(spec.width, 76), 3);
+    const H = _bdRound(parseLengthMm(spec.height, 36), 3);
+    const w = _bdRound(parseLengthMm(spec.wall, 2.6), 3);
+    const gap = _bdRound(parseLengthMm(spec.lidGap, 0), 3);
     return _bdFitSliders(
       { length: L, width: W, height: H, wall: w, lidGap: gap },
       [
@@ -569,11 +569,17 @@ function _bdBuildEnclosure(forge, raw) {
   const cutouts = Array.isArray(raw.cutouts) ? raw.cutouts.map(_bdParseCutout) : [];
 
   const title = raw.title || 'Electronics Enclosure';
+  const validFaces = new Set(['front', 'back', 'left', 'right', 'top', 'bottom']);
+  const unknownCutoutFaces = [];
+  for (const c of cutouts) {
+    if (c.face !== undefined && !validFaces.has(c.face)) unknownCutoutFaces.push(c.face);
+  }
   const frontCuts = cutouts.filter((c) => (c.face || 'front') === 'front');
   const backCuts = cutouts.filter((c) => c.face === 'back');
   const leftCuts = cutouts.filter((c) => c.face === 'left');
   const rightCuts = cutouts.filter((c) => c.face === 'right');
   const topCuts = cutouts.filter((c) => c.face === 'top');
+  const bottomCuts = cutouts.filter((c) => c.face === 'bottom');
   const hasSideCutouts = frontCuts.length + backCuts.length + leftCuts.length + rightCuts.length > 0;
 
   const wallH = Math.max(4, H - floorT);
@@ -609,7 +615,16 @@ function _bdBuildEnclosure(forge, raw) {
   const bodySolids = [];
   const lidSolids = [];
   let bodyModInfo = null;
-  let floor = outerCS.extrude(floorT).restOnFloor(0).withMeta({
+  let floorProfile = outerCS;
+  for (const bc of bottomCuts) {
+    // Mirror topCuts convention: extrude maps 2D (x, y) -> 3D (x, h, -y), so invert y to align with world +Z
+    const hole = _bdCutoutCrossSection(CrossSection, { ...bc, y: -(bc.y || 0) });
+    floorProfile = floorProfile.subtract(hole);
+  }
+  if (floorProfile.isEmpty()) {
+    throw new Error('Enclosure bottom cutouts remove the entire floor.');
+  }
+  let floor = floorProfile.extrude(floorT).restOnFloor(0).withMeta({
     name: 'enclosure_floor', color: bodyCol, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.04, material: mat.name,
   });
   if (edgeFillet > 1e-6 || edgeChamfer > 1e-6) {
@@ -828,27 +843,32 @@ function _bdBuildEnclosure(forge, raw) {
   if (bodyModInfo) report.metrics.bodyEdgesModified = bodyModInfo.edgesModified;
   if (lidModInfo) report.metrics.lidEdgesModified = lidModInfo.edgesModified;
 
+  if (unknownCutoutFaces.length > 0) {
+    const uniq = [...new Set(unknownCutoutFaces)];
+    report.warnings.push(`Unknown cutout face(s) [${uniq.join(', ')}] ignored. Valid faces: front, back, left, right, top, bottom.`);
+    report.hints.push('Use cutouts[].face in ["front", "back", "left", "right", "top", "bottom"].');
+  }
   const normSpec = {
     kind: 'enclosure',
     title,
-    length: _bdRound(L, 2),
-    width: _bdRound(W, 2),
-    height: _bdRound(H, 2),
-    wall: _bdRound(t, 2),
-    floor: _bdRound(floorT, 2),
-    cornerR: _bdRound(appliedCornerR, 2),
-    ...(edgeChamfer > 0 ? { edgeChamfer: _bdRound(edgeChamfer, 2) } : {}),
-    ...(edgeFillet > 0 ? { edgeFillet: _bdRound(edgeFillet, 2) } : {}),
+    length: _bdRound(L, 3),
+    width: _bdRound(W, 3),
+    height: _bdRound(H, 3),
+    wall: _bdRound(t, 3),
+    floor: _bdRound(floorT, 3),
+    cornerR: _bdRound(appliedCornerR, 3),
+    ...(edgeChamfer > 0 ? { edgeChamfer: _bdRound(edgeChamfer, 3) } : {}),
+    ...(edgeFillet > 0 ? { edgeFillet: _bdRound(edgeFillet, 3) } : {}),
     material: matId,
     ...(raw.bodyColor !== undefined ? { bodyColor: raw.bodyColor } : {}),
     lidMaterial: lidMatId,
     ...(raw.lidColor !== undefined ? { lidColor: raw.lidColor } : {}),
     lidType,
-    lidThickness: _bdRound(lidThick, 2),
-    lidClearance: _bdRound(lidClear, 2),
-    lidGap: _bdRound(lidGap, 2),
+    lidThickness: _bdRound(lidThick, 3),
+    lidClearance: _bdRound(lidClear, 3),
+    lidGap: _bdRound(lidGap, 3),
     mountingEars,
-    earHoleDia: _bdRound(earHoleDia, 2),
+    earHoleDia: _bdRound(earHoleDia, 3),
     bosses: bossSpec,
     bossScrew,
     cutouts,
@@ -1003,14 +1023,21 @@ function _bdBuildWorkbench(forge, raw) {
   report.cutListsBySection = wbCuts.cutListsBySection;
   report.cutList = wbCuts.cutList;
   report.metrics.sticksNeeded = wbCuts.cutList.sticksUsed;
+  report.metrics.stockLenMm = _bdRound(lumberStockLen, 1);
   report.metrics.cutWastePct = _bdRound(wbCuts.cutList.wastePct, 2);
 
   const limitDefl = (fx * 2) / 360;
   report.metrics.loadN = _bdRound(loadN, 0);
   report.metrics.rackingN = _bdRound(rackN, 0);
   report.metrics.l360LimitMm = _bdRound(limitDefl, 2);
-  report.metrics.boards8ftNeeded = wbCuts.cutList.sticksUsed;
-  report.metrics.sheets4x8Needed = report.sheetNest ? report.sheetNest.sheetsUsed : 0;
+  if (Math.abs(lumberStockLen - 2438) <= 10) {
+    report.metrics.boards8ftNeeded = wbCuts.cutList.sticksUsed;
+  }
+  const wbSheetsUsed = report.sheetNest ? report.sheetNest.sheetsUsed : 0;
+  report.metrics.sheetsNeeded = wbSheetsUsed;
+  if (Math.abs(sheetW - 2440) <= 20 && Math.abs(sheetH - 1220) <= 20) {
+    report.metrics.sheets4x8Needed = wbSheetsUsed;
+  }
   if (report.fea?.ok && report.fea.summary.maxDisp > limitDefl) {
     report.warnings.push(`Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apronSection to lumber_2x6.`);
     report.hints.push('Set apronSection: "lumber_2x6" or reduce length.');
@@ -1216,6 +1243,7 @@ function _bdBuildTrailer(forge, raw) {
     sticks: combinedSticks,
   };
   report.metrics.sticksNeeded = totalSticks;
+  report.metrics.stockLenMm = _bdRound(steelStockLen, 1);
   report.metrics.cutWastePct = _bdRound(combinedWastePct, 2);
 
   const inCustomBand = report.balance.tongueWeightPct >= tMin && report.balance.tongueWeightPct <= tMax;
@@ -1232,7 +1260,9 @@ function _bdBuildTrailer(forge, raw) {
   report.metrics.railSection = railSecId;
   report.metrics.crossSection = crossSecId;
   report.metrics.yieldMpa = steel.fy;
-  report.metrics.sticks20ftNeeded = totalSticks;
+  if (Math.abs(steelStockLen - 6096) <= 10) {
+    report.metrics.sticks20ftNeeded = totalSticks;
+  }
 
   const steelBom = Object.entries(cutListsBySection).map(([secId, cl]) => ({
     item: `${steel.name} — ${secId} (${Math.round(steelStockLen / 304.8)} ft stock)`,
@@ -1429,6 +1459,7 @@ function _bdBuildPlanter(forge, raw) {
   report.cutListsBySection = plCuts.cutListsBySection;
   report.cutList = plCuts.cutList;
   report.metrics.sticksNeeded = plCuts.cutList.sticksUsed;
+  report.metrics.stockLenMm = _bdRound(stockLen, 1);
   report.metrics.cutWastePct = _bdRound(plCuts.cutList.wastePct, 2);
   report.metrics.interiorDepthMm = _bdRound(cavityDepthMm, 1);
   report.metrics.soilDepthMm = _bdRound(soilH, 1);
@@ -1437,7 +1468,9 @@ function _bdBuildPlanter(forge, raw) {
   report.metrics.topOpeningWidthMm = _bdRound(topOpeningW, 1);
   report.metrics.soilVolumeLiters = _bdRound(soilVolLiters, 1);
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
-  report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
+  if (Math.abs(stockLen - 2438) <= 10) {
+    report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
+  }
   const slatRipped = sh < slatH - 0.5;
   if (slatRipped) report.metrics.slatRipHeightMm = _bdRound(sh, 1);
   const screwLenIn = slatT >= 30 ? '3"' : '2.5"';
@@ -1687,8 +1720,10 @@ function _bdBuildFrame(forge, raw) {
     frameMassKg += sec.a * len * mat.rho;
     cuts.push({ label: m.name, length: Math.round(len), section: secKey });
     if (raw.addSelfWeight) {
+      const selfCase = m.caseName || 'Dead';
+      if (!combo[selfCase] && raw.combo === undefined && raw.combos === undefined) combo[selfCase] = 1.0;
       const wSelf = -sec.a * mat.rho * 9.81;
-      fm.addMemberDistLoad(m.name, 'FY', wSelf, wSelf, 0, null, m.caseName || 'Dead');
+      fm.addMemberDistLoad(m.name, 'FY', wSelf, wSelf, 0, null, selfCase);
     }
   }
 
@@ -1748,6 +1783,7 @@ function _bdBuildFrame(forge, raw) {
     report.cutListsBySection = frCuts.cutListsBySection;
     report.cutList = frCuts.cutList;
     report.metrics.sticksNeeded = frCuts.cutList.sticksUsed;
+    report.metrics.stockLenMm = _bdRound(stockLen, 1);
     report.metrics.cutWastePct = _bdRound(frCuts.cutList.wastePct, 2);
     const secEntries = Object.entries(frCuts.cutListsBySection);
     report.bom = secEntries.map(([secId, cl]) => ({

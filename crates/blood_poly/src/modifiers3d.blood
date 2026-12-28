@@ -173,8 +173,6 @@ priv fn m3d_clean_mesh(verts: [f64], tris: [u32]) -> M3dClean {
     let tnx: Vec<f64> = []
     let tny: Vec<f64> = []
     let tnz: Vec<f64> = []
-    let area_min: f64 = std.f64.max(1e-18, coord_scale * coord_scale * 1e-18)
-
     for t in 0..nt_in {
         let ra: u64 = tris[t * 3].to_u64()
         let rb: u64 = tris[t * 3 + 1].to_u64()
@@ -198,14 +196,19 @@ priv fn m3d_clean_mesh(verts: [f64], tris: [u32]) -> M3dClean {
         let ny: f64 = e1z * e2x - e1x * e2z
         let nz: f64 = e1x * e2y - e1y * e2x
         let nlen: f64 = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
-        if nlen <= area_min { continue }
         ta.push(a)
         tb.push(b)
         tc.push(c)
-        let inv: f64 = 1.0 / nlen
-        tnx.push(nx * inv)
-        tny.push(ny * inv)
-        tnz.push(nz * inv)
+        if nlen > 1e-30 {
+            let inv: f64 = 1.0 / nlen
+            tnx.push(nx * inv)
+            tny.push(ny * inv)
+            tnz.push(nz * inv)
+        } else {
+            tnx.push(0.0)
+            tny.push(0.0)
+            tnz.push(0.0)
+        }
     }
 
     M3dClean {
@@ -357,95 +360,115 @@ priv fn m3d_build_faces(c: M3dClean, he_map: Map<u64, u32>) -> M3dFaces {
     let fd: Vec<f64> = []
 
     let queue: Vec<u32> = []
-    for seed in 0..nt {
-        if tri_face[seed] != M3D_NIL { continue }
-        let fid: u32 = fnx.len().to_u32()
-        let snx: f64 = c.tnx[seed]
-        let sny: f64 = c.tny[seed]
-        let snz: f64 = c.tnz[seed]
-        let s0: u64 = c.ta[seed].to_u64()
-        let spx: f64 = c.vx[s0]
-        let spy: f64 = c.vy[s0]
-        let spz: f64 = c.vz[s0]
-        let sd: f64 = snx * spx + sny * spy + snz * spz
+    for pass in 0..2 {
+        for seed in 0..nt {
+            if tri_face[seed] != M3D_NIL { continue }
+            let snx0: f64 = c.tnx[seed]
+            let sny0: f64 = c.tny[seed]
+            let snz0: f64 = c.tnz[seed]
+            let s_has_n: bool = (snx0 * snx0 + sny0 * sny0 + snz0 * snz0) >= 0.5
+            if pass == 0 && !s_has_n { continue }
 
-        tri_face[seed] = fid
-        queue.clear()
-        queue.push(seed.to_u32())
-        let qhead: u64 = 0
-        let sum_nx: f64 = 0.0
-        let sum_ny: f64 = 0.0
-        let sum_nz: f64 = 0.0
-        let sum_px: f64 = 0.0
-        let sum_py: f64 = 0.0
-        let sum_pz: f64 = 0.0
-        let sum_w: f64 = 0.0
+            let fid: u32 = fnx.len().to_u32()
+            let s0: u64 = c.ta[seed].to_u64()
+            let spx: f64 = c.vx[s0]
+            let spy: f64 = c.vy[s0]
+            let spz: f64 = c.vz[s0]
+            if !s_has_n {
+                tri_face[seed] = fid
+                let (u0, u1, u2, v0, v1, v2) = m3d_basis(0.0, 1.0, 0.0)
+                fnx.push(0.0); fny.push(1.0); fnz.push(0.0)
+                fpx.push(spx); fpy.push(spy); fpz.push(spz)
+                fux.push(u0); fuy.push(u1); fuz.push(u2)
+                fvx.push(v0); fvy.push(v1); fvz.push(v2)
+                fd.push(spy)
+                continue
+            }
+            let snx: f64 = snx0
+            let sny: f64 = sny0
+            let snz: f64 = snz0
+            let sd: f64 = snx * spx + sny * spy + snz * spz
 
-        while qhead < queue.len() {
-            let ti: u64 = queue[qhead].to_u64()
-            qhead += 1
-            let a: u32 = c.ta[ti]
-            let b: u32 = c.tb[ti]
-            let cv: u32 = c.tc[ti]
-            let ai: u64 = a.to_u64()
-            let bi: u64 = b.to_u64()
-            let ci: u64 = cv.to_u64()
-            let (raw_nx, raw_ny, raw_nz) = m3d_tri_normal(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ai, bi, ci)
-            let w: f64 = std.f64.sqrt(raw_nx * raw_nx + raw_ny * raw_ny + raw_nz * raw_nz)
-            sum_nx += raw_nx
-            sum_ny += raw_ny
-            sum_nz += raw_nz
-            sum_px += w * ((c.vx[ai] + c.vx[bi] + c.vx[ci]) / 3.0)
-            sum_py += w * ((c.vy[ai] + c.vy[bi] + c.vy[ci]) / 3.0)
-            sum_pz += w * ((c.vz[ai] + c.vz[bi] + c.vz[ci]) / 3.0)
-            sum_w += w
+            tri_face[seed] = fid
+            queue.clear()
+            queue.push(seed.to_u32())
+            let qhead: u64 = 0
+            let sum_nx: f64 = 0.0
+            let sum_ny: f64 = 0.0
+            let sum_nz: f64 = 0.0
+            let sum_px: f64 = 0.0
+            let sum_py: f64 = 0.0
+            let sum_pz: f64 = 0.0
+            let sum_w: f64 = 0.0
 
-            let vs: [u32; 3] = [a, b, cv]
-            for ei in 0..3 {
-                let u: u32 = vs[ei]
-                let v: u32 = vs[(ei + 1) % 3]
-                let nb_opt: Option<u32> = he_map.lookup(m3d_edge_key(v, u))
-                let nb: u32 = nb_opt ?? M3D_NIL
-                if nb == M3D_NIL { continue }
-                let nbi: u64 = nb.to_u64()
-                if tri_face[nbi] != M3D_NIL { continue }
-                let dot_n: f64 = snx * c.tnx[nbi] + sny * c.tny[nbi] + snz * c.tnz[nbi]
-                if dot_n < 0.99999 { continue }
-                let na: u64 = c.ta[nbi].to_u64()
-                let nbv: u64 = c.tb[nbi].to_u64()
-                let ncv: u64 = c.tc[nbi].to_u64()
-                let d0: f64 = std.f64.abs(snx * c.vx[na] + sny * c.vy[na] + snz * c.vz[na] - sd)
-                let d1: f64 = std.f64.abs(snx * c.vx[nbv] + sny * c.vy[nbv] + snz * c.vz[nbv] - sd)
-                let d2: f64 = std.f64.abs(snx * c.vx[ncv] + sny * c.vy[ncv] + snz * c.vz[ncv] - sd)
-                if d0 <= plane_tol && d1 <= plane_tol && d2 <= plane_tol {
-                    tri_face[nbi] = fid
-                    queue.push(nb)
+            while qhead < queue.len() {
+                let ti: u64 = queue[qhead].to_u64()
+                qhead += 1
+                let a: u32 = c.ta[ti]
+                let b: u32 = c.tb[ti]
+                let cv: u32 = c.tc[ti]
+                let ai: u64 = a.to_u64()
+                let bi: u64 = b.to_u64()
+                let ci: u64 = cv.to_u64()
+                let (raw_nx, raw_ny, raw_nz) = m3d_tri_normal(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ai, bi, ci)
+                let w: f64 = std.f64.sqrt(raw_nx * raw_nx + raw_ny * raw_ny + raw_nz * raw_nz)
+                sum_nx += raw_nx
+                sum_ny += raw_ny
+                sum_nz += raw_nz
+                sum_px += w * ((c.vx[ai] + c.vx[bi] + c.vx[ci]) / 3.0)
+                sum_py += w * ((c.vy[ai] + c.vy[bi] + c.vy[ci]) / 3.0)
+                sum_pz += w * ((c.vz[ai] + c.vz[bi] + c.vz[ci]) / 3.0)
+                sum_w += w
+
+                let vs: [u32; 3] = [a, b, cv]
+                for ei in 0..3 {
+                    let u: u32 = vs[ei]
+                    let v: u32 = vs[(ei + 1) % 3]
+                    let nb_opt: Option<u32> = he_map.lookup(m3d_edge_key(v, u))
+                    let nb: u32 = nb_opt ?? M3D_NIL
+                    if nb == M3D_NIL { continue }
+                    let nbi: u64 = nb.to_u64()
+                    if tri_face[nbi] != M3D_NIL { continue }
+                    let nb_n2: f64 = c.tnx[nbi] * c.tnx[nbi] + c.tny[nbi] * c.tny[nbi] + c.tnz[nbi] * c.tnz[nbi]
+                    let nb_has_n: bool = nb_n2 > 0.5
+                    let dot_n: f64 = snx * c.tnx[nbi] + sny * c.tny[nbi] + snz * c.tnz[nbi]
+                    if nb_has_n && dot_n < 0.99999 { continue }
+                    let na: u64 = c.ta[nbi].to_u64()
+                    let nbv: u64 = c.tb[nbi].to_u64()
+                    let ncv: u64 = c.tc[nbi].to_u64()
+                    let d0: f64 = std.f64.abs(snx * c.vx[na] + sny * c.vy[na] + snz * c.vz[na] - sd)
+                    let d1: f64 = std.f64.abs(snx * c.vx[nbv] + sny * c.vy[nbv] + snz * c.vz[nbv] - sd)
+                    let d2: f64 = std.f64.abs(snx * c.vx[ncv] + sny * c.vy[ncv] + snz * c.vz[ncv] - sd)
+                    if d0 <= plane_tol && d1 <= plane_tol && d2 <= plane_tol {
+                        tri_face[nbi] = fid
+                        queue.push(nb)
+                    }
                 }
             }
-        }
 
-        let nlen: f64 = std.f64.sqrt(sum_nx * sum_nx + sum_ny * sum_ny + sum_nz * sum_nz)
-        let anx: f64 = if nlen > 1e-18 { sum_nx / nlen } else { snx }
-        let any: f64 = if nlen > 1e-18 { sum_ny / nlen } else { sny }
-        let anz: f64 = if nlen > 1e-18 { sum_nz / nlen } else { snz }
-        let inv_w: f64 = if sum_w > 1e-18 { 1.0 / sum_w } else { 0.0 }
-        let px: f64 = if sum_w > 1e-18 { sum_px * inv_w } else { spx }
-        let py: f64 = if sum_w > 1e-18 { sum_py * inv_w } else { spy }
-        let pz: f64 = if sum_w > 1e-18 { sum_pz * inv_w } else { spz }
-        let (u0, u1, u2, v0, v1, v2) = m3d_basis(anx, any, anz)
-        fnx.push(anx)
-        fny.push(any)
-        fnz.push(anz)
-        fpx.push(px)
-        fpy.push(py)
-        fpz.push(pz)
-        fux.push(u0)
-        fuy.push(u1)
-        fuz.push(u2)
-        fvx.push(v0)
-        fvy.push(v1)
-        fvz.push(v2)
-        fd.push(anx * px + any * py + anz * pz)
+            let nlen: f64 = std.f64.sqrt(sum_nx * sum_nx + sum_ny * sum_ny + sum_nz * sum_nz)
+            let anx: f64 = if nlen > 1e-18 { sum_nx / nlen } else { snx }
+            let any: f64 = if nlen > 1e-18 { sum_ny / nlen } else { sny }
+            let anz: f64 = if nlen > 1e-18 { sum_nz / nlen } else { snz }
+            let inv_w: f64 = if sum_w > 1e-18 { 1.0 / sum_w } else { 0.0 }
+            let px: f64 = if sum_w > 1e-18 { sum_px * inv_w } else { spx }
+            let py: f64 = if sum_w > 1e-18 { sum_py * inv_w } else { spy }
+            let pz: f64 = if sum_w > 1e-18 { sum_pz * inv_w } else { spz }
+            let (u0, u1, u2, v0, v1, v2) = m3d_basis(anx, any, anz)
+            fnx.push(anx)
+            fny.push(any)
+            fnz.push(anz)
+            fpx.push(px)
+            fpy.push(py)
+            fpz.push(pz)
+            fux.push(u0)
+            fuy.push(u1)
+            fuz.push(u2)
+            fvx.push(v0)
+            fvy.push(v1)
+            fvz.push(v2)
+            fd.push(anx * px + any * py + anz * pz)
+        }
     }
 
     let fc: u64 = fnx.len()
@@ -1048,7 +1071,15 @@ priv fn m3d_chamfer_attempt(
         let re: u64 = ring_hes.len()
         ring_end.push(re)
         let k: u64 = re - rs
-        if !ok_cycle || k < 2 {
+        if !ok_cycle || k < 2 || k < deg {
+            let chk: u32 = h0
+            while chk != M3D_NIL {
+                let ue_c: u32 = bg.he_ue[chk.to_u64()]
+                if ue_c != M3D_NIL && bg.ue_sel[ue_c.to_u64()] {
+                    return (false, mesh_empty())
+                }
+                chk = v_out_next[chk.to_u64()]
+            }
             v_kind.push(0u8)
             v_h_sel.push(M3D_NIL)
             v_use_fan.push(false)
@@ -1075,17 +1106,24 @@ priv fn m3d_chamfer_attempt(
             // Single beveled edge ending at v (e.g., L-bracket concave corner with edgeFilter='concave').
             let h_sel: u32 = ring_hes[rs + first_sel]
             let hs: u64 = h_sel.to_u64()
-            let tw_sel: u64 = bg.he_twin[hs].to_u64()
+            let tw_sel_u: u32 = bg.he_twin[hs]
+            if tw_sel_u == M3D_NIL { return (false, mesh_empty()) }
+            let tw_sel: u64 = tw_sel_u.to_u64()
             let hp_sel: u64 = bg.he_prev[hs].to_u64()
             let hn_tw: u64 = bg.he_next[tw_sel].to_u64()
             // Check whether spanning face F_c (k==3) contains the entire bevel arc within plane tolerance.
             let use_fan: bool = k > 3
             if !use_fan {
-                let f_c: u64 = bg.he_f[bg.he_twin[hp_sel].to_u64()].to_u64()
-                let d_a: f64 = std.f64.abs(faces.fnx[f_c] * cx[hs] + faces.fny[f_c] * cy[hs] + faces.fnz[f_c] * cz[hs] - faces.fd[f_c])
-                let d_b: f64 = std.f64.abs(faces.fnx[f_c] * cx[hn_tw] + faces.fny[f_c] * cy[hn_tw] + faces.fnz[f_c] * cz[hn_tw] - faces.fd[f_c])
-                let ptol: f64 = std.f64.max(1e-5, c.coord_scale * 1e-6)
-                if d_a > ptol || d_b > ptol { use_fan = true }
+                let tw_hp: u32 = bg.he_twin[hp_sel]
+                if tw_hp == M3D_NIL {
+                    use_fan = true
+                } else {
+                    let f_c: u64 = bg.he_f[tw_hp.to_u64()].to_u64()
+                    let d_a: f64 = std.f64.abs(faces.fnx[f_c] * cx[hs] + faces.fny[f_c] * cy[hs] + faces.fnz[f_c] * cz[hs] - faces.fd[f_c])
+                    let d_b: f64 = std.f64.abs(faces.fnx[f_c] * cx[hn_tw] + faces.fny[f_c] * cy[hn_tw] + faces.fnz[f_c] * cz[hn_tw] - faces.fd[f_c])
+                    let ptol: f64 = std.f64.max(1e-5, c.coord_scale * 1e-6)
+                    if d_a > ptol || d_b > ptol { use_fan = true }
+                }
             }
             v_kind.push(1u8)
             v_h_sel.push(h_sel)
@@ -1238,14 +1276,18 @@ priv fn m3d_chamfer_attempt(
             ovx.push(c.vx[v])
             ovy.push(c.vy[v])
             ovz.push(c.vz[v])
-            for i in rs..re {
-                he_vid[ring_hes[i].to_u64()] = vid
+            let wh: u32 = v_out_head[v]
+            while wh != M3D_NIL {
+                he_vid[wh.to_u64()] = vid
+                wh = v_out_next[wh.to_u64()]
             }
             continue
         }
         if v_kind[v] == 1u8 && !v_use_fan[v] {
             let hs: u64 = v_h_sel[v].to_u64()
-            let hn_tw: u64 = bg.he_next[bg.he_twin[hs].to_u64()].to_u64()
+            let tw_s: u32 = bg.he_twin[hs]
+            if tw_s == M3D_NIL { return (false, mesh_empty()) }
+            let hn_tw: u64 = bg.he_next[tw_s.to_u64()].to_u64()
             let va: u32 = ovx.len().to_u32()
             ovx.push(cx[hs]); ovy.push(cy[hs]); ovz.push(cz[hs])
             let vb: u32 = ovx.len().to_u32()
@@ -1271,7 +1313,9 @@ priv fn m3d_chamfer_attempt(
             he_vid[hi] = vid
             let ue_hi: u32 = bg.he_ue[hi]
             if ue_hi != M3D_NIL && !bg.ue_sel[ue_hi.to_u64()] {
-                let h_tw_in: u64 = bg.he_next[bg.he_twin[hi].to_u64()].to_u64()
+                let tw_hi: u32 = bg.he_twin[hi]
+                if tw_hi == M3D_NIL { return (false, mesh_empty()) }
+                let h_tw_in: u64 = bg.he_next[tw_hi.to_u64()].to_u64()
                 if he_vid[h_tw_in] == M3D_NIL { he_vid[h_tw_in] = vid }
             }
         }
@@ -1281,9 +1325,17 @@ priv fn m3d_chamfer_attempt(
                 let hi: u64 = ring_hes[rs + i].to_u64()
                 let ue_hi: u32 = bg.he_ue[hi]
                 if ue_hi == M3D_NIL || bg.ue_sel[ue_hi.to_u64()] { continue }
-                let h_adj: u64 = bg.he_next[bg.he_twin[hi].to_u64()].to_u64()
+                let tw_hi: u32 = bg.he_twin[hi]
+                if tw_hi == M3D_NIL { return (false, mesh_empty()) }
+                let h_adj: u64 = bg.he_next[tw_hi.to_u64()].to_u64()
                 he_vid[h_adj] = he_vid[hi]
             }
+        }
+    }
+
+    for h in 0..nhe {
+        if he_vid[h] == M3D_NIL || bg.he_next[h] == M3D_NIL || bg.he_prev[h] == M3D_NIL {
+            return (false, mesh_empty())
         }
     }
 
@@ -1320,10 +1372,14 @@ priv fn m3d_chamfer_attempt(
             }
         }
         if found != 2 { continue }
+        let tw_ha: u32 = bg.he_twin[h_a]
+        let tw_hb: u32 = bg.he_twin[h_b]
+        if tw_ha == M3D_NIL || tw_hb == M3D_NIL { return (false, mesh_empty()) }
         let au: u32 = he_vid[h_a]
-        let bu: u32 = he_vid[bg.he_next[bg.he_twin[h_a].to_u64()].to_u64()]
+        let bu: u32 = he_vid[bg.he_next[tw_ha.to_u64()].to_u64()]
         let b_f0: u32 = he_vid[h_b]
-        let b_f1: u32 = he_vid[bg.he_next[bg.he_twin[h_b].to_u64()].to_u64()]
+        let b_f1: u32 = he_vid[bg.he_next[tw_hb.to_u64()].to_u64()]
+        if au == M3D_NIL || bu == M3D_NIL { return (false, mesh_empty()) }
         if !(b_f0 == bu && b_f1 == au) { continue }
         he_prof[h_a * np] = au
         he_prof[h_a * np + segs.to_u64()] = bu
@@ -1373,6 +1429,7 @@ priv fn m3d_chamfer_attempt(
             let hn1: u64 = bg.he_next[h1].to_u64()
             let au: u32 = he_vid[h0]
             let bu: u32 = he_vid[hn1]
+            if au == M3D_NIL || bu == M3D_NIL { return (false, mesh_empty()) }
             let aux: f64 = ovx[au.to_u64()]
             let auy: f64 = ovy[au.to_u64()]
             let auz: f64 = ovz[au.to_u64()]
@@ -1405,6 +1462,7 @@ priv fn m3d_chamfer_attempt(
             let hn0: u64 = bg.he_next[h0].to_u64()
             let av: u32 = he_vid[h1]
             let bv: u32 = he_vid[hn0]
+            if av == M3D_NIL || bv == M3D_NIL { return (false, mesh_empty()) }
             let avx: f64 = ovx[av.to_u64()]
             let avy: f64 = ovy[av.to_u64()]
             let avz: f64 = ovz[av.to_u64()]
@@ -1443,6 +1501,9 @@ priv fn m3d_chamfer_attempt(
             let qu1: u32 = he_prof[h0 * np + j1]
             let qv0: u32 = he_prof[h1 * np + (segs.to_u64() - j0)]
             let qv1: u32 = he_prof[h1 * np + (segs.to_u64() - j1)]
+            if qu0 == M3D_NIL || qu1 == M3D_NIL || qv0 == M3D_NIL || qv1 == M3D_NIL {
+                return (false, mesh_empty())
+            }
             if qu0 != qu1 && qu1 != qv1 && qv1 != qu0 {
                 ota.push(qu0); otb.push(qu1); otc.push(qv1)
             }
@@ -1480,12 +1541,14 @@ priv fn m3d_chamfer_attempt(
                     while j > 0u32 {
                         j -= 1u32
                         let qid: u32 = he_prof[hs * np + j.to_u64()]
+                        if qid == M3D_NIL { return (false, mesh_empty()) }
                         lx.push(ovx[qid.to_u64()])
                         ly.push(ovy[qid.to_u64()])
                         lz.push(ovz[qid.to_u64()])
                         lids.push(qid)
                     }
                 } else {
+                    if vid == M3D_NIL { return (false, mesh_empty()) }
                     lx.push(ovx[vid.to_u64()])
                     ly.push(ovy[vid.to_u64()])
                     lz.push(ovz[vid.to_u64()])
@@ -1533,6 +1596,7 @@ priv fn m3d_chamfer_attempt(
             let p0_id: u32 = he_prof[h0 * np]
             let p1_id: u32 = he_prof[h2 * np]
             let p2_id: u32 = he_prof[h1 * np]
+            if p0_id == M3D_NIL || p1_id == M3D_NIL || p2_id == M3D_NIL { return (false, mesh_empty()) }
             if segs == 1u32 {
                 ota.push(p0_id); otb.push(p2_id); otc.push(p1_id)
                 continue
@@ -1589,10 +1653,13 @@ priv fn m3d_chamfer_attempt(
                         grid[gid] = p0_id
                     } else if col == 0u32 {
                         grid[gid] = he_prof[h1 * np + (segs.to_u64() - ru)]
+                        if grid[gid] == M3D_NIL { return (false, mesh_empty()) }
                     } else if col == r {
                         grid[gid] = he_prof[h0 * np + ru]
+                        if grid[gid] == M3D_NIL { return (false, mesh_empty()) }
                     } else if r == segs {
                         grid[gid] = he_prof[h2 * np + (segs.to_u64() - cu)]
+                        if grid[gid] == M3D_NIL { return (false, mesh_empty()) }
                     } else {
                         let b0: f64 = (segs - r).to_f64() / n_f64
                         let b2: f64 = (r - col).to_f64() / n_f64
@@ -1622,19 +1689,23 @@ priv fn m3d_chamfer_attempt(
                             let wt: f64 = w01 + w02 + w12
                             if wt > 1e-12 {
                                 let u01: f64 = b1 / (b0 + b1)
-                                let q01_id: u64 = he_prof[h0 * np + std.f64.floor(u01 * n_f64 + 0.5).to_u64()].to_u64()
+                                let q01_u: u32 = he_prof[h0 * np + std.f64.floor(u01 * n_f64 + 0.5).to_u64()]
+                                let q02_u: u32 = he_prof[h1 * np + std.f64.floor((1.0 - (b2 / (b0 + b2))) * n_f64 + 0.5).to_u64()]
+                                let q12_u: u32 = he_prof[h2 * np + std.f64.floor((b2 / (b1 + b2)) * n_f64 + 0.5).to_u64()]
+                                if q01_u == M3D_NIL || q02_u == M3D_NIL || q12_u == M3D_NIL { return (false, mesh_empty()) }
+                                let q01_id: u64 = q01_u.to_u64()
                                 let l01x: f64 = (1.0 - u01) * p0x + u01 * p1x
                                 let l01y: f64 = (1.0 - u01) * p0y + u01 * p1y
                                 let l01z: f64 = (1.0 - u01) * p0z + u01 * p1z
 
                                 let u02: f64 = b2 / (b0 + b2)
-                                let q02_id: u64 = he_prof[h1 * np + std.f64.floor((1.0 - u02) * n_f64 + 0.5).to_u64()].to_u64()
+                                let q02_id: u64 = q02_u.to_u64()
                                 let l02x: f64 = (1.0 - u02) * p0x + u02 * p2x
                                 let l02y: f64 = (1.0 - u02) * p0y + u02 * p2y
                                 let l02z: f64 = (1.0 - u02) * p0z + u02 * p2z
 
                                 let u12: f64 = b2 / (b1 + b2)
-                                let q12_id: u64 = he_prof[h2 * np + std.f64.floor(u12 * n_f64 + 0.5).to_u64()].to_u64()
+                                let q12_id: u64 = q12_u.to_u64()
                                 let l12x: f64 = (1.0 - u12) * p1x + u12 * p2x
                                 let l12y: f64 = (1.0 - u12) * p1y + u12 * p2y
                                 let l12z: f64 = (1.0 - u12) * p1z + u12 * p2z
@@ -1675,7 +1746,9 @@ priv fn m3d_chamfer_attempt(
                 let j_rev: u32 = segs + 1u32
                 while j_rev > 1u32 {
                     j_rev -= 1u32
-                    bloop.push(he_prof[hi * np + j_rev.to_u64()])
+                    let bid: u32 = he_prof[hi * np + j_rev.to_u64()]
+                    if bid == M3D_NIL { return (false, mesh_empty()) }
+                    bloop.push(bid)
                 }
             }
             let blen: u64 = bloop.len()
@@ -1778,6 +1851,8 @@ pub fn solid_chamfer_3d(
             faces.fny[fa] < -0.7 || faces.fny[fb] < -0.7
         } else if edge_filter == 5u32 {
             std.f64.abs(bg.he_dy[h0]) > 0.7
+        } else if edge_filter == 6u32 {
+            std.f64.abs(bg.he_dy[h0]) < 0.3
         } else {
             true
         }
@@ -1964,11 +2039,15 @@ priv fn m3d_shell_attempt(
             let ai: u64 = c.ta[t].to_u64()
             let bi: u64 = c.tb[t].to_u64()
             let ci: u64 = c.tc[t].to_u64()
-            let (nnx, nny, nnz) = m3d_tri_normal(ox.view_of(), oy.view_of(), oz.view_of(), ai, bi, ci)
-            let nlen: f64 = std.f64.sqrt(nnx * nnx + nny * nny + nnz * nnz)
-            if nlen <= area_eps { return (false, mesh_empty()) }
-            let dot_o: f64 = (nnx * c.tnx[t] + nny * c.tny[t] + nnz * c.tnz[t]) / nlen
-            if dot_o <= 0.1 { return (false, mesh_empty()) }
+            let (onx, ony, onz) = m3d_tri_normal(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ai, bi, ci)
+            let orig_nlen: f64 = std.f64.sqrt(onx * onx + ony * ony + onz * onz)
+            if orig_nlen > area_eps {
+                let (nnx, nny, nnz) = m3d_tri_normal(ox.view_of(), oy.view_of(), oz.view_of(), ai, bi, ci)
+                let nlen: f64 = std.f64.sqrt(nnx * nnx + nny * nny + nnz * nnz)
+                if nlen <= area_eps { return (false, mesh_empty()) }
+                let dot_o: f64 = (nnx * c.tnx[t] + nny * c.tny[t] + nnz * c.tnz[t]) / nlen
+                if dot_o <= 0.1 { return (false, mesh_empty()) }
+            }
             if !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), ai, bi) ||
                !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), ai, ci) ||
                !m3d_edge_preserved(c.vx.view_of(), c.vy.view_of(), c.vz.view_of(), ox.view_of(), oy.view_of(), oz.view_of(), bi, ci) {

@@ -29,6 +29,10 @@ export type SectionId =
   | 'shs_2x2x0120'
   | 'rhs_2x4x0120'
   | 'shs_1_5x1_5x0120'
+  | 'shs_3x3x0188'
+  | 'shs_4x4x0250'
+  | 'rhs_2x6x0188'
+  | 'rhs_3x5x0188'
   | 'lumber_1x4'
   | 'lumber_1x6'
   | 'lumber_2x4'
@@ -455,7 +459,7 @@ export interface PrintBedResult {
 }
 
 export type SolidBooleanOp = 'union' | 'subtract' | 'difference' | 'intersect' | 'intersection';
-export type EdgeFilterMode = 'all' | 'convex' | 'concave' | 'top' | 'bottom' | 'vertical';
+export type EdgeFilterMode = 'all' | 'convex' | 'concave' | 'top' | 'bottom' | 'vertical' | 'horizontal';
 export type SlicerPreset = 'all' | 'bambu' | 'prusa' | 'orca' | 'core';
 
 export interface SlicerPartMeta {
@@ -1099,7 +1103,10 @@ export interface OptimizeGoalSpec {
     maxSheets?: number;
     maxSticks?: number;
     maxWeightKg?: number;
+    /** Solid estimated mass in grams (metrics.estimatedMassG). For sliced filament mass use maxFilamentG. */
     maxMassG?: number;
+    /** Sliced filament mass in grams (lazily invokes report.slice({ autoOrient: true })). */
+    maxFilamentG?: number;
     zeroInterference?: boolean;
     zeroUndercuts?: boolean;
     zeroShallowDraft?: boolean;
@@ -1110,7 +1117,7 @@ export interface OptimizeGoalSpec {
   };
   /** Alias for constraints. */
   goals?: OptimizeGoalSpec['constraints'];
-  objective?: 'mass' | 'waste' | 'sheets' | 'sticks' | 'deflection' | 'volume' | 'safetyFactor' | string;
+  objective?: 'mass' | 'filament' | 'waste' | 'sheets' | 'sticks' | 'deflection' | 'volume' | 'safetyFactor' | string;
   direction?: 'min' | 'max';
   search?: Record<string, unknown[] | { min: number; max: number; step?: number; steps?: number }>;
   /** Parameter names to hold fixed during default optimization search. */

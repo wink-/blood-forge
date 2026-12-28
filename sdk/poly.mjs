@@ -622,11 +622,11 @@ export function createPolyApi(ex) {
       const segs = Math.max(1, Math.min(16, Math.round(opts.segments ?? 1)));
       const minAngleDeg = Number(opts.minAngleDeg ?? 30);
       const filtStr = String(opts.edgeFilter || 'all').toLowerCase();
-      const filtCode = filtStr === 'convex' ? 1
-        : filtStr === 'concave' ? 2
-        : filtStr === 'top' ? 3
-        : filtStr === 'bottom' ? 4
-        : filtStr === 'vertical' ? 5 : 0;
+      const filtMap = { all: 0, convex: 1, concave: 2, top: 3, bottom: 4, vertical: 5, horizontal: 6 };
+      if (!Object.prototype.hasOwnProperty.call(filtMap, filtStr)) {
+        throw new Error(`Unknown Solid.chamfer edgeFilter "${opts.edgeFilter}". Valid filters: ${Object.keys(filtMap).join(', ')}.`);
+      }
+      const filtCode = filtMap[filtStr];
       const flags = opts.clamp === false ? 0 : 1;
 
       let vCap = Math.max(2048 * 3, this.verts.length * (segs + 3));

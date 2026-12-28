@@ -153,14 +153,14 @@ const TOOLS = [
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
-        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate).', additionalProperties: true },
-        objective: { type: 'string', default: 'mass' },
+        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid est.], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate).', additionalProperties: true },
+        objective: { type: 'string', default: 'mass', description: 'mass | filament | waste | sheets | sticks | deflection | safetyFactor | volume' },
         direction: { type: 'string', enum: ['min', 'max'] },
         search: { type: 'object', additionalProperties: true },
         lock: { type: 'array', items: { type: 'string' }, description: 'Parameter names to hold fixed during default optimization search.' },
         title: { type: 'string', description: 'Optional title override for the optimized design.' },
         maxEvaluations: { type: 'number', default: 80 },
-        includeBlueprintPng: { type: 'boolean', default: true },
+        includeBlueprintPng: { type: 'boolean', default: false, description: 'Opt-in blueprint PNG (default false to keep iterative token usage low; call inspect_build({ section: "view" }) when ready).' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
@@ -587,7 +587,7 @@ async function callTool(name, rawArgs) {
       report: json,
     };
     const content = [{ type: 'text', text: JSON.stringify(payload) }];
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
+    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng === true, buildPngOpts(args)) };
   }
 
   if (name === 'inspect_build') {
@@ -601,7 +601,7 @@ async function callTool(name, rawArgs) {
       const hits = (entry.json.interferences || []).filter((it) => it.partA === pName || it.partB === pName);
       return jsonResult({ part, interferences: hits });
     }
-    if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
+    if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, feaOk: entry.json.feaOk, buildOk: entry.json.ok, buildWarnings: entry.json.warnings || [], summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
     if (sec === 'cutlist') return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
     if (sec === 'sheetnest') return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
     if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
@@ -933,7 +933,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v${PKG_VERSION} to build: ${goal}\n1. Read resource blood-forge://builders.json (or get_docs({kind:"builders"})) for declarative human-unit schemas (incl. chamfer/fillet/shell & slicer metadata).\n2. Call design({ spec }) — returns JSON report (including Euler buckling, weld/bolt joints, and load-combination envelopes when configured) + labeled 4-view crease-outlined blueprint PNG.\n3. Iterate with patch_design({ patch }) or optimize_design({ goals, objective }) (WASM batch sweep accelerated) until ok=true and all constraints pass.\n4. Call inspect_build({ section: "fea" | "view" | "slice" | "layer" | "shopMarkdown" | "codemode" }), then export_artifacts({ outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
+            text: `Use blood-forge v${PKG_VERSION} to iteratively build, review, amend, and approve: ${goal}\n1. Discover: read resource blood-forge://builders.json (or get_docs({kind:"builders"})) and get_catalog() for exact MaterialId/SectionId/weld/bolt keys and human-unit schemas.\n2. Build: call design({ spec, buildId: "v1" }) for declarative builds (or build_and_verify for custom codemode JS). Returns JSON report + labeled 4-view blueprint PNG.\n3. Review: check ok, warnings, hints, interferences, detachedParts, and FEA/DFM metrics. For structural builds call inspect_build({ buildId, section: "fea" }) (check buildOk as well as feaOk). Inspect key angles/cuts visually via inspect_build({ buildId, section: "view", view: "back" | "bottom" | "iso_back", sectionPct: 50, colorBy: "fea" | "overhang" | "mold_draft" }) and 2.5D slice layers via inspect_build({ buildId, section: "slice" | "layer" }).\n4. Amend: iterate with patch_design({ buildId, newBuildId, patch }) or optimize_design({ buildId, goals, lock, objective }) (use maxMassG for solid mass or maxFilamentG for sliced filament mass; PNG is opt-in to keep tokens low). Eject via inspect_build({ section: "codemode" }) if custom geometry is needed.\n5. Gate & Export: verify diff_builds({ beforeId, afterId }), confirm ok=true with all constraints met and warnings resolved, then call export_artifacts({ buildId, outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
           },
         }],
       });

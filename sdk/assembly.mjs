@@ -227,7 +227,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           feaEnvelopes = frameModel.solveEnvelopes(feaComboList, frameStations);
           if (feaEnvelopes.ok) {
             const govEntry = feaComboList.find((c) => c.name === feaEnvelopes.governingStressCombo) || feaComboList[0];
-            fea = frameModel.solve(govEntry.factors || govEntry, frameStations);
+            fea = frameModel.solve(govEntry.factors || govEntry, frameStations, { suppressUnusedCaseWarn: true });
             if (fea?.ok) {
               fea.envelopes = feaEnvelopes;
               fea.summary.maxDisp = Math.max(fea.summary.maxDisp, feaEnvelopes.summary.maxDisp ?? 0);
@@ -378,7 +378,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
       if (fea?.ok && feaJoints) fea.joints = feaJoints;
 
-      const feaWarnings = fea?.warnings || [];
+      const feaWarnings = [...new Set([
+        ...(Array.isArray(feaEnvelopes?.warnings) ? feaEnvelopes.warnings : []),
+        ...(Array.isArray(fea?.warnings) ? fea.warnings : []),
+      ])];
+      if (fea && feaWarnings.length > 0) fea.warnings = feaWarnings;
       const feaHotspots = fea?.ok ? (fea.hotspots || []) : [];
       let feaZeroLoadError = false;
       for (const fw of feaWarnings) {
@@ -386,6 +390,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (fw.includes('apply 0 load')) {
           feaZeroLoadError = true;
           hints.push('Match comboFactors keys in withFrame(fm, comboFactors) to the load case names passed to add*Load().');
+        } else if (fw.includes('were NOT included in the FEA solve')) {
+          hints.push('Include all loaded case names (e.g. "Dead": 1.0 or 1.2 when addSelfWeight is true) in combo/combos.');
         }
       }
       if (fea && !fea.ok) {

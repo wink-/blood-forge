@@ -17,6 +17,7 @@ import {
   diffReports,
   export3MF,
   exportDXF,
+  patchSpec,
   renderBlueprintSVG,
   renderShopMarkdown,
 } from '../sdk/index.mjs';
@@ -37,7 +38,7 @@ const CLI_BOOL_FLAGS = new Set([
   '--no-edges', '--auto-orient', '--help', '-h',
 ]);
 const CLI_VALUE_FLAGS = new Set([
-  '--spec', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
+  '--spec', '--patch', '--write-spec', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
   '--infill', '--kerf', '--tool-radius', '--dogbone', '--diff', '--color-by',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height',
@@ -88,12 +89,14 @@ function suggestFlag(flag) {
 
 function printUsage(subcmd = 'help') {
   const optimizeHelp = [
+    '  Iterate:  --patch <file.json|JSON>  Apply partial patch (addCutouts, removeCutoutIndex, addParts, removeParts, addMembers, addLoads)',
+    '            --write-spec <file.json>  Save winning/patched normalized spec JSON when checks pass',
     '  Optimize: --optimize <file.json|JSON>',
-    '            Keys: goals|constraints, objective (mass|waste|sheets|sticks|deflection|safetyFactor|volume),',
+    '            Keys: goals|constraints, objective (mass|filament|waste|sheets|sticks|deflection|safetyFactor|volume),',
     '                  direction (min|max), search ({param:[...]|{min,max,step}}), lock (["param",...]), title, maxEvaluations',
     '            Goals: ok, minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange ([lo,hi]),',
-    '                   maxSheets, maxSticks, maxWeightKg, maxMassG, zeroInterference, zeroUndercuts,',
-    '                   zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate',
+    '                   maxSheets, maxSticks, maxWeightKg, maxMassG (solid est.), maxFilamentG (sliced),',
+    '                   zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate',
   ].join('\n');
   const commonFlags = [
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
@@ -106,7 +109,7 @@ function printUsage(subcmd = 'help') {
     '  Exit codes: 0 = ok:true, 1 = build failed checks (ok:false) or runtime error, 2 = usage / unknown flag error',
   ].join('\n');
   if (subcmd === 'design') {
-    console.log(`blood-forge design --spec <file.json|JSON> [--optimize <file.json|JSON>] [flags]\n\n${optimizeHelp}\n${commonFlags}`);
+    console.log(`blood-forge design --spec <file.json|JSON> [--patch <file.json|JSON>] [--write-spec <file.json>] [--optimize <file.json|JSON>] [flags]\n\n${optimizeHelp}\n${commonFlags}`);
   } else if (subcmd === 'run') {
     console.log(`blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [flags]\n\n${commonFlags}`);
   } else if (subcmd === 'diff') {
@@ -197,6 +200,7 @@ function makeHint(err) {
   if (msg.includes('empty CrossSection')) return 'Check inward CrossSection.offset() delta — it exceeded half the narrowest wall thickness.';
   if (msg.includes('exceeds stockLen')) return 'Split the long member into shorter segments or pass a larger stockLen to optimizeCutList().';
   if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') return 'Ensure your script is valid JS/ESM exporting `async function build(forge, params)`.';
+  if (err?.name === 'RuntimeError' || msg.includes('unreachable') || msg.includes('RuntimeError')) return 'A Blood WASM kernel trapped on degenerate or extreme geometry. Check modifier parameters (chamfer/fillet/shell distance), valid watertight CrossSection/Solid inputs, and report a repro if valid geometry trapped.';
   return 'Run `node bin/blood-forge.mjs docs`, `builders`, or `types` for exact API conventions.';
 }
 
@@ -517,12 +521,18 @@ if (cmd === 'design') {
   try {
     const specRaw = flagVal('--spec');
     if (!specRaw) {
-      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--patch <file.json|JSON>] [--write-spec <file.json>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
       process.exit(2);
     }
-    const spec = existsSync(resolve(specRaw)) ? JSON.parse(readFileSync(resolve(specRaw), 'utf8')) : JSON.parse(specRaw);
+    let spec = existsSync(resolve(specRaw)) ? JSON.parse(readFileSync(resolve(specRaw), 'utf8')) : JSON.parse(specRaw);
+    const patchRaw = flagVal('--patch');
+    if (patchRaw) {
+      const patchObj = existsSync(resolve(patchRaw)) ? JSON.parse(readFileSync(resolve(patchRaw), 'utf8')) : JSON.parse(patchRaw);
+      spec = patchSpec(spec, patchObj);
+    }
     const titleFlag = flagVal('--title');
     if (titleFlag) spec.title = titleFlag;
+    const writeSpecPath = flagVal('--write-spec');
     const optRaw = flagVal('--optimize');
     const forge = await createForge();
     let res;
@@ -558,7 +568,7 @@ if (cmd === 'design') {
       summary.hints = Array.isArray(summary.hints) ? summary.hints : [];
       summary.warnings.push(`Optimization failed: ${optMeta.explanation}`);
       summary.hints.push('Inspect optimization.constraintChecks and widen search ranges or adjust lock/goals, then re-run.');
-      if (anyArtifactRequested) {
+      if (anyArtifactRequested || writeSpecPath) {
         artifactNotes.push('Artifacts skipped: --optimize did not satisfy all constraints (metAllConstraints=false). Fix goals/search/lock and re-run to write deliverables.');
       }
     } else {
@@ -583,6 +593,12 @@ if (cmd === 'design') {
         wantCodemode: args.includes('--codemode'),
         wantJson: args.includes('--json'),
       }));
+      if (writeSpecPath && !printBedFailed && res.ok) {
+        const absSpecPath = resolve(writeSpecPath);
+        mkdirSync(dirname(absSpecPath), { recursive: true });
+        writeFileSync(absSpecPath, JSON.stringify(res.spec || optMeta?.bestSpec || spec, null, 2), 'utf8');
+        filesWritten.push(absSpecPath);
+      }
     }
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;

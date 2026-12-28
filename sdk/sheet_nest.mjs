@@ -185,6 +185,137 @@ function _snContourPathD(contours, ox, oy, scale) {
   return segs.join(' ');
 }
 
+function _snPtInRing(xy, s, e, x, y) {
+  let inside = false;
+  for (let i = s, j = e - 1; i < e; j = i++) {
+    const xi = xy[i * 2], yi = xy[i * 2 + 1];
+    const xj = xy[j * 2], yj = xy[j * 2 + 1];
+    if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-12) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function _snMinDistToRing(xy, s, e, x, y) {
+  let best2 = Infinity;
+  for (let i = s, j = e - 1; i < e; j = i++) {
+    const ax = xy[j * 2], ay = xy[j * 2 + 1];
+    const bx = xy[i * 2], by = xy[i * 2 + 1];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len2)) : 0;
+    const px = ax + t * dx, py = ay + t * dy;
+    const d2 = (x - px) * (x - px) + (y - py) * (y - py);
+    if (d2 < best2) best2 = d2;
+  }
+  return Math.sqrt(best2);
+}
+
+function _snPickLabelPos(part, labelWmm = 0, labelHmm = 0) {
+  const cx0 = part.x + part.width * 0.5;
+  const cy0 = part.y + part.height * 0.5;
+  const c = part.contours;
+  if (!c || !c.offsets || c.offsets.length <= 1 || !c.xy) return [cx0, cy0];
+  const xy = c.xy;
+  const off = c.offsets;
+  const nVerts = Math.floor(xy.length / 2);
+  const ringRanges = [];
+  for (let r = 0; r < off.length; r++) {
+    const s = off[r];
+    const e = r + 1 < off.length ? off[r + 1] : nVerts;
+    if (e - s >= 3) ringRanges.push([s, e]);
+  }
+  if (ringRanges.length <= 1) return [cx0, cy0];
+  const minDim = Math.max(1e-6, Math.min(part.width, part.height));
+  const halfW = Math.max(0, labelWmm * 0.5);
+  const halfH = Math.max(0, labelHmm * 0.5);
+
+  const isSolid = (x, y) => {
+    let parity = 0;
+    for (const [s, e] of ringRanges) {
+      if (_snPtInRing(xy, s, e, x, y)) parity ^= 1;
+    }
+    return parity === 1;
+  };
+  const minDistAll = (x, y) => {
+    let minD = Infinity;
+    for (const [s, e] of ringRanges) {
+      const d = _snMinDistToRing(xy, s, e, x, y);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+  const minDistHole = (x, y) => {
+    let minD = Infinity;
+    for (let r = 1; r < ringRanges.length; r++) {
+      const [s, e] = ringRanges[r];
+      const d = _snMinDistToRing(xy, s, e, x, y);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+  const samplePts = (x, y) => [
+    [x, y],
+    [x - halfW * 0.85, y],
+    [x + halfW * 0.85, y],
+    [x, y - halfH * 0.45],
+    [x, y + halfH * 0.45],
+  ];
+
+  // Fast keep centered if all 5 footprint points are solid and clear of interior holes.
+  const cPts = samplePts(cx0, cy0);
+  const cAllSolid = cPts.every(([px, py]) => isSolid(px, py));
+  const cHoleClear = Math.min(...cPts.map(([px, py]) => minDistHole(px, py)));
+  if (cAllSolid && cHoleClear >= Math.max(0.06 * minDim, halfH * 0.6)) return [cx0, cy0];
+
+  const padX = Math.min(part.width * 0.1, Math.max(2, halfW + 2));
+  const minX = part.x + padX;
+  const maxX = part.x + part.width - padX;
+  const useFixedX = minX >= maxX;
+
+  const padY = Math.min(part.height * 0.15, Math.max(2, halfH * 0.75 + 2));
+  const minY = part.y + padY;
+  const maxY = part.y + part.height - padY;
+  const useFixedY = minY >= maxY;
+
+  const cands = [];
+  for (const fy of [0.14, 0.20, 0.28, 0.72, 0.80, 0.86]) {
+    const ry = part.y + part.height * fy;
+    const cy = useFixedY ? cy0 : Math.max(minY, Math.min(maxY, ry));
+    cands.push([cx0, cy]);
+  }
+  const steps = 5;
+  for (let ix = 0; ix < steps; ix++) {
+    const x = useFixedX ? cx0 : (minX + ((maxX - minX) * ix) / (steps - 1));
+    for (let iy = 0; iy < steps; iy++) {
+      const y = useFixedY ? cy0 : (minY + ((maxY - minY) * iy) / (steps - 1));
+      cands.push([x, y]);
+    }
+  }
+
+  let bestScore = -Infinity;
+  let best = [cx0, cy0];
+  for (const [x, y] of cands) {
+    if (!isSolid(x, y)) continue;
+    const pts = samplePts(x, y);
+    let solidCount = 0;
+    let minHoleClear = Infinity;
+    for (const [px, py] of pts) {
+      if (isSolid(px, py)) solidCount++;
+      const hd = minDistHole(px, py);
+      if (hd < minHoleClear) minHoleClear = hd;
+    }
+    const minAnyClear = minDistAll(x, y);
+    const score = solidCount * 1000 + Math.min(minHoleClear, minAnyClear) * 2 - 0.18 * Math.abs(x - cx0) - 0.04 * Math.abs(y - cy0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = [x, y];
+    }
+  }
+  return best;
+}
+
 function _snRenderPart(part, ox, oy, scale, clipId) {
   const px = ox + part.x * scale;
   const py = oy + part.y * scale;
@@ -220,8 +351,6 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
     );
   }
 
-  const cx = px + pw * 0.5;
-  const cy = py + ph * 0.5;
   if (pw >= 48 && ph >= 32) {
     const labelFs = Math.min(12, Math.max(8.5, Math.min(pw / 9, ph / 3.4)));
     const dimFs = Math.min(10, Math.max(7.5, labelFs - 1.5));
@@ -229,7 +358,15 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
     const maxDimChars = Math.floor((pw - 8) / (dimFs * 0.58));
     const showLabel = _snTruncate(part.label, maxLabelChars);
     const showDim = dimText.length <= maxDimChars ? dimText : `${Math.round(part.width)}×${Math.round(part.height)}`;
-    const ty = (badgeReserve > 0 && ph < 50) ? cy + 4 : cy;
+    const labelWmm = Math.max(showLabel.length * labelFs * 0.62, showDim.length * dimFs * 0.58) / Math.max(1e-6, scale);
+    const labelHmm = (labelFs + dimFs + 4) / Math.max(1e-6, scale);
+    const [lxMm, lyMm] = _snPickLabelPos(part, labelWmm, labelHmm);
+    const cx = ox + lxMm * scale;
+    const cy = oy + lyMm * scale;
+    const rawTy = (badgeReserve > 0 && ph < 50 && Math.abs(lyMm - (part.y + part.height * 0.5)) < 1) ? cy + 4 : cy;
+    const tyMin = py + labelFs + 2;
+    const tyMax = py + ph - dimFs - 2;
+    const ty = tyMin <= tyMax ? Math.max(tyMin, Math.min(tyMax, rawTy)) : cy;
     lines.push(
       `<text x="${_snFmt(cx)}" y="${_snFmt(ty - dimFs * 0.25)}" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${_snFmt(labelFs)}" font-weight="600" text-anchor="middle">${_snEscXml(showLabel)}</text>`,
       `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.95)}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(showDim)}</text>`,
@@ -239,10 +376,18 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
     const availW = Math.max(8, pw - 6 - (ph < 28 ? badgeReserve : 0));
     const maxChars = Math.floor(availW / (fs * 0.62));
     const shortTxt = _snTruncate(part.label, maxChars) || (part.rotated ? '↻' : '');
-    const tx = px + Math.max(4, availW * 0.5);
+    const labelWmm = (shortTxt.length * fs * 0.62) / Math.max(1e-6, scale);
+    const labelHmm = (fs + 2) / Math.max(1e-6, scale);
+    const [lxMm, lyMm] = _snPickLabelPos(part, labelWmm, labelHmm);
+    const cx = ox + lxMm * scale;
+    const cy = oy + lyMm * scale;
+    const tx = part.contours && part.contours.offsets?.length > 1 ? cx : (px + Math.max(4, availW * 0.5));
+    const tyMin = py + fs * 0.55 + 1;
+    const tyMax = py + ph - fs * 0.55 - 1;
+    const ty = tyMin <= tyMax ? Math.max(tyMin, Math.min(tyMax, cy)) : cy;
     if (shortTxt) {
       lines.push(
-        `<text x="${_snFmt(tx)}" y="${_snFmt(cy + fs * 0.35)}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="${_snFmt(fs)}" text-anchor="middle">${_snEscXml(shortTxt)}</text>`,
+        `<text x="${_snFmt(tx)}" y="${_snFmt(ty + fs * 0.35)}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="${_snFmt(fs)}" text-anchor="middle">${_snEscXml(shortTxt)}</text>`,
       );
     }
   }

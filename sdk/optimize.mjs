@@ -44,6 +44,13 @@ function _opExtractMetric(report, objective) {
   if (objective === 'sticks') return Number(report?.cutList?.sticksUsed ?? m.sticksNeeded ?? m.boards8ftNeeded ?? Infinity);
   if (objective === 'deflection') return Number(report?.fea?.summary?.maxDisp ?? m.maxDeflectionMm ?? Infinity);
   if (objective === 'safetyFactor') return Number(report?.fea?.summary?.minSafetyFactor ?? m.safetyFactor ?? 0);
+  if (objective === 'filament') {
+    if (!Number.isFinite(report?.sliceSummary?.massG?.total) && typeof report?.slice === 'function') {
+      try { report.sliceSummary = report.slice({ autoOrient: true }); } catch { /* ignore */ }
+    }
+    if (Number.isFinite(report?.sliceSummary?.massG?.total)) return report.sliceSummary.massG.total;
+    return Number(m.estimatedMassG ?? Infinity);
+  }
   if (objective === 'volume') return Number(m.volumeCm3 ?? Infinity);
   if (Number.isFinite(m[objective])) return m[objective];
   return Number(m.volumeCm3 ?? 0);
@@ -54,7 +61,7 @@ const _opValidGoalTopKeys = new Set([
 ]);
 const _opValidConstraintKeys = new Set([
   'ok', 'minSafetyFactor', 'minBucklingSF', 'minJointSF', 'maxDeflectionMm', 'tongueWeightRange',
-  'maxSheets', 'maxSticks', 'maxWeightKg', 'maxMassG', 'zeroInterference', 'zeroUndercuts',
+  'maxSheets', 'maxSticks', 'maxWeightKg', 'maxMassG', 'maxFilamentG', 'zeroInterference', 'zeroUndercuts',
   'zeroShallowDraft', 'minDraftDeg', 'fitsSinglePrintPlate', 'bedW', 'bedD',
 ]);
 const _opConstraintAliases = {
@@ -62,6 +69,8 @@ const _opConstraintAliases = {
   maxCuredKg: 'maxWeightKg',
   maxFrameMassKg: 'maxWeightKg',
   maxMassKg: 'maxWeightKg',
+  maxSlicedMassG: 'maxFilamentG',
+  maxSlicedG: 'maxFilamentG',
   minSF: 'minSafetyFactor',
   minYieldSF: 'minSafetyFactor',
   minDraft: 'minDraftDeg',
@@ -220,6 +229,13 @@ function _opCheckConstraints(report, constraints = {}) {
   if (constraints.maxMassG !== undefined) {
     const mg = report?.metrics?.estimatedMassG ?? Infinity;
     add('maxMassG', mg <= constraints.maxMassG, mg, `<= ${constraints.maxMassG}`);
+  }
+  if (constraints.maxFilamentG !== undefined) {
+    if (!Number.isFinite(report?.sliceSummary?.massG?.total) && typeof report?.slice === 'function') {
+      try { report.sliceSummary = report.slice({ autoOrient: true }); } catch { /* ignore */ }
+    }
+    const fg = Number.isFinite(report?.sliceSummary?.massG?.total) ? report.sliceSummary.massG.total : Infinity;
+    add('maxFilamentG', fg <= constraints.maxFilamentG, Number.isFinite(fg) ? Number(fg.toFixed(2)) : null, `<= ${constraints.maxFilamentG}`);
   }
   if (constraints.zeroInterference) {
     const cnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;

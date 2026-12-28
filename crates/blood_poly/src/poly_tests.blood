@@ -1034,3 +1034,62 @@ test "solid_shell_3d open-top, closed, pipe genus=1, chained chamfer+shell, and 
     assert r_ov.is_manifold && r_ov.volume > 0.0
 }
 
+test "solid_chamfer_3d and solid_shell_3d handle multi-hole 9-lobe cycloid slivers without trapping" {
+    let n_pts: u64 = 108
+    let outer_xy: Vec<f64> = []
+    let outer_off: [u32; 1] = [0u32]
+    for i in 0..n_pts {
+        let t: f64 = std.f64.TAU * i.to_f64() / n_pts.to_f64()
+        let r: f64 = 48.0 + 3.0 * std.f64.sin(9.0 * t)
+        outer_xy.push(r * std.f64.cos(t))
+        outer_xy.push(r * std.f64.sin(t))
+    }
+    let cs: CrossSection = cs_from_flat(outer_xy.view_of(), outer_off)
+
+    // Subtract center bore (r=12, 24 segs)
+    let c_xy: Vec<f64> = []
+    let one_off: [u32; 1] = [0u32]
+    for i in 0..24 {
+        let a: f64 = std.f64.TAU * i.to_f64() / 24.0
+        c_xy.push(12.0 * std.f64.cos(a))
+        c_xy.push(12.0 * std.f64.sin(a))
+    }
+    cs = cs_boolean(1u32, cs, cs_from_flat(c_xy.view_of(), one_off))
+
+    // Subtract 3 bolt holes (r=4, 18 segs) at 45 deg offset on r=24 (reproduces ~4.9e-15 cap sliver!)
+    for k in 0..3 {
+        let ang: f64 = (std.f64.PI / 4.0) + (k.to_f64() / 4.0) * std.f64.TAU
+        let hx: f64 = 24.0 * std.f64.cos(ang)
+        let hy: f64 = 24.0 * std.f64.sin(ang)
+        let h_xy: Vec<f64> = []
+        for i in 0..18 {
+            let a: f64 = std.f64.TAU * i.to_f64() / 18.0
+            h_xy.push(hx + 4.0 * std.f64.cos(a))
+            h_xy.push(hy + 4.0 * std.f64.sin(a))
+        }
+        cs = cs_boolean(1u32, cs, cs_from_flat(h_xy.view_of(), one_off))
+    }
+
+    let rotor: Mesh = solid_extrude(cs, 22.0, 1u32, 0.0, 1.0, 1.0)
+    let (ch_all, e_all, _cl_all, _app_all) = solid_chamfer_3d(rotor.verts.view_of(), rotor.tris.view_of(), 1.0, 1u32, 30.0, 0u32, 1u32)
+    assert e_all > 0u32
+    let r_all: MeshReport = validate_mesh(ch_all.verts.view_of(), ch_all.tris.view_of())
+    assert r_all.is_manifold && r_all.open_edges == 0u32 && r_all.non_manifold_edges == 0u32 && r_all.volume > 0.0
+
+    let (ch_hz, e_hz, _cl_hz, _app_hz) = solid_chamfer_3d(rotor.verts.view_of(), rotor.tris.view_of(), 1.0, 1u32, 30.0, 6u32, 1u32)
+    assert e_hz > 0u32
+    let r_hz: MeshReport = validate_mesh(ch_hz.verts.view_of(), ch_hz.tris.view_of())
+    assert r_hz.is_manifold && r_hz.open_edges == 0u32 && r_hz.non_manifold_edges == 0u32 && r_hz.volume > 0.0
+
+    let (fl_hz, e_fl, _cl_fl, _app_fl) = solid_chamfer_3d(rotor.verts.view_of(), rotor.tris.view_of(), 0.8, 3u32, 30.0, 6u32, 1u32)
+    assert e_fl > 0u32
+    let r_fl: MeshReport = validate_mesh(fl_hz.verts.view_of(), fl_hz.tris.view_of())
+    assert r_fl.is_manifold && r_fl.open_edges == 0u32 && r_fl.non_manifold_edges == 0u32 && r_fl.volume > 0.0
+
+    let (sh, op_sh, _cl_sh, _app_sh) = solid_shell_3d(rotor.verts.view_of(), rotor.tris.view_of(), 1.5, 1u32, [], 3.0, 1u32)
+    assert op_sh == 1u32
+    let r_sh: MeshReport = validate_mesh(sh.verts.view_of(), sh.tris.view_of())
+    assert r_sh.is_manifold && r_sh.open_edges == 0u32 && r_sh.non_manifold_edges == 0u32 && r_sh.volume > 0.0
+}
+
+

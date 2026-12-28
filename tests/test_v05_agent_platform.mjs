@@ -229,6 +229,7 @@ try {
       goals: { minSafetyFactor: 2.2, tongueWeightRange: [11, 14] },
       objective: 'mass',
       newBuildId: 'trailer_opt',
+      includeBlueprintPng: true,
     },
   });
   assert.equal(JSON.parse(optMcp.content[0].text).metAllConstraints, true);

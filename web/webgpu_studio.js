@@ -685,7 +685,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     const maxDim = Number.isFinite(minX)
       ? Math.max(maxX - minX, maxY - minY, maxZ - minZ, 100)
       : Math.max(res.camera?.dist ? res.camera.dist * 0.5 : 1000, 100);
-    return Math.max(1, Math.min(18, Math.floor((maxDim * 0.12) / maxDisp)));
+    const spanY = Number.isFinite(minY) ? Math.max(maxY - minY, 100) : maxDim;
+    const visualBudget = Math.min(maxDim * 0.12, spanY * 0.30);
+    return Math.max(1, Math.min(18, Math.floor(visualBudget / maxDisp)));
   }
 
   function rebuildMesh() {

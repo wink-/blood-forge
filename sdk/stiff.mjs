@@ -50,6 +50,10 @@ export const Catalog = {
     shs_2x2x0120: rectTube(50.8, 50.8, 3.05),
     rhs_2x4x0120: rectTube(50.8, 101.6, 3.05),
     shs_1_5x1_5x0120: rectTube(38.1, 38.1, 3.05),
+    shs_3x3x0188: rectTube(76.2, 76.2, 4.76),
+    shs_4x4x0250: rectTube(101.6, 101.6, 6.35),
+    rhs_2x6x0188: rectTube(50.8, 152.4, 4.76),
+    rhs_3x5x0188: rectTube(76.2, 127.0, 4.76),
     // Dimensional lumber (actual dressed mm)
     lumber_1x4: rectTube(19.05, 88.9, 0),
     lumber_1x6: rectTube(19.05, 139.7, 0),
@@ -230,7 +234,43 @@ export function createStiffApi(ex) {
       this.distLoads.push({ mi, dir: d, w1, w2, x1, x2: x2 === null ? L : x2, caseId: this._caseId(caseName) });
       return this;
     }
-    solve(comboFactors = { Default: 1.0 }, nStations = 11) {
+    _checkComboWarnings(comboList, suppressUnused = false) {
+      const solveWarnings = [];
+      const seenUnknown = new Set();
+      const loadedCaseIds = new Set([
+        ...this.nodalLoads.map((l) => l.caseId),
+        ...this.ptLoads.map((l) => l.caseId),
+        ...this.distLoads.map((l) => l.caseId),
+      ]);
+      const activeLoadedCaseIds = new Set();
+      for (const cf of (comboList || [])) {
+        for (const [cname, factor] of Object.entries(cf || {})) {
+          if (Number(factor) !== 0 && !this.cases.has(cname) && !seenUnknown.has(cname)) {
+            seenUnknown.add(cname);
+            const defined = Array.from(this.cases.keys()).join(', ');
+            solveWarnings.push(`Load combo references unknown load case "${cname}" (factor=${factor}). Defined cases: ${defined}.`);
+          }
+        }
+        for (const [cname, cid] of this.cases.entries()) {
+          const fac = Number(cf?.[cname] ?? 0);
+          if (loadedCaseIds.has(cid) && Math.abs(fac) > 0) activeLoadedCaseIds.add(cid);
+        }
+      }
+      if (loadedCaseIds.size > 0 && activeLoadedCaseIds.size === 0) {
+        const loadedNames = Array.from(this.cases.entries())
+          .filter(([, cid]) => loadedCaseIds.has(cid))
+          .map(([cname]) => cname)
+          .join(', ');
+        solveWarnings.push(`Model defines loads in case(s) [${loadedNames}], but active comboFactors apply 0 load. Check case names in solve(comboFactors).`);
+      } else if (!suppressUnused && loadedCaseIds.size > activeLoadedCaseIds.size) {
+        const unusedNames = Array.from(this.cases.entries())
+          .filter(([, cid]) => loadedCaseIds.has(cid) && !activeLoadedCaseIds.has(cid))
+          .map(([cname]) => cname);
+        solveWarnings.push(`Model defines loads in case(s) [${unusedNames.join(', ')}] that have 0 factor in all active load combos — those loads were NOT included in the FEA solve. Add them to combo/combos (e.g. "Dead": 1.0 or 1.2) or remove unused loads.`);
+      }
+      return solveWarnings;
+    }
+    solve(comboFactors = { Default: 1.0 }, nStations = 11, opts = {}) {
       const nn = this.nodes.length;
       const nm = this.members.length;
       if (nn < 2 || nm < 1) {
@@ -273,30 +313,9 @@ export function createStiffApi(ex) {
       const dlArr = new Float64Array(this.distLoads.length * 7);
       this.distLoads.forEach((l, i) => dlArr.set([l.mi, l.dir, l.w1, l.w2, l.x1, l.x2, l.caseId], i * 7));
       const facArr = new Float64Array(Math.max(1, this.cases.size));
-      const solveWarnings = [];
-      for (const [cname, factor] of Object.entries(comboFactors || {})) {
-        if (factor !== 0 && !this.cases.has(cname)) {
-          const defined = Array.from(this.cases.keys()).join(', ');
-          solveWarnings.push(`Load combo references unknown load case "${cname}" (factor=${factor}). Defined cases: ${defined}.`);
-        }
-      }
-      const loadedCaseIds = new Set([
-        ...this.nodalLoads.map((l) => l.caseId),
-        ...this.ptLoads.map((l) => l.caseId),
-        ...this.distLoads.map((l) => l.caseId),
-      ]);
-      let activeLoadedFactorSum = 0;
+      const solveWarnings = this._checkComboWarnings([comboFactors], Boolean(opts?.suppressUnusedCaseWarn));
       for (const [cname, cid] of this.cases.entries()) {
-        const fac = comboFactors?.[cname] ?? 0;
-        facArr[cid] = fac;
-        if (loadedCaseIds.has(cid)) activeLoadedFactorSum += Math.abs(fac);
-      }
-      if (loadedCaseIds.size > 0 && activeLoadedFactorSum === 0) {
-        const loadedNames = Array.from(this.cases.entries())
-          .filter(([, cid]) => loadedCaseIds.has(cid))
-          .map(([cname]) => cname)
-          .join(', ');
-        solveWarnings.push(`Model defines loads in case(s) [${loadedNames}], but active comboFactors apply 0 load. Check case names in solve(comboFactors).`);
+        facArr[cid] = comboFactors?.[cname] ?? 0;
       }
 
       return withArena(ex, (a) => {
@@ -675,6 +694,7 @@ export function createStiffApi(ex) {
       }
       const nCases = Math.max(1, this.cases.size);
       const nCombos = comboList.length;
+      const envWarnings = this._checkComboWarnings(comboList.map((cl) => cl.factors || cl), false);
       const combosFlat = new Float64Array(nCombos * nCases);
       for (let c = 0; c < nCombos; c++) {
         const facMap = comboList[c].factors || comboList[c];
@@ -719,7 +739,7 @@ export function createStiffApi(ex) {
               hint: `Node "${this.nodes[failIdx]?.name ?? `#${failIdx}`}" is unrestrained in ${dofNames[failDof] ?? failDof}.`,
             };
           }
-          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic };
+          return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic, warnings: envWarnings };
         }
         const rcs = outCS.read();
         const rem = outEM.read();
@@ -773,6 +793,7 @@ export function createStiffApi(ex) {
           governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
           combos: comboResults,
           members: envMembers,
+          warnings: envWarnings,
         };
       });
     }
