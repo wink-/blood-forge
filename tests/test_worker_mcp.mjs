@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as sdk from '../sdk/index.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VERSION } from '../sdk/version.mjs';
-import { createMcpWorkerHandler } from '../workers/mcp/handler.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = resolve(ROOT, 'workers/mcp/dist');
@@ -20,22 +19,27 @@ assert.ok(!/from\s+['"]node:|import\s*\(/.test(workerSrc), 'worker.mjs must not 
 assert.ok(!/\bAsyncFunction\b|\bnew\s+Function\b|\beval\s*\(/.test(workerSrc.replace(/\/\/.*$/gm, '')), 'worker.mjs must not contain dynamic eval/Function');
 console.log(`  PASS  worker.mjs bundled & syntax-verified (${(workerSrc.length / 1024).toFixed(1)} KB, 0 node:/eval)`);
 
-// 2. Instantiate handler with precompiled real WebAssembly.Module instances.
-const polyWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_poly.wasm')));
-const stiffWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_stiff.wasm')));
-const renderWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_render.wasm')));
-const handler = createMcpWorkerHandler({
-  sdk,
-  polyWasm,
-  stiffWasm,
-  renderWasm,
-  docs: {
-    llms: readFileSync(resolve(ROOT, 'llms.txt'), 'utf8'),
-    skill: readFileSync(resolve(ROOT, 'SKILL.md'), 'utf8'),
-    types: readFileSync(resolve(ROOT, 'sdk/index.d.ts'), 'utf8'),
-  },
-  version: VERSION,
-});
+// 2. Load and execute the ACTUAL bundled worker.mjs (rewriting only the 3 top static .wasm ES module imports).
+const tmpDir = mkdtempSync(join(tmpdir(), 'bf-worker-bundle-'));
+try {
+  let wasmImportsReplaced = 0;
+  const patchedWorkerSrc = workerSrc.replace(
+    /^import\s+(polyWasm|stiffWasm|renderWasm)\s+from\s+'\.\/(blood_(?:poly|stiff|render)\.wasm)';$/gm,
+    (_, ident, file) => {
+      wasmImportsReplaced += 1;
+      const wasmPath = JSON.stringify(resolve(DIST, file));
+      return `const ${ident} = new WebAssembly.Module(__bfReadFileSync(${wasmPath}));`;
+    },
+  );
+  assert.equal(wasmImportsReplaced, 3, `Expected to rewrite 3 static .wasm imports in worker.mjs, got ${wasmImportsReplaced}`);
+  const testEntryPath = join(tmpDir, 'worker.test.mjs');
+  writeFileSync(
+    testEntryPath,
+    `import { readFileSync as __bfReadFileSync } from 'node:fs';\n${patchedWorkerSrc}`,
+    'utf8',
+  );
+  const { default: handler } = await import(pathToFileURL(testEntryPath).href);
+  assert.equal(typeof handler?.fetch, 'function', 'Bundled worker.mjs must default-export { fetch }');
 
 const rpc = async (body, headers = {}) => {
   const res = await handler.fetch(new Request('https://blood-forge-mcp.example/mcp', {
@@ -186,3 +190,6 @@ assert.ok(diffObj.metricsDelta && diffObj.cutListDelta, `Expected metricsDelta a
 console.log('  PASS  get_catalog, design, patch_design, optimize_design, inspect_spec (explode+callouts & cutlist SVG), export_inline, diff_builds');
 
 console.log('\nALL Cloudflare Workers remote MCP tests PASSED');
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
+}

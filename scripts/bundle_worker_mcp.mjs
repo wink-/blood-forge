@@ -26,7 +26,7 @@ function stripModule(src) {
 
 function sanitizeCodemodeForWorker(src) {
   return stripModule(src)
-    .replace(/\/\*\*[\s\S]*?AsyncFunction[\s\S]*?\*\//, '// Codemode JSDoc stripped for Cloudflare Workers')
+    .replace(/\/\*\*(?:(?!\*\/)[\s\S])*?AsyncFunction(?:(?!\*\/)[\s\S])*?\*\//g, '// Codemode JSDoc stripped for Cloudflare Workers')
     .replace(/^const AsyncFunction\s*=.*;$/m, '// AsyncFunction stripped for Cloudflare Workers')
     .replace(
       /async function compileCodemodeScript\([\s\S]*?\n\}/,
@@ -127,6 +127,9 @@ if (/from\s+['"]node:|import\s*\(/.test(workerBundle)) {
 }
 if (/\bAsyncFunction\b|\bnew\s+Function\b|\beval\s*\(/.test(workerBundle.replace(/\/\/.*$/gm, ''))) {
   throw new Error('Worker bundle contains forbidden dynamic code evaluation (eval / Function / AsyncFunction)!');
+}
+if (!workerBundle.includes('function normalizeCodemodeScript(')) {
+  throw new Error('Worker bundle is missing normalizeCodemodeScript!');
 }
 
 writeFileSync(resolve(OUT_DIR, 'worker.mjs'), workerBundle, 'utf8');
