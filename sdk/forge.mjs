@@ -8,6 +8,7 @@ import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
 import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
+import { renderCutListSVG } from './cut_list.mjs';
 import { exportDXF, exportCutSVG, checkDxfClearance } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { units } from './units.mjs';
@@ -26,7 +27,7 @@ export async function createForge(opts = {}) {
     instantiateKernel(stiffBytes),
     instantiateKernel(renderBytes),
   ]);
-  const poly = createPolyApi(polyEx);
+  const poly = createPolyApi(polyEx, Catalog);
   const stiff = createStiffApi(stiffEx);
   const render = createRenderApi(renderEx);
   const forge = {
@@ -53,6 +54,7 @@ export async function createForge(opts = {}) {
     exportCutSVG: (input, svgOpts) => exportCutSVG(input, svgOpts, poly),
     checkDxfClearance,
     renderSheetNestSVG,
+    renderCutListSVG,
     renderBlueprintSVG: (input, bpOpts) => renderBlueprintSVG(input, bpOpts, render, poly),
     renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render, poly),
     renderShopMarkdown,
@@ -100,6 +102,7 @@ export {
   exportCutSVG,
   checkDxfClearance,
   renderSheetNestSVG,
+  renderCutListSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,
   packForPrintBed,

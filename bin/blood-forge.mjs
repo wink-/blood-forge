@@ -21,6 +21,7 @@ import {
   exportDXF,
   patchSpec,
   renderBlueprintSVG,
+  renderCutListSVG,
   renderShopMarkdown,
 } from '../sdk/index.mjs';
 
@@ -35,16 +36,16 @@ const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
 const CLI_BOOL_FLAGS = new Set([
-  '--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--dxf', '--print-bed',
+  '--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
   '--slice', '--layer-svg', '--layer-png', '--codemode', '--json',
-  '--no-edges', '--auto-orient', '--help', '-h',
+  '--no-edges', '--callouts', '--auto-orient', '--help', '-h',
 ]);
 const CLI_VALUE_FLAGS = new Set([
   '--spec', '--patch', '--write-spec', '--goals', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
   '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by',
-  '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--detail',
-  '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height',
-  '--eval', '--params',
+  '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--explode', '--detail',
+  '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height', '--print-speed',
+  '--bed-w', '--bed-d', '--eval', '--params',
 ]);
 const CLI_ENUMS = {
   '--color-by': ['material', 'fea', 'overhang', 'mold_draft', 'part'],
@@ -104,12 +105,12 @@ function printUsage(subcmd = 'help') {
     '                   zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance',
   ].join('\n');
   const commonFlags = [
-    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --dxf  --print-bed  --codemode  --json  --diff prev.json',
+    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
-    '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --no-edges  --detail fast|high',
+    '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high',
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
-    '           --layer-index IDX  --nozzle MM  --layer-height MM  --auto-orient',
+    '           --layer-index IDX  --nozzle MM  --layer-height MM  --print-speed MM_S  --bed-w MM  --bed-d MM  --auto-orient',
     '  Help:    --help | -h  --version | -v',
     '  Exit codes: 0 = ok:true (and review.readyToShip if --goals), 1 = build/goal checks failed or runtime error, 2 = usage / unknown flag error',
   ].join('\n');
@@ -122,7 +123,7 @@ function printUsage(subcmd = 'help') {
   } else if (subcmd === 'builders') {
     console.log('blood-forge builders [enclosure|workbench|trailer|planter|fountain|frame|assembly]\n  Print declarative builder JSON schemas (pass kind for compact single schema).');
   } else if (subcmd === 'catalog') {
-    console.log('blood-forge catalog\n  Print materials, structural sections, weld grades, bolt grades, and units/axes conventions.');
+    console.log('blood-forge catalog\n  Print materials, structural sections, weld grades, bolt grades, fasteners, and units/axes conventions.');
   } else if (subcmd === 'mcp') {
     console.log('blood-forge mcp\n  Start the zero-dependency stdio JSON-RPC 2.0 MCP server (same as blood-forge-mcp).\n  Example: npx -y blood-forge mcp');
   } else {
@@ -306,6 +307,9 @@ function parseRenderOpts() {
   const secY = flagVal('--section-y');
   if (secY !== null && Number.isFinite(Number(secY))) opts.sectionY = Number(secY);
   if (args.includes('--no-edges')) opts.edges = false;
+  const exPct = flagVal('--explode');
+  if (exPct !== null && Number.isFinite(Number(exPct))) opts.explodePct = Number(exPct);
+  if (args.includes('--callouts')) opts.callouts = true;
   const detail = flagVal('--detail');
   if (detail === 'fast' || detail === 'high') opts.detail = detail;
   return opts;
@@ -321,6 +325,8 @@ function parseSliceOpts() {
   if (wl !== null && Number.isFinite(Number(wl))) opts.wallLoops = Math.max(0, Math.round(Number(wl)));
   const inf = flagVal('--infill');
   if (inf !== null && Number.isFinite(Number(inf))) opts.infillPct = Number(inf);
+  const ps = flagVal('--print-speed');
+  if (ps !== null && Number.isFinite(Number(ps)) && Number(ps) > 0) opts.printSpeedMmS = Number(ps);
   const lp = flagVal('--layer-pct');
   if (lp !== null && Number.isFinite(Number(lp))) opts.layerPct = Number(lp);
   const ly = flagVal('--layer-y');
@@ -328,6 +334,15 @@ function parseSliceOpts() {
   const li = flagVal('--layer-index');
   if (li !== null && Number.isFinite(Number(li))) opts.layerIndex = Math.round(Number(li));
   if (args.includes('--auto-orient')) opts.autoOrient = true;
+  return opts;
+}
+
+function parseBedOpts() {
+  const opts = {};
+  const bw = flagVal('--bed-w');
+  if (bw !== null && Number.isFinite(Number(bw)) && Number(bw) > 0) opts.bedW = Number(bw);
+  const bd = flagVal('--bed-d');
+  if (bd !== null && Number.isFinite(Number(bd)) && Number(bd) > 0) opts.bedD = Number(bd);
   return opts;
 }
 
@@ -354,10 +369,10 @@ function parseMfOpts() {
 }
 
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantSheetNestSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
+  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, bedOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantSheetNestSvg, wantCutListSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
   const filesWritten = [];
   const artifactNotes = [];
-  const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantSheetNestSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
+  const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
   if (!needDir) return { filesWritten, artifactNotes };
   mkdirSync(resolve(outDir), { recursive: true });
 
@@ -415,6 +430,18 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       }
     } else if (wantSheetNestSvg) {
       artifactNotes.push('Sheet-nest SVG skipped: this design has no 2D sheetNest (only 2D sheet/panel designs emit sheet-nest SVGs).');
+    }
+  }
+  if (wantPacket || wantCutListSvg) {
+    if (res.cutList?.sticks?.length > 0) {
+      const clSvg = typeof res.toCutListSVG === 'function' ? res.toCutListSVG() : renderCutListSVG(res);
+      if (clSvg) {
+        const p = resolve(outDir, `${slug}.cut-list.svg`);
+        writeFileSync(p, clSvg, 'utf8');
+        filesWritten.push(p);
+      }
+    } else if (wantCutListSvg) {
+      artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList (only lumber/tube designs emit cut-list SVGs).');
     }
   }
   if (doDxf) {
@@ -502,7 +529,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   }
   if (doBed && bedParts.length > 0) {
     try {
-      const bed = forge.packForPrintBed(bedParts, { title: res.title || slug });
+      const bed = forge.packForPrintBed(bedParts, { title: res.title || slug, ...bedOpts });
       const b3mf = bed.to3MF(Object.keys(mfOpts).length > 0 ? mfOpts : undefined);
       if (b3mf && b3mf.byteLength > 0) {
         const p = resolve(outDir, `${slug}_bed.3mf`);
@@ -549,6 +576,7 @@ if (cmd === 'catalog') {
     sections,
     welds: Catalog.welds,
     bolts: Catalog.bolts,
+    fasteners: Catalog.fasteners,
     customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
   }, null, 2));
   process.exit(0);
@@ -591,7 +619,7 @@ if (cmd === 'design') {
   try {
     const specRaw = flagVal('--spec');
     if (!specRaw) {
-      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--patch <file.json|JSON>] [--write-spec <file.json>] [--goals <file.json|JSON>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge design --spec <file.json|JSON> [--patch <file.json|JSON>] [--write-spec <file.json>] [--goals <file.json|JSON>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--svg] [--png] [--sheet-nest-svg] [--cut-list-svg] [--dxf] [--print-bed] [--codemode] [--json] [--diff prev.json]', hint: 'Run `blood-forge builders` to inspect schemas.' } }, null, 2));
       process.exit(2);
     }
     let spec = parseJsonArg(specRaw);
@@ -616,10 +644,12 @@ if (cmd === 'design') {
       }
     }
     const goalsRaw = flagVal('--goals');
-    const goalsObj = goalsRaw ? parseJsonArg(goalsRaw) : null;
+    let goalsObj = goalsRaw ? parseJsonArg(goalsRaw) : null;
     const diffPath = flagVal('--diff');
     const prevReport = diffPath ? JSON.parse(readFileSync(resolve(diffPath), 'utf8')) : null;
     const dxfOpts = parseDxfOpts();
+    const sliceOpts = parseSliceOpts();
+    const bedOpts = parseBedOpts();
     const writeSpecPath = flagVal('--write-spec');
     const optRaw = flagVal('--optimize');
     const forge = await createForge();
@@ -628,9 +658,13 @@ if (cmd === 'design') {
     if (optRaw) {
       const goal = parseJsonArg(optRaw);
       if (titleFlag && !goal.title) goal.title = titleFlag;
+      const optGoals = goal.goals || goal.constraints;
+      if (!goalsObj && optGoals && typeof optGoals === 'object' && !Array.isArray(optGoals) && Object.keys(optGoals).length > 0) {
+        goalsObj = optGoals;
+      }
       const opt = await forge.optimize(spec, goal);
       res = opt.bestReport;
-      optMeta = { metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
+      optMeta = { ok: opt.ok, objective: opt.objective, direction: opt.direction, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
     } else {
       res = forge.design(spec);
     }
@@ -647,7 +681,7 @@ if (cmd === 'design') {
       applyDxfClearancePrecheck(res, summary, dxfOpts);
     }
     if (goalsObj) {
-      const review = buildReview(res, goalsObj, prevReport, { dxfOpts });
+      const review = buildReview(res, goalsObj, prevReport, { dxfOpts, sliceOpts, bedOpts });
       res.review = review;
       summary.review = review;
       syncWarnings(res, summary);
@@ -657,7 +691,7 @@ if (cmd === 'design') {
       summary.diff = diffReports(prevReport, diffAfter);
     }
     if (optMeta) summary.optimization = optMeta;
-    const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
+    const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
     let filesWritten = [];
     let artifactNotes = [];
     let printBedFailed = false;
@@ -676,15 +710,17 @@ if (cmd === 'design') {
         hasOutDir: Boolean(outDirFlag),
         slug,
         renderOpts: parseRenderOpts(),
-        sliceOpts: parseSliceOpts(),
+        sliceOpts,
         dxfOpts,
         mfOpts: parseMfOpts(),
+        bedOpts,
         wantPacket: args.includes('--packet'),
         wantStl: args.includes('--stl'),
         want3mf: args.includes('--3mf'),
         wantSvg: args.includes('--svg'),
         wantPng: args.includes('--png'),
         wantSheetNestSvg: args.includes('--sheet-nest-svg'),
+        wantCutListSvg: args.includes('--cut-list-svg'),
         wantDxf: args.includes('--dxf'),
         wantPrintBed: args.includes('--print-bed'),
         wantSlice: args.includes('--slice'),
@@ -715,7 +751,7 @@ if (cmd === 'run') {
     const evalCode = flagVal('--eval');
     const scriptPath = evalCode ? null : args[1];
     if (!evalCode && (!scriptPath || scriptPath.startsWith('--'))) {
-      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--goals <file.json|JSON>] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high]' } }, null, 2));
+      console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message: 'Usage: blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--goals <file.json|JSON>] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--cut-list-svg] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--explode PCT] [--callouts] [--no-edges] [--detail fast|high]' } }, null, 2));
       process.exit(2);
     }
     const paramsRaw = flagVal('--params');
@@ -725,6 +761,8 @@ if (cmd === 'run') {
     const diffPath = flagVal('--diff');
     const prevReport = diffPath ? JSON.parse(readFileSync(resolve(diffPath), 'utf8')) : null;
     const dxfOpts = parseDxfOpts();
+    const sliceOpts = parseSliceOpts();
+    const bedOpts = parseBedOpts();
     const forge = await createForge();
     let res;
     if (evalCode) {
@@ -748,7 +786,7 @@ if (cmd === 'run') {
       applyDxfClearancePrecheck(res, summary, dxfOpts);
     }
     if (goalsObj) {
-      const review = buildReview(res, goalsObj, prevReport, { dxfOpts });
+      const review = buildReview(res, goalsObj, prevReport, { dxfOpts, sliceOpts, bedOpts });
       res.review = review;
       summary.review = review;
       syncWarnings(res, summary);
@@ -764,15 +802,17 @@ if (cmd === 'run') {
       sourceScriptPath: scriptPath ? resolve(scriptPath) : null,
       sourceCode: evalCode || null,
       renderOpts: parseRenderOpts(),
-      sliceOpts: parseSliceOpts(),
+      sliceOpts,
       dxfOpts,
       mfOpts: parseMfOpts(),
+      bedOpts,
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
       wantSvg: args.includes('--svg'),
       wantPng: args.includes('--png'),
       wantSheetNestSvg: args.includes('--sheet-nest-svg'),
+      wantCutListSvg: args.includes('--cut-list-svg'),
       wantDxf: args.includes('--dxf'),
       wantPrintBed: args.includes('--print-bed'),
       wantSlice: args.includes('--slice'),

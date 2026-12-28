@@ -2460,5 +2460,252 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  20. v0.12.1 fixes (cedar_picket, rect posts, notched soil, gapless drains, butt/none cap, 3-dec kerf, spatial FEA, NEEDS CHANGES, run codemode copy)`);
 }
 
-console.log('\nALL 20 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 21. v0.13.0 Track 1 fixes, 1D cut-list SVG, exploded+callout blueprints, fastener/teardrop primitives & -Y bottom lighting
+{
+  // 21a. bolt_bearing stress field order & non-bearing omission + 5 new SHS sections + 12 fasteners
+  const fm21 = new forge.FrameModel();
+  const bRes21 = fm21.checkJoints(null, [
+    { label: 'b_comp', type: 'bolt', forces: [50000, 10000, 0, 0, 0, 0], diaMm: 16, count: 2, shearPlanes: 1, grade: 'a325' },
+    { label: 'b_bear', type: 'bolt', forces: [0, 30000, 0, 0, 0, 0], diaMm: 12, count: 1, shearPlanes: 1, grade: 'a325', plateThickMm: 2.0, plateFu: 400 },
+  ]);
+  assert.equal(bRes21.joints[0].mode, 'bolt_shear');
+  assert.equal(bRes21.joints[0].bearingStressMpa, undefined, 'Non-bearing bolt must omit bearingStressMpa');
+  assert.equal(bRes21.joints[1].mode, 'bolt_bearing');
+  assert.ok(Math.abs(bRes21.joints[1].bearingStressMpa - bRes21.joints[1].demandMpa) < 0.02, 'bearingStressMpa must match demandMpa');
+  assert.ok(Math.abs(bRes21.joints[1].shearStressMpa - bRes21.joints[1].auxStressMpa) < 0.02, 'shearStressMpa must match auxStressMpa');
+  assert.notEqual(bRes21.joints[1].bearingStressMpa, bRes21.joints[1].shearStressMpa, 'bearingStressMpa and shearStressMpa must not be swapped');
+
+  for (const sec of ['shs_1x1x0083', 'shs_1_25x1_25x0083', 'shs_1_5x1_5x0083', 'shs_2x2x0188', 'shs_2x2x0250']) {
+    assert.ok(forge.Catalog.sections[sec], `Missing new SHS section ${sec}`);
+  }
+  assert.equal(Object.keys(forge.Catalog.fasteners).length, 12, 'Expected 12 standard fasteners in Catalog.fasteners');
+
+  // 21b. 3d_print assembly estimatedMassG + maxMassG / fitsSinglePrintPlate fallback
+  const asm3d21 = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'blk', shape: 'box', sx: 40, sy: 20, sz: 30, restOnFloor: true, material: 'pla' }],
+  });
+  assert.ok(Number.isFinite(asm3d21.metrics.estimatedMassG) && asm3d21.metrics.estimatedMassG > 20, `Expected estimatedMassG > 20, got ${asm3d21.metrics.estimatedMassG}`);
+  const rev3d21 = forge.buildReview(asm3d21, { maxMassG: 100, fitsSinglePrintPlate: true });
+  assert.equal(rev3d21.readyToShip, true, `Expected 3d_print assembly goals to pass: ${JSON.stringify(rev3d21)}`);
+
+  // 21c. CLI --goals slice flags (--print-speed / --layer-height / --nozzle / --wall-loops / --infill) + --optimize metadata & review
+  const blkSpec21 = JSON.stringify({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'blk', shape: 'box', sx: 60, sy: 30, sz: 60, restOnFloor: true, material: 'pla' }],
+  });
+  let slowErr = null;
+  try {
+    execFileSync(process.execPath, [
+      CLI, 'design', '--spec', blkSpec21,
+      '--goals', JSON.stringify({ maxPrintTimeMin: 60 }),
+      '--layer-height', '0.2', '--nozzle', '0.4', '--wall-loops', '3', '--infill', '20', '--print-speed', '25',
+    ], { encoding: 'utf8' });
+  } catch (err) {
+    slowErr = err;
+  }
+  assert.ok(slowErr && slowErr.status === 1, 'Slow print-speed should exceed maxPrintTimeMin=60');
+  const fastOut = JSON.parse(execFileSync(process.execPath, [
+    CLI, 'design', '--spec', blkSpec21,
+    '--goals', JSON.stringify({ maxPrintTimeMin: 60 }),
+    '--layer-height', '0.2', '--nozzle', '0.4', '--wall-loops', '3', '--infill', '20', '--print-speed', '150',
+  ], { encoding: 'utf8' }));
+  assert.equal(fastOut.review.readyToShip, true, `Fast print-speed should pass maxPrintTimeMin=60: ${JSON.stringify(fastOut.review)}`);
+
+  const optCli21 = JSON.parse(execFileSync(process.execPath, [
+    CLI, 'design',
+    '--spec', JSON.stringify({ kind: 'planter', length: '3 ft', width: '16 in', height: '16 in' }),
+    '--optimize', JSON.stringify({ goals: { minSafetyFactor: 1.5 }, search: { stockLen: ['6 ft', '8 ft'] }, objective: 'sticks' }),
+  ], { encoding: 'utf8' }));
+  assert.equal(optCli21.optimization.ok, true);
+  assert.equal(optCli21.optimization.objective, 'sticks');
+  assert.ok(optCli21.optimization.direction, 'CLI --optimize JSON must include optimization.direction');
+  assert.equal(optCli21.review?.readyToShip, true, 'CLI --optimize JSON must include review from optimize goals');
+
+  // 21d. Tension-only README_SHOP.md formatting in BOTH Engineering Metrics & Goal Acceptance Review
+  const tensFrame21 = forge.design({
+    kind: 'frame',
+    title: 'Tension Tie Bar',
+    nodes: { A: [0, 0, 0], B: [1000, 0, 0] },
+    supports: { A: 'fixed' },
+    section: 'shs_1x1x0083',
+    members: [{ name: 'tie', ni: 'A', nj: 'B' }],
+    loads: [{ kind: 'nodal', target: 'B', dir: 'FX', mag: 4000 }],
+  });
+  tensFrame21.review = forge.buildReview(tensFrame21, { minBucklingSF: 2.0 });
+  const tensMd21 = tensFrame21.toShopMarkdown();
+  const naMatches21 = tensMd21.match(/N\/A \(no compression\)/g) || [];
+  assert.ok(naMatches21.length >= 2, `Expected N/A (no compression) in both Review and Engineering Metrics, got ${naMatches21.length}:\n${tensMd21.slice(0, 1200)}`);
+
+  // 21e. planter slatGap: 0 tight rows
+  const plTight21 = forge.design({ kind: 'planter', length: '4 ft', width: '20 in', height: '18 in', slatGap: 0 });
+  assert.equal(plTight21.ok, true);
+  assert.equal(plTight21.spec.slatGap, 0);
+  assert.equal(plTight21.interferences.length, 0);
+
+  // 21f. 1D Cut-List SVG + Exploded & Callout Blueprints across SDK, CLI & MCP
+  const plMiter21 = forge.design({ kind: 'planter', length: '4 ft', width: '20 in', height: '19 in' });
+  const clSvg21 = plMiter21.toCutListSVG();
+  assert.ok(clSvg21.includes('<svg') && clSvg21.includes('#0b0e14') && clSvg21.includes('url(#_cl_waste)') && clSvg21.includes('#f59e0b'), 'Cut-list SVG must contain dark theme, waste hatch, and kerf ticks');
+  assert.ok(clSvg21.includes('<polygon'), 'Mitered planter cut-list SVG must emit miter bevel <polygon>');
+
+  const baseSvg21 = plMiter21.toBlueprintSVG({ detail: 'fast' });
+  const expSvg21 = plMiter21.toBlueprintSVG({ detail: 'fast', explodePct: 45, callouts: true });
+  assert.notEqual(expSvg21, baseSvg21, 'Exploded/callout SVG must differ from baseline SVG');
+  assert.ok(expSvg21.includes('EXPLODED 45%') && expSvg21.includes('<circle '), 'Exploded SVG must show explode tag and callout circles');
+
+  const basePng21 = Buffer.from(forge.renderBlueprintPNG(plMiter21, { view: 'iso', detail: 'fast' }));
+  const expPng21 = Buffer.from(forge.renderBlueprintPNG(plMiter21, { view: 'iso', detail: 'fast', explodePct: 45, callouts: true }));
+  assert.notDeepEqual(expPng21, basePng21, 'Exploded/callout PNG must differ from baseline PNG');
+
+  // 21g. Bottom-view -Y lighting luminance on cedar planter (panel bg is #0f1520; drain_slat [0.54,0.32,0.18] -> ~50.9 at lum=0.62 vs ~22 pre-fix)
+  const botDecoded21 = decodePngRgb(forge.renderBlueprintPNG(plMiter21, { view: 'bottom', detail: 'fast' }));
+  let botSum = 0;
+  let botCnt = 0;
+  for (let y = 60; y < botDecoded21.h - 82; y++) {
+    for (let x = 16; x < botDecoded21.w - 16; x++) {
+      const idx = (y * botDecoded21.w + x) * 3;
+      const r = botDecoded21.rgb[idx], g = botDecoded21.rgb[idx + 1], b = botDecoded21.rgb[idx + 2];
+      if (Math.abs(r - 15) <= 2 && Math.abs(g - 21) <= 2 && Math.abs(b - 32) <= 2) continue;
+      if (r === 37 && g === 49 && b === 69) continue;
+      botSum += (r + g + b) / 3;
+      botCnt++;
+    }
+  }
+  const botMeanLum21 = botCnt > 0 ? botSum / botCnt : 0;
+  assert.ok(botMeanLum21 > 45, `Expected bright -Y bottom-view mean RGB luminance > 45, got ${botMeanLum21.toFixed(1)} (${botCnt} px)`);
+
+  // 21h. Hardware / fastener primitives & teardrop overhang math + enclosure bossInsert & teardrop cutouts
+  const { CrossSection, Solid } = forge;
+  const tdR = 6;
+  const tdDeg = 45;
+  const tdCs = CrossSection.teardrop(tdR, tdDeg, 24);
+  let tdArea = 0;
+  for (let i = 0; i < tdCs.xy.length; i += 2) {
+    const j = (i + 2) % tdCs.xy.length;
+    tdArea += tdCs.xy[i] * tdCs.xy[j + 1] - tdCs.xy[j] * tdCs.xy[i + 1];
+  }
+  tdArea = Math.abs(tdArea) * 0.5;
+  assert.ok(tdArea > Math.PI * tdR * tdR, `Teardrop area (${tdArea.toFixed(2)}) must exceed circle area`);
+  const tdApexY = tdR / Math.sin((tdDeg * Math.PI) / 180);
+  let tdMaxY = -Infinity;
+  for (let i = 1; i < tdCs.xy.length; i += 2) tdMaxY = Math.max(tdMaxY, tdCs.xy[i]);
+  assert.ok(Math.abs(tdMaxY - tdApexY) < 1e-4, `Teardrop apex Y mismatch: ${tdMaxY} vs ${tdApexY}`);
+  const tdPhiCheck = (Math.asin(tdR / tdMaxY) * 180) / Math.PI;
+  assert.ok(tdPhiCheck <= tdDeg + 0.01, `Teardrop overhang ${tdPhiCheck.toFixed(2)}° exceeds ${tdDeg}°`);
+
+  const blkHost21 = Solid.box(24, 12, 24, true).restOnFloor(0);
+  const cb21 = Solid.counterboreHole('m3', 12);
+  const csk21 = Solid.countersinkHole('m4', 12);
+  const hsbBlind21 = Solid.heatSetBoss('m3', 10);
+  const hsbThru21 = Solid.heatSetBoss('m3', 10, { through: true });
+  const nut21 = Solid.hexNutPocket('m4', 4);
+  for (const [label, sol] of [['cb', cb21], ['csk', csk21], ['hsbBlind', hsbBlind21], ['hsbThru', hsbThru21], ['nut', nut21]]) {
+    const v = sol.validate();
+    assert.equal(v.isManifold, true, `${label} must be watertight manifold: ${JSON.stringify(v)}`);
+    assert.ok(v.volumeMm3 > 0, `${label} must have positive volume`);
+  }
+  const subCb21 = blkHost21.subtract(cb21).validate();
+  const subCsk21 = blkHost21.subtract(csk21).validate();
+  const subNut21 = blkHost21.subtract(nut21).validate();
+  assert.ok(subCb21.isManifold && subCb21.volumeMm3 < blkHost21.validate().volumeMm3, 'counterbore subtraction must be watertight');
+  assert.ok(subCsk21.isManifold && subCsk21.volumeMm3 < blkHost21.validate().volumeMm3, 'countersink subtraction must be watertight');
+  assert.ok(subNut21.isManifold && subNut21.volumeMm3 < blkHost21.validate().volumeMm3, 'hexNutPocket subtraction must be watertight');
+
+  const fastAsm21 = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    title: 'Fastener Primitives Test',
+    parts: [
+      { name: 'plate', shape: 'box', sx: 80, sy: 10, sz: 40, restOnFloor: true, toolOnly: true },
+      { name: 'cb_t', shape: 'counterbore', fastener: 'm3', depth: 10, toolOnly: true, translate: [-24, 0, 0] },
+      { name: 'csk_t', shape: 'countersink', fastener: 'm4', depth: 10, toolOnly: true, translate: [-8, 0, 0] },
+      { name: 'nut_t', shape: 'hexNutPocket', fastener: 'm4', depth: 4, toolOnly: true, translate: [10, 6.2, 0] },
+      { name: 'plate_cut', shape: 'boolean', op: 'subtract', base: 'plate', tools: ['cb_t', 'csk_t', 'nut_t'] },
+      { name: 'td_peg', shape: 'extrude', profile: 'teardrop', r: 4, overhangDeg: 45, height: 10, rotate: [90, 0, 0], restOnFloor: 10, translate: [26, 0, 5] },
+      { name: 'boss_m3', shape: 'heatSetBoss', fastener: 'm3', height: 8, restOnFloor: 10, translate: [26, 0, -10] },
+    ],
+  });
+  assert.equal(fastAsm21.ok, true, `Fastener assembly failed: ${JSON.stringify(fastAsm21.warnings)}`);
+  assert.equal(fastAsm21.interferences.length, 0, `Fastener assembly must have 0 interferences: ${JSON.stringify(fastAsm21.interferences)}`);
+
+  const encIns21 = forge.design({
+    kind: 'enclosure',
+    title: 'Insert + Teardrop Case',
+    length: 90,
+    width: 60,
+    height: 28,
+    cornerR: 0,
+    bossScrew: 'M3',
+    bossInsert: true,
+    bosses: [{ x: -24, z: -15, h: 8 }, { x: 24, z: 15, h: 8, insert: false }],
+    cutouts: [{ face: 'front', type: 'teardrop', x: 0, y: 12, r: 4, overhangDeg: 45 }],
+  });
+  assert.equal(encIns21.ok, true, `Enclosure bossInsert+teardrop failed: ${JSON.stringify(encIns21.warnings)}`);
+  assert.equal(encIns21.interferences.length, 0);
+  assert.equal(encIns21.metrics.printPartsWatertight, true);
+  assert.equal(encIns21.spec.bossInsert, true);
+  assert.ok(encIns21.bom.some((b) => b.item.includes('Heat-Set Inserts')));
+
+  // 21i. CLI --cut-list-svg, --packet cut-list, --explode --callouts
+  const tmp21 = mkdtempSync(join(tmpdir(), 'bf-v0130-cli-'));
+  try {
+    const plStr21 = JSON.stringify({ kind: 'planter', length: '4 ft', width: '20 in', height: '19 in' });
+    const out21 = join(tmp21, 'pl');
+    execFileSync(process.execPath, [
+      CLI, 'design', '--spec', plStr21,
+      '--packet', '--cut-list-svg', '--explode', '45', '--callouts', '--detail', 'fast',
+      '--out-dir', out21, '--out-name', 'pl21',
+    ], { stdio: 'pipe' });
+    assert.ok(existsSync(join(out21, 'pl21.cut-list.svg')), 'CLI --packet/--cut-list-svg must emit pl21.cut-list.svg');
+    assert.ok(readFileSync(join(out21, 'pl21.cut-list.svg'), 'utf8').includes('<polygon'));
+    assert.ok(readFileSync(join(out21, 'pl21.blueprint.svg'), 'utf8').includes('EXPLODED 45%'));
+
+    // 21j. MCP stdio cutlist SVG, export_artifacts cutListSvg, and inspect_build view explode+callouts
+    const mcpBin21 = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+    const proc21 = spawn(process.execPath, [mcpBin21], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl21 = createInterface({ input: proc21.stdout });
+    let nextId21 = 1;
+    const pending21 = new Map();
+    rl21.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.id !== undefined && pending21.has(m.id)) {
+        pending21.get(m.id)(m);
+        pending21.delete(m.id);
+      }
+    });
+    const rpc21 = (method, params = {}) => new Promise((res, rej) => {
+      const id = nextId21++;
+      const t = setTimeout(() => rej(new Error(`MCP timeout on ${method}`)), 30000);
+      pending21.set(id, (msg) => {
+        clearTimeout(t);
+        if (msg.error) rej(new Error(msg.error.message));
+        else res(msg.result);
+      });
+      proc21.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await rpc21('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'v0130-test', version: '1.0' } });
+      await rpc21('tools/call', { name: 'design', arguments: { buildId: 'pl21', spec: JSON.parse(plStr21), includeBlueprintPng: false } });
+      const cutMcp21 = await rpc21('tools/call', { name: 'inspect_build', arguments: { buildId: 'pl21', section: 'cutlist', format: 'svg' } });
+      assert.ok(cutMcp21.content[0].text.includes('<svg') && cutMcp21.content[0].text.includes('<polygon'));
+      const viewMcp21 = await rpc21('tools/call', { name: 'inspect_build', arguments: { buildId: 'pl21', section: 'view', view: 'iso', explodePct: 45, callouts: true, detail: 'fast' } });
+      assert.equal(viewMcp21.content[0].mimeType, 'image/png');
+      assert.ok(viewMcp21.content[0].data.length > 1000);
+      const mcpOut21 = join(tmp21, 'mcp_out');
+      await rpc21('tools/call', { name: 'export_artifacts', arguments: { buildId: 'pl21', outDir: mcpOut21, name: 'pl21_mcp', cutListSvg: true } });
+      assert.ok(existsSync(join(mcpOut21, 'pl21_mcp.cut-list.svg')));
+    } finally {
+      proc21.kill();
+    }
+  } finally {
+    rmSync(tmp21, { recursive: true, force: true });
+  }
+
+  console.log(`  PASS  21. v0.13.0 (bolt_bearing fix, 5 SHS, 12 fasteners, 3d_print mass/bed, CLI slice/opt, N/A buckling, slatGap, cut-list SVG, explode+callouts, bottom lum=${botMeanLum21.toFixed(1)}, teardrop/bossInsert/fasteners)`);
+}
+
+console.log('\nALL 21 BLIND-EVAL REGRESSION TESTS PASSED!');
 

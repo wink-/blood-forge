@@ -59,6 +59,7 @@ const sdkCode = [
   stripModule(read('sdk/export_3mf.mjs')),
   stripModule(read('sdk/export_dxf.mjs')),
   stripModule(read('sdk/sheet_nest.mjs')),
+  stripModule(read('sdk/cut_list.mjs')),
   stripModule(read('sdk/print_bed.mjs')),
   stripModule(read('sdk/blueprint.mjs')),
   stripModule(read('sdk/packet.mjs')),

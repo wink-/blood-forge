@@ -4,6 +4,7 @@
 import { export3MF } from './export_3mf.mjs';
 import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
+import { renderCutListSVG } from './cut_list.mjs';
 import { exportDXF } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { renderShopMarkdown } from './packet.mjs';
@@ -77,6 +78,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const partsWithDfm = [];
       const exportParts = [];
       let totalVolMm3 = 0;
+      let exportableVolMm3 = 0;
+      let exportableMassG = 0;
       let totalTris = 0;
       let openEdges = 0;
       let nonManifoldEdges = 0;
@@ -91,6 +94,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let shallowDraftTris = 0;
       let minDraftFoundDeg = 90;
 
+      const matCatalog = forge.Catalog?.materials || {};
+      const matByName = new Map();
+      for (const [mk, mv] of Object.entries(matCatalog)) {
+        matByName.set(mk.toLowerCase(), mv.rho);
+        if (mv?.name) matByName.set(String(mv.name).toLowerCase(), mv.rho);
+      }
+      const defaultPrintRho = matCatalog.pla?.rho ?? 1.24e-6;
       const r1 = (n) => Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
       const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
 
@@ -158,7 +168,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           overhangRisk: ov ? ov.vertRisk : new Float32Array(s.verts.length / 3),
           draftRisk: dr ? dr.vertRisk : new Float32Array(s.verts.length / 3),
         });
-        if (e.exportable) exportParts.push(s);
+        if (e.exportable) {
+          exportParts.push(s);
+          exportableVolMm3 += rep.volumeMm3;
+          const mKey = String(s.material || '').toLowerCase();
+          const ftKey = String(s.slicerMeta?.filamentType || '').toLowerCase();
+          const rho = matByName.get(mKey) ?? matByName.get(ftKey)
+            ?? (mKey.includes('petg') ? 1.27e-6 : (mKey.includes('tpu') ? 1.21e-6 : (mKey.includes('abs') ? 1.04e-6 : defaultPrintRho)));
+          exportableMassG += rep.volumeMm3 * rho * 1000;
+        }
       }
 
       // Detect floating/detached parts using minimum 3D AABB gap distance.
@@ -529,6 +547,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         openEdges,
         nonManifoldEdges,
       };
+      if (domain === '3d_print' && exportableVolMm3 > 0) {
+        metrics.estimatedMassG = Number(exportableMassG.toFixed(1));
+      }
       if (fea?.ok) {
         metrics.maxVmStressMpa = Number(fea.summary.maxVmStress.toFixed(2));
         metrics.safetyFactor = Number(fea.summary.minSafetyFactor.toFixed(2));
@@ -668,6 +689,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         },
         toSheetNestSVG(snOpts = {}) {
           return sheetNest ? renderSheetNestSVG(sheetNest, snOpts) : '';
+        },
+        toCutListSVG(clOpts = {}) {
+          return report.cutList ? renderCutListSVG(report, clOpts) : '';
         },
         toDXF(dxfOpts = {}) {
           if (sheetNest) return exportDXF(sheetNest, dxfOpts, forge.poly);

@@ -294,8 +294,10 @@ pub fn raster_panel(
 
             let ndl_key: f64 = std.f64.max(0.0, (nx * 0.45 + ny * 0.80 + nz * 0.55) / kl)
             let ndl_fill: f64 = std.f64.max(0.0, (nx * -0.55 + ny * 0.25 + nz * -0.45) / fl)
+            let ndv: f64 = std.f64.max(0.0, nx * vx + ny * vy + nz * vz)
             let hemi: f64 = 0.5 + 0.5 * ny
-            let lum: f64 = 0.26 + 0.16 * hemi + 0.56 * ndl_key + 0.20 * ndl_fill
+            let headlight: f64 = ndv * (0.38 - 0.24 * hemi)
+            let lum: f64 = 0.24 + 0.14 * hemi + 0.50 * ndl_key + 0.18 * ndl_fill + headlight
 
             let flags: u8 = if is_fea { 1u8 } else { 0u8 }
             let br: f64 = part_br

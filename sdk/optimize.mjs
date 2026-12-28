@@ -194,19 +194,52 @@ function _opIsPlainObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
-function _opEnsureSlice(report) {
-  if (report?.sliceSummary && typeof report.sliceSummary === 'object') return report.sliceSummary;
-  if (report?.slice && typeof report.slice === 'object') return report.slice;
+function _opEnsureSlice(report, sliceOpts = null) {
+  const hasCustom = _opIsPlainObject(sliceOpts) && Object.keys(sliceOpts).length > 0;
+  const key = hasCustom ? JSON.stringify(sliceOpts) : '';
+  const cached = (report?.sliceSummary && typeof report.sliceSummary === 'object')
+    ? report.sliceSummary
+    : ((report?.slice && typeof report.slice === 'object') ? report.slice : null);
+  if (cached && (!hasCustom || report?._sliceOptsKey === key)) return cached;
   if (typeof report?.slice === 'function') {
     try {
-      const ss = report.slice({ autoOrient: true });
+      const ss = report.slice({ autoOrient: true, ...(hasCustom ? sliceOpts : {}) });
       if (ss && typeof ss === 'object') {
         report.sliceSummary = ss;
+        if (hasCustom) report._sliceOptsKey = key;
         return ss;
       }
     } catch { /* ignore */ }
   }
-  return null;
+  return cached;
+}
+
+function _opEnsurePrintBed(report, constraints = {}, opts = {}) {
+  const bedW = constraints.bedW ?? opts?.bedOpts?.bedW ?? 250;
+  const bedD = constraints.bedD ?? opts?.bedOpts?.bedD ?? 210;
+  const hasExplicitBed = constraints.bedW !== undefined || constraints.bedD !== undefined
+    || opts?.bedOpts?.bedW !== undefined || opts?.bedOpts?.bedD !== undefined;
+  if (!hasExplicitBed && report?.printBed && typeof report.printBed.fitsSinglePlate === 'boolean') {
+    return report.printBed;
+  }
+  if (!hasExplicitBed && typeof report?.metrics?.fitsSinglePrintPlate === 'boolean') {
+    return {
+      fitsSinglePlate: report.metrics.fitsSinglePrintPlate,
+      platesUsed: report?.printBed?.platesUsed ?? (report.metrics.fitsSinglePrintPlate ? 1 : Infinity),
+    };
+  }
+  if (typeof report?.toPrintBed === 'function') {
+    try {
+      const pb = report.toPrintBed({ bedW, bedD });
+      if (pb && typeof pb === 'object') {
+        if (!hasExplicitBed) report.printBed = pb;
+        return pb;
+      }
+    } catch {
+      return { fitsSinglePlate: false, platesUsed: Infinity };
+    }
+  }
+  return report?.printBed || { fitsSinglePlate: Boolean(report?.metrics?.fitsSinglePrintPlate), platesUsed: Infinity };
 }
 
 export function validateGoals(rawGoals) {
@@ -337,7 +370,10 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.maxMassG !== undefined) {
-    const mg = report?.metrics?.estimatedMassG ?? Infinity;
+    const mg = report?.metrics?.estimatedMassG
+      ?? (report?.domain === '3d_print' && Number.isFinite(report?.metrics?.volumeCm3)
+        ? Number((report.metrics.volumeCm3 * 1.24).toFixed(1))
+        : Infinity);
     add(
       'maxMassG',
       mg <= constraints.maxMassG,
@@ -347,7 +383,7 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.maxFilamentG !== undefined) {
-    const ss = _opEnsureSlice(report);
+    const ss = _opEnsureSlice(report, opts?.sliceOpts);
     const fg = Number.isFinite(ss?.massG?.total) ? ss.massG.total : Infinity;
     add(
       'maxFilamentG',
@@ -398,7 +434,8 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.fitsSinglePrintPlate) {
-    const fits = Boolean(report?.metrics?.fitsSinglePrintPlate);
+    const pb = _opEnsurePrintBed(report, constraints, opts);
+    const fits = Boolean(pb?.fitsSinglePlate);
     add(
       'fitsSinglePrintPlate',
       fits,
@@ -408,7 +445,7 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.zeroThinWalls) {
-    const ss = _opEnsureSlice(report);
+    const ss = _opEnsureSlice(report, opts?.sliceOpts);
     const twc = Number.isFinite(ss?.thinWallLayerCount) ? ss.thinWallLayerCount : null;
     add(
       'zeroThinWalls',
@@ -419,7 +456,7 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.maxPrintTimeMin !== undefined) {
-    const ss = _opEnsureSlice(report);
+    const ss = _opEnsureSlice(report, opts?.sliceOpts);
     const tm = Number(ss?.timeMin?.total ?? (typeof ss?.timeMin === 'number' ? ss.timeMin : NaN));
     add(
       'maxPrintTimeMin',
@@ -450,8 +487,9 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.maxPlates !== undefined) {
+    const pb = _opEnsurePrintBed(report, constraints, opts);
     const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
-    const pl = report?.printBed?.platesUsed ?? ss?.plates?.length ?? (report?.metrics?.fitsSinglePrintPlate ? 1 : Infinity);
+    const pl = Number.isFinite(pb?.platesUsed) ? pb.platesUsed : (ss?.plates?.length ?? (pb?.fitsSinglePlate ? 1 : Infinity));
     add(
       'maxPlates',
       pl <= constraints.maxPlates,

@@ -50,7 +50,12 @@ export const Catalog = {
     rhs_2x3x0120: rectTube(50.8, 76.2, 3.05),
     shs_2x2x0120: rectTube(50.8, 50.8, 3.05),
     rhs_2x4x0120: rectTube(50.8, 101.6, 3.05),
+    shs_1x1x0083: rectTube(25.4, 25.4, 2.11),
+    shs_1_25x1_25x0083: rectTube(31.75, 31.75, 2.11),
+    shs_1_5x1_5x0083: rectTube(38.1, 38.1, 2.11),
     shs_1_5x1_5x0120: rectTube(38.1, 38.1, 3.05),
+    shs_2x2x0188: rectTube(50.8, 50.8, 4.76),
+    shs_2x2x0250: rectTube(50.8, 50.8, 6.35),
     shs_3x3x0188: rectTube(76.2, 76.2, 4.76),
     shs_4x4x0250: rectTube(101.6, 101.6, 6.35),
     rhs_2x6x0188: rectTube(50.8, 152.4, 4.76),
@@ -79,6 +84,21 @@ export const Catalog = {
     a307: { name: 'ASTM A307 / Carriage', fUb: 414, threadsInShear: true },
     class_8_8: { name: 'ISO Class 8.8', fUb: 830, threadsInShear: true },
     class_10_9: { name: 'ISO Class 10.9', fUb: 1040, threadsInShear: true },
+  },
+  fasteners: {
+    // Standard shop/3D-print hardware dimensions (all mm; SHCS head, flathead CSK, hex nut AF/thick, brass heat-set insert OD/depth)
+    m2: { name: 'M2 ISO Metric', nominalMm: 2.0, clearanceMm: 2.4, closeClearanceMm: 2.2, tapDrillMm: 1.6, headDiaMm: 4.2, headHeightMm: 2.2, cskDiaMm: 4.4, cskAngleDeg: 90, hexNutAfMm: 4.2, hexNutThickMm: 1.7, insertOdMm: 3.2, insertDepthMm: 4.0 },
+    m2_5: { name: 'M2.5 ISO Metric', nominalMm: 2.5, clearanceMm: 2.9, closeClearanceMm: 2.7, tapDrillMm: 2.05, headDiaMm: 4.9, headHeightMm: 2.7, cskDiaMm: 5.4, cskAngleDeg: 90, hexNutAfMm: 5.2, hexNutThickMm: 2.1, insertOdMm: 4.0, insertDepthMm: 4.8 },
+    m3: { name: 'M3 ISO Metric', nominalMm: 3.0, clearanceMm: 3.4, closeClearanceMm: 3.2, tapDrillMm: 2.5, headDiaMm: 5.8, headHeightMm: 3.2, cskDiaMm: 6.4, cskAngleDeg: 90, hexNutAfMm: 5.7, hexNutThickMm: 2.6, insertOdMm: 4.6, insertDepthMm: 5.7 },
+    m4: { name: 'M4 ISO Metric', nominalMm: 4.0, clearanceMm: 4.5, closeClearanceMm: 4.3, tapDrillMm: 3.3, headDiaMm: 7.4, headHeightMm: 4.2, cskDiaMm: 8.6, cskAngleDeg: 90, hexNutAfMm: 7.2, hexNutThickMm: 3.4, insertOdMm: 5.6, insertDepthMm: 8.1 },
+    m5: { name: 'M5 ISO Metric', nominalMm: 5.0, clearanceMm: 5.5, closeClearanceMm: 5.3, tapDrillMm: 4.2, headDiaMm: 9.0, headHeightMm: 5.2, cskDiaMm: 10.6, cskAngleDeg: 90, hexNutAfMm: 8.2, hexNutThickMm: 4.2, insertOdMm: 6.4, insertDepthMm: 9.5 },
+    m6: { name: 'M6 ISO Metric', nominalMm: 6.0, clearanceMm: 6.6, closeClearanceMm: 6.4, tapDrillMm: 5.0, headDiaMm: 10.6, headHeightMm: 6.2, cskDiaMm: 12.8, cskAngleDeg: 90, hexNutAfMm: 10.2, hexNutThickMm: 5.2, insertOdMm: 8.0, insertDepthMm: 12.7 },
+    m8: { name: 'M8 ISO Metric', nominalMm: 8.0, clearanceMm: 9.0, closeClearanceMm: 8.4, tapDrillMm: 6.8, headDiaMm: 13.6, headHeightMm: 8.2, cskDiaMm: 16.8, cskAngleDeg: 90, hexNutAfMm: 13.2, hexNutThickMm: 6.8, insertOdMm: 10.2, insertDepthMm: 12.7 },
+    sae_4: { name: '#4-40 UNC', nominalMm: 2.84, clearanceMm: 3.26, closeClearanceMm: 3.05, tapDrillMm: 2.26, headDiaMm: 5.1, headHeightMm: 3.0, cskDiaMm: 6.0, cskAngleDeg: 82, hexNutAfMm: 6.55, hexNutThickMm: 2.5, insertOdMm: 4.0, insertDepthMm: 4.8 },
+    sae_6: { name: '#6-32 UNC', nominalMm: 3.51, clearanceMm: 3.9, closeClearanceMm: 3.7, tapDrillMm: 2.71, headDiaMm: 6.1, headHeightMm: 3.7, cskDiaMm: 7.4, cskAngleDeg: 82, hexNutAfMm: 8.15, hexNutThickMm: 2.9, insertOdMm: 4.8, insertDepthMm: 5.7 },
+    sae_8: { name: '#8-32 UNC', nominalMm: 4.17, clearanceMm: 4.6, closeClearanceMm: 4.4, tapDrillMm: 3.45, headDiaMm: 7.2, headHeightMm: 4.4, cskDiaMm: 8.8, cskAngleDeg: 82, hexNutAfMm: 8.95, hexNutThickMm: 3.5, insertOdMm: 5.6, insertDepthMm: 7.6 },
+    sae_10: { name: '#10-24 / #10-32 UNC', nominalMm: 4.83, clearanceMm: 5.3, closeClearanceMm: 5.05, tapDrillMm: 3.8, headDiaMm: 8.3, headHeightMm: 5.0, cskDiaMm: 10.1, cskAngleDeg: 82, hexNutAfMm: 9.75, hexNutThickMm: 3.5, insertOdMm: 6.4, insertDepthMm: 9.5 },
+    sae_1_4: { name: '1/4"-20 UNC', nominalMm: 6.35, clearanceMm: 6.9, closeClearanceMm: 6.6, tapDrillMm: 5.1, headDiaMm: 10.1, headHeightMm: 6.5, cskDiaMm: 13.0, cskAngleDeg: 82, hexNutAfMm: 11.35, hexNutThickMm: 5.7, insertOdMm: 8.2, insertDepthMm: 12.7 },
   },
 };
 
@@ -748,10 +768,14 @@ export function createStiffApi(ex) {
               capacityBasis: '0.6*FEXX nominal (AWS D1.1; minJointSF acts as ASD Omega)',
             };
           }
+          const isBearing = base.mode === 'bolt_bearing';
           return {
             ...base,
             auxStressMpa: rj[b + 5],
-            bearingStressMpa: Number(rj[b + 5].toFixed(2)),
+            ...(isBearing ? {
+              bearingStressMpa: Number(rj[b].toFixed(2)),
+              shearStressMpa: Number(rj[b + 5].toFixed(2)),
+            } : {}),
             diaMm: jMeta[i].diaMm,
             count: jMeta[i].count,
             grade: jMeta[i].grade,

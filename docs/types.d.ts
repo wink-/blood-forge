@@ -29,7 +29,12 @@ export type SectionId =
   | 'rhs_2x3x0120'
   | 'shs_2x2x0120'
   | 'rhs_2x4x0120'
+  | 'shs_1x1x0083'
+  | 'shs_1_25x1_25x0083'
+  | 'shs_1_5x1_5x0083'
   | 'shs_1_5x1_5x0120'
+  | 'shs_2x2x0188'
+  | 'shs_2x2x0250'
   | 'shs_3x3x0188'
   | 'shs_4x4x0250'
   | 'rhs_2x6x0188'
@@ -40,6 +45,33 @@ export type SectionId =
   | 'lumber_2x4'
   | 'lumber_2x6'
   | 'lumber_4x4';
+
+export type FastenerId =
+  | 'm2' | 'm2_5' | 'm3' | 'm4' | 'm5' | 'm6' | 'm8'
+  | 'sae_4' | 'sae_6' | 'sae_8' | 'sae_10' | 'sae_1_4';
+
+export interface FastenerSpec {
+  name: string;
+  nominalMm: number;
+  clearanceMm: number;
+  closeClearanceMm: number;
+  tapDrillMm: number;
+  headDiaMm: number;
+  headHeightMm: number;
+  cskDiaMm: number;
+  cskAngleDeg: number;
+  hexNutAfMm: number;
+  hexNutThickMm: number;
+  insertOdMm: number;
+  insertDepthMm: number;
+}
+
+export interface CutListSvgOptions {
+  title?: string;
+  width?: number;
+  showInches?: boolean;
+  groupBySection?: boolean;
+}
 
 export type NodalLoadDir = 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
 export type MemberPtLoadDir = 'Fx' | 'Fy' | 'Fz' | 'Mx' | 'My' | 'Mz' | 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
@@ -88,6 +120,7 @@ export type WallCutout =
   | { type: 'rect'; x: number; y: number; w: number; h: number; rotDeg?: number }
   | { type: 'roundedRect'; x: number; y: number; w: number; h: number; r?: number; rotDeg?: number; segs?: number }
   | { type: 'circle'; x: number; y: number; r: number; segs?: number }
+  | { type: 'teardrop'; x: number; y: number; r: number; overhangDeg?: number; rotDeg?: number; segs?: number }
   | { type: 'slot'; x: number; y: number; len: number; width: number; rotDeg?: number; segs?: number };
 
 export interface SolidMeta {
@@ -718,6 +751,7 @@ export interface JointCheckItem {
   wallWarning?: string;
   capacityBasis?: string;
   bearingStressMpa?: number;
+  shearStressMpa?: number;
   diaMm?: number;
   count?: number;
   grade?: string | null;
@@ -1121,6 +1155,7 @@ export interface AssemblyReport {
   toBlueprintPNG(opts?: BlueprintPngOptions): Uint8Array;
   /** Dimensioned dark-theme SVG cutting map for sheetNest (empty string if none). */
   toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  toCutListSVG(opts?: CutListSvgOptions): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
   toDXF(opts?: DxfExportOptions): string;
   /** Auto-orient and polygon- or MaxRects-pack exportable parts onto 3D printer build plate(s). */
@@ -1170,7 +1205,7 @@ export interface FountainSpec {
 
 export interface AssemblyPartSpec {
   name?: string;
-  shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean';
+  shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean' | 'counterbore' | 'countersink' | 'heatSetBoss' | 'hexNutPocket';
   material?: MaterialId | string;
   color?: [number, number, number];
   roughness?: number;
@@ -1184,6 +1219,17 @@ export interface AssemblyPartSpec {
   subtract?: string | string[];
   unionWith?: string | string[];
   intersectWith?: string | string[];
+  fastener?: FastenerId | string;
+  overhangDeg?: AngleInput;
+  headDepth?: LengthInput;
+  wallThick?: LengthInput;
+  boreDepth?: LengthInput;
+  through?: boolean;
+  af?: LengthInput;
+  extraTop?: LengthInput;
+  extraBot?: LengthInput;
+  od?: LengthInput;
+  id?: LengthInput;
   chamfer?: LengthInput | boolean | (ChamferOptions & { distance?: LengthInput; d?: LengthInput });
   fillet?: LengthInput | boolean | (ChamferOptions & { radius?: LengthInput; distance?: LengthInput; r?: LengthInput });
   shell?: LengthInput | boolean | (ShellOptions & { thickness?: LengthInput; t?: LengthInput });
@@ -1304,6 +1350,9 @@ export interface BlueprintSvgOptions {
   pitchDeg?: number;
   sectionY?: number;
   sectionPct?: number;
+  explode?: number;
+  explodePct?: number;
+  callouts?: boolean;
 }
 
 export interface BlueprintPngOptions extends BlueprintSvgOptions {
@@ -1350,6 +1399,7 @@ export interface Forge {
     circle(r: number, segs?: number): CrossSection;
     roundedRect(w: number, h: number, r: number, arcSegs?: number, centered?: boolean): CrossSection;
     slot(len: number, width: number, arcSegs?: number): CrossSection;
+    teardrop(r: number, overhangDeg?: number, segs?: number): CrossSection;
   };
   Solid: {
     /** Default centered=true (spans [-sx/2..+sx/2, -sy/2..+sy/2, -sz/2..+sz/2]). Use .restOnFloor() to sit on Y=0. */
@@ -1358,6 +1408,10 @@ export interface Forge {
     cylinder(height: number, rBot: number, rTop?: number, segs?: number, centered?: boolean, meta?: SolidMeta): Solid;
     sphere(radius: number, segs?: number, stacks?: number, meta?: SolidMeta): Solid;
     miteredPrism(w: number, h: number, wallT: number, length: number, startDeg?: number, endDeg?: number, meta?: SolidMeta): Solid;
+    counterboreHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; headDia?: number; headDepth?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
+    countersinkHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; cskDia?: number; cskAngleDeg?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
+    heatSetBoss(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, height: number, opts?: { od?: number; id?: number; wallThick?: number; boreDepth?: number; through?: boolean; segs?: number }, meta?: SolidMeta): Solid;
+    hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number }, meta?: SolidMeta): Solid;
     beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta, rotationDeg?: number): Solid;
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
     wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
@@ -1373,6 +1427,7 @@ export interface Forge {
     sections: Record<SectionId, SectionProps> & { customRect(b: number, h: number, t: number): SectionProps };
     welds: Record<WeldGradeId, WeldProps>;
     bolts: Record<BoltGradeId, BoltProps>;
+    fasteners: Record<FastenerId, FastenerSpec>;
   };
   poly: {
     version: number;
@@ -1407,6 +1462,7 @@ export interface Forge {
   checkDxfClearance(sheetNest: SheetNestResult, opts?: DxfExportOptions): DxfClearanceResult;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  renderCutListSVG(input: AssemblyReport | CutListResult | { cutList?: CutListResult; cutListsBySection?: Record<string, CutListResult>; title?: string }, opts?: CutListSvgOptions): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
   renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintPngOptions): Uint8Array;
   renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null): string;
@@ -1470,6 +1526,11 @@ export function exportCutSVG(
 export function renderSheetNestSVG(
   nest: SheetNestResult,
   opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number },
+): string;
+
+export function renderCutListSVG(
+  input: AssemblyReport | CutListResult | { cutList?: CutListResult; cutListsBySection?: Record<string, CutListResult>; title?: string },
+  opts?: CutListSvgOptions,
 ): string;
 
 export function renderBlueprintSVG(

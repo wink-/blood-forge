@@ -17,6 +17,7 @@ import {
   export3MF,
   patchSpec,
   renderBlueprintSVG,
+  renderCutListSVG,
   renderShopMarkdown,
   specToCodemode,
 } from '../sdk/index.mjs';
@@ -109,6 +110,8 @@ const TOOLS = [
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number', description: 'Optional Y-axis section-cut height percentage (1..99.9).' },
+        explodePct: { type: 'number' },
+        callouts: { type: 'boolean' },
       },
       required: ['spec'],
       additionalProperties: false,
@@ -151,6 +154,8 @@ const TOOLS = [
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
+        explodePct: { type: 'number' },
+        callouts: { type: 'boolean' },
       },
       required: ['patch'],
       additionalProperties: false,
@@ -203,6 +208,8 @@ const TOOLS = [
         pitchDeg: { type: 'number', description: 'Custom camera pitch in degrees (-89..89).' },
         sectionPct: { type: 'number', description: 'Y-axis section-cut height percentage (1..99.9).' },
         sectionY: { type: 'number', description: 'World Y-axis section-cut height in mm.' },
+        explodePct: { type: 'number' },
+        callouts: { type: 'boolean' },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         width: { type: 'number' },
@@ -212,6 +219,7 @@ const TOOLS = [
         wallLoops: { type: 'number' },
         infillPct: { type: 'number' },
         infillPattern: { type: 'string', enum: ['rectilinear', 'grid'] },
+        printSpeedMmS: { type: 'number' },
         layerIndex: { type: 'number' },
         layerPct: { type: 'number' },
         layerY: { type: 'number' },
@@ -291,6 +299,7 @@ const TOOLS = [
         blueprintSvg: { type: 'boolean' },
         blueprintPng: { type: 'boolean' },
         sheetNestSvg: { type: 'boolean' },
+        cutListSvg: { type: 'boolean' },
         dxf: { type: 'boolean' },
         kerf: { type: 'number', description: 'Optional CNC/laser kerf compensation width in mm for DXF export.' },
         toolRadius: { type: 'number', description: 'Optional CNC cutter radius in mm for internal corner relief.' },
@@ -310,7 +319,7 @@ const TOOLS = [
         layerY: { type: 'number' },
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
-        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest if applicable, print-bed if fits).' },
+        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -319,6 +328,8 @@ const TOOLS = [
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
         sectionY: { type: 'number' },
+        explodePct: { type: 'number' },
+        callouts: { type: 'boolean' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -443,6 +454,7 @@ function getCatalogPayload() {
     sections,
     welds: Catalog.welds,
     bolts: Catalog.bolts,
+    fasteners: Catalog.fasteners,
     customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
   };
 }
@@ -532,6 +544,8 @@ function buildPngOpts(args, defaultView = undefined) {
   if (args.pitchDeg !== undefined) opts.pitchDeg = args.pitchDeg;
   if (args.sectionY !== undefined) opts.sectionY = args.sectionY;
   if (args.sectionPct !== undefined) opts.sectionPct = args.sectionPct;
+  if (args.explodePct !== undefined) opts.explodePct = args.explodePct;
+  if (args.callouts !== undefined) opts.callouts = Boolean(args.callouts);
   return opts;
 }
 
@@ -676,7 +690,12 @@ async function callTool(name, rawArgs) {
       return jsonResult({ part, interferences: hits });
     }
     if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, feaOk: entry.json.feaOk, buildOk: entry.json.ok, buildWarnings: entry.json.warnings || [], summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
-    if (sec === 'cutlist') return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
+    if (sec === 'cutlist') {
+      if (args.format === 'svg') {
+        return textResult(typeof entry.report.toCutListSVG === 'function' ? entry.report.toCutListSVG() : renderCutListSVG(entry.report));
+      }
+      return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
+    }
     if (sec === 'sheetnest') return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
     if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
     if (sec === 'codemode') return textResult(entry.code || (entry.spec ? specToCodemode(entry.spec) : '// No codemode source available'));
@@ -692,7 +711,7 @@ async function callTool(name, rawArgs) {
     if (sec === 'slice' || sec === 'layer') {
       const forge = await getForge();
       const sOpts = {};
-      for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'infillPattern', 'layerIndex', 'layerPct', 'layerY', 'layerZ', 'autoOrient', 'partName', 'width', 'height']) {
+      for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'infillPattern', 'printSpeedMmS', 'layerIndex', 'layerPct', 'layerY', 'layerZ', 'autoOrient', 'partName', 'width', 'height']) {
         if (args[k] !== undefined) sOpts[k] = args[k];
       }
       const sliceRes = typeof entry.report.slice === 'function' ? entry.report.slice(sOpts) : forge.slice(entry.report, sOpts);
@@ -789,6 +808,7 @@ async function callTool(name, rawArgs) {
     const wantSvg = wantPacket || Boolean(args.blueprintSvg);
     const wantPng = wantPacket || Boolean(args.blueprintPng);
     const wantSheetSvg = wantPacket || Boolean(args.sheetNestSvg);
+    const wantCutListSvg = wantPacket || Boolean(args.cutListSvg);
     const wantDxf = wantPacket || Boolean(args.dxf);
     const wantJson = wantPacket || Boolean(args.json);
     const wantCodemode = wantPacket || Boolean(args.codemode);
@@ -873,6 +893,18 @@ async function callTool(name, rawArgs) {
         const p = resolve(absOutDir, `${slug}.sheet-nest.svg`);
         writeFileSync(p, snSvg, 'utf8');
         filesWritten.push(p);
+      }
+    }
+    if (wantCutListSvg) {
+      if (report.cutList?.sticks?.length > 0) {
+        const clSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report);
+        if (clSvg) {
+          const p = resolve(absOutDir, `${slug}.cut-list.svg`);
+          writeFileSync(p, clSvg, 'utf8');
+          filesWritten.push(p);
+        }
+      } else if (args.cutListSvg) {
+        artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList.');
       }
     }
     if (wantDxf) {

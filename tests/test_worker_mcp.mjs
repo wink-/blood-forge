@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as sdk from '../sdk/index.mjs';
+import { VERSION } from '../sdk/version.mjs';
+import { createMcpWorkerHandler } from '../workers/mcp/handler.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const DIST = resolve(ROOT, 'workers/mcp/dist');
+
+console.log('Testing blood-forge-mcp Cloudflare Worker bundle & handler...');
+
+// 1. Bundle and validate worker.mjs static invariants (zero node:, zero eval/AsyncFunction, valid JS syntax).
+execFileSync(process.execPath, [resolve(ROOT, 'scripts/bundle_worker_mcp.mjs')], { cwd: ROOT, stdio: 'pipe' });
+const workerSrc = readFileSync(resolve(DIST, 'worker.mjs'), 'utf8');
+execFileSync(process.execPath, ['--check', resolve(DIST, 'worker.mjs')], { cwd: ROOT, stdio: 'pipe' });
+assert.ok(!/from\s+['"]node:|import\s*\(/.test(workerSrc), 'worker.mjs must not contain node: or dynamic import()');
+assert.ok(!/\bAsyncFunction\b|\bnew\s+Function\b|\beval\s*\(/.test(workerSrc.replace(/\/\/.*$/gm, '')), 'worker.mjs must not contain dynamic eval/Function');
+console.log(`  PASS  worker.mjs bundled & syntax-verified (${(workerSrc.length / 1024).toFixed(1)} KB, 0 node:/eval)`);
+
+// 2. Instantiate handler with precompiled real WebAssembly.Module instances.
+const polyWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_poly.wasm')));
+const stiffWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_stiff.wasm')));
+const renderWasm = new WebAssembly.Module(readFileSync(resolve(DIST, 'blood_render.wasm')));
+const handler = createMcpWorkerHandler({
+  sdk,
+  polyWasm,
+  stiffWasm,
+  renderWasm,
+  docs: {
+    llms: readFileSync(resolve(ROOT, 'llms.txt'), 'utf8'),
+    skill: readFileSync(resolve(ROOT, 'SKILL.md'), 'utf8'),
+    types: readFileSync(resolve(ROOT, 'sdk/index.d.ts'), 'utf8'),
+  },
+  version: VERSION,
+});
+
+const rpc = async (body, headers = {}) => {
+  const res = await handler.fetch(new Request('https://blood-forge-mcp.example/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  }));
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, text, json: text ? JSON.parse(text) : null };
+};
+
+// 3. HTTP routes, CORS, 405, 413, and invalid JSON.
+const health = await handler.fetch(new Request('https://blood-forge-mcp.example/health'));
+assert.equal(health.status, 200);
+const hJson = await health.json();
+assert.equal(hJson.ok, true);
+assert.equal(hJson.version, VERSION);
+assert.equal(hJson.endpoint, '/mcp');
+
+const optRes = await handler.fetch(new Request('https://blood-forge-mcp.example/mcp', { method: 'OPTIONS' }));
+assert.equal(optRes.status, 204);
+assert.equal(optRes.headers.get('Access-Control-Allow-Origin'), '*');
+
+const getMcp = await handler.fetch(new Request('https://blood-forge-mcp.example/mcp', { method: 'GET' }));
+assert.equal(getMcp.status, 405);
+
+const bigBody = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', pad: 'x'.repeat(530000) });
+const bigRes = await rpc(bigBody);
+assert.equal(bigRes.status, 413);
+
+const badJson = await rpc('{not-json');
+assert.equal(badJson.status, 400);
+assert.equal(badJson.json?.error?.code, -32700);
+console.log('  PASS  health, CORS OPTIONS, GET 405, >512 KB 413, malformed JSON -32700');
+
+// 4. Protocol discovery: initialize, 2026-07-28 server/discover, notification 202, resources, prompts, tools/list.
+const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+assert.equal(init.status, 200);
+assert.equal(init.json.result.serverInfo.version, VERSION);
+assert.equal(init.headers.get('MCP-Protocol-Version'), '2025-06-18');
+
+const disc = await rpc({ jsonrpc: '2.0', id: 2, method: 'server/discover' });
+assert.equal(disc.status, 200);
+assert.equal(disc.json.result.protocolVersion, '2026-07-28');
+assert.equal(disc.json.result.tools.length, 8);
+
+const tList = await rpc({ jsonrpc: '2.0', id: 20, method: 'tools/list' }, { 'MCP-Protocol-Version': '2026-07-28' });
+assert.equal(tList.status, 200);
+assert.equal(tList.headers.get('MCP-Protocol-Version'), '2026-07-28');
+assert.equal(tList.json.result.tools.length, 8);
+
+const notif = await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
+assert.equal(notif.status, 202);
+
+const resList = await rpc({ jsonrpc: '2.0', id: 3, method: 'resources/list' });
+assert.ok(resList.json.result.resources.some((r) => r.uri === 'blood-forge://builders.json'));
+const resRead = await rpc({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'blood-forge://builders.json' } });
+assert.ok(JSON.parse(resRead.json.result.contents[0].text).builders.planter);
+const pGet = await rpc({ jsonrpc: '2.0', id: 5, method: 'prompts/get', params: { name: 'design-physical-object', arguments: { goal: 'strawberry planter' } } });
+assert.ok(pGet.json.result.messages[0].content.text.includes('strawberry planter'));
+console.log('  PASS  initialize, server/discover (2026-07-28), notification 202, resources, prompts');
+
+// 5. Tool calls: catalog, design (with goals + PNG), patch_design, optimize_design, inspect_spec, diff_builds, export_inline.
+const cat = await rpc({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'get_catalog', arguments: {} } });
+const catObj = JSON.parse(cat.json.result.content[0].text);
+assert.ok(catObj.fasteners?.m3 && catObj.sections?.shs_1x1x0083);
+
+const planterSpec = {
+  kind: 'planter',
+  title: 'Worker Strawberry Planter',
+  length: '34 in',
+  width: '11 in',
+  height: '12 in',
+  postSection: 'cedar_picket',
+  slatSection: 'cedar_picket',
+  drainSection: 'cedar_picket',
+  capSection: 'none',
+  stockLen: '6 ft',
+  legClearance: 0,
+  slatGap: 2,
+};
+const des = await rpc({
+  jsonrpc: '2.0',
+  id: 11,
+  method: 'tools/call',
+  params: { name: 'design', arguments: { spec: planterSpec, goals: { minSafetyFactor: 2.0 }, includeBlueprintPng: true, detail: 'fast' } },
+});
+const desJson = JSON.parse(des.json.result.content[0].text);
+assert.equal(desJson.ok, true);
+assert.equal(desJson.review.readyToShip, true);
+assert.equal(des.json.result.content[1].mimeType, 'image/png');
+assert.ok(des.json.result.content[1].data.length > 1000);
+
+const patched = await rpc({
+  jsonrpc: '2.0',
+  id: 12,
+  method: 'tools/call',
+  params: { name: 'patch_design', arguments: { spec: planterSpec, patch: { length: '40 in' }, goals: { minSafetyFactor: 2.0 }, includeBlueprintPng: false } },
+});
+const patchedJson = JSON.parse(patched.json.result.content[0].text);
+assert.equal(patchedJson.ok, true);
+assert.ok(patchedJson.diff);
+
+const opt = await rpc({
+  jsonrpc: '2.0',
+  id: 13,
+  method: 'tools/call',
+  params: { name: 'optimize_design', arguments: { spec: planterSpec, goals: { minSafetyFactor: 2.0 }, search: { stockLen: ['6 ft', '8 ft'] }, objective: 'sticks' } },
+});
+const optJson = JSON.parse(opt.json.result.content[0].text);
+assert.equal(optJson.metAllConstraints, true);
+
+const inspView = await rpc({
+  jsonrpc: '2.0',
+  id: 14,
+  method: 'tools/call',
+  params: { name: 'inspect_spec', arguments: { spec: planterSpec, section: 'view', view: 'iso', explodePct: 40, callouts: true, detail: 'fast' } },
+});
+assert.equal(inspView.json.result.content[0].mimeType, 'image/png');
+
+const inspCut = await rpc({
+  jsonrpc: '2.0',
+  id: 15,
+  method: 'tools/call',
+  params: { name: 'inspect_spec', arguments: { spec: planterSpec, section: 'cutlist', format: 'svg' } },
+});
+assert.ok(inspCut.json.result.content[0].text.includes('<svg'));
+
+const exp = await rpc({
+  jsonrpc: '2.0',
+  id: 16,
+  method: 'tools/call',
+  params: { name: 'export_inline', arguments: { spec: planterSpec, cutListSvg: true, shopMarkdown: true, threeMf: true } },
+});
+const expJson = JSON.parse(exp.json.result.content[0].text);
+assert.ok(expJson.artifacts.cutListSvg.includes('<svg'));
+assert.ok(expJson.artifacts.shopMarkdown.includes('Engineering Metrics'));
+assert.ok(expJson.artifacts.threeMfBase64.length > 500);
+
+const diff = await rpc({
+  jsonrpc: '2.0',
+  id: 17,
+  method: 'tools/call',
+  params: { name: 'diff_builds', arguments: { beforeSpec: planterSpec, afterSpec: { ...planterSpec, length: '42 in' } } },
+});
+const diffObj = JSON.parse(diff.json.result.content[0].text);
+assert.ok(diffObj.metricsDelta && diffObj.cutListDelta, `Expected metricsDelta and cutListDelta in diff_builds: ${JSON.stringify(diffObj)}`);
+console.log('  PASS  get_catalog, design, patch_design, optimize_design, inspect_spec (explode+callouts & cutlist SVG), export_inline, diff_builds');
+
+console.log('\nALL Cloudflare Workers remote MCP tests PASSED');

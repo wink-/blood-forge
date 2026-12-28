@@ -1,0 +1,669 @@
+// Zero-dependency stateless Streamable-HTTP MCP server handler for Cloudflare Workers.
+// Supports MCP 2026-07-28 (`server/discover`) and 2025/2024 Streamable HTTP JSON-RPC 2.0.
+// All computation executes in precompiled zero-import Blood WASM modules with zero mutable global request state.
+
+const MAX_BODY_BYTES = 524288; // 512 KB
+const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'MCP-Protocol-Version',
+};
+
+function _wmBytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < u8.length; i += step) {
+    bin += String.fromCharCode(...u8.subarray(i, Math.min(u8.length, i + step)));
+  }
+  return btoa(bin);
+}
+
+function _wmHasGoals(obj) {
+  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).length > 0);
+}
+
+function _wmStripSliceFns(s) {
+  if (!s || typeof s !== 'object') return null;
+  const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...rest } = s;
+  return rest;
+}
+
+function _wmSerializeReport(res) {
+  if (typeof res.toJSON === 'function') {
+    const out = res.toJSON();
+    if (res.review) out.review = res.review;
+    return out;
+  }
+  return {
+    ok: res.ok,
+    domain: res.domain,
+    title: res.title,
+    metrics: res.metrics,
+    partsSummary: res.partsSummary || null,
+    detachedParts: res.detachedParts || [],
+    interferences: res.interferences || [],
+    dfm: res.dfm,
+    feaOk: res.fea ? res.fea.ok : null,
+    feaSummary: res.fea?.ok ? res.fea.summary : null,
+    feaHotspots: res.fea?.ok ? (res.fea.hotspots || []) : [],
+    feaBuckling: res.feaBuckling ? { summary: res.feaBuckling.summary, hotspots: res.feaBuckling.hotspots } : null,
+    feaJoints: res.feaJoints || null,
+    feaEnvelopes: res.feaEnvelopes || null,
+    feaWarnings: res.fea?.warnings || [],
+    balance: res.balance || null,
+    cutListSummary: res.cutList
+      ? { stockLen: res.cutList.stockLen, kerf: res.cutList.kerf, sticksUsed: res.cutList.sticksUsed, wastePct: Number(res.cutList.wastePct.toFixed(2)) }
+      : null,
+    cutListSticks: res.cutList?.sticks || null,
+    sheetNestSummary: res.sheetNest
+      ? { sheetW: res.sheetNest.sheetW, sheetH: res.sheetNest.sheetH, kerf: res.sheetNest.kerf, margin: res.sheetNest.margin, sheetsUsed: res.sheetNest.sheetsUsed, wastePct: Number(res.sheetNest.wastePct.toFixed(2)) }
+      : null,
+    sheetNestSheets: res.sheetNest?.sheets || null,
+    bom: res.bom || [],
+    warnings: res.warnings || [],
+    hints: res.hints || [],
+    ...(res.review ? { review: res.review } : {}),
+  };
+}
+
+function _wmBuildPngOpts(args, defaultView = undefined) {
+  const opts = {};
+  const hasOrbit = args.yawDeg !== undefined || args.pitchDeg !== undefined;
+  if (args.view !== undefined) opts.view = args.view;
+  else if (defaultView !== undefined && !hasOrbit) opts.view = defaultView;
+  if (args.colorBy !== undefined) opts.colorBy = args.colorBy;
+  if (args.edges !== undefined) opts.edges = args.edges;
+  if (args.detail !== undefined) opts.detail = args.detail;
+  if (args.width !== undefined) opts.width = args.width;
+  if (args.height !== undefined) opts.height = args.height;
+  if (args.yawDeg !== undefined) opts.yawDeg = args.yawDeg;
+  if (args.pitchDeg !== undefined) opts.pitchDeg = args.pitchDeg;
+  if (args.sectionY !== undefined) opts.sectionY = args.sectionY;
+  if (args.sectionPct !== undefined) opts.sectionPct = args.sectionPct;
+  if (args.explodePct !== undefined) opts.explodePct = args.explodePct;
+  if (args.callouts !== undefined) opts.callouts = Boolean(args.callouts);
+  return opts;
+}
+
+function _wmTextResult(text) {
+  return { content: [{ type: 'text', text }] };
+}
+
+function _wmJsonResult(val) {
+  return _wmTextResult(JSON.stringify(val));
+}
+
+function _wmJsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, ...extraHeaders },
+  });
+}
+
+function _wmTools() {
+  return [
+    {
+      name: 'get_catalog',
+      description: 'Return blood-forge units, materials, structural sections, weld grades, bolt grades, and standard fasteners.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    },
+    {
+      name: 'get_docs',
+      description: 'Return blood-forge docs (llms, skill, types, or builders JSON schema).',
+      inputSchema: {
+        type: 'object',
+        properties: { kind: { type: 'string', enum: ['llms', 'skill', 'types', 'builders'], default: 'llms' } },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'design',
+      description: 'Stateless build from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly). Returns report JSON + optional blueprint PNG.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'object', additionalProperties: true },
+          goals: { type: 'object', additionalProperties: true },
+          includeBlueprintPng: { type: 'boolean', default: true },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          edges: { type: 'boolean', default: true },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          sectionPct: { type: 'number' },
+          explodePct: { type: 'number' },
+          callouts: { type: 'boolean' },
+        },
+        required: ['spec'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'patch_design',
+      description: 'Apply a surgical patch to an inline spec, rebuild, optionally evaluate goals, and return report + semantic diff + optional blueprint PNG.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'object', additionalProperties: true },
+          patch: { type: 'object', additionalProperties: true },
+          goals: { type: 'object', additionalProperties: true },
+          includeBlueprintPng: { type: 'boolean', default: true },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          edges: { type: 'boolean', default: true },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          sectionPct: { type: 'number' },
+          explodePct: { type: 'number' },
+          callouts: { type: 'boolean' },
+        },
+        required: ['spec', 'patch'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'optimize_design',
+      description: 'Run the goal-driven WASM constraint auto-solver against an inline declarative spec.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'object', additionalProperties: true },
+          goals: { type: 'object', additionalProperties: true },
+          objective: { type: 'string', default: 'mass' },
+          direction: { type: 'string', enum: ['min', 'max'] },
+          search: { type: 'object', additionalProperties: true },
+          lock: { type: 'array', items: { type: 'string' } },
+          title: { type: 'string' },
+          maxEvaluations: { type: 'number', default: 80 },
+          includeBlueprintPng: { type: 'boolean', default: false },
+        },
+        required: ['spec'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'inspect_spec',
+      description: 'Inspect a declarative spec: summary, review, part, fea, cutlist (json or svg), sheetnest, bom, codemode, shopMarkdown, view PNG, slice, or layer.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'object', additionalProperties: true },
+          section: { type: 'string', enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'], default: 'summary' },
+          goals: { type: 'object', additionalProperties: true },
+          partName: { type: 'string' },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          yawDeg: { type: 'number' },
+          pitchDeg: { type: 'number' },
+          sectionPct: { type: 'number' },
+          sectionY: { type: 'number' },
+          explodePct: { type: 'number' },
+          callouts: { type: 'boolean' },
+          edges: { type: 'boolean', default: true },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          width: { type: 'number' },
+          height: { type: 'number' },
+          layerHeightMm: { type: 'number' },
+          nozzleWidthMm: { type: 'number' },
+          wallLoops: { type: 'number' },
+          infillPct: { type: 'number' },
+          printSpeedMmS: { type: 'number' },
+          layerIndex: { type: 'number' },
+          layerPct: { type: 'number' },
+          layerY: { type: 'number' },
+          autoOrient: { type: 'boolean' },
+          format: { type: 'string', enum: ['png', 'svg', 'json'] },
+        },
+        required: ['spec'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'diff_builds',
+      description: 'Compute a semantic diff between two inline reports or two declarative specs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          beforeReport: { type: 'object', additionalProperties: true },
+          afterReport: { type: 'object', additionalProperties: true },
+          beforeSpec: { type: 'object', additionalProperties: true },
+          afterSpec: { type: 'object', additionalProperties: true },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'export_inline',
+      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'object', additionalProperties: true },
+          shopMarkdown: { type: 'boolean' },
+          blueprintSvg: { type: 'boolean' },
+          blueprintPng: { type: 'boolean' },
+          cutListSvg: { type: 'boolean' },
+          sheetNestSvg: { type: 'boolean' },
+          dxf: { type: 'boolean' },
+          codemode: { type: 'boolean' },
+          stl: { type: 'boolean' },
+          threeMf: { type: 'boolean' },
+          reportJson: { type: 'boolean' },
+          slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'] },
+          kerf: { type: 'number' },
+          toolRadius: { type: 'number' },
+          dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'] },
+          colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          explodePct: { type: 'number' },
+          callouts: { type: 'boolean' },
+        },
+        required: ['spec'],
+        additionalProperties: false,
+      },
+    },
+  ];
+}
+
+export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, docs = {}, version = '0.13.0' }) {
+  const {
+    createForge,
+    Catalog,
+    BUILDER_SCHEMAS,
+    buildReview,
+    checkDxfClearance,
+    diffReports,
+    export3MF,
+    patchSpec,
+    renderBlueprintSVG,
+    renderCutListSVG,
+    renderShopMarkdown,
+  } = sdk;
+
+  const serverInfo = { name: 'blood-forge', version };
+  const tools = _wmTools();
+  const resources = [
+    { uri: 'blood-forge://llms.txt', name: 'llms.txt', description: 'blood-forge agent reference', mimeType: 'text/plain', getText: () => docs.llms || '' },
+    { uri: 'blood-forge://SKILL.md', name: 'SKILL.md', description: 'blood-forge workflow skill', mimeType: 'text/markdown', getText: () => docs.skill || '' },
+    { uri: 'blood-forge://types.d.ts', name: 'types.d.ts', description: 'blood-forge TypeScript declarations', mimeType: 'text/typescript', getText: () => docs.types || '' },
+    { uri: 'blood-forge://builders.json', name: 'builders.json', description: 'Declarative builder schemas', mimeType: 'application/json', getText: () => JSON.stringify(BUILDER_SCHEMAS) },
+  ];
+  const prompts = [
+    {
+      name: 'design-physical-object',
+      description: `Closed-loop blood-forge v${version} workflow over stateless remote Streamable-HTTP MCP.`,
+      arguments: [{ name: 'goal', description: 'Physical object to build and requirements.', required: true }],
+    },
+  ];
+
+  const makeForge = () => createForge({ polyWasm, stiffWasm, renderWasm });
+
+  async function callTool(name, rawArgs) {
+    const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+    if (name === 'get_catalog') {
+      const sections = {};
+      for (const [k, v] of Object.entries(Catalog.sections)) {
+        if (k !== 'customRect') sections[k] = v;
+      }
+      return _wmJsonResult({
+        units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
+        materials: Catalog.materials,
+        sections,
+        welds: Catalog.welds,
+        bolts: Catalog.bolts,
+        fasteners: Catalog.fasteners,
+        customSectionHelper: 'Catalog.sections.customRect(b, h, wallThickness) // t=0 for solid',
+      });
+    }
+    if (name === 'get_docs') {
+      const kind = args.kind ?? 'llms';
+      if (kind === 'builders') return _wmJsonResult(BUILDER_SCHEMAS);
+      if (kind === 'llms') return _wmTextResult(docs.llms || '');
+      if (kind === 'skill') return _wmTextResult(docs.skill || '');
+      if (kind === 'types') return _wmTextResult(docs.types || '');
+      throw new Error(`Invalid doc kind "${kind}". Expected one of: llms, skill, types, builders.`);
+    }
+    if (name === 'design') {
+      const forge = await makeForge();
+      const report = forge.design(args.spec);
+      const json = _wmSerializeReport(report);
+      if (_wmHasGoals(args.goals)) {
+        const review = buildReview(report, args.goals);
+        report.review = review;
+        json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.review = review;
+      }
+      const content = [{ type: 'text', text: JSON.stringify(json) }];
+      if (args.includeBlueprintPng !== false) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+        content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
+      }
+      return { content };
+    }
+    if (name === 'patch_design') {
+      const forge = await makeForge();
+      const prevReport = forge.design(args.spec);
+      const prevJson = _wmSerializeReport(prevReport);
+      const nextSpec = patchSpec(args.spec, args.patch || {});
+      const report = forge.design(nextSpec);
+      const json = _wmSerializeReport(report);
+      let prevReview = null;
+      if (_wmHasGoals(args.goals)) {
+        prevReview = buildReview(prevReport, args.goals);
+        const review = buildReview(report, args.goals, prevReview);
+        report.review = review;
+        json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.review = review;
+      }
+      const diff = diffReports(prevReview ? { ...prevJson, review: prevReview } : prevJson, json);
+      const content = [{ type: 'text', text: JSON.stringify({ ...json, spec: report.spec, diff }) }];
+      if (args.includeBlueprintPng !== false) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+        content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
+      }
+      return { content };
+    }
+    if (name === 'optimize_design') {
+      const forge = await makeForge();
+      const goals = _wmHasGoals(args.goals) ? args.goals : {};
+      const opt = await forge.optimize(args.spec, {
+        constraints: goals,
+        objective: args.objective || 'mass',
+        direction: args.direction,
+        search: args.search,
+        lock: args.lock,
+        title: args.title,
+        maxEvaluations: args.maxEvaluations,
+      });
+      const report = opt.bestReport;
+      const json = _wmSerializeReport(report);
+      let review = null;
+      if (_wmHasGoals(goals)) {
+        review = buildReview(report, goals);
+        report.review = review;
+        json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.review = review;
+      }
+      const content = [{
+        type: 'text',
+        text: JSON.stringify({
+          ok: opt.ok,
+          metAllConstraints: opt.metAllConstraints,
+          iterations: opt.iterations,
+          elapsedMs: opt.elapsedMs,
+          sweepStats: opt.sweepStats,
+          objective: opt.objective,
+          direction: opt.direction,
+          score: opt.score,
+          explanation: opt.explanation,
+          constraintChecks: opt.constraintChecks,
+          bestParams: opt.bestParams,
+          changedParams: opt.changedParams,
+          warnings: opt.warnings,
+          bestSpec: opt.bestSpec,
+          diffFromStart: opt.diffFromStart,
+          topCandidates: opt.topCandidates,
+          ...(review ? { review } : {}),
+          report: json,
+        }),
+      }];
+      if (args.includeBlueprintPng === true) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+        content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
+      }
+      return { content };
+    }
+    if (name === 'inspect_spec') {
+      const forge = await makeForge();
+      const report = forge.design(args.spec);
+      const json = _wmSerializeReport(report);
+      const sec = args.section || 'summary';
+      if (sec === 'summary') return _wmJsonResult(json);
+      if (sec === 'review') return _wmJsonResult(buildReview(report, _wmHasGoals(args.goals) ? args.goals : null));
+      if (sec === 'part') {
+        const part = (json.partsSummary || []).find((p) => p.name === args.partName);
+        if (!part) throw new Error(`Part "${args.partName}" not found.`);
+        const hits = (json.interferences || []).filter((it) => it.partA === args.partName || it.partB === args.partName);
+        return _wmJsonResult({ part, interferences: hits });
+      }
+      if (sec === 'fea') return _wmJsonResult({ ok: json.feaOk, summary: json.feaSummary, hotspots: json.feaHotspots, buckling: json.feaBuckling, joints: json.feaJoints, envelopes: json.feaEnvelopes, warnings: json.feaWarnings });
+      if (sec === 'cutlist') {
+        if (args.format === 'svg') {
+          return _wmTextResult(typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report));
+        }
+        return _wmJsonResult({ summary: json.cutListSummary, sticks: json.cutListSticks, ...(json.cutListsBySection ? { bySection: json.cutListsBySection } : {}) });
+      }
+      if (sec === 'sheetnest') return _wmJsonResult({ summary: json.sheetNestSummary, sheets: json.sheetNestSheets });
+      if (sec === 'bom') return _wmJsonResult({ bom: json.bom });
+      if (sec === 'codemode') return _wmTextResult(typeof report.toCodemode === 'function' ? report.toCodemode() : '// Unavailable');
+      if (sec === 'shopMarkdown') return _wmTextResult(typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, report.spec));
+      if (sec === 'view') {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, 'iso'));
+        return { content: [{ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' }] };
+      }
+      if (sec === 'slice' || sec === 'layer') {
+        const sOpts = {};
+        for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'printSpeedMmS', 'layerIndex', 'layerPct', 'layerY', 'autoOrient', 'partName', 'width', 'height']) {
+          if (args[k] !== undefined) sOpts[k] = args[k];
+        }
+        const sr = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
+        if (sec === 'slice') {
+          const content = [{ type: 'text', text: JSON.stringify(_wmStripSliceFns(sr)) }];
+          if (args.format !== 'json') {
+            const png = sr.toLayerPNG(sOpts);
+            if (png?.byteLength) content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
+          }
+          return { content };
+        }
+        const ld = sr.sliceLayer(sOpts);
+        if (!ld) throw new Error('No printable geometry available for layer slicing.');
+        if (args.format === 'svg') return _wmTextResult(ld.toSVG(sOpts));
+        const { toSVG: _s, toPNG: _p, rings: _r, segments: _sg, ...stats } = ld;
+        const content = [{ type: 'text', text: JSON.stringify(stats) }];
+        if (args.format !== 'json') {
+          const png = ld.toPNG(sOpts);
+          if (png?.byteLength) content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
+        }
+        return { content };
+      }
+      throw new Error(`Unknown inspect_spec section "${sec}".`);
+    }
+    if (name === 'diff_builds') {
+      const forge = (args.beforeSpec || args.afterSpec) ? await makeForge() : null;
+      const before = args.beforeReport ?? (args.beforeSpec ? _wmSerializeReport(forge.design(args.beforeSpec)) : null);
+      const after = args.afterReport ?? (args.afterSpec ? _wmSerializeReport(forge.design(args.afterSpec)) : null);
+      if (!before || !after) throw new Error('Provide beforeReport/afterReport or beforeSpec/afterSpec.');
+      return _wmJsonResult(diffReports(before, after));
+    }
+    if (name === 'export_inline') {
+      const forge = await makeForge();
+      const report = forge.design(args.spec);
+      const out = { ok: report.ok, artifacts: {} };
+      const pngOpts = _wmBuildPngOpts(args);
+      const svgOpts = { ...pngOpts };
+      delete svgOpts.view;
+      const dxfOpts = {};
+      if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
+      if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
+      if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
+      if (args.dxf && report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
+        const clr = checkDxfClearance(report.sheetNest, dxfOpts);
+        if (!clr.ok && clr.warning) out.warnings = [clr.warning];
+      }
+      if (args.reportJson) out.artifacts.reportJson = _wmSerializeReport(report);
+      if (args.shopMarkdown) out.artifacts.shopMarkdown = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, report.spec);
+      if (args.codemode && typeof report.toCodemode === 'function') out.artifacts.codemode = report.toCodemode();
+      if (args.blueprintSvg) out.artifacts.blueprintSvg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG(svgOpts) : renderBlueprintSVG(report, svgOpts);
+      if (args.blueprintPng) out.artifacts.blueprintPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, pngOpts));
+      if (args.cutListSvg && report.cutList?.sticks?.length > 0) out.artifacts.cutListSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report);
+      if (args.sheetNestSvg && report.sheetNest) out.artifacts.sheetNestSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG() : forge.renderSheetNestSVG(report.sheetNest);
+      if (args.dxf && typeof report.toDXF === 'function') out.artifacts.dxf = report.toDXF(dxfOpts);
+      if (args.stl && typeof report.toSTL === 'function') out.artifacts.stlBase64 = _wmBytesToBase64(report.toSTL());
+      if (args.threeMf) {
+        const mfOpts = args.slicer ? { slicer: args.slicer } : undefined;
+        const mf = typeof report.to3MF === 'function' ? report.to3MF(mfOpts) : export3MF(report.exportParts || [], mfOpts ? { title: report.title, ...mfOpts } : report.title);
+        out.artifacts.threeMfBase64 = _wmBytesToBase64(mf);
+      }
+      return _wmJsonResult(out);
+    }
+    throw new Error(`Unknown tool: ${name}`);
+  }
+
+  async function handleRpcMessage(msg, fallbackProto = DEFAULT_PROTOCOL_VERSION) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      return { response: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, proto: fallbackProto };
+    }
+    const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+    const id = hasId ? msg.id : null;
+    const method = msg.method;
+    const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
+    const reqProto = typeof params.protocolVersion === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(params.protocolVersion)
+      ? params.protocolVersion
+      : fallbackProto;
+    if (!hasId) return { response: null, proto: reqProto };
+    if (typeof method !== 'string') {
+      return { response: { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } }, proto: reqProto };
+    }
+    try {
+      if (method === 'initialize') {
+        return {
+          response: { jsonrpc: '2.0', id, result: { protocolVersion: reqProto, capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo } },
+          proto: reqProto,
+        };
+      }
+      if (method === 'server/discover') {
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion: '2026-07-28',
+              serverInfo,
+              capabilities: { tools: {}, resources: {}, prompts: {} },
+              tools,
+              resources: resources.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
+              prompts,
+            },
+          },
+          proto: '2026-07-28',
+        };
+      }
+      if (method === 'ping') return { response: { jsonrpc: '2.0', id, result: {} }, proto: reqProto };
+      if (method === 'resources/list') {
+        return { response: { jsonrpc: '2.0', id, result: { resources: resources.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })) } }, proto: reqProto };
+      }
+      if (method === 'resources/read') {
+        const res = resources.find((r) => r.uri === params.uri);
+        if (!res) return { response: { jsonrpc: '2.0', id, error: { code: -32002, message: `Resource not found: ${String(params.uri ?? '')}` } }, proto: reqProto };
+        return { response: { jsonrpc: '2.0', id, result: { contents: [{ uri: res.uri, mimeType: res.mimeType, text: res.getText() }] } }, proto: reqProto };
+      }
+      if (method === 'prompts/list') return { response: { jsonrpc: '2.0', id, result: { prompts } }, proto: reqProto };
+      if (method === 'prompts/get') {
+        const pr = prompts.find((p) => p.name === params.name);
+        if (!pr) return { response: { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown prompt: ${String(params.name ?? '')}` } }, proto: reqProto };
+        const goal = params.arguments?.goal || 'Design a watertight, structurally sound physical object';
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              description: pr.description,
+              messages: [{ role: 'user', content: { type: 'text', text: `Use blood-forge v${version} stateless remote MCP for: ${goal}. Read blood-forge://builders.json and get_catalog, then design({spec,goals}), patch_design({spec,patch,goals}), optimize_design({spec,goals}), inspect_spec({spec,section}), and export_inline({spec,...}).` } }],
+            },
+          },
+          proto: reqProto,
+        };
+      }
+      if (method === 'tools/list') return { response: { jsonrpc: '2.0', id, result: { tools } }, proto: reqProto };
+      if (method === 'tools/call') {
+        if (typeof params.name !== 'string' || !params.name) {
+          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Missing tool name' }) }], isError: true } }, proto: reqProto };
+        }
+        try {
+          return { response: { jsonrpc: '2.0', id, result: await callTool(params.name, params.arguments) }, proto: reqProto };
+        } catch (err) {
+          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }], isError: true } }, proto: reqProto };
+        }
+      }
+      return { response: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }, proto: reqProto };
+    } catch (err) {
+      return { response: { jsonrpc: '2.0', id, error: { code: -32603, message: err?.message || String(err) } }, proto: reqProto };
+    }
+  }
+
+  return {
+    async fetch(request) {
+      const url = new URL(request.url);
+      try {
+        if (request.method === 'OPTIONS') {
+          return new Response(null, { status: 204, headers: CORS_HEADERS });
+        }
+        if ((url.pathname === '/' || url.pathname === '/health') && request.method === 'GET') {
+          return _wmJsonResponse({
+            ok: true,
+            name: 'blood-forge',
+            version,
+            transport: 'streamable-http',
+            endpoint: '/mcp',
+            protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+            tools: tools.map((t) => t.name),
+          });
+        }
+        if (url.pathname === '/mcp') {
+          if (request.method === 'DELETE') {
+            return new Response(null, { status: 204, headers: CORS_HEADERS });
+          }
+          if (request.method !== 'POST') {
+            return _wmJsonResponse({ error: 'Method Not Allowed. Use POST /mcp with JSON-RPC 2.0.' }, 405, { Allow: 'POST, DELETE, OPTIONS' });
+          }
+          const clHeader = Number(request.headers.get('content-length') || 0);
+          if (clHeader > MAX_BODY_BYTES) {
+            return _wmJsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Request body exceeds ${MAX_BODY_BYTES} bytes.` } }, 413);
+          }
+          const rawText = await request.text();
+          if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
+            return _wmJsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Request body exceeds ${MAX_BODY_BYTES} bytes.` } }, 413);
+          }
+          let payload;
+          try {
+            payload = JSON.parse(rawText);
+          } catch (err) {
+            return _wmJsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err?.message || String(err)}` } }, 400);
+          }
+          const hdrProto = request.headers.get('MCP-Protocol-Version');
+          const outProtoBase = hdrProto && SUPPORTED_PROTOCOL_VERSIONS.includes(hdrProto) ? hdrProto : DEFAULT_PROTOCOL_VERSION;
+          if (Array.isArray(payload)) {
+            if (payload.length === 0) {
+              return _wmJsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Empty batch request' } }, 400);
+            }
+            const responses = [];
+            let proto = outProtoBase;
+            for (const item of payload) {
+              const r = await handleRpcMessage(item, outProtoBase);
+              if (r.proto) proto = r.proto;
+              if (r.response) responses.push(r.response);
+            }
+            if (responses.length === 0) return new Response(null, { status: 202, headers: { ...CORS_HEADERS, 'MCP-Protocol-Version': proto } });
+            return _wmJsonResponse(responses, 200, { 'MCP-Protocol-Version': proto });
+          }
+          const { response, proto } = await handleRpcMessage(payload, outProtoBase);
+          const method = typeof payload?.method === 'string' ? payload.method : 'unknown';
+          console.log(JSON.stringify({ msg: 'mcp_request', method, tool: payload?.params?.name || null, hasId: response !== null }));
+          if (!response) return new Response(null, { status: 202, headers: { ...CORS_HEADERS, 'MCP-Protocol-Version': proto || outProtoBase } });
+          return _wmJsonResponse(response, 200, { 'MCP-Protocol-Version': proto || outProtoBase });
+        }
+        return _wmJsonResponse({ error: 'Not Found', endpoint: '/mcp' }, 404);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(JSON.stringify({ msg: 'unhandled_error', path: url.pathname, error: message }));
+        return _wmJsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal server error' } }, 500);
+      }
+    },
+  };
+}

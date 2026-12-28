@@ -96,6 +96,169 @@ function _bpComputeBounds(parts) {
   };
 }
 
+function _bpResolveExplodeFactor(opts = {}) {
+  let raw = 0;
+  if (opts.explode !== undefined && Number.isFinite(Number(opts.explode))) raw = Number(opts.explode);
+  else if (opts.explodePct !== undefined && Number.isFinite(Number(opts.explodePct))) raw = Number(opts.explodePct) / 100;
+  return Math.max(0, Math.min(2, raw));
+}
+
+function _bpApplyExplode(entries, opts = {}) {
+  const factor = _bpResolveExplodeFactor(opts);
+  if (!(factor > 1e-4) || entries.length <= 1) {
+    return { entries, exploded: false, factor: 0 };
+  }
+  const origParts = entries.map((e) => e.solid);
+  const b = _bpComputeBounds(origParts);
+  const maxSpan = Math.max(b.sx, b.sy, b.sz, 50);
+  const centroids = origParts.map((s) => {
+    const bb = _bpSolidAabb(s);
+    if (!bb) return [b.cx, b.cy, b.cz];
+    return [(bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5];
+  });
+  const seenKeyCounts = new Map();
+  const outEntries = entries.map((e, i) => {
+    const s = e.solid;
+    const [px, py, pz] = centroids[i];
+    const key = `${Math.round(px * 1000)}|${Math.round(py * 1000)}|${Math.round(pz * 1000)}`;
+    const rank = seenKeyCounts.get(key) || 0;
+    seenKeyCounts.set(key, rank + 1);
+    const dx = (px - b.cx) * factor * 0.65;
+    const dy = (py - b.cy) * factor * 0.65 + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
+    const dz = (pz - b.cz) * factor * 0.65;
+    const srcV = s.verts;
+    if (typeof s.translate === 'function') {
+      return {
+        ...e,
+        solid: s.translate(dx, dy, dz),
+      };
+    }
+    const vCopy = new Float64Array(srcV.length);
+    for (let k = 0; k < srcV.length; k += 3) {
+      vCopy[k] = srcV[k] + dx;
+      vCopy[k + 1] = srcV[k + 1] + dy;
+      vCopy[k + 2] = srcV[k + 2] + dz;
+    }
+    return {
+      ...e,
+      solid: {
+        ...s,
+        verts: vCopy,
+        tris: s.tris,
+        name: s.name,
+        color: s.color,
+        material: s.material,
+        sliceLayer: typeof s.sliceLayer === 'function' ? s.sliceLayer.bind(s) : undefined,
+      },
+    };
+  });
+  return { entries: outEntries, exploded: true, factor };
+}
+
+function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false) {
+  const realParts = parts.filter((s) => s && !String(s.name || '').endsWith('__cutcap') && s.verts?.length >= 3);
+  const limited = realParts.slice(0, 24);
+  if (limited.length === 0) return [];
+  const [m00, m01, m02, m10, m11, m12] = box.mat;
+  let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+  for (const s of parts) {
+    const v = s?.verts;
+    if (!v) continue;
+    for (let i = 0; i < v.length; i += 3) {
+      const x = v[i], y = v[i + 1], z = v[i + 2];
+      const px = m00 * x + m01 * y + m02 * z;
+      const py = m10 * x + m11 * y + m12 * z;
+      if (px < pMinX) pMinX = px; if (px > pMaxX) pMaxX = px;
+      if (py < pMinY) pMinY = py; if (py > pMaxY) pMaxY = py;
+    }
+  }
+  if (!Number.isFinite(pMinX)) return [];
+  const pw = Math.max(20, Math.round(box.w - 2));
+  const ph = Math.max(20, Math.round(box.h - 2));
+  const boxW = pw + 2;
+  const boxH = ph + 2;
+  const iw = Math.max(20, boxW - pad * 2);
+  const ih = Math.max(20, boxH - pad * 2);
+  const spanX = Math.max(1e-3, pMaxX - pMinX);
+  const spanY = Math.max(1e-3, pMaxY - pMinY);
+  const scale = Math.min(iw / spanX, ih / spanY);
+  const lx = boxW * 0.5 - ((pMinX + pMaxX) * 0.5) * scale;
+  const ly = boxH * 0.5 + ((pMinY + pMaxY) * 0.5) * scale;
+
+  const projectPt = (x, y, z) => {
+    const px = m00 * x + m01 * y + m02 * z;
+    const py = m10 * x + m11 * y + m12 * z;
+    return [box.x + lx + px * scale, box.y + ly - py * scale];
+  };
+
+  const midX = box.x + box.w * 0.5;
+  const left = [];
+  const right = [];
+  const maxNameChars = showNames ? Math.max(8, Math.min(20, Math.floor(box.w * 0.22 / 6))) : 0;
+
+  limited.forEach((s, idx) => {
+    const bb = _bpSolidAabb(s);
+    if (!bb) return;
+    const cx = (bb[0] + bb[3]) * 0.5;
+    const cy = (bb[1] + bb[4]) * 0.5;
+    const cz = (bb[2] + bb[5]) * 0.5;
+    const [sx, sy] = projectPt(cx, cy, cz);
+    const num = idx + 1;
+    const rawName = String(s.name || `part_${num}`);
+    const label = showNames
+      ? `${num}:${rawName.length > maxNameChars ? rawName.slice(0, maxNameChars - 1) + '.' : rawName}`
+      : `${num}`;
+    const item = { num, name: rawName, label, tx: sx, ty: sy, side: sx < midX ? 'left' : 'right' };
+    if (item.side === 'left') left.push(item);
+    else right.push(item);
+  });
+
+  const placeRail = (arr, side) => {
+    if (arr.length === 0) return;
+    arr.sort((a, b) => a.ty - b.ty);
+    const yMin = box.y + 26;
+    const yMax = box.y + box.h - 28;
+    const availH = Math.max(15, yMax - yMin);
+    const minStep = arr.length > 1 ? Math.min(16, Math.max(13, availH / (arr.length - 1))) : 16;
+    const ys = arr.map((it) => Math.max(yMin, Math.min(yMax, it.ty)));
+    for (let i = 1; i < ys.length; i++) {
+      if (ys[i] < ys[i - 1] + minStep) ys[i] = ys[i - 1] + minStep;
+    }
+    if (ys[ys.length - 1] > yMax) {
+      ys[ys.length - 1] = yMax;
+      for (let i = ys.length - 2; i >= 0; i--) {
+        if (ys[i] > ys[i + 1] - minStep) ys[i] = Math.max(yMin, ys[i + 1] - minStep);
+      }
+    }
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i];
+      const badgeW = Math.max(20, _bpTextWidth(it.label, 1) + 8);
+      const badgeH = 13;
+      const by = Math.round(ys[i] - badgeH * 0.5);
+      const bx = side === 'left' ? Math.round(box.x + 8) : Math.round(box.x + box.w - badgeW - 8);
+      it.bx = bx;
+      it.by = by;
+      it.bw = badgeW;
+      it.bh = badgeH;
+      it.ax = side === 'left' ? bx + badgeW : bx;
+      it.ay = by + Math.round(badgeH * 0.5);
+    }
+  };
+  placeRail(left, 'left');
+  placeRail(right, 'right');
+  return [...left, ...right].sort((a, b) => a.num - b.num);
+}
+
+function _bpRenderCalloutsSvg(callouts) {
+  if (!callouts || callouts.length === 0) return '';
+  return callouts.map((c) => [
+    `<line x1="${_bpFmt(c.ax)}" y1="${_bpFmt(c.ay)}" x2="${_bpFmt(c.tx)}" y2="${_bpFmt(c.ty)}" stroke="#38bdf8" stroke-width="0.9" stroke-opacity="0.82"/>`,
+    `<circle cx="${_bpFmt(c.tx)}" cy="${_bpFmt(c.ty)}" r="2.2" fill="#38bdf8" stroke="#0b0e14" stroke-width="0.7"/>`,
+    `<rect x="${_bpFmt(c.bx)}" y="${_bpFmt(c.by)}" width="${_bpFmt(c.bw)}" height="${_bpFmt(c.bh)}" rx="2" fill="#0b0e14" stroke="#38bdf8" stroke-width="0.9"/>`,
+    `<text x="${_bpFmt(c.bx + c.bw * 0.5)}" y="${_bpFmt(c.by + 9.5)}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700" text-anchor="middle">${_bpEscXml(c.label)}</text>`,
+  ].join('')).join('');
+}
+
 function _bpOrbitProj(yawRad, pitchRad) {
   const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
   const cp = Math.cos(pitchRad), sp = Math.sin(pitchRad);
@@ -369,9 +532,13 @@ function _bpBuildSectionCaps(parts, section, polyApi = null) {
 
 export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const entries = _bpExtractPartEntries(input);
+  const rawEntries = _bpExtractPartEntries(input);
+  const rawParts = rawEntries.map((e) => e.solid);
+  const b = _bpComputeBounds(rawParts);
+  const exp = _bpApplyExplode(rawEntries, opts);
+  const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
-  const b = _bpComputeBounds(parts);
+  const expTag = exp.exploded ? ` · EXPLODED ${Math.round(exp.factor * 100)}%` : '';
   const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'blood-forge Blueprint';
   const domain = opts.domain || input?.domain || 'generic';
@@ -390,9 +557,9 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
-  const section = _bpResolveSection(b, opts);
+  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
   const cutTag = section ? ` · CUT Y=${Math.round(section.y)}` : '';
-  const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
+  const totalTris = rawParts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
   const capParts = section ? _bpBuildSectionCaps(parts, section, polyApi || opts.polyApi || null) : [];
   const renderParts = capParts.length > 0 ? [...parts, ...capParts] : parts;
   const renderRisks = (riskArrays && capParts.length > 0)
@@ -408,10 +575,10 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const gh = (H - headerH - footerH - 24) / 2;
   const forceFeaAll = colorBy === 'fea' && colorByFea && colorMode === 0 && !partColoring;
   const boxes = [
-    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
-    { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
-    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
-    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
+    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
+    { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}${expTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
+    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
+    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
   ];
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
@@ -428,12 +595,13 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     };
   });
 
-  const dimsTop = _bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, `${_bpRoundMm(b.sz)} mm`);
-  const dimsFront = _bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${_bpRoundMm(b.sy)} mm`);
-  const dimsRight = _bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${_bpRoundMm(b.sz)} mm`)
-    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${_bpRoundMm(b.sy)} mm`);
+  const dimsTop = exp.exploded ? '' : (_bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
+    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, `${_bpRoundMm(b.sz)} mm`));
+  const dimsFront = exp.exploded ? '' : (_bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
+    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${_bpRoundMm(b.sy)} mm`));
+  const dimsRight = exp.exploded ? '' : (_bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${_bpRoundMm(b.sz)} mm`)
+    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${_bpRoundMm(b.sy)} mm`));
+  const isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(_bpComputeCalloutLayout(renderParts, boxes[1], 42, false)) : '';
 
   const viewSvg = (box, content, dims = '') => `
     <g>
@@ -448,7 +616,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
 
   const statPairs = [
     ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`],
-    ['PARTS / TRIS', `${parts.length} / ${totalTris}`],
+    ['PARTS / TRIS', `${rawParts.length} / ${totalTris}`],
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)} MPa · SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
@@ -489,7 +657,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   <text x="14" y="25" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700">${_bpEscXml(title)}</text>
   <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${statusLabel} · Y-UP MM</text>
   ${viewSvg(boxes[0], panels[0].svg, dimsTop)}
-  ${viewSvg(boxes[1], panels[1].svg)}
+  ${viewSvg(boxes[1], panels[1].svg, isoCalloutsSvg)}
   ${viewSvg(boxes[2], panels[2].svg, dimsFront)}
   ${viewSvg(boxes[3], panels[3].svg, dimsRight)}
   <rect x="8" y="${H - footerH}" width="${W - 16}" height="${footerH - 8}" rx="4" fill="#101723" stroke="#253145"/>
@@ -550,9 +718,13 @@ function _bpStatPairs(input, parts, b, totalTris) {
 
 export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const entries = _bpExtractPartEntries(input);
+  const rawEntries = _bpExtractPartEntries(input);
+  const rawParts = rawEntries.map((e) => e.solid);
+  const b = _bpComputeBounds(rawParts);
+  const exp = _bpApplyExplode(rawEntries, opts);
+  const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
-  const b = _bpComputeBounds(parts);
+  const expTag = exp.exploded ? ` - EXPLODED ${Math.round(exp.factor * 100)}%` : '';
   const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'BLOOD-FORGE BLUEPRINT';
   const domain = opts.domain || input?.domain || 'generic';
@@ -564,11 +736,11 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
-  const section = _bpResolveSection(b, opts);
+  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
   const cutTag = section ? ` - CUT Y=${Math.round(section.y)}` : '';
   const hasOrbit = opts.yawDeg !== undefined || opts.pitchDeg !== undefined;
   const viewMode = (opts.view || (hasOrbit ? 'orbit' : 'all')).toLowerCase();
-  const totalTris = parts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
+  const totalTris = rawParts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
   const capParts = section ? _bpBuildSectionCaps(parts, section, polyApi || opts.polyApi || null) : [];
   const renderParts = capParts.length > 0 ? [...parts, ...capParts] : parts;
   const renderRisks = (riskArrays && capParts.length > 0)
@@ -584,17 +756,17 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const headerH = 38;
   const footerH = 74;
   const viewDefs = {
-    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.top, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
-    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.bottom, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
-    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.front, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.back, fea: explicitFea, dims: [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.right, fea: explicitFea, dims: [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}`, ...projs.left, fea: explicitFea, dims: [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
-    iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.top, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
+    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.bottom, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
+    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.front, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.back, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.right, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.left, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
+    iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}${expTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}${expTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
     orbit: {
       key: 'ORBIT',
-      label: `ORBIT YAW ${Math.round(Number(opts.yawDeg ?? 39))} PITCH ${Math.round(Number(opts.pitchDeg ?? 26))}${feaSuffix}${cutTag}`,
+      label: `ORBIT YAW ${Math.round(Number(opts.yawDeg ?? 39))} PITCH ${Math.round(Number(opts.pitchDeg ?? 26))}${feaSuffix}${cutTag}${expTag}`,
       ...projs.iso,
       fea: colorByFea && colorMode === 0 && !partColoring,
       dims: null,
@@ -626,6 +798,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     };
     const fillRect = (x, y, w, h, rgb) => ops.push(2, Math.round(x), Math.round(y), Math.round(w), Math.round(h), rgb[0], rgb[1], rgb[2]);
     const strokeRect = (x, y, w, h, rgb) => ops.push(3, Math.round(x), Math.round(y), Math.round(w), Math.round(h), rgb[0], rgb[1], rgb[2]);
+    const drawLine = (x0, y0, x1, y1, rgb) => ops.push(4, Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), rgb[0], rgb[1], rgb[2]);
     const drawText = (x, y, str, rgb, scale = 1, align = 0) => {
       const [off, len] = pushStr(str);
       ops.push(5, Math.round(x), Math.round(y), scale, align, rgb[0], rgb[1], rgb[2], off, len);
@@ -644,6 +817,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     drawText(14, 14, title, [241, 245, 249], 2, 0);
     drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - Y-UP MM`, okCol, 1, 2);
 
+    const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
     for (let i = 0; i < layout.length; i++) {
       const box = layout[i];
       const rect = panelRects[i];
@@ -653,6 +827,16 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         ops.push(7, Math.round(rect.x0), Math.round(rect.x1), Math.round(rect.y0 - 16), box.x, box.y, box.w, box.h, offH, lenH);
         const [offV, lenV] = pushStr(box.dims[1]);
         ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
+      }
+      if (i === calloutPanelIdx) {
+        const items = _bpComputeCalloutLayout(renderParts, box, 42, layout.length === 1);
+        for (const c of items) {
+          drawLine(c.ax, c.ay, c.tx, c.ty, [56, 189, 248]);
+          fillRect(c.tx - 2, c.ty - 2, 5, 5, [56, 189, 248]);
+          fillRect(c.bx, c.by, c.bw, c.bh, [11, 14, 20]);
+          strokeRect(c.bx, c.by, c.bw, c.bh, [56, 189, 248]);
+          drawText(c.bx + c.bw * 0.5, c.by + 3, c.label, [226, 232, 240], 1, 1);
+        }
       }
       if (box.legend && colorMode === 0 && box.fea) {
         const rightW = _bpTextWidth(feaLegendRight, 1);
@@ -685,7 +869,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     // Footer engineering stats table
     fillRect(8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
     strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
-    const cols = _bpStatPairs(input, parts, b, totalTris);
+    const cols = _bpStatPairs(input, rawParts, b, totalTris);
     const colW = (W - 24) / Math.max(1, cols.length);
     const maxW = colW - 20;
     const valScale = cols.every(([, v]) => _bpTextWidth(v, 2) <= maxW) ? 2 : 1;

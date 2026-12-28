@@ -1,5 +1,5 @@
 {
-  "version": "0.12.1",
+  "version": "0.13.0",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -88,16 +88,21 @@
           "default": 4.4
         },
         "bosses": {
-          "type": "'corners' | false | Array<{x,z,h?}>",
+          "type": "'corners' | false | Array<{x,z,h?,insert?}>",
           "default": "corners",
-          "note": "Default \"corners\" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5)."
+          "note": "Default \"corners\" builds full-height corner standoffs; pass [{x,z,h?,insert?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5)."
         },
         "bossScrew": {
-          "type": "'M2.5' | 'M3' | 'M4'",
+          "type": "'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6'",
           "default": "M3"
         },
+        "bossInsert": {
+          "type": "boolean",
+          "default": false,
+          "note": "When true, builds brass heat-set insert bosses via Solid.heatSetBoss(bossScrew, h)."
+        },
         "cutouts": {
-          "type": "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>",
+          "type": "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop', x, y, w?, h?, r?, len?, width?, rotDeg?, overhangDeg?}>",
           "default": [],
           "note": "Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z)."
         },
@@ -411,6 +416,11 @@
           "default": "lumber_1x6",
           "note": "Auto-selects 2.5\" screws (1x) or 3\" screws (2x); rips slats to fit height cleanly when needed."
         },
+        "slatGap": {
+          "type": "length",
+          "default": 3,
+          "note": "Vertical gap/reveal between horizontal wall slats (mm; 0 for tight edge-to-edge)."
+        },
         "capSection": {
           "type": "SectionId | \"none\"",
           "default": "lumber_2x4",
@@ -652,7 +662,7 @@
       }
     },
     "assembly": {
-      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.",
+      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.",
       "params": {
         "title": {
           "type": "string",
@@ -663,7 +673,7 @@
           "default": "generic"
         },
         "parts": {
-          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>",
+          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>",
           "default": [],
           "note": "shape:\"extrude\" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> rotate -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating)."
         },

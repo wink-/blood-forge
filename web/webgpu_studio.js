@@ -840,16 +840,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     } else if (state.activeTab === 'cutlist') {
       let html = '';
       if (r.cutList) {
-        html += `<div class="sec-title"><span>Stock Nesting (${r.cutList.sticksUsed} sticks)</span><span>${r.cutList.wastePct.toFixed(1)}% waste</span></div>`;
-        for (const st of r.cutList.sticks) {
-          const segs = st.cuts.map((c) => {
-            const pct = (c.length / st.stockLen) * 100;
-            const mit = (c.miterStart || c.miterEnd) ? ` ∠${c.miterStart}/${c.miterEnd}°` : '';
-            return `<div class="cut-seg" style="width:${pct.toFixed(2)}%" title="${esc(c.label)}: ${c.length}mm${mit}">${c.length}mm</div>`;
-          }).join('');
-          const remPct = Math.max(0, (st.rem / st.stockLen) * 100);
-          html += `<div class="stick-row"><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted)"><span>Stick #${st.stick} (${st.stockLen} mm)</span><span>rem ${Math.round(st.rem)} mm</span></div><div class="stick-bar">${segs}<div class="cut-rem" style="width:${remPct.toFixed(2)}%"></div></div></div>`;
-        }
+        const clSvg = (typeof r.toCutListSVG === 'function' ? r.toCutListSVG({ width: 560 }) : forge.renderCutListSVG(r, { width: 560 }))
+          .replace('<svg ', '<svg style="width:100%;height:auto;display:block;border-radius:4px;border:1px solid var(--line)" ');
+        html += `<div class="sec-title"><span>Stock Nesting (${r.cutList.sticksUsed} sticks)</span><span>${r.cutList.wastePct.toFixed(1)}% waste</span></div><div style="margin-bottom:8px">${clSvg}</div>`;
       } else {
         html += `<div style="color:var(--muted);margin-bottom:10px">No 1D lumber/tube stock cuts required for this build.</div>`;
       }
@@ -1037,6 +1030,13 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     if (!state.res) return '';
     if (typeof state.res.toSheetNestSVG === 'function') return state.res.toSheetNestSVG(opts);
     if (state.res.sheetNest) return forge.renderSheetNestSVG(state.res.sheetNest, opts);
+    return '';
+  }
+
+  function getCutListSVG(opts = {}) {
+    if (!state.res) return '';
+    if (typeof state.res.toCutListSVG === 'function') return state.res.toCutListSVG(opts);
+    if (state.res.cutList) return forge.renderCutListSVG(state.res, opts);
     return '';
   }
 
@@ -1232,6 +1232,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'getBlueprintSVG') data = api.getBlueprintSVG(payload || {});
       else if (action === 'getBlueprintPNG') data = Array.from(api.getBlueprintPNG(payload || {}));
       else if (action === 'getSheetNestSVG') data = api.getSheetNestSVG(payload || {});
+      else if (action === 'getCutListSVG') data = api.getCutListSVG(payload || {});
       else if (action === 'exportDXF') data = api.exportDXF(payload || {});
       else if (action === 'nestPolygons') data = api.nestPolygons(payload?.items || [], payload?.sheetW, payload?.sheetH, payload?.opts || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());

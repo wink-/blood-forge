@@ -21,6 +21,7 @@ export {
   exportCutSVG,
   checkDxfClearance,
   renderSheetNestSVG,
+  renderCutListSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,
   packForPrintBed,

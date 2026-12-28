@@ -1,6 +1,7 @@
 {
   "name": "blood-forge",
-  "version": "0.12.1",
+  "mcpName": "io.github.wink-/blood-forge",
+  "version": "0.13.0",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
@@ -47,6 +48,7 @@
     "./3mf": "./sdk/export_3mf.mjs",
     "./dxf": "./sdk/export_dxf.mjs",
     "./sheet-nest": "./sdk/sheet_nest.mjs",
+    "./cut-list": "./sdk/cut_list.mjs",
     "./print-bed": "./sdk/print_bed.mjs",
     "./blueprint": "./sdk/blueprint.mjs",
     "./assembly": "./sdk/assembly.mjs",
@@ -67,6 +69,7 @@
     "dist/blood_stiff.d.ts",
     "dist/blood_render.d.ts",
     "examples/",
+    "server.json",
     "llms.txt",
     "SKILL.md",
     "AGENTS.md",
@@ -98,6 +101,7 @@
     "test:dogfood": "node tests/test_dogfood_agent_loops.mjs",
     "test:v04": "node tests/test_v04_features.mjs",
     "test:mcp": "node tests/test_mcp_server.mjs",
+    "test:worker-mcp": "node tests/test_worker_mcp.mjs",
     "bench:mcp": "node scripts/benchmark_mcp.mjs",
     "test:mcp-bench": "node tests/test_mcp_benchmark.mjs",
     "test:blind-fixes": "node tests/test_blind_eval_fixes.mjs",
@@ -105,8 +109,9 @@
     "test:eval-harness": "node tests/test_eval_harness.mjs",
     "test:v05": "node tests/test_v05_agent_platform.mjs",
     "test:wgsl": "node tests/test_wgsl_lint.mjs",
-    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_boolean_3d.mjs && node tests/test_dogfood_item2_boolean3d.mjs && node tests/test_boolean_3d_torture.mjs && node tests/test_slicer_quickhull.mjs && node tests/test_dogfood_item3_slicer.mjs && node tests/test_slicer_quickhull_torture.mjs && node tests/test_fab_struct.mjs && node tests/test_dogfood_item4_fab_struct.mjs && node tests/test_fab_struct_torture.mjs && node tests/test_modifiers_3mf.mjs && node tests/test_dogfood_item5_modifiers_3mf.mjs && node tests/test_modifiers_3mf_torture.mjs && node tests/test_blood_render.mjs && node tests/test_dogfood_item1_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_mcp_benchmark.mjs && node tests/test_blind_eval_fixes.mjs && node tests/test_eval_harness.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
+    "test": "node tests/test_earcut_upstream.mjs && node tests/test_pynite_upstream.mjs && node tests/test_boolean_3d.mjs && node tests/test_dogfood_item2_boolean3d.mjs && node tests/test_boolean_3d_torture.mjs && node tests/test_slicer_quickhull.mjs && node tests/test_dogfood_item3_slicer.mjs && node tests/test_slicer_quickhull_torture.mjs && node tests/test_fab_struct.mjs && node tests/test_dogfood_item4_fab_struct.mjs && node tests/test_fab_struct_torture.mjs && node tests/test_modifiers_3mf.mjs && node tests/test_dogfood_item5_modifiers_3mf.mjs && node tests/test_modifiers_3mf_torture.mjs && node tests/test_blood_render.mjs && node tests/test_dogfood_item1_render.mjs && node tests/test_recipes.mjs && node tests/test_agent_dx.mjs && node tests/test_dogfood_agent_loops.mjs && node tests/test_v04_features.mjs && node tests/test_mcp_server.mjs && node tests/test_worker_mcp.mjs && node tests/test_mcp_benchmark.mjs && node tests/test_blind_eval_fixes.mjs && node tests/test_eval_harness.mjs && node tests/test_v05_agent_platform.mjs && node tests/test_wgsl_lint.mjs",
     "pack": "node scripts/pack_studio.mjs",
+    "pack:worker": "node scripts/bundle_worker_mcp.mjs",
     "verify": "npm run test && npm run pack"
   },
   "engines": {

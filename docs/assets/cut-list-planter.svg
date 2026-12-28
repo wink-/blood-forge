@@ -1,0 +1,311 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="978" viewBox="0 0 1040 978">
+  <defs>
+    <pattern id="_cl_waste" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#111827"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#334155" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect width="1040" height="978" fill="#0b0e14"/>
+  <rect x="0.5" y="0.5" width="1039" height="977" fill="none" stroke="#253145"/>
+  <rect x="0" y="0" width="1040" height="3" fill="#38bdf8"/>
+  <text x="20" y="27" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="16" font-weight="700">Cedar Planter Box — 8 ft Stock Cut-List Diagram</text>
+  <text x="20" y="45" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="11">10 sticks · 17.4% waste · 3.2 mm kerf · max stock 2438 mm (96.0&quot;)</text>
+  <text x="1020" y="27" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">1D CUT DIAGRAM</text>
+  <line x1="20" y1="58" x2="1020" y2="58" stroke="#1e293b"/>
+  <line x1="30" y1="86" x2="1010" y2="86" stroke="#334155" stroke-width="1"/>
+  <line x1="30" y1="81" x2="30" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="30" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="start">0mm</text>
+  <line x1="152.5" y1="81" x2="152.5" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="152.5" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">305mm / 12&quot;</text>
+  <line x1="275" y1="81" x2="275" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="275" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">610mm / 24&quot;</text>
+  <line x1="397.5" y1="81" x2="397.5" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="397.5" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">914mm / 36&quot;</text>
+  <line x1="520" y1="81" x2="520" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="520" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">1219mm / 48&quot;</text>
+  <line x1="642.5" y1="81" x2="642.5" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="642.5" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">1524mm / 60&quot;</text>
+  <line x1="765" y1="81" x2="765" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="765" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">1829mm / 72&quot;</text>
+  <line x1="887.5" y1="81" x2="887.5" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="887.5" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="middle">2133mm / 84&quot;</text>
+  <line x1="1010" y1="81" x2="1010" y2="87" stroke="#475569" stroke-width="1"/>
+  <text x="1010" y="78" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="end">2438mm / 96&quot;</text>
+  <rect x="20" y="100" width="1000" height="21" rx="3" fill="#101723" stroke="#1e293b"/>
+  <text x="28" y="114" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="11" font-weight="700">LUMBER_4X4</text>
+  <text x="1012" y="114" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">1 stick · 27.0% waste</text>
+  <text x="30" y="139" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #1 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="139" fill="#4ade80" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 648 mm (25.5&quot;)</text>
+  <rect x="30" y="144" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Post #1: 445 mm (17.5&quot;)</title>
+    <rect x="30" y="146" width="178.9" height="34" rx="2" fill="#17304d" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="119.4" y="160" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Post #1</text>
+    <text x="119.4" y="173" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">445mm</text>
+  </g>
+  <rect x="208.9" y="145" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Post #2: 445 mm (17.5&quot;)</title>
+    <rect x="210.2" y="146" width="178.9" height="34" rx="2" fill="#17304d" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="299.6" y="160" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Post #2</text>
+    <text x="299.6" y="173" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">445mm</text>
+  </g>
+  <rect x="389" y="145" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Post #3: 445 mm (17.5&quot;)</title>
+    <rect x="390.3" y="146" width="178.9" height="34" rx="2" fill="#17304d" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="479.8" y="160" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Post #3</text>
+    <text x="479.8" y="173" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">445mm</text>
+  </g>
+  <rect x="569.2" y="145" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Post #4: 445 mm (17.5&quot;)</title>
+    <rect x="570.5" y="146" width="178.9" height="34" rx="2" fill="#17304d" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="659.9" y="160" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Post #4</text>
+    <text x="659.9" y="173" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">445mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 648 mm (25.5")</title>
+    <rect x="749.4" y="146" width="260.6" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+    <text x="879.7" y="166" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">648mm</text>
+  </g>
+  <rect x="20" y="200" width="1000" height="21" rx="3" fill="#101723" stroke="#1e293b"/>
+  <text x="28" y="214" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="11" font-weight="700">LUMBER_1X6</text>
+  <text x="1012" y="214" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">4 sticks · 15.6% waste</text>
+  <text x="30" y="239" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #2 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="239" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 20 mm (0.8&quot;)</text>
+  <rect x="30" y="244" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Long Slat R1: 1041 mm (41.0&quot;)</title>
+    <rect x="30" y="246" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="239.2" y="260" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R1</text>
+    <text x="239.2" y="273" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <rect x="448.4" y="245" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>End Slat R1: 330 mm (13.0&quot;)</title>
+    <rect x="449.7" y="246" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="516.1" y="260" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R1</text>
+    <text x="516.1" y="273" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <rect x="582.4" y="245" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Long Slat R1: 1041 mm (41.0&quot;)</title>
+    <rect x="583.7" y="246" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="792.9" y="260" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R1</text>
+    <text x="792.9" y="273" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 20 mm (0.8")</title>
+    <rect x="1002.1" y="246" width="7.9" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+  </g>
+  <text x="30" y="311" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #3 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="311" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 20 mm (0.8&quot;)</text>
+  <rect x="30" y="316" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>End Slat R1: 330 mm (13.0&quot;)</title>
+    <rect x="30" y="318" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="96.3" y="332" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R1</text>
+    <text x="96.3" y="345" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <rect x="162.6" y="317" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Long Slat R2: 1041 mm (41.0&quot;)</title>
+    <rect x="163.9" y="318" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="373.2" y="332" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R2</text>
+    <text x="373.2" y="345" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <rect x="582.4" y="317" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Long Slat R2: 1041 mm (41.0&quot;)</title>
+    <rect x="583.7" y="318" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="792.9" y="332" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R2</text>
+    <text x="792.9" y="345" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 20 mm (0.8")</title>
+    <rect x="1002.1" y="318" width="7.9" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+  </g>
+  <text x="30" y="383" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #4 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="383" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 20 mm (0.8&quot;)</text>
+  <rect x="30" y="388" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>End Slat R2: 330 mm (13.0&quot;)</title>
+    <rect x="30" y="390" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="96.3" y="404" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R2</text>
+    <text x="96.3" y="417" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <rect x="162.6" y="389" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Long Slat R3: 1041 mm (41.0&quot;)</title>
+    <rect x="163.9" y="390" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="373.2" y="404" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R3</text>
+    <text x="373.2" y="417" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <rect x="582.4" y="389" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Long Slat R3: 1041 mm (41.0&quot;)</title>
+    <rect x="583.7" y="390" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="792.9" y="404" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Long Slat R3</text>
+    <text x="792.9" y="417" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 20 mm (0.8")</title>
+    <rect x="1002.1" y="390" width="7.9" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+  </g>
+  <text x="30" y="455" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #5 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="455" fill="#4ade80" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 1442 mm (56.8&quot;)</text>
+  <rect x="30" y="460" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>End Slat R2: 330 mm (13.0&quot;)</title>
+    <rect x="30" y="462" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="96.3" y="476" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R2</text>
+    <text x="96.3" y="489" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <rect x="162.6" y="461" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>End Slat R3: 330 mm (13.0&quot;)</title>
+    <rect x="163.9" y="462" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="230.3" y="476" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R3</text>
+    <text x="230.3" y="489" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <rect x="296.6" y="461" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>End Slat R3: 330 mm (13.0&quot;)</title>
+    <rect x="297.9" y="462" width="132.6" height="34" rx="2" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="364.2" y="476" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">End Slat R3</text>
+    <text x="364.2" y="489" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">330mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 1442 mm (56.8")</title>
+    <rect x="430.5" y="462" width="579.5" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+    <text x="720.3" y="482" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1442mm</text>
+  </g>
+  <rect x="20" y="516" width="1000" height="21" rx="3" fill="#101723" stroke="#1e293b"/>
+  <text x="28" y="530" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="11" font-weight="700">LUMBER_1X4</text>
+  <text x="1012" y="530" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">3 sticks · 10.2% waste</text>
+  <text x="30" y="555" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #6 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="555" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 73 mm (2.9&quot;)</text>
+  <rect x="30" y="560" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Drainage Slat 2: 1181 mm (46.5&quot;)</title>
+    <rect x="30" y="562" width="474.7" height="34" rx="2" fill="#34294a" stroke="#a78bfa" stroke-width="1.2"/>
+    <text x="267.4" y="576" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Drainage Slat 2</text>
+    <text x="267.4" y="589" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1181mm</text>
+  </g>
+  <rect x="504.7" y="561" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Drainage Slat 3: 1181 mm (46.5&quot;)</title>
+    <rect x="506" y="562" width="474.7" height="34" rx="2" fill="#422f24" stroke="#fb923c" stroke-width="1.2"/>
+    <text x="743.4" y="576" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Drainage Slat 3</text>
+    <text x="743.4" y="589" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1181mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 73 mm (2.9")</title>
+    <rect x="980.7" y="562" width="29.3" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+  </g>
+  <text x="30" y="627" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #7 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="627" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 213 mm (8.4&quot;)</text>
+  <rect x="30" y="632" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Drainage Slat 1: 1041 mm (41.0&quot;)</title>
+    <rect x="30" y="634" width="418.4" height="34" rx="2" fill="#1d3654" stroke="#60a5fa" stroke-width="1.2"/>
+    <text x="239.2" y="648" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Drainage Slat 1</text>
+    <text x="239.2" y="661" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <rect x="448.4" y="633" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Drainage Slat 4: 1181 mm (46.5&quot;)</title>
+    <rect x="449.7" y="634" width="474.7" height="34" rx="2" fill="#163f3d" stroke="#2dd4bf" stroke-width="1.2"/>
+    <text x="687.1" y="648" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Drainage Slat 4</text>
+    <text x="687.1" y="661" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1181mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 213 mm (8.4")</title>
+    <rect x="924.5" y="634" width="85.5" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+    <text x="967.2" y="654" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">213mm</text>
+  </g>
+  <text x="30" y="699" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #8 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="699" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 451 mm (17.7&quot;)</text>
+  <rect x="30" y="704" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Floor Cleat (Left): 470 mm (18.5&quot;)</title>
+    <rect x="30" y="706" width="188.9" height="34" rx="2" fill="#3e2940" stroke="#f472b6" stroke-width="1.2"/>
+    <text x="124.5" y="720" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Floor Cleat (Left)</text>
+    <text x="124.5" y="733" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">470mm</text>
+  </g>
+  <rect x="218.9" y="705" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Floor Cleat (Right): 470 mm (18.5&quot;)</title>
+    <rect x="220.2" y="706" width="188.9" height="34" rx="2" fill="#17304d" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="314.7" y="720" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Floor Cleat (Right)</text>
+    <text x="314.7" y="733" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">470mm</text>
+  </g>
+  <rect x="409.1" y="705" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Drainage Slat 5: 1041 mm (41.0&quot;)</title>
+    <rect x="410.4" y="706" width="418.4" height="34" rx="2" fill="#153e47" stroke="#22d3ee" stroke-width="1.2"/>
+    <text x="619.6" y="720" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Drainage Slat 5</text>
+    <text x="619.6" y="733" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1041mm</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 451 mm (17.7")</title>
+    <rect x="828.9" y="706" width="181.1" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+    <text x="919.4" y="726" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">451mm</text>
+  </g>
+  <rect x="20" y="760" width="1000" height="21" rx="3" fill="#101723" stroke="#1e293b"/>
+  <text x="28" y="774" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="11" font-weight="700">LUMBER_2X4</text>
+  <text x="1012" y="774" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">2 sticks · 26.9% waste</text>
+  <text x="30" y="799" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #9 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="799" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 113 mm (4.4&quot;)</text>
+  <rect x="30" y="804" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Top Rail (Long): 1247 mm (49.1&quot;) ∠45°/45°</title>
+    <polygon points="44,806 517.3,806 531.3,840 30,840" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="280.6" y="820" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Top Rail (Long)</text>
+    <text x="280.6" y="833" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1247mm ∠45/45</text>
+  </g>
+  <rect x="531.3" y="805" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Top Rail (End): 536 mm (21.1&quot;) ∠45°/45°</title>
+    <polygon points="546.5,806 734,806 748,840 532.5,840" fill="#34294a" stroke="#a78bfa" stroke-width="1.2"/>
+    <text x="640.3" y="820" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Top Rail (End)</text>
+    <text x="640.3" y="833" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">536mm ∠45/45</text>
+  </g>
+  <rect x="748" y="805" width="1.4" height="36" fill="#f59e0b" opacity="0.88"><title>Kerf: 3.2 mm</title></rect>
+  <g>
+    <title>Top Rail (End): 536 mm (21.1&quot;) ∠45°/45°</title>
+    <polygon points="763.3,806 950.7,806 964.7,840 749.3,840" fill="#34294a" stroke="#a78bfa" stroke-width="1.2"/>
+    <text x="857" y="820" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Top Rail (End)</text>
+    <text x="857" y="833" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">536mm ∠45/45</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 113 mm (4.4")</title>
+    <rect x="964.7" y="806" width="45.3" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+  </g>
+  <text x="30" y="871" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">Stick #10 — 2438 mm (96.0&quot;)</text>
+  <text x="1010" y="871" fill="#4ade80" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">offcut 1191 mm (46.9&quot;)</text>
+  <rect x="30" y="876" width="980" height="38" rx="3" fill="#0f1520" stroke="#334155" stroke-width="1"/>
+  <g>
+    <title>Top Rail (Long): 1247 mm (49.1&quot;) ∠45°/45°</title>
+    <polygon points="44,878 517.3,878 531.3,912 30,912" fill="#1e3f35" stroke="#34d399" stroke-width="1.2"/>
+    <text x="280.6" y="892" fill="#f8fafc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">Top Rail (Long)</text>
+    <text x="280.6" y="905" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1247mm ∠45/45</text>
+  </g>
+  <g>
+    <title>Offcut / waste: 1191 mm (46.9")</title>
+    <rect x="531.3" y="878" width="478.7" height="34" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-width="0.9" stroke-dasharray="3,2"/>
+    <text x="770.6" y="898" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">1191mm</text>
+  </g>
+  <rect x="20" y="938" width="1000" height="30" rx="4" fill="#101723" stroke="#1e293b"/>
+  <rect x="32" y="948" width="16" height="10" rx="2" fill="#17304d" stroke="#38bdf8"/>
+  <text x="54" y="956.5" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">CUT PIECE</text>
+  <polygon points="132,948 144,948 148,958 128,958" fill="#153e47" stroke="#22d3ee"/>
+  <text x="150" y="956.5" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">MITER CUT</text>
+  <rect x="226" y="948" width="6" height="10" fill="#f59e0b"/>
+  <text x="238" y="956.5" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">KERF (3.2 MM)</text>
+  <rect x="360" y="948" width="16" height="10" rx="1" fill="url(#_cl_waste)" stroke="#475569" stroke-dasharray="2,2"/>
+  <text x="382" y="956.5" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">OFFCUT / WASTE</text>
+  <text x="1010" y="956.5" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="end">BLOOD-FORGE CUT-LIST</text>
+</svg>

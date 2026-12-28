@@ -76,10 +76,14 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('');
     lines.push('| Goal | Status | Actual | Target | Hint |');
     lines.push('| --- | :---: | --- | --- | --- |');
+    const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
       const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
-      lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(g.actual ?? '—')} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
+      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 998.5 && noCompBuckling)
+        ? 'N/A (no compression)'
+        : (g.actual ?? '—');
+      lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(gActual)} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
     }
     lines.push('');
   }
@@ -87,12 +91,16 @@ export function renderShopMarkdown(report, spec = null) {
   // Key Metrics Table
   const metricEntries = Object.entries(metrics);
   if (metricEntries.length > 0) {
+    const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
     lines.push('## Engineering Metrics');
     lines.push('');
     lines.push('| Metric | Value |');
     lines.push('| --- | ---: |');
     for (const [k, v] of metricEntries) {
-      lines.push(`| \`${_pkEsc(k)}\` | ${_pkEsc(v)} |`);
+      const disp = (k === 'minBucklingSF' && Number(v) >= 998.5 && noCompBuckling)
+        ? 'N/A (no compression)'
+        : v;
+      lines.push(`| \`${_pkEsc(k)}\` | ${_pkEsc(disp)} |`);
     }
     lines.push('');
   }
@@ -203,7 +211,12 @@ export function renderShopMarkdown(report, spec = null) {
     const sl = r.sliceSummary;
     lines.push('## 3D Print Slice Estimate (2.5D)');
     lines.push('');
-    lines.push(`- **Layers:** ${sl.layerCount} @ ${sl.layerHeightMm} mm (nozzle ${sl.nozzleWidthMm} mm, ${sl.wallLoops} wall loops, ${sl.infillPct}% ${sl.infillPattern || 'rectilinear'})`);
+    const slParts = Array.isArray(sl.parts) ? sl.parts : [];
+    const uniformPartLoops = slParts.length > 0 && slParts.every((p) => p.wallLoops === slParts[0].wallLoops) ? slParts[0].wallLoops : null;
+    const loopsText = (uniformPartLoops !== null && uniformPartLoops !== sl.wallLoops)
+      ? `${uniformPartLoops} wall loops (part override; default ${sl.wallLoops})`
+      : `${sl.wallLoops} wall loops`;
+    lines.push(`- **Layers:** ${sl.layerCount} @ ${sl.layerHeightMm} mm (nozzle ${sl.nozzleWidthMm} mm, ${loopsText}, ${sl.infillPct}% ${sl.infillPattern || 'rectilinear'})`);
     lines.push(`- **Filament Mass:** ${sl.massG?.total ?? sl.massG} g (${sl.filamentLengthM} m) *(vs \`estimatedMassG\` which assumes 100% solid volume)*`);
     lines.push(`- **Print Time:** ${sl.timeMin?.total ?? sl.timeMin} min`);
     if (sl.massG?.support !== undefined) lines.push(`- **Support Mass:** ${sl.massG.support} g`);

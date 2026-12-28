@@ -20,7 +20,33 @@ function normalizeRings(rings) {
   return { xy: Float64Array.from(xy), offsets: Uint32Array.from(offsets) };
 }
 
-export function createPolyApi(ex) {
+function _polyResolveFastener(catalog, spec) {
+  const fMap = catalog?.fasteners || {};
+  if (typeof spec === 'string') {
+    const raw = spec.trim().toLowerCase();
+    const norm = raw
+      .replace(/^#/, 'sae_')
+      .replace(/^(\d+)\/(\d+)$/, 'sae_$1_$2')
+      .replace(/\./g, '_')
+      .replace(/[-\s]+/g, '_');
+    const found = fMap[raw] || fMap[norm];
+    if (!found) {
+      throw new Error(`Unknown fastener "${spec}". Valid: ${Object.keys(fMap).join(', ')}`);
+    }
+    return found;
+  }
+  if (spec && typeof spec === 'object') {
+    if (spec.fastener && typeof spec.fastener === 'string') {
+      return { ..._polyResolveFastener(catalog, spec.fastener), ...spec };
+    }
+    return spec;
+  }
+  const fallback = fMap.m3;
+  if (fallback) return fallback;
+  return { name: 'M3', nominalMm: 3.0, clearanceMm: 3.4, closeClearanceMm: 3.2, tapDrillMm: 2.5, headDiaMm: 5.8, headHeightMm: 3.2, cskDiaMm: 6.4, cskAngleDeg: 90, hexNutAfMm: 5.7, hexNutThickMm: 2.6, insertOdMm: 4.6, insertDepthMm: 5.7 };
+}
+
+export function createPolyApi(ex, Catalog = null) {
   const earcut = (coords, holes = null, dim = 2) => withArena(ex, (a) => {
     const cArr = coords instanceof Float64Array ? coords : Float64Array.from(coords);
     const hArr = holes && holes.length ? (holes instanceof Uint32Array ? holes : Uint32Array.from(holes)) : new Uint32Array(0);
@@ -139,6 +165,20 @@ export function createPolyApi(ex) {
         const a = Math.PI / 2 + Math.PI * (k / arcSegs);
         xy.push(-half + r * Math.cos(a), r * Math.sin(a));
       }
+      return new CrossSection(xy, [0]);
+    }
+    static teardrop(r, overhangDeg = 45, segs = 24) {
+      const rr = Math.max(1e-3, Number(r) || 1);
+      const phi = (Math.max(20, Math.min(75, Number(overhangDeg) || 45)) * Math.PI) / 180;
+      const aStart = Math.PI - phi;
+      const aEnd = 2 * Math.PI + phi;
+      const nArc = Math.max(8, Math.round(Number(segs) || 24));
+      const xy = [];
+      for (let i = 0; i <= nArc; i++) {
+        const a = aStart + ((aEnd - aStart) * i) / nArc;
+        xy.push(rr * Math.cos(a), rr * Math.sin(a));
+      }
+      xy.push(0, rr / Math.sin(phi));
       return new CrossSection(xy, [0]);
     }
     translate(tx, ty) {
@@ -346,6 +386,74 @@ export function createPolyApi(ex) {
         outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
       ), 256, 256).withMeta(meta);
     }
+    static counterboreHole(fastenerOrOpts, depth, opts = {}, meta = {}) {
+      const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      const d = Math.max(0.5, Number(depth) || 10);
+      const rShaft = Math.max(0.2, Number(opts.shaftDia ?? f.clearanceMm ?? (f.nominalMm * 1.12)) * 0.5);
+      const rHead = Math.max(rShaft + 0.1, Number(opts.headDia ?? f.headDiaMm ?? (rShaft * 3.4)) * 0.5);
+      const headDepth = Math.max(0.2, Math.min(d - 0.1, Number(opts.headDepth ?? f.headHeightMm ?? 3.2)));
+      const extraTop = Math.max(0, Number(opts.extraTop ?? 0.5));
+      const extraBot = Math.max(0, Number(opts.extraBot ?? 0.5));
+      const segs = Math.max(12, Math.round(Number(opts.segs ?? 28)));
+      const yBot = -extraBot;
+      const yStep = d - headDepth;
+      const yTop = d + extraTop;
+      const pts = [[0, yBot], [rShaft, yBot], [rShaft, yStep], [rHead, yStep], [rHead, yTop], [0, yTop]];
+      return CrossSection.from(pts).revolve(segs, 360).withMeta(meta);
+    }
+    static countersinkHole(fastenerOrOpts, depth, opts = {}, meta = {}) {
+      const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      const d = Math.max(0.5, Number(depth) || 10);
+      const rShaft = Math.max(0.2, Number(opts.shaftDia ?? f.clearanceMm ?? (f.nominalMm * 1.12)) * 0.5);
+      const rCsk = Math.max(rShaft + 0.15, Number(opts.cskDia ?? f.cskDiaMm ?? (rShaft * 3.6)) * 0.5);
+      const angleDeg = Math.max(30, Math.min(150, Number(opts.cskAngleDeg ?? f.cskAngleDeg ?? 90)));
+      const halfRad = (angleDeg * 0.5 * Math.PI) / 180;
+      const coneH = (rCsk - rShaft) / Math.tan(halfRad);
+      const extraTop = Math.max(0, Number(opts.extraTop ?? 0.5));
+      const extraBot = Math.max(0, Number(opts.extraBot ?? 0.5));
+      const segs = Math.max(12, Math.round(Number(opts.segs ?? 28)));
+      const yBot = -extraBot;
+      const yTop = d + extraTop;
+      const yConeStart = d - coneH;
+      const pts = yConeStart > 0.05
+        ? [[0, yBot], [rShaft, yBot], [rShaft, yConeStart], [rCsk, d], [rCsk, yTop], [0, yTop]]
+        : [[0, yBot], [rShaft, yBot], [rCsk, Math.min(d, Math.max(0.2, coneH))], [rCsk, yTop], [0, yTop]];
+      return CrossSection.from(pts).revolve(segs, 360).withMeta(meta);
+    }
+    static heatSetBoss(fastenerOrOpts, height, opts = {}, meta = {}) {
+      const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      const h = Math.max(1.0, Number(height) || 6);
+      const rIn = Math.max(0.4, Number(opts.id ?? f.insertOdMm ?? 4.6) * 0.5);
+      const wallT = Math.max(0.8, Number(opts.wallThick ?? 1.8));
+      const rOut = Math.max(rIn + 0.8, Number(opts.od ?? (rIn * 2 + wallT * 2)) * 0.5);
+      const segs = Math.max(16, Math.round(Number(opts.segs ?? 28)));
+      const through = Boolean(opts.through);
+      const lead = Math.min(0.4, (rOut - rIn) * 0.35, h * 0.25);
+      let pts;
+      if (through) {
+        pts = [[rIn, 0], [rOut, 0], [rOut, h], [rIn + lead, h], [rIn, h - lead]];
+      } else {
+        const reqDepth = Number(opts.boreDepth ?? f.insertDepthMm ?? 5.7);
+        const boreDepth = Math.max(0.5, Math.min(h - 0.8, reqDepth));
+        const yBoreBot = h - boreDepth;
+        const yLeadBot = Math.max(yBoreBot + 0.05, h - lead);
+        pts = [[0, 0], [rOut, 0], [rOut, h], [rIn + lead, h], [rIn, yLeadBot], [rIn, yBoreBot], [0, yBoreBot]];
+      }
+      return CrossSection.from(pts).revolve(segs, 360).withMeta(meta);
+    }
+    static hexNutPocket(fastenerOrOpts, depth, opts = {}, meta = {}) {
+      const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      const af = Math.max(1.0, Number(opts.af ?? f.hexNutAfMm ?? 5.7));
+      const d = Math.max(0.4, Number(depth ?? f.hexNutThickMm ?? 2.6));
+      const rCorner = af / Math.sqrt(3);
+      const rotRad = ((Number(opts.rotDeg ?? 0) || 0) * Math.PI) / 180;
+      const xy = [];
+      for (let i = 0; i < 6; i++) {
+        const a = rotRad + (i * Math.PI) / 3;
+        xy.push(rCorner * Math.cos(a), rCorner * Math.sin(a));
+      }
+      return new CrossSection(xy, [0]).extrude(d).withMeta(meta);
+    }
     static merge(solids, meta = {}) {
       const list = solids.filter(Boolean);
       let vTotal = 0, tTotal = 0;
@@ -454,6 +562,11 @@ export function createPolyApi(ex) {
             throw new Error(`Solid.wallWithCutouts cutout[${i}] (circle) requires r > 0 (got ${c.r}).`);
           }
           hole = CrossSection.circle(c.r, c.segs || 24);
+        } else if (c.type === 'teardrop') {
+          if (!(Number.isFinite(c.r) && c.r > 0)) {
+            throw new Error(`Solid.wallWithCutouts cutout[${i}] (teardrop) requires r > 0 (got ${c.r}).`);
+          }
+          hole = CrossSection.teardrop(c.r, c.overhangDeg ?? 45, c.segs || 24);
         } else if (c.type === 'roundedRect') {
           if (!(Number.isFinite(c.w) && c.w > 0 && Number.isFinite(c.h) && c.h > 0)) {
             throw new Error(`Solid.wallWithCutouts cutout[${i}] (roundedRect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);

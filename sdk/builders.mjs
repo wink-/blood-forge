@@ -30,9 +30,10 @@ export const BUILDER_SCHEMAS = {
         lidGap: { type: 'length', default: 0 },
         mountingEars: { type: 'boolean', default: false },
         earHoleDia: { type: 'length', default: 4.4 },
-        bosses: { type: "'corners' | false | Array<{x,z,h?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
-        bossScrew: { type: "'M2.5' | 'M3' | 'M4'", default: 'M3' },
-        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot', x, y, w?, h?, r?, len?, width?, rotDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z).' },
+        bosses: { type: "'corners' | false | Array<{x,z,h?,insert?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?,insert?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
+        bossScrew: { type: "'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6'", default: 'M3' },
+        bossInsert: { type: 'boolean', default: false, note: 'When true, builds brass heat-set insert bosses via Solid.heatSetBoss(bossScrew, h).' },
+        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop', x, y, w?, h?, r?, len?, width?, rotDeg?, overhangDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z).' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
         strictInterference: { type: 'boolean', default: true },
@@ -122,6 +123,7 @@ export const BUILDER_SCHEMAS = {
         material: { type: 'MaterialId', default: 'cedar_western_red' },
         postSection: { type: 'SectionId', default: 'lumber_4x4' },
         slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
+        slatGap: { type: 'length', default: 3, note: 'Vertical gap/reveal between horizontal wall slats (mm; 0 for tight edge-to-edge).' },
         capSection: { type: 'SectionId | "none"', default: 'lumber_2x4', note: 'Top cap profile (+14 mm/side overhang, +28 mm overall). Pass "none" to omit top cap rails.' },
         capJoinery: { type: "'miter' | 'butt'", default: 'miter', note: "Use 'butt' for zero-miter 90° circular-saw top cap rails." },
         drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket" for single-stock builds).' },
@@ -186,12 +188,12 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions, revolves, wallWithCutouts, beams, 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
           default: [],
           note: 'shape:"extrude" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> rotate -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
         },
@@ -674,12 +676,14 @@ function _bdParseCutout(c) {
   if (c.width !== undefined) out.width = _bdNumLen(c.width, 3);
   if (c.rotDeg !== undefined) out.rotDeg = parseAngleDeg(c.rotDeg, 0);
   if (c.segs !== undefined) out.segs = Math.round(Number(c.segs));
+  if (c.overhangDeg !== undefined) out.overhangDeg = parseAngleDeg(c.overhangDeg, 45);
   return out;
 }
 
 function _bdCutoutCrossSection(CrossSection, c) {
   let cs;
   if (c.type === 'circle') cs = CrossSection.circle(c.r ?? 5, c.segs || 24);
+  else if (c.type === 'teardrop') cs = CrossSection.teardrop(c.r ?? 5, c.overhangDeg ?? 45, c.segs || 24);
   else if (c.type === 'roundedRect') cs = CrossSection.roundedRect(c.w ?? 10, c.h ?? 6, c.r ?? Math.min(c.w ?? 10, c.h ?? 6) * 0.25, c.segs || 6, true);
   else if (c.type === 'slot') cs = CrossSection.slot(c.len ?? c.w ?? 14, c.width ?? c.h ?? 3, c.segs || 8);
   else cs = CrossSection.rect(c.w ?? 10, c.h ?? 6, true);
@@ -708,7 +712,18 @@ function _bdBuildEnclosure(forge, raw) {
   const mountingEars = Boolean(raw.mountingEars);
   const earHoleDia = Math.max(2.0, _bdNumLen(raw.earHoleDia, 4.4));
   const bossScrew = String(raw.bossScrew || 'M3').toUpperCase();
-  const bossDims = bossScrew === 'M2.5' ? { od: 6.4, id: 2.1 } : (bossScrew === 'M4' ? { od: 10.0, id: 3.7 } : { od: 8.0, id: 2.9 });
+  const bossInsert = Boolean(raw.bossInsert);
+  const bossFKey = bossScrew.toLowerCase().replace(/\./g, '_');
+  const bossF = Catalog.fasteners?.[bossFKey] || Catalog.fasteners?.m3 || { nominalMm: 3, tapDrillMm: 2.5, insertOdMm: 4.6 };
+  const bossDims = bossInsert
+    ? { od: bossF.insertOdMm + 3.6, id: bossF.insertOdMm }
+    : (bossScrew === 'M2.5'
+      ? { od: 6.4, id: 2.1 }
+      : (bossScrew === 'M3'
+        ? { od: 8.0, id: 2.9 }
+        : (bossScrew === 'M4'
+          ? { od: 10.0, id: 3.7 }
+          : { od: Math.max(bossF.tapDrillMm + 3.6, bossF.nominalMm * 2.5), id: bossF.tapDrillMm })));
   const bedW = _bdNumLen(raw.bedW, 250);
   const bedD = _bdNumLen(raw.bedD, 210);
   const strictInterference = raw.strictInterference !== false;
@@ -839,14 +854,24 @@ function _bdBuildEnclosure(forge, raw) {
       bossPositions = [[-bx, -bz], [bx, -bz], [bx, bz], [-bx, bz]];
     }
   } else if (Array.isArray(bossSpec)) {
-    bossPositions = bossSpec.map((b) => [_bdNumLen(b.x, 0), _bdNumLen(b.z, 0), b.h !== undefined ? _bdNumLen(b.h, undefined) : undefined]);
+    bossPositions = bossSpec.map((b) => [
+      _bdNumLen(b.x, 0),
+      _bdNumLen(b.z, 0),
+      b.h !== undefined ? _bdNumLen(b.h, undefined) : undefined,
+      b.insert !== undefined ? Boolean(b.insert) : bossInsert,
+    ]);
   }
+  const anyBossInsert = bossPositions.some((bp) => bp[3] ?? bossInsert);
   if (bossPositions.length > 0) {
     const bossCS = CrossSection.circle(bossDims.od * 0.5, 20).subtract(CrossSection.circle(bossDims.id * 0.5, 16));
     const defaultBossH = Math.max(3, wallH - (lidType === 'recessed' ? (lipDrop + 1.2) : 0.6));
     bossPositions.forEach((bp, idx) => {
       const x = bp[0], z = bp[1], bh = bp[2] ?? defaultBossH;
-      const boss = bossCS.extrude(bh).translate(x, floorT, z).withMeta({
+      const useInsert = bp[3] ?? bossInsert;
+      const boss = (useInsert
+        ? Solid.heatSetBoss(bossScrew, bh)
+        : bossCS.extrude(bh)
+      ).translate(x, floorT, z).withMeta({
         name: `boss_${bossScrew}_${idx + 1}`, color: [0.16, 0.49, 0.76], roughness: 0.32, metalness: 0.05, material: mat.name,
       });
       asm.add(boss);
@@ -923,7 +948,9 @@ function _bdBuildEnclosure(forge, raw) {
     bom.push({ item: `${lidMat.name} Filament — Lid (${lidType}, 1.75 mm)`, qty: 'See est. mass', note: `${lidThick} mm thick, ${lidClear} mm clearance` });
   }
   if (bossPositions.length > 0) {
-    bom.push({ item: `${bossScrew} × 6–8 mm Self-Tapping Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal bosses (ID ${bossDims.id} mm), stop below lid lip` });
+    bom.push(anyBossInsert
+      ? { item: `${bossScrew} Brass Heat-Set Inserts & Machine Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal heat-set bosses (ID ${bossDims.id} mm), stop below lid lip` }
+      : { item: `${bossScrew} × 6–8 mm Self-Tapping Screws (PCB Standoffs)`, qty: `${bossPositions.length}`, note: `Internal bosses (ID ${bossDims.id} mm), stop below lid lip` });
   }
   if (mountingEars) {
     bom.push({ item: `Mounting Hardware (Ø${earHoleDia} mm ears)`, qty: '2', note: 'Flush base flange ears' });
@@ -1021,6 +1048,7 @@ function _bdBuildEnclosure(forge, raw) {
     earHoleDia: _bdRound(earHoleDia, 3),
     bosses: bossSpec,
     bossScrew,
+    ...(bossInsert ? { bossInsert: true } : {}),
     cutouts,
     bedW: _bdRound(bedW, 1),
     bedD: _bdRound(bedD, 1),
@@ -1494,8 +1522,11 @@ function _bdBuildPlanter(forge, raw) {
   const H = (reqInterior !== null && !hasExplicitH) ? (floorTopY + reqInterior) : _bdNumLen(raw.height, 480);
 
   const availH = Math.max(40, H - capT - legClearance);
-  const reveal = 3;
-  const slatRows = Math.max(2, Math.ceil(availH / (slatH + 4)));
+  const hasSlatGap = raw.slatGap !== undefined && raw.slatGap !== null;
+  const reveal = hasSlatGap ? Math.max(0, _bdNumLen(raw.slatGap, 3)) : 3;
+  const slatRows = hasSlatGap
+    ? Math.max(1, Math.ceil((availH + reveal) / (slatH + reveal)))
+    : Math.max(2, Math.ceil(availH / (slatH + 4)));
   const sh = Math.max(10, Math.min(slatH, (availH - reveal * (slatRows - 1)) / slatRows));
   const pitch = slatRows > 1 ? (availH - sh) / (slatRows - 1) : availH;
 
@@ -1742,6 +1773,7 @@ function _bdBuildPlanter(forge, raw) {
     material: matId,
     postSection: postSecId,
     slatSection: slatSecId,
+    ...(hasSlatGap ? { slatGap: _bdRound(reveal, 2) } : {}),
     capSection: capSecId,
     ...(capJoinery !== 'miter' ? { capJoinery } : {}),
     ...(drainSecId !== 'lumber_1x4' ? { drainSection: drainSecId } : {}),
@@ -2049,6 +2081,7 @@ const _bdAssemblyPartKeys = new Set([
   'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
   'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
   'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
+  'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'af', 'extraTop', 'extraBot', 'od', 'id',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
@@ -2113,15 +2146,44 @@ function _bdBuildAssembly(forge, raw) {
     } else if (sh === 'extrude') {
       const cs = p.profile === 'circle'
         ? CrossSection.circle(_bdNumLen(p.r, 20), p.segs || 32)
-        : (p.profile === 'roundedRect'
-          ? CrossSection.roundedRect(_bdNumLen(p.w, 60), _bdNumLen(p.h, 40), _bdNumLen(p.r, 5), 6, true)
-          : CrossSection.from(p.rings));
+        : (p.profile === 'teardrop'
+          ? CrossSection.teardrop(_bdNumLen(p.r, 5), parseAngleDeg(p.overhangDeg, 45), p.segs || 24)
+          : (p.profile === 'roundedRect'
+            ? CrossSection.roundedRect(_bdNumLen(p.w, 60), _bdNumLen(p.h, 40), _bdNumLen(p.r, 5), 6, true)
+            : CrossSection.from(p.rings)));
       s = cs.extrude(_bdNumLen(p.height ?? p.depth, 10)).withMeta(meta);
     } else if (sh === 'revolve') {
       s = CrossSection.from(p.rings).revolve(p.segs || 36, parseAngleDeg(p.deg, 360)).withMeta(meta);
     } else if (sh === 'wallWithCutouts') {
       const cuts = (p.cutouts || []).map(_bdParseCutout);
       s = Solid.wallWithCutouts(_bdNumLen(p.w ?? p.width, 80), _bdNumLen(p.h ?? p.height, 30), _bdNumLen(p.t ?? p.thickness, 3), cuts, meta);
+    } else if (sh === 'counterbore') {
+      s = Solid.counterboreHole(p.fastener || 'm3', _bdNumLen(p.depth ?? p.height ?? p.h, 10), {
+        ...(p.headDepth !== undefined ? { headDepth: _bdNumLen(p.headDepth, 3.2) } : {}),
+        ...(p.extraTop !== undefined ? { extraTop: _bdNumLen(p.extraTop, 0.5) } : {}),
+        ...(p.extraBot !== undefined ? { extraBot: _bdNumLen(p.extraBot, 0.5) } : {}),
+        ...(p.segs !== undefined ? { segs: p.segs } : {}),
+      }, meta);
+    } else if (sh === 'countersink') {
+      s = Solid.countersinkHole(p.fastener || 'm3', _bdNumLen(p.depth ?? p.height ?? p.h, 10), {
+        ...(p.extraTop !== undefined ? { extraTop: _bdNumLen(p.extraTop, 0.5) } : {}),
+        ...(p.extraBot !== undefined ? { extraBot: _bdNumLen(p.extraBot, 0.5) } : {}),
+        ...(p.segs !== undefined ? { segs: p.segs } : {}),
+      }, meta);
+    } else if (sh === 'heatSetBoss') {
+      s = Solid.heatSetBoss(p.fastener || 'm3', _bdNumLen(p.height ?? p.h ?? p.depth, 8), {
+        ...(p.od !== undefined ? { od: _bdNumLen(p.od, 8.2) } : {}),
+        ...(p.id !== undefined ? { id: _bdNumLen(p.id, 4.6) } : {}),
+        ...(p.wallThick !== undefined ? { wallThick: _bdNumLen(p.wallThick, 1.8) } : {}),
+        ...(p.boreDepth !== undefined ? { boreDepth: _bdNumLen(p.boreDepth, 5.7) } : {}),
+        ...(p.through !== undefined ? { through: Boolean(p.through) } : {}),
+        ...(p.segs !== undefined ? { segs: p.segs } : {}),
+      }, meta);
+    } else if (sh === 'hexNutPocket') {
+      s = Solid.hexNutPocket(p.fastener || 'm3', p.depth !== undefined || p.height !== undefined || p.h !== undefined ? _bdNumLen(p.depth ?? p.height ?? p.h, 2.6) : undefined, {
+        ...(p.af !== undefined ? { af: _bdNumLen(p.af, 5.7) } : {}),
+        ...(p.rotationDeg !== undefined ? { rotDeg: parseAngleDeg(p.rotationDeg, 0) } : {}),
+      }, meta);
     } else if (sh === 'beam') {
       const sec = (p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 };
       const p0 = p.p0.map((v) => _bdNumLen(v, 0));
