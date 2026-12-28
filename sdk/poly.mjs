@@ -1005,10 +1005,15 @@ export function createPolyApi(ex) {
       const layerH = opts.layerHeightMm ?? 0.2;
       const nozzleW = opts.nozzleWidthMm ?? 0.4;
       const lineW = opts.lineWidthMm ?? nozzleW;
-      const wallLoops = opts.wallLoops ?? 2;
+      const usePartMeta = !opts.ignorePartSlicerMeta;
+      const wallLoops = (opts.wallLoops === undefined && usePartMeta && Number.isFinite(this.slicerMeta?.wallLoops) && this.slicerMeta.wallLoops >= 0)
+        ? Math.round(this.slicerMeta.wallLoops)
+        : (opts.wallLoops ?? 2);
       const topLayers = opts.topLayers ?? 4;
       const bottomLayers = opts.bottomLayers ?? 4;
-      const infillPct = opts.infillPct ?? 15;
+      const infillPct = (opts.infillPct === undefined && usePartMeta && Number.isFinite(this.slicerMeta?.infillPct) && this.slicerMeta.infillPct >= 0 && this.slicerMeta.infillPct <= 100)
+        ? Number(this.slicerMeta.infillPct)
+        : (opts.infillPct ?? 15);
       const infillPattern = opts.infillPattern === 'grid' ? 'grid' : 'rectilinear';
       const hatchAngleDeg = opts.hatchAngleDeg ?? 45;
       const layerCount = Math.max(1, Math.ceil(height / Math.max(0.04, layerH)));
@@ -1022,9 +1027,32 @@ export function createPolyApi(ex) {
       else yPlane = minY + height * (Math.max(0.5, Math.min(99.5, opts.layerPct ?? 50)) / 100);
 
       const layerIndex = Math.max(0, Math.min(layerCount - 1, Math.floor((yPlane - minY) / Math.max(0.04, layerH))));
-      const isSolidSkin = opts.isSolidSkin !== undefined
+      let isSolidSkin = opts.isSolidSkin !== undefined
         ? Boolean(opts.isSolidSkin)
         : (layerIndex < bottomLayers || layerIndex >= layerCount - topLayers);
+      if (opts.isSolidSkin === undefined && !isSolidSkin && topLayers > 0 && this.tris && this.verts) {
+        const yTopLo = yPlane + 1e-4;
+        const yTopHi = yPlane + topLayers * layerH + 1e-4;
+        let ledgeTopArea = 0;
+        const v = this.verts;
+        const t = this.tris;
+        for (let i = 0; i < t.length; i += 3) {
+          const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
+          const y0 = v[i0 + 1], y1 = v[i1 + 1], y2 = v[i2 + 1];
+          if (!(Math.abs(y0 - y1) < 1e-4 && Math.abs(y1 - y2) < 1e-4)) continue;
+          const yAvg = (y0 + y1 + y2) / 3;
+          if (yAvg <= yTopLo || yAvg > yTopHi) continue;
+          const x0 = v[i0], z0 = v[i0 + 2];
+          const e1x = v[i1] - x0, e1z = v[i1 + 2] - z0;
+          const e2x = v[i2] - x0, e2z = v[i2 + 2] - z0;
+          const ny = e1z * e2x - e1x * e2z;
+          if (ny > 0) ledgeTopArea += 0.5 * ny;
+        }
+        const footprintArea = Math.max(0, (bb.max[0] - bb.min[0]) * (bb.max[2] - bb.min[2]));
+        if (ledgeTopArea >= 25 && ledgeTopArea >= 0.25 * footprintArea) {
+          isSolidSkin = true;
+        }
+      }
 
       const params = Float64Array.from([
         yPlane, nozzleW, lineW, wallLoops, infillPct,

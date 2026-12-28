@@ -4,6 +4,7 @@ import { buildDesign, patchSpec } from './builders.mjs';
 import { compileCodemodeScript, diffReports } from './codemode.mjs';
 import { parseLengthMm, parseMassKg, parseForceN } from './units.mjs';
 import { Catalog } from './stiff.mjs';
+import { checkDxfClearance } from './export_dxf.mjs';
 
 function _opExpandRange(spec) {
   if (Array.isArray(spec)) return spec;
@@ -63,6 +64,8 @@ const _opValidConstraintKeys = new Set([
   'ok', 'minSafetyFactor', 'minBucklingSF', 'minJointSF', 'maxDeflectionMm', 'tongueWeightRange',
   'maxSheets', 'maxSticks', 'maxWeightKg', 'maxMassG', 'maxFilamentG', 'zeroInterference', 'zeroUndercuts',
   'zeroShallowDraft', 'minDraftDeg', 'fitsSinglePrintPlate', 'bedW', 'bedD',
+  'zeroWarnings', 'zeroThinWalls', 'maxPrintTimeMin', 'maxCutWastePct', 'maxSheetWastePct',
+  'maxPlates', 'dxfClearance',
 ]);
 const _opConstraintAliases = {
   maxCuredWeightKg: 'maxWeightKg',
@@ -78,7 +81,6 @@ const _opConstraintAliases = {
   maxDispMm: 'maxDeflectionMm',
   maxDisp: 'maxDeflectionMm',
   tongueWeightPct: 'tongueWeightRange',
-  maxPlates: 'fitsSinglePrintPlate',
   zeroShallowDraftTris: 'zeroShallowDraft',
 };
 const _opEnvelopeDimKeys = new Set([
@@ -186,78 +188,437 @@ function _opValidateGoalSpec(goalSpec) {
   return { constraints, lockList, lockedSet: new Set(lockList) };
 }
 
-function _opCheckConstraints(report, constraints = {}) {
+function _opIsPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function _opEnsureSlice(report) {
+  if (report?.sliceSummary && typeof report.sliceSummary === 'object') return report.sliceSummary;
+  if (report?.slice && typeof report.slice === 'object') return report.slice;
+  if (typeof report?.slice === 'function') {
+    try {
+      const ss = report.slice({ autoOrient: true });
+      if (ss && typeof ss === 'object') {
+        report.sliceSummary = ss;
+        return ss;
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+export function validateGoals(rawGoals) {
+  if (!_opIsPlainObject(rawGoals)) {
+    throw new Error('Goals must be a plain object.');
+  }
+  let flat = rawGoals;
+  const hasGoals = Object.prototype.hasOwnProperty.call(rawGoals, 'goals');
+  const hasConstraints = Object.prototype.hasOwnProperty.call(rawGoals, 'constraints');
+  if (hasGoals || hasConstraints) {
+    for (const tk of Object.keys(rawGoals)) {
+      if (tk !== 'goals' && tk !== 'constraints') {
+        throw new Error(`Unknown goal wrapper option "${tk}". Put goal keys inside "goals" or "constraints".`);
+      }
+    }
+    if (hasGoals && hasConstraints && rawGoals.goals !== undefined && rawGoals.constraints !== undefined) {
+      throw new Error('Goal wrapper cannot specify both "goals" and "constraints".');
+    }
+    const inner = rawGoals.goals !== undefined ? rawGoals.goals : rawGoals.constraints;
+    if (!_opIsPlainObject(inner)) {
+      throw new Error('Goal wrapper property "goals"/"constraints" must be a plain object.');
+    }
+    flat = inner;
+  }
+  for (const k of Object.keys(flat)) {
+    if (_opValidConstraintKeys.has(k)) continue;
+    const sug = _opSuggestKey(k, _opValidConstraintKeys, _opConstraintAliases);
+    throw new Error(`Unknown goal "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid goals: ${[..._opValidConstraintKeys].join(', ')}.`);
+  }
+  return { ...flat };
+}
+
+function _opCheckConstraints(report, constraints = {}, opts = {}) {
   const checks = [];
-  const add = (name, pass, actual, target) => checks.push({ name, pass: Boolean(pass), actual, target });
+  const add = (name, pass, actual, target, hint = null) => {
+    const ok = Boolean(pass);
+    checks.push({ name, pass: ok, actual, target, hint: ok ? null : (hint || null) });
+  };
 
   if (constraints.ok !== false) {
-    add('ok', Boolean(report?.ok), Boolean(report?.ok), true);
+    add(
+      'ok',
+      Boolean(report?.ok),
+      Boolean(report?.ok),
+      true,
+      'Fix build errors, geometry failures, or interferences in report.warnings before shipping.',
+    );
   }
   if (constraints.minSafetyFactor !== undefined) {
     const sf = report?.fea?.ok ? report.fea.summary.minSafetyFactor : (report?.metrics?.safetyFactor ?? 0);
-    add('minSafetyFactor', sf >= constraints.minSafetyFactor, Number(Number(sf).toFixed(2)), `>= ${constraints.minSafetyFactor}`);
+    add(
+      'minSafetyFactor',
+      sf >= constraints.minSafetyFactor,
+      Number(Number(sf).toFixed(2)),
+      `>= ${constraints.minSafetyFactor}`,
+      `Increase member/wall cross-section, choose a stronger material, or reduce load to achieve SF >= ${constraints.minSafetyFactor}.`,
+    );
   }
   if (constraints.minBucklingSF !== undefined) {
     const bsf = report?.fea?.ok ? (report.fea.summary.minBucklingSF ?? 999) : (report?.metrics?.minBucklingSF ?? 0);
-    add('minBucklingSF', bsf >= constraints.minBucklingSF, Number(Number(bsf).toFixed(2)), `>= ${constraints.minBucklingSF}`);
+    add(
+      'minBucklingSF',
+      bsf >= constraints.minBucklingSF,
+      Number(Number(bsf).toFixed(2)),
+      `>= ${constraints.minBucklingSF}`,
+      `Increase compression member section stiffness or add bracing to achieve buckling SF >= ${constraints.minBucklingSF}.`,
+    );
   }
   if (constraints.minJointSF !== undefined) {
     const jsf = report?.feaJoints?.ok ? report.feaJoints.summary.minJointSF : (report?.metrics?.minJointSF ?? 0);
-    add('minJointSF', jsf >= constraints.minJointSF, Number(Number(jsf).toFixed(2)), `>= ${constraints.minJointSF}`);
+    add(
+      'minJointSF',
+      jsf >= constraints.minJointSF,
+      Number(Number(jsf).toFixed(2)),
+      `>= ${constraints.minJointSF}`,
+      `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${constraints.minJointSF}.`,
+    );
   }
   if (constraints.maxDeflectionMm !== undefined) {
     const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.metrics?.maxDeflectionMm ?? Infinity);
-    add('maxDeflectionMm', d <= constraints.maxDeflectionMm, Number(Number(d).toFixed(2)), `<= ${constraints.maxDeflectionMm}`);
+    add(
+      'maxDeflectionMm',
+      d <= constraints.maxDeflectionMm,
+      Number(Number(d).toFixed(2)),
+      `<= ${constraints.maxDeflectionMm}`,
+      `Use a stiffer/deeper section, reduce span, or add support to keep deflection <= ${constraints.maxDeflectionMm} mm.`,
+    );
   }
   if (Array.isArray(constraints.tongueWeightRange) && constraints.tongueWeightRange.length === 2) {
     const [lo, hi] = constraints.tongueWeightRange;
     const tw = report?.balance?.tongueWeightPct ?? report?.metrics?.tongueWeightPct ?? NaN;
-    add('tongueWeightRange', Number.isFinite(tw) && tw >= lo && tw <= hi, Number.isFinite(tw) ? Number(tw.toFixed(2)) : null, `[${lo}, ${hi}]%`);
+    add(
+      'tongueWeightRange',
+      Number.isFinite(tw) && tw >= lo && tw <= hi,
+      Number.isFinite(tw) ? Number(tw.toFixed(2)) : null,
+      `[${lo}, ${hi}]%`,
+      `Adjust axleOffsetPct or payload position to bring tongue weight within [${lo}, ${hi}]%.`,
+    );
   }
   if (constraints.maxSheets !== undefined) {
     const sh = report?.sheetNest?.sheetsUsed ?? report?.metrics?.sheets4x8Needed ?? report?.metrics?.sheetsNeeded ?? Infinity;
-    add('maxSheets', sh <= constraints.maxSheets, sh, `<= ${constraints.maxSheets}`);
+    add(
+      'maxSheets',
+      sh <= constraints.maxSheets,
+      sh,
+      `<= ${constraints.maxSheets}`,
+      `Reduce panel sizes, plies, or shelf count (or adjust sheetGap/sheet size) to fit within ${constraints.maxSheets} sheet(s).`,
+    );
   }
   if (constraints.maxSticks !== undefined) {
     const st = report?.cutList?.sticksUsed ?? report?.metrics?.sticksNeeded ?? report?.metrics?.boards8ftNeeded ?? Infinity;
-    add('maxSticks', st <= constraints.maxSticks, st, `<= ${constraints.maxSticks}`);
+    add(
+      'maxSticks',
+      st <= constraints.maxSticks,
+      st,
+      `<= ${constraints.maxSticks}`,
+      `Shorten member lengths, adjust layout, or use longer stock to fit within ${constraints.maxSticks} stick(s).`,
+    );
   }
   if (constraints.maxWeightKg !== undefined) {
     const wt = report?.metrics?.curedWeightKg ?? report?.metrics?.frameMassKg ?? report?.fea?.summary?.totalMassKg ?? report?.metrics?.wetSoilWeightKg ?? Infinity;
-    add('maxWeightKg', wt <= constraints.maxWeightKg, wt, `<= ${constraints.maxWeightKg}`);
+    add(
+      'maxWeightKg',
+      wt <= constraints.maxWeightKg,
+      wt,
+      `<= ${constraints.maxWeightKg}`,
+      `Reduce section/wall thickness, switch to a lighter material, or trim dimensions to stay <= ${constraints.maxWeightKg} kg.`,
+    );
   }
   if (constraints.maxMassG !== undefined) {
     const mg = report?.metrics?.estimatedMassG ?? Infinity;
-    add('maxMassG', mg <= constraints.maxMassG, mg, `<= ${constraints.maxMassG}`);
+    add(
+      'maxMassG',
+      mg <= constraints.maxMassG,
+      mg,
+      `<= ${constraints.maxMassG}`,
+      `Reduce wall/floor/lid thickness or part volume to keep estimated mass <= ${constraints.maxMassG} g.`,
+    );
   }
   if (constraints.maxFilamentG !== undefined) {
-    if (!Number.isFinite(report?.sliceSummary?.massG?.total) && typeof report?.slice === 'function') {
-      try { report.sliceSummary = report.slice({ autoOrient: true }); } catch { /* ignore */ }
-    }
-    const fg = Number.isFinite(report?.sliceSummary?.massG?.total) ? report.sliceSummary.massG.total : Infinity;
-    add('maxFilamentG', fg <= constraints.maxFilamentG, Number.isFinite(fg) ? Number(fg.toFixed(2)) : null, `<= ${constraints.maxFilamentG}`);
+    const ss = _opEnsureSlice(report);
+    const fg = Number.isFinite(ss?.massG?.total) ? ss.massG.total : Infinity;
+    add(
+      'maxFilamentG',
+      fg <= constraints.maxFilamentG,
+      Number.isFinite(fg) ? Number(fg.toFixed(2)) : null,
+      `<= ${constraints.maxFilamentG}`,
+      `Reduce wall thickness/loops, lower infill, re-orient to reduce supports, or trim dimensions to stay <= ${constraints.maxFilamentG} g filament.`,
+    );
   }
   if (constraints.zeroInterference) {
     const cnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;
-    add('zeroInterference', cnt === 0, cnt, 0);
+    add(
+      'zeroInterference',
+      cnt === 0,
+      cnt,
+      0,
+      'Adjust part positions, clearances, or cutouts to eliminate all solid interferences.',
+    );
   }
   if (constraints.zeroUndercuts) {
     const uc = Number(report?.dfm?.undercutTris ?? 0);
-    add('zeroUndercuts', uc === 0, uc, 0);
+    add(
+      'zeroUndercuts',
+      uc === 0,
+      uc,
+      0,
+      'Remove overhangs or undercuts along the mold pull axis so the cast part releases cleanly.',
+    );
   }
   if (constraints.zeroShallowDraft) {
     const sd = Number(report?.dfm?.shallowDraftTris ?? 0);
-    add('zeroShallowDraft', sd === 0, sd, 0);
+    add(
+      'zeroShallowDraft',
+      sd === 0,
+      sd,
+      0,
+      'Increase draft angle on steep walls to eliminate shallow draft triangles.',
+    );
   }
   if (constraints.minDraftDeg !== undefined) {
     const deg = Number(report?.dfm?.minFoundDeg ?? report?.metrics?.appliedDraftDeg ?? 0);
-    add('minDraftDeg', Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01, Number.isFinite(deg) ? Number(deg.toFixed(2)) : null, `>= ${constraints.minDraftDeg}`);
+    add(
+      'minDraftDeg',
+      Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01,
+      Number.isFinite(deg) ? Number(deg.toFixed(2)) : null,
+      `>= ${constraints.minDraftDeg}`,
+      `Increase draftDeg to at least ${constraints.minDraftDeg} deg for reliable mold release.`,
+    );
   }
   if (constraints.fitsSinglePrintPlate) {
     const fits = Boolean(report?.metrics?.fitsSinglePrintPlate);
-    add('fitsSinglePrintPlate', fits, fits, true);
+    add(
+      'fitsSinglePrintPlate',
+      fits,
+      fits,
+      true,
+      'Shrink part footprints, split oversized parts, or increase bedW/bedD so all parts fit on one plate.',
+    );
+  }
+  if (constraints.zeroThinWalls) {
+    const ss = _opEnsureSlice(report);
+    const twc = Number.isFinite(ss?.thinWallLayerCount) ? ss.thinWallLayerCount : null;
+    add(
+      'zeroThinWalls',
+      twc === 0,
+      twc,
+      0,
+      'Thicken walls, floor, or lid (or reduce nozzle width) to eliminate thin-wall layers.',
+    );
+  }
+  if (constraints.maxPrintTimeMin !== undefined) {
+    const ss = _opEnsureSlice(report);
+    const tm = Number(ss?.timeMin?.total ?? (typeof ss?.timeMin === 'number' ? ss.timeMin : NaN));
+    add(
+      'maxPrintTimeMin',
+      Number.isFinite(tm) && tm <= constraints.maxPrintTimeMin,
+      Number.isFinite(tm) ? Number(tm.toFixed(2)) : null,
+      `<= ${constraints.maxPrintTimeMin}`,
+      `Reduce wall loops, infill, print volume, or support volume (try autoOrient) to keep print time <= ${constraints.maxPrintTimeMin} min.`,
+    );
+  }
+  if (constraints.maxCutWastePct !== undefined) {
+    const cw = Number(report?.cutList?.wastePct ?? report?.metrics?.cutWastePct ?? Infinity);
+    add(
+      'maxCutWastePct',
+      cw <= constraints.maxCutWastePct,
+      Number.isFinite(cw) ? Number(cw.toFixed(2)) : null,
+      `<= ${constraints.maxCutWastePct}%`,
+      `Adjust member lengths or stock lengths to improve linear nesting and keep cut waste <= ${constraints.maxCutWastePct}%.`,
+    );
+  }
+  if (constraints.maxSheetWastePct !== undefined) {
+    const sw = Number(report?.sheetNest?.wastePct ?? report?.metrics?.sheetWastePct ?? Infinity);
+    add(
+      'maxSheetWastePct',
+      sw <= constraints.maxSheetWastePct,
+      Number.isFinite(sw) ? Number(sw.toFixed(2)) : null,
+      `<= ${constraints.maxSheetWastePct}%`,
+      `Resize panels, adjust plies/shelves, or tune sheet gap/size to keep sheet waste <= ${constraints.maxSheetWastePct}%.`,
+    );
+  }
+  if (constraints.maxPlates !== undefined) {
+    const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
+    const pl = report?.printBed?.platesUsed ?? ss?.plates?.length ?? (report?.metrics?.fitsSinglePrintPlate ? 1 : Infinity);
+    add(
+      'maxPlates',
+      pl <= constraints.maxPlates,
+      Number.isFinite(pl) ? pl : null,
+      `<= ${constraints.maxPlates}`,
+      `Shrink part footprints, split/re-pack parts, or increase bedW/bedD to fit within ${constraints.maxPlates} print plate(s).`,
+    );
+  }
+  // Run dxfClearance before zeroWarnings so emitted clearance warnings turn zeroWarnings red immediately.
+  if (constraints.dxfClearance) {
+    const dxfOpts = _opIsPlainObject(constraints.dxfClearance)
+      ? constraints.dxfClearance
+      : (opts?.dxfOpts || {});
+    const clr = checkDxfClearance(report?.sheetNest, dxfOpts);
+    if (!clr.ok && clr.warning && report && typeof report === 'object') {
+      if (!Array.isArray(report.warnings)) report.warnings = [];
+      if (!report.warnings.includes(clr.warning)) report.warnings.push(clr.warning);
+    }
+    add(
+      'dxfClearance',
+      clr.ok,
+      clr.clearGapMm ?? null,
+      clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm clear` : 'clear',
+      clr.ok ? null : clr.warning,
+    );
+  }
+  if (constraints.zeroWarnings) {
+    const wc = Array.isArray(report?.warnings) ? report.warnings.length : 0;
+    add(
+      'zeroWarnings',
+      wc === 0,
+      wc,
+      0,
+      'Resolve advisory/structural warnings reported in report.warnings before shipping.',
+    );
   }
   return checks;
+}
+
+export function evaluateGoals(report, rawGoals, opts = {}) {
+  if (rawGoals === null || rawGoals === undefined) {
+    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+  }
+  const goals = validateGoals(rawGoals);
+  if (Object.keys(goals).length === 0) {
+    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+  }
+  const checks = _opCheckConstraints(report, goals, opts);
+  const failedGoals = checks.filter((c) => !c.pass).map((c) => c.name);
+  const passedCount = checks.length - failedGoals.length;
+  return {
+    goals,
+    metAllGoals: failedGoals.length === 0,
+    passedCount,
+    totalCount: checks.length,
+    failedGoals,
+    checks,
+  };
+}
+
+export function recommendViews(report) {
+  const recs = [];
+  const byKey = new Map();
+  const pushRec = (entry) => {
+    const clean = {};
+    if (entry.view !== undefined) clean.view = entry.view;
+    if (entry.section !== undefined) clean.section = entry.section;
+    if (entry.sectionPct !== undefined) clean.sectionPct = entry.sectionPct;
+    if (entry.layerY !== undefined) clean.layerY = entry.layerY;
+    if (entry.colorBy !== undefined) clean.colorBy = entry.colorBy;
+    clean.reason = entry.reason;
+    const key = `${clean.view ?? ''}|${clean.section ?? ''}|${clean.sectionPct ?? ''}|${clean.layerY ?? ''}|${clean.colorBy ?? ''}`;
+    if (byKey.has(key)) {
+      const existing = byKey.get(key);
+      if (clean.reason && !existing.reason.includes(clean.reason)) {
+        existing.reason = `${existing.reason}; ${clean.reason}`;
+      }
+      return;
+    }
+    byKey.set(key, clean);
+    recs.push(clean);
+  };
+
+  if (report?.spec?.kind === 'enclosure' && Array.isArray(report.spec.cutouts)) {
+    const present = new Set(report.spec.cutouts.map((c) => String(c?.face || '').toLowerCase()));
+    for (const face of ['left', 'back', 'bottom']) {
+      if (present.has(face)) {
+        pushRec({ view: face, colorBy: 'part', reason: `Verify ${face} face cutout (hidden in default 4-view)` });
+      }
+    }
+  }
+  if (report?.spec?.kind === 'enclosure' && Number(report.spec.edgeChamfer) > 0) {
+    pushRec({ section: 'layer', layerY: Number(report.spec.edgeChamfer), reason: 'Verify chamfer seam slice integrity' });
+  }
+  const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
+  if (Array.isArray(ss?.thinWallLayers) && ss.thinWallLayers.length > 0 && Number.isFinite(ss.thinWallLayers[0]?.yMm)) {
+    pushRec({ section: 'layer', layerY: ss.thinWallLayers[0].yMm, reason: 'Inspect thin-wall layer' });
+  }
+  if (Number(report?.dfm?.severeTris) > 0) {
+    pushRec({ view: 'iso', colorBy: 'overhang', reason: 'Inspect severe overhangs' });
+  }
+  if (Number(report?.dfm?.undercutTris) > 0 || Number(report?.dfm?.shallowDraftTris) > 0) {
+    pushRec({ view: 'iso', colorBy: 'mold_draft', reason: 'Inspect draft/undercuts' });
+  }
+  if ((report?.fea && !report.fea.ok) || (Number.isFinite(report?.fea?.summary?.minSafetyFactor) && report.fea.summary.minSafetyFactor < 2)) {
+    pushRec({ view: 'iso', colorBy: 'fea', reason: 'Inspect high-stress hotspots' });
+  }
+  return recs;
+}
+
+export function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = {}) {
+  let goalEval = null;
+  if (rawGoals !== null && rawGoals !== undefined) {
+    const ev = evaluateGoals(report, rawGoals, opts);
+    if (ev.totalCount > 0 || Object.keys(ev.goals).length > 0) goalEval = ev;
+  }
+  const readyToShip = Boolean(report?.ok) && (goalEval ? goalEval.metAllGoals : true);
+  const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
+  let goalsFlipped = null;
+  const prevChecks = prevReportOrReview?.review?.goalChecks
+    || prevReportOrReview?.goalChecks
+    || prevReportOrReview?.checks
+    || null;
+  if (Array.isArray(prevChecks) && prevChecks.length > 0 && goalEval) {
+    const prevMap = new Map();
+    for (const c of prevChecks) {
+      if (c && typeof c.name === 'string') prevMap.set(c.name, Boolean(c.pass));
+    }
+    const passed = [];
+    const regressed = [];
+    const stillFailing = [];
+    for (const c of goalEval.checks) {
+      if (!prevMap.has(c.name)) continue;
+      const was = prevMap.get(c.name);
+      const now = Boolean(c.pass);
+      if (!was && now) passed.push(c.name);
+      else if (was && !now) regressed.push(c.name);
+      else if (!was && !now) stillFailing.push(c.name);
+    }
+    goalsFlipped = { passed, regressed, stillFailing };
+  }
+  const recommendedViews = recommendViews(report);
+  const warningCount = Array.isArray(report?.warnings) ? report.warnings.length : 0;
+  let nextAction;
+  if (!report?.ok) {
+    nextAction = 'Fix build errors/warnings in report.warnings and rebuild before re-evaluating goals.';
+  } else if (!readyToShip) {
+    nextAction = `Address failed goal(s) [${goalEval.failedGoals.join(', ')}] via patch or optimize, then re-review.`;
+  } else if (recommendedViews.length > 0) {
+    nextAction = 'Visually check recommended views/slices, then export shop packet.';
+  } else {
+    nextAction = 'Export shop packet.';
+  }
+  return {
+    readyToShip,
+    status,
+    warningCount,
+    goals: goalEval ? goalEval.goals : {},
+    metAllGoals: goalEval ? goalEval.metAllGoals : Boolean(report?.ok),
+    passedGoals: goalEval ? goalEval.passedCount : 0,
+    totalGoals: goalEval ? goalEval.totalCount : 0,
+    failedGoals: goalEval ? goalEval.failedGoals : [],
+    goalChecks: goalEval ? goalEval.checks : [],
+    goalsFlipped,
+    recommendedViews,
+    nextAction,
+  };
 }
 
 function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet = new Set()) {
@@ -999,6 +1360,13 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     constraints.zeroShallowDraft === undefined &&
     constraints.minDraftDeg === undefined &&
     constraints.fitsSinglePrintPlate === undefined &&
+    constraints.maxPlates === undefined &&
+    constraints.maxPrintTimeMin === undefined &&
+    constraints.maxCutWastePct === undefined &&
+    constraints.maxSheetWastePct === undefined &&
+    !constraints.zeroWarnings &&
+    !constraints.zeroThinWalls &&
+    !constraints.dxfClearance &&
     (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
     (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
     (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && rawCandidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor' && k !== 'minBucklingSF' && k !== 'minJointSF' && k !== 'maxDeflectionMm'))))

@@ -18,11 +18,19 @@ export function renderShopMarkdown(report, spec = null) {
   const ok = Boolean(r.ok);
   const metrics = r.metrics || {};
   const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
+  const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
+  const statusLabel = !ok
+    ? 'CHECK WARNINGS'
+    : interCount > 0
+      ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
+      : warnCount > 0
+        ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
+        : 'PASS';
   const lines = [];
 
   lines.push(`# ${title} — Shop Build Packet`);
   lines.push('');
-  lines.push(`- **Status:** ${!ok ? 'CHECK WARNINGS' : (interCount > 0 ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})` : 'PASS')}`);
+  lines.push(`- **Status:** ${statusLabel}`);
   lines.push(`- **Domain:** \`${domain}\``);
   lines.push(`- **Coordinate System:** Right-handed Y-up (\`+Y\` vertical, millimeters)`);
 
@@ -51,6 +59,22 @@ export function renderShopMarkdown(report, spec = null) {
   }
   lines.push(`- **3D Interference Pairs:** ${interCount === 0 ? '0 (Clear)' : `${interCount} (CHECK)`}`);
   lines.push('');
+
+  // Goal Acceptance Review
+  if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
+    lines.push('## Goal Acceptance Review');
+    lines.push('');
+    lines.push(`- **Ready to Ship:** ${r.review.readyToShip ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
+    lines.push('');
+    lines.push('| Goal | Status | Actual | Target | Hint |');
+    lines.push('| --- | :---: | --- | --- | --- |');
+    for (const g of r.review.goalChecks) {
+      const gName = g.goal ?? g.name ?? g.key ?? '';
+      const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
+      lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(g.actual ?? '—')} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
+    }
+    lines.push('');
+  }
 
   // Key Metrics Table
   const metricEntries = Object.entries(metrics);
@@ -125,7 +149,7 @@ export function renderShopMarkdown(report, spec = null) {
           const row = [`\`${_pkEsc(jt.label)}\``, jt.type, jt.mode];
           if (hasSpecCol) {
             const spTxt = jt.type === 'weld' && jt.legMm !== undefined
-              ? `${jt.legMm}mm ${jt.pattern || 'all_around'}`
+              ? `${jt.legMm}mm ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`
               : (jt.type === 'bolt' && jt.diaMm !== undefined ? `${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim() : '—');
             row.push(_pkEsc(spTxt));
           }
@@ -179,6 +203,9 @@ export function renderShopMarkdown(report, spec = null) {
     if (Array.isArray(sl.plates) && sl.plates.length > 1) {
       lines.push(`- **Per-Plate Breakdown:** ${sl.plates.map((pl) => `Plate ${pl.plate} (${pl.parts.join(', ')}): ${pl.massG} g, ${pl.timeMin} min, ${pl.layerCount} layers`).join(' · ')}`);
     }
+    if (Array.isArray(sl.parts) && sl.parts.some((p) => p.wallLoops !== sl.wallLoops || p.infillPct !== sl.infillPct)) {
+      lines.push(`- **Per-Part Slicer Overrides:** ${sl.parts.map((p) => `${p.name} (${p.material ? `${p.material}, ` : ''}${p.wallLoops} loops, ${p.infillPct}% infill)`).join(' · ')}`);
+    }
     lines.push('');
   }
 
@@ -208,7 +235,17 @@ export function renderShopMarkdown(report, spec = null) {
     const sn = r.sheetNest;
     lines.push(`## 2D Sheet-Goods Nesting (${sn.sheetsUsed} sheet${sn.sheetsUsed === 1 ? '' : 's'} · ${sn.wastePct.toFixed(1)}% waste)`);
     lines.push('');
-    lines.push(`Sheet size: ${_pkFmtMmIn(sn.sheetW)} × ${_pkFmtMmIn(sn.sheetH)} · Kerf: ${sn.kerf} mm · Margin: ${sn.margin} mm`);
+    const gapLabel = (r.cutList && Number.isFinite(r.cutList.kerf) && Math.abs(Number(sn.kerf) - Number(r.cutList.kerf)) > 1e-6)
+      ? `Sheet Gap: ${sn.kerf} mm`
+      : `Kerf: ${sn.kerf} mm`;
+    lines.push(`Sheet size: ${_pkFmtMmIn(sn.sheetW)} × ${_pkFmtMmIn(sn.sheetH)} · ${gapLabel} · Margin: ${sn.margin} mm`);
+    if (r.dxfExportMeta && typeof r.dxfExportMeta === 'object') {
+      const m = r.dxfExportMeta;
+      const dxfParts = [`kerf=${m.kerf ?? 0} mm`, `toolRadius=${m.toolRadius ?? 0} mm`, `dogbone=${m.dogbone || 'none'}`];
+      if (Number.isFinite(m.clearGapMm)) dxfParts.push(`clearGap=${m.clearGapMm} mm`);
+      if (Number.isFinite(m.minRecommendedGapMm)) dxfParts.push(`minRecGap=${m.minRecommendedGapMm} mm`);
+      lines.push(`- **DXF Toolpath:** ${dxfParts.join(' · ')}`);
+    }
     lines.push('');
     for (const sh of sn.sheets) {
       lines.push(`### Sheet #${sh.sheet} (${sh.wastePct.toFixed(1)}% waste)`);

@@ -9,6 +9,7 @@ import {
   BUILDER_SCHEMAS,
   Catalog,
   VERSION,
+  buildReview,
   checkDxfClearance,
   compileCodemodeScript,
   createForge,
@@ -64,7 +65,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: `Guide an AI agent through designing, applying 3D chamfer/fillet/shell modifiers, patching, optimizing (WASM batch sweep), checking Euler buckling, weld/bolt joints & load-combination envelopes, visually checking (9 views, section cuts, DFM heatmaps), 2.5D slicing / Quickhull auto-orienting, irregular polygon nesting, kerf/dogbone DXF export, and exporting slicer-native multi-material/multi-plate .3MF with blood-forge v${PKG_VERSION}.`,
+    description: `Guide an AI agent through the closed-loop blood-forge v${PKG_VERSION} workflow: Human request → Spec + Measurable Goals → Build & Review (readyToShip, recommendedViews) → Surgical Patch / Optimize → Re-review until readyToShip: true → Export Shop Packet.`,
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -96,11 +97,12 @@ const TOOLS = [
   },
   {
     name: 'design',
-    description: 'Build a physical object from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly), cache it, and return JSON report + labeled 4-view blueprint PNG.',
+    description: 'Build a physical object from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly), cache it, optionally evaluate measurable goals, and return JSON report + labeled 4-view blueprint PNG.',
     inputSchema: {
       type: 'object',
       properties: {
         spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
+        goals: { type: 'object', description: 'Optional measurable acceptance goals (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, maxFilamentG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance). When provided, returns review and stores goals for patch_design/optimize_design inheritance.', additionalProperties: true },
         buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -114,7 +116,7 @@ const TOOLS = [
   },
   {
     name: 'patch_design',
-    description: 'Apply a partial patch (including addCutouts, removeCutoutIndex, addParts, removeParts, addMembers, addLoads) to a cached declarative build, rebuild in WASM, and return report + semantic diff + labeled PNG.',
+    description: 'Apply a surgical partial patch (addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts, removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes) to a cached declarative build, rebuild in WASM, inherit/merge goals for re-review, and return report + semantic diff + labeled PNG.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -122,17 +124,28 @@ const TOOLS = [
         newBuildId: { type: 'string', description: 'Cache key for patched build (also stored as "latest").' },
         patch: {
           type: 'object',
-          description: 'Partial spec overrides plus array helpers.',
+          description: 'Partial spec overrides plus surgical array helpers: addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts (deep-merges slicerMeta), removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes.',
           properties: {
             addCutouts: { type: 'array', description: 'Append cutouts to enclosure spec.', items: { type: 'object', additionalProperties: true } },
+            updateCutouts: { description: 'Map of index->override or array of { index, ... } overrides for enclosure cutouts.' },
             removeCutoutIndex: { description: 'Index or array of indices to remove from spec.cutouts.' },
             addParts: { type: 'array', description: 'Append parts to assembly spec.', items: { type: 'object', additionalProperties: true } },
+            updateParts: { description: 'Map of partName->override or array of { name, ... } overrides for assembly parts (deep-merges slicerMeta).' },
             removeParts: { type: 'array', description: 'Part names to remove from assembly spec.', items: { type: 'string' } },
             addMembers: { type: 'array', description: 'Append members to frame spec.', items: { type: 'object', additionalProperties: true } },
+            updateMembers: { description: 'Map of memberName->override or array of { name|index, ... } overrides for frame members.' },
+            removeMembers: { type: 'array', description: 'Member names/indices to remove from frame spec.', items: { type: ['string', 'number'] } },
+            addJoints: { type: 'array', description: 'Append joints to frame spec.', items: { type: 'object', additionalProperties: true } },
+            updateJoints: { description: 'Map of jointLabel->override or array of { label|name|index, ... } overrides for frame joints.' },
+            removeJoints: { type: 'array', description: 'Joint labels/indices to remove from frame spec.', items: { type: ['string', 'number'] } },
             addLoads: { type: 'array', description: 'Append loads to frame spec.', items: { type: 'object', additionalProperties: true } },
+            updateLoads: { description: 'Map of index/node->override or array of { index|node, ... } overrides for frame loads.' },
+            removeLoads: { type: 'array', description: 'Load indices or node IDs to remove from frame spec.', items: { type: ['string', 'number'] } },
+            removeNodes: { type: 'array', description: 'Node IDs to remove from frame spec nodes and supports.', items: { type: 'string' } },
           },
           additionalProperties: true,
         },
+        goals: { type: 'object', description: 'Optional measurable acceptance goals to merge with inherited goals from the source build.', additionalProperties: true },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
@@ -154,7 +167,7 @@ const TOOLS = [
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
-        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid est.], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate).', additionalProperties: true },
+        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid est.], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance).', additionalProperties: true },
         objective: { type: 'string', default: 'mass', description: 'mass | filament | waste | sheets | sticks | deflection | safetyFactor | volume' },
         direction: { type: 'string', enum: ['min', 'max'] },
         search: { type: 'object', additionalProperties: true },
@@ -172,16 +185,17 @@ const TOOLS = [
   },
   {
     name: 'inspect_build',
-    description: 'Deep-inspect a cached build without re-running it: summary, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, zoomed headless PNG, or 2.5D slice / layer preview.',
+    description: 'Deep-inspect a cached build without re-running it: summary, goal acceptance review, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, zoomed headless PNG, or 2.5D slice / layer preview.',
     inputSchema: {
       type: 'object',
       properties: {
         buildId: { type: 'string', default: 'latest' },
         section: {
           type: 'string',
-          enum: ['summary', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
+          enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
           default: 'summary',
         },
+        goals: { type: 'object', description: 'Optional goals override when section is "review".', additionalProperties: true },
         partName: { type: 'string' },
         view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -326,8 +340,29 @@ function getForge() {
   return forgePromise;
 }
 
+function hasGoals(obj) {
+  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).length > 0);
+}
+
+function stripSliceFns(s) {
+  if (!s || typeof s !== 'object') return null;
+  const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...rest } = s;
+  return rest;
+}
+
+function withDiffExtras(json, slice, review) {
+  const out = { ...(json || {}) };
+  if (slice) out.slice = slice;
+  if (review) out.review = review;
+  return out;
+}
+
 function serializeReport(res) {
-  if (typeof res.toJSON === 'function') return res.toJSON();
+  if (typeof res.toJSON === 'function') {
+    const out = res.toJSON();
+    if (res.review) out.review = res.review;
+    return out;
+  }
   return {
     ok: res.ok,
     domain: res.domain,
@@ -370,6 +405,7 @@ function serializeReport(res) {
     bom: res.bom || [],
     warnings: res.warnings || [],
     hints: res.hints || [],
+    ...(res.review ? { review: res.review } : {}),
   };
 }
 
@@ -463,7 +499,7 @@ async function executeBuild(forge, { code, scriptPath, params = {} }) {
       throw new Error('Provide either "code" or "scriptPath".');
     }
     if (!report || typeof report !== 'object') throw new Error('build() did not return a report object');
-    return { report, json: serializeReport(report), code: sourceCode, spec: report.spec || null };
+    return { report, json: serializeReport(report), code: sourceCode, spec: report.spec || null, goals: null, review: null, slice: null };
   });
 }
 
@@ -524,8 +560,17 @@ async function callTool(name, rawArgs) {
     const forge = await getForge();
     const report = forge.design(args.spec);
     const json = serializeReport(report);
+    const goals = hasGoals(args.goals) ? args.goals : null;
+    let review = null;
+    if (goals) {
+      review = buildReview(report, goals);
+      report.review = review;
+      json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+      json.review = review;
+    }
+    const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = report.toCodemode();
-    const buildId = cacheEntry({ report, json, code, spec: report.spec }, args.buildId);
+    const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId);
     const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }) }];
     return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
@@ -537,24 +582,39 @@ async function callTool(name, rawArgs) {
     const nextSpec = patchSpec(prev.spec, args.patch || {});
     const report = forge.design(nextSpec);
     const json = serializeReport(report);
+    const rawMerged = (prev.goals || args.goals) ? { ...(prev.goals || {}), ...(args.goals || {}) } : null;
+    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
+    let review = null;
+    if (mergedGoals) {
+      review = buildReview(report, mergedGoals, prev.review);
+      report.review = review;
+      json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+      json.review = review;
+    }
+    const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = report.toCodemode();
-    const diff = diffReports(prev.json, json);
-    const newBuildId = cacheEntry({ report, json, code, spec: report.spec }, args.newBuildId);
+    const prevInput = withDiffExtras(prev.json, prev.slice, prev.review);
+    const nextInput = withDiffExtras(json, nextSlice, review);
+    const diff = diffReports(prevInput, nextInput);
+    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId);
     const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }) }];
     return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
   }
 
   if (name === 'optimize_design') {
     const forge = await getForge();
+    let cached = null;
     let target;
     if (args.spec) target = args.spec;
     else if (typeof args.code === 'string' && args.code.length > 0) target = { code: args.code, baseParams: args.params || {} };
     else {
-      const cached = getCachedBuild(args.buildId);
+      cached = getCachedBuild(args.buildId);
       target = cached.spec || { code: cached.code, baseParams: args.params || {} };
     }
+    const rawMerged = (cached?.goals || args.goals) ? { ...(cached?.goals || {}), ...(args.goals || {}) } : null;
+    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
     const opt = await forge.optimize(target, {
-      constraints: args.goals || {},
+      constraints: mergedGoals || {},
       objective: args.objective || 'mass',
       direction: args.direction,
       search: args.search,
@@ -564,8 +624,16 @@ async function callTool(name, rawArgs) {
     });
     const report = opt.bestReport;
     const json = serializeReport(report);
+    let review = null;
+    if (mergedGoals) {
+      review = buildReview(report, mergedGoals, cached?.review || null);
+      report.review = review;
+      json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+      json.review = review;
+    }
+    const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = typeof report.toCodemode === 'function' ? report.toCodemode() : '';
-    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null }, args.newBuildId);
+    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId);
     const payload = {
       buildId: newBuildId,
       ok: opt.ok,
@@ -585,6 +653,7 @@ async function callTool(name, rawArgs) {
       bestSpec: opt.bestSpec,
       diffFromStart: opt.diffFromStart,
       topCandidates: opt.topCandidates,
+      ...(review ? { review } : {}),
       report: json,
     };
     const content = [{ type: 'text', text: JSON.stringify(payload) }];
@@ -595,6 +664,10 @@ async function callTool(name, rawArgs) {
     const entry = getCachedBuild(args.buildId);
     const sec = args.section || 'summary';
     if (sec === 'summary') return jsonResult(entry.json);
+    if (sec === 'review') {
+      const candidateGoals = args.goals || entry.goals || null;
+      return jsonResult(buildReview(entry.report, hasGoals(candidateGoals) ? candidateGoals : null, null));
+    }
     if (sec === 'part') {
       const pName = args.partName;
       const part = (entry.json.partsSummary || []).find((p) => p.name === pName);
@@ -625,6 +698,8 @@ async function callTool(name, rawArgs) {
       const sliceRes = typeof entry.report.slice === 'function' ? entry.report.slice(sOpts) : forge.slice(entry.report, sOpts);
       if (sec === 'slice') {
         const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
+        entry.slice = sliceJson;
+        entry.report.sliceSummary = sliceJson;
         const content = [{ type: 'text', text: JSON.stringify(sliceJson) }];
         if (args.format !== 'json') {
           const previewOpts = { ...sOpts };
@@ -666,9 +741,15 @@ async function callTool(name, rawArgs) {
   }
 
   if (name === 'diff_builds') {
-    const before = args.beforeReport ?? (args.beforeId ? getCachedBuild(args.beforeId).json : null);
+    const before = args.beforeReport ?? (args.beforeId ? (() => {
+      const e = getCachedBuild(args.beforeId);
+      return withDiffExtras(e.json, e.slice, e.review);
+    })() : null);
     if (!before) throw new Error('Provide "beforeReport" or a cached "beforeId".');
-    const after = args.afterReport ?? getCachedBuild(args.afterId || 'latest').json;
+    const after = args.afterReport ?? (() => {
+      const e = getCachedBuild(args.afterId || 'latest');
+      return withDiffExtras(e.json, e.slice, e.review);
+    })();
     return jsonResult(diffReports(before, after));
   }
 
@@ -716,6 +797,31 @@ async function callTool(name, rawArgs) {
     const expPngOpts = buildPngOpts(args);
     const expSvgOpts = { ...expPngOpts };
     delete expSvgOpts.view;
+
+    const dxfOpts = {};
+    if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
+    if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
+    if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
+    const dxfWarnings = [];
+    if (wantDxf && report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
+      const clr = checkDxfClearance(report.sheetNest, dxfOpts);
+      report.dxfExportMeta = {
+        kerf: dxfOpts.kerf ?? 0,
+        toolRadius: dxfOpts.toolRadius ?? 0,
+        dogbone: dxfOpts.dogbone || 'none',
+        clearGapMm: clr.clearGapMm,
+        minRecommendedGapMm: clr.minRecommendedGapMm,
+        ok: clr.ok,
+      };
+      if (!clr.ok && clr.warning) {
+        report.warnings = Array.isArray(report.warnings) ? report.warnings : [];
+        if (!report.warnings.includes(clr.warning)) report.warnings.push(clr.warning);
+        entry.json.warnings = Array.isArray(entry.json.warnings) ? entry.json.warnings : [];
+        if (!entry.json.warnings.includes(clr.warning)) entry.json.warnings.push(clr.warning);
+        dxfWarnings.push(clr.warning);
+        artifactNotes.push(clr.warning);
+      }
+    }
 
     if (wantStl) {
       const stl = typeof report.toSTL === 'function'
@@ -769,12 +875,7 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
-    const dxfWarnings = [];
     if (wantDxf) {
-      const dxfOpts = {};
-      if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
-      if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
-      if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
       let dxfStr = '';
       if (typeof report.toDXF === 'function') dxfStr = report.toDXF(dxfOpts);
       else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest, dxfOpts);
@@ -782,13 +883,6 @@ async function callTool(name, rawArgs) {
         const p = resolve(absOutDir, `${slug}.dxf`);
         writeFileSync(p, dxfStr, 'utf8');
         filesWritten.push(p);
-        if (report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
-          const clr = checkDxfClearance(report.sheetNest, dxfOpts);
-          if (!clr.ok && clr.warning) {
-            dxfWarnings.push(clr.warning);
-            artifactNotes.push(clr.warning);
-          }
-        }
       } else if (args.dxf) {
         artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
       }
@@ -946,7 +1040,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v${PKG_VERSION} to iteratively build, review, amend, and approve: ${goal}\n1. Discover: read resource blood-forge://builders.json (or get_docs({kind:"builders"})) and get_catalog() for exact MaterialId/SectionId/weld/bolt keys and human-unit schemas.\n2. Build: call design({ spec, buildId: "v1" }) for declarative builds (or build_and_verify for custom codemode JS). Returns JSON report + labeled 4-view blueprint PNG.\n3. Review: check ok, warnings, hints, interferences, detachedParts, and FEA/DFM metrics. For structural builds call inspect_build({ buildId, section: "fea" }) (check buildOk as well as feaOk). Inspect key angles/cuts visually via inspect_build({ buildId, section: "view", view: "back" | "bottom" | "iso_back", sectionPct: 50, colorBy: "fea" | "overhang" | "mold_draft" }) and 2.5D slice layers via inspect_build({ buildId, section: "slice" | "layer" }).\n4. Amend: iterate with patch_design({ buildId, newBuildId, patch }) or optimize_design({ buildId, goals, lock, objective }) (use maxMassG for solid mass or maxFilamentG for sliced filament mass; PNG is opt-in to keep tokens low). Eject via inspect_build({ section: "codemode" }) if custom geometry is needed.\n5. Gate & Export: verify diff_builds({ beforeId, afterId }), confirm ok=true with all constraints met and warnings resolved, then call export_artifacts({ buildId, outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }).`,
+            text: `Use blood-forge v${PKG_VERSION} closed-loop workflow for: ${goal}\n1. Human request → Spec + Measurable Goals: read blood-forge://builders.json (or get_docs({kind:"builders"})) and get_catalog() for exact MaterialId/SectionId/weld/bolt keys and human-unit schemas. Translate requirements into a declarative \`spec\` plus measurable \`goals\` (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance).\n2. Build & Review: call design({ spec, goals, buildId: "v1" }) (or build_and_verify for custom codemode JS). Inspect \`review\` (\`readyToShip\`, \`status\`, \`goalChecks\`, \`failedGoals\`, \`recommendedViews\`, \`nextAction\`), plus warnings, interferences, and detachedParts. Call inspect_build({ buildId, section: "review" }) anytime, inspect_build({ buildId, section: "fea" }) for structural builds, inspect_build({ buildId, section: "slice" | "layer" }) for 2.5D print checks (also caches slice data for diffing), and visually check every entry in \`review.recommendedViews\` via inspect_build({ buildId, section: "view", ... }).\n3. Surgical Patch / Optimize: amend with patch_design({ buildId, newBuildId, patch }) using surgical helpers (addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts [deep-merges slicerMeta], removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes) — inherits \`goals\` automatically — OR run optimize_design({ buildId, lock, objective }) (inherits \`goals\`; PNG is opt-in to save tokens). Eject via inspect_build({ section: "codemode" }) if custom geometry is needed.\n4. Re-review until readyToShip: true: check \`review.readyToShip\`, \`review.goalsFlipped\`, and diff_builds({ beforeId, afterId }) (\`goalsFlipped\`, \`sliceDelta\`, \`slicerMetaDelta\`, \`feaConfigDelta\`). Repeat step 3 until \`readyToShip: true\` and recommended views/slices are verified.\n5. Export Shop Packet: call export_artifacts({ buildId, outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }) to generate README_SHOP.md (with Goal Acceptance Review, weld grade, DXF toolpath, Sheet Gap, per-part slicer overrides), blueprints, DXF, STL, slicer-native 3MF, and report JSON.`,
           },
         }],
       });

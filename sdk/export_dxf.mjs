@@ -388,6 +388,13 @@ export function exportDXF(source, opts = {}, polyApi = null) {
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
   const compComment = _dxfCompComment(opts, scene.dogboneRelieved);
+  let clearanceComment = '';
+  if (_dxfIsSheetNest(source) && Number(opts.toolRadius) > 0) {
+    const clr = checkDxfClearance(source, opts);
+    if (!clr.ok && clr.warning) {
+      clearanceComment = `blood-forge WARNING: ${clr.warning}`;
+    }
+  }
 
   // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
   const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
@@ -418,13 +425,16 @@ export function exportDXF(source, opts = {}, polyApi = null) {
         dxf = dxf.slice(0, -marker.length) + txtLines.join('\n') + '\n' + marker;
       }
     }
-    return compComment ? `999\n${compComment}\n${dxf}` : dxf;
+    const header = (compComment ? `999\n${compComment}\n` : '')
+      + (clearanceComment ? `999\n${clearanceComment}\n` : '');
+    return header ? `${header}${dxf}` : dxf;
   }
 
   const out = [];
   const push = (code, val) => { out.push(String(code), String(val)); };
 
   if (compComment) push(999, compComment);
+  if (clearanceComment) push(999, clearanceComment);
   push(999, 'blood-forge AutoCAD R12 (AC1009) DXF - $INSUNITS = 4 (millimeters)');
   push(0, 'SECTION');
   push(2, 'HEADER');

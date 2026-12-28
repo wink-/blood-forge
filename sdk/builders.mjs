@@ -311,6 +311,90 @@ function _bdLevenshtein(a, b) {
   return dp[n];
 }
 
+function _bdIsPlainObj(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function _bdDeepMerge(base, partial) {
+  const out = _bdClone(_bdIsPlainObj(base) ? base : {});
+  if (!_bdIsPlainObj(partial)) return out;
+  for (const [k, v] of Object.entries(partial)) {
+    if (_bdIsPlainObj(v) && _bdIsPlainObj(out[k])) {
+      out[k] = _bdDeepMerge(out[k], v);
+    } else {
+      out[k] = _bdClone(v);
+    }
+  }
+  return out;
+}
+
+function _bdApplyNamedUpdates(arr, updates, keyField, kindLabel) {
+  const entries = [];
+  if (Array.isArray(updates)) {
+    for (const item of updates) {
+      if (!_bdIsPlainObj(item) || item[keyField] === undefined || item[keyField] === null || item[keyField] === '') {
+        throw new Error(`patchSpec: update ${kindLabel} array entry must be an object with "${keyField}".`);
+      }
+      entries.push([String(item[keyField]), item]);
+    }
+  } else if (_bdIsPlainObj(updates)) {
+    for (const [k, v] of Object.entries(updates)) {
+      if (!_bdIsPlainObj(v)) {
+        throw new Error(`patchSpec: update for ${kindLabel} "${k}" must be a plain object.`);
+      }
+      entries.push([k, v]);
+    }
+  } else {
+    return arr;
+  }
+  if (entries.length === 0) return arr;
+  const list = Array.isArray(arr) ? arr.slice() : [];
+  for (const [targetKey, partial] of entries) {
+    const idx = list.findIndex((it) => it && it[keyField] === targetKey);
+    if (idx === -1) {
+      const avail = list.map((it) => it?.[keyField]).filter((x) => x !== undefined && x !== null);
+      throw new Error(`patchSpec: ${kindLabel} "${targetKey}" not found. Available ${kindLabel}s: ${avail.length ? avail.join(', ') : '(none)'}.`);
+    }
+    list[idx] = _bdDeepMerge(list[idx], partial);
+  }
+  return list;
+}
+
+function _bdApplyIndexedUpdates(arr, updates, kindLabel) {
+  const entries = [];
+  if (Array.isArray(updates)) {
+    for (const item of updates) {
+      if (!_bdIsPlainObj(item)) {
+        throw new Error(`patchSpec: update ${kindLabel} array entry must be a plain object with integer "index".`);
+      }
+      const { index: rawIdx, ...rest } = item;
+      entries.push([rawIdx, rest, rawIdx]);
+    }
+  } else if (_bdIsPlainObj(updates)) {
+    for (const [k, v] of Object.entries(updates)) {
+      if (!_bdIsPlainObj(v)) {
+        throw new Error(`patchSpec: update for ${kindLabel} index "${k}" must be a plain object.`);
+      }
+      const parsed = /^(?:0|[1-9]\d*)$/.test(k) ? Number(k) : NaN;
+      const { index: _omitIdx, ...rest } = v;
+      entries.push([parsed, rest, Number.isInteger(parsed) ? parsed : k]);
+    }
+  } else {
+    return arr;
+  }
+  if (entries.length === 0) return arr;
+  const list = Array.isArray(arr) ? arr.slice() : [];
+  for (const [rawIdx, partial, displayIdx] of entries) {
+    const idx = typeof rawIdx === 'number' && Number.isInteger(rawIdx) ? rawIdx : -1;
+    if (idx < 0 || idx >= list.length) {
+      const range = list.length > 0 ? `0..${list.length - 1}` : 'none (empty array)';
+      throw new Error(`patchSpec: invalid ${kindLabel} index ${String(displayIdx)} (valid range: ${range}).`);
+    }
+    list[idx] = _bdDeepMerge(list[idx], partial);
+  }
+  return list;
+}
+
 function _bdWarnUnknownKeys(kind, rawSpec, report) {
   const schema = BUILDER_SCHEMAS.builders[kind];
   if (!schema || !report || !rawSpec || typeof rawSpec !== 'object') return;
@@ -318,7 +402,12 @@ function _bdWarnUnknownKeys(kind, rawSpec, report) {
   const allowed = new Set([
     ...validKeys,
     'kind', 'id', 'loadN', 'rackingN', 'payloadKg',
-    'addCutouts', 'removeCutoutIndex', 'addParts', 'removeParts', 'addMembers', 'addLoads',
+    'addCutouts', 'removeCutoutIndex', 'updateCutouts',
+    'addParts', 'removeParts', 'updateParts',
+    'addMembers', 'removeMembers', 'updateMembers',
+    'addJoints', 'removeJoints', 'updateJoints',
+    'addLoads', 'removeLoads', 'updateLoads',
+    'removeNodes',
   ]);
   for (const key of Object.keys(rawSpec)) {
     if (allowed.has(key)) continue;
@@ -355,33 +444,87 @@ function _bdAttachHelpers(report, normSpec) {
 export function patchSpec(baseSpec, patch = {}) {
   const out = _bdClone(baseSpec || {});
   const p = patch && typeof patch === 'object' ? patch : {};
-  const specialKeys = new Set(['addCutouts', 'removeCutoutIndex', 'addParts', 'removeParts', 'addMembers', 'addLoads']);
+  const specialKeys = new Set([
+    'addCutouts', 'removeCutoutIndex', 'updateCutouts',
+    'addParts', 'removeParts', 'updateParts',
+    'addMembers', 'removeMembers', 'updateMembers',
+    'addJoints', 'removeJoints', 'updateJoints',
+    'addLoads', 'removeLoads', 'updateLoads',
+    'removeNodes',
+  ]);
 
+  // Apply order: non-special deep-merge -> updates on existing items -> removes -> adds.
   for (const [k, v] of Object.entries(p)) {
     if (specialKeys.has(k)) continue;
-    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
-      out[k] = patchSpec(out[k], v);
+    if (_bdIsPlainObj(v) && _bdIsPlainObj(out[k])) {
+      out[k] = _bdDeepMerge(out[k], v);
     } else {
       out[k] = _bdClone(v);
     }
   }
 
+  // Updates on existing items (evaluated before removes/adds so names and indices match baseSpec).
+  if (p.updateCutouts !== undefined && p.updateCutouts !== null) {
+    const next = _bdApplyIndexedUpdates(out.cutouts, p.updateCutouts, 'cutout');
+    if (next !== undefined) out.cutouts = next;
+  }
+  if (p.updateParts !== undefined && p.updateParts !== null) {
+    const next = _bdApplyNamedUpdates(out.parts, p.updateParts, 'name', 'part');
+    if (next !== undefined) out.parts = next;
+  }
+  if (p.updateMembers !== undefined && p.updateMembers !== null) {
+    const next = _bdApplyNamedUpdates(out.members, p.updateMembers, 'name', 'member');
+    if (next !== undefined) out.members = next;
+  }
+  if (p.updateJoints !== undefined && p.updateJoints !== null) {
+    const next = _bdApplyNamedUpdates(out.joints, p.updateJoints, 'label', 'joint');
+    if (next !== undefined) out.joints = next;
+  }
+  if (p.updateLoads !== undefined && p.updateLoads !== null) {
+    const next = _bdApplyIndexedUpdates(out.loads, p.updateLoads, 'load');
+    if (next !== undefined) out.loads = next;
+  }
+
+  // Removes.
   if (Array.isArray(p.removeCutoutIndex) || typeof p.removeCutoutIndex === 'number') {
     const rm = new Set(Array.isArray(p.removeCutoutIndex) ? p.removeCutoutIndex : [p.removeCutoutIndex]);
     out.cutouts = (Array.isArray(out.cutouts) ? out.cutouts : []).filter((_, i) => !rm.has(i));
   }
-  if (Array.isArray(p.addCutouts) && p.addCutouts.length > 0) {
-    out.cutouts = [...(Array.isArray(out.cutouts) ? out.cutouts : []), ..._bdClone(p.addCutouts)];
-  }
   if (Array.isArray(p.removeParts) && p.removeParts.length > 0) {
     const rm = new Set(p.removeParts);
     out.parts = (Array.isArray(out.parts) ? out.parts : []).filter((item) => !rm.has(item?.name));
+  }
+  if (Array.isArray(p.removeMembers) && p.removeMembers.length > 0 && Array.isArray(out.members)) {
+    const rm = new Set(p.removeMembers);
+    out.members = out.members.filter((item) => !rm.has(item?.name));
+  }
+  if (Array.isArray(p.removeJoints) && p.removeJoints.length > 0 && Array.isArray(out.joints)) {
+    const rm = new Set(p.removeJoints);
+    out.joints = out.joints.filter((item) => !rm.has(item?.label));
+  }
+  if (Array.isArray(p.removeLoads) && p.removeLoads.length > 0 && Array.isArray(out.loads)) {
+    const rm = new Set(p.removeLoads);
+    out.loads = out.loads.filter((_, i) => !rm.has(i));
+  }
+  if (Array.isArray(p.removeNodes) && p.removeNodes.length > 0) {
+    for (const nodeName of p.removeNodes) {
+      if (_bdIsPlainObj(out.nodes)) delete out.nodes[nodeName];
+      if (_bdIsPlainObj(out.supports)) delete out.supports[nodeName];
+    }
+  }
+
+  // Adds.
+  if (Array.isArray(p.addCutouts) && p.addCutouts.length > 0) {
+    out.cutouts = [...(Array.isArray(out.cutouts) ? out.cutouts : []), ..._bdClone(p.addCutouts)];
   }
   if (Array.isArray(p.addParts) && p.addParts.length > 0) {
     out.parts = [...(Array.isArray(out.parts) ? out.parts : []), ..._bdClone(p.addParts)];
   }
   if (Array.isArray(p.addMembers) && p.addMembers.length > 0) {
     out.members = [...(Array.isArray(out.members) ? out.members : []), ..._bdClone(p.addMembers)];
+  }
+  if (Array.isArray(p.addJoints) && p.addJoints.length > 0) {
+    out.joints = [...(Array.isArray(out.joints) ? out.joints : []), ..._bdClone(p.addJoints)];
   }
   if (Array.isArray(p.addLoads) && p.addLoads.length > 0) {
     out.loads = [...(Array.isArray(out.loads) ? out.loads : []), ..._bdClone(p.addLoads)];
@@ -843,6 +986,10 @@ function _bdBuildEnclosure(forge, raw) {
   if (edgeFillet > 0) report.metrics.edgeFilletMm = _bdRound(edgeFillet, 2);
   if (bodyModInfo) report.metrics.bodyEdgesModified = bodyModInfo.edgesModified;
   if (lidModInfo) report.metrics.lidEdgesModified = lidModInfo.edgesModified;
+  const minEdgeSpan = lidType !== 'none' ? Math.min(floorT, lidThick) : floorT;
+  if (edgeChamfer > 0 && edgeFillet <= 1e-6 && minEdgeSpan - edgeChamfer <= 0.35 + 1e-9) {
+    report.warnings.push(`edgeChamfer (${_bdRound(edgeChamfer, 3)} mm) leaves <= 0.35 mm vertical land on ${_bdRound(minEdgeSpan, 3)} mm floor/lid — consider reducing edgeChamfer.`);
+  }
 
   if (unknownCutoutFaces.length > 0) {
     const uniq = [...new Set(unknownCutoutFaces)];

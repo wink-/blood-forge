@@ -13,7 +13,7 @@ import { packForPrintBed } from './print_bed.mjs';
 import { units } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
 import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
-import { optimizeDesign } from './optimize.mjs';
+import { optimizeDesign, validateGoals, evaluateGoals, recommendViews, buildReview } from './optimize.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
 import { VERSION } from './version.mjs';
 
@@ -64,6 +64,10 @@ export async function createForge(opts = {}) {
     patchSpec,
     specToCodemode,
     optimize: (target, goalSpec) => optimizeDesign(forge, target, goalSpec),
+    validateGoals,
+    evaluateGoals,
+    recommendViews,
+    buildReview,
     normalizeCodemodeScript,
     compileCodemodeScript,
     diffReports,
@@ -83,6 +87,10 @@ export {
   patchSpec,
   specToCodemode,
   optimizeDesign,
+  validateGoals,
+  evaluateGoals,
+  recommendViews,
+  buildReview,
   renderShopMarkdown,
   sliceSolid,
   renderSliceLayerSVG,

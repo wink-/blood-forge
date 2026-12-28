@@ -94,6 +94,8 @@ function _slPickPart(orientedSolids, opts = {}, fallbackIdx = 0) {
 }
 
 export function sliceSolid(forge, target, rawOpts = {}) {
+  const hasExplicitLoops = rawOpts.wallLoops !== undefined;
+  const hasExplicitInfill = rawOpts.infillPct !== undefined;
   const opts = _slNormalizeOpts(rawOpts);
   const rawSolids = _slExtractSolids(target);
   const orientedSolids = [];
@@ -226,6 +228,31 @@ export function sliceSolid(forge, target, rawOpts = {}) {
 
   const sliceLayerFn = (layerOpts = {}) => {
     const merged = { ...opts, ...layerOpts };
+    if (rawOpts.ignorePartSlicerMeta && layerOpts.ignorePartSlicerMeta === undefined) {
+      merged.ignorePartSlicerMeta = true;
+    }
+    if (!hasExplicitLoops && layerOpts.wallLoops === undefined) delete merged.wallLoops;
+    if (!hasExplicitInfill && layerOpts.infillPct === undefined) delete merged.infillPct;
+    if (orientedSolids.length > 1 && layerOpts.partName === undefined && layerOpts.partIndex === undefined && layerOpts.mergeParts !== true) {
+      const layerH = Math.max(0.04, merged.layerHeightMm ?? 0.2);
+      const asmMinY = Number.isFinite(minY) ? minY : 0;
+      const asmMaxY = Number.isFinite(maxY) ? maxY : asmMinY;
+      const asmH = Math.max(0, asmMaxY - asmMinY);
+      let yPlane;
+      if (Number.isFinite(merged.layerY)) yPlane = merged.layerY;
+      else if (Number.isFinite(merged.y)) yPlane = merged.y;
+      else if (Number.isFinite(merged.layerZ)) yPlane = merged.layerZ;
+      else if (Number.isFinite(merged.z)) yPlane = merged.z;
+      else if (Number.isInteger(merged.layerIndex)) yPlane = asmMinY + (Math.max(0, merged.layerIndex) + 0.5) * layerH;
+      else yPlane = asmMinY + asmH * (Math.max(0.5, Math.min(99.5, merged.layerPct ?? 50)) / 100);
+      const crossing = orientedSolids.filter((s) => {
+        const b = s.bbox();
+        return b.min[1] <= yPlane + 1e-4 && b.max[1] >= yPlane - 1e-4;
+      });
+      if (crossing.length === 1) {
+        return crossing[0].sliceLayer({ ...merged, layerY: yPlane });
+      }
+    }
     if (merged.mergeParts || (orientedSolids.length > 1 && layerOpts.partName === undefined && layerOpts.partIndex === undefined && layerOpts.mergeParts !== false)) {
       const m = orientedSolids.length === 1 ? orientedSolids[0] : forge.Solid.merge(orientedSolids, { name: opts.title || 'Slice Assembly' });
       return m.sliceLayer(merged);

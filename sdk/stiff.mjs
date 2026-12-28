@@ -27,7 +27,7 @@ function rectTube(b, h, t) {
     const d1 = Math.max(b, h), d2 = Math.min(b, h);
     j = d1 * d2 ** 3 * (1 / 3 - 0.21 * (d2 / d1) * (1 - (d2 ** 4) / (12 * d1 ** 4)));
   }
-  return { name: t > 0 ? `RHS ${b}x${h}x${t}` : `Solid ${b}x${h}`, b, h, t, a, iy, iz, j, sy, sz, ct: Math.max(b, h) * 0.5 };
+  return { name: t > 0 ? `${Math.abs(b - h) < 1e-6 ? 'SHS' : 'RHS'} ${b}x${h}x${t}` : `Solid ${b}x${h}`, b, h, t, a, iy, iz, j, sy, sz, ct: Math.max(b, h) * 0.5 };
 }
 
 export const Catalog = {
@@ -41,6 +41,7 @@ export const Catalog = {
     baltic_birch_ply: { name: 'Baltic Birch Plywood', e: 9500, g: 650, rho: 0.68e-6, fy: 28.0, color: [0.85, 0.74, 0.55], metalness: 0.0, roughness: 0.60 },
     pla: { name: 'PLA (3D Printed)', e: 3200, g: 1180, rho: 1.24e-6, fy: 45.0, color: [0.22, 0.60, 0.88], metalness: 0.0, roughness: 0.36 },
     petg: { name: 'PETG (3D Printed)', e: 2100, g: 760, rho: 1.27e-6, fy: 38.0, color: [0.16, 0.72, 0.58], metalness: 0.0, roughness: 0.30 },
+    tpu: { name: 'TPU 95A (Flexible 3D Printed)', e: 60, g: 21, rho: 1.21e-6, fy: 26.0, color: [0.90, 0.52, 0.16], metalness: 0.0, roughness: 0.55 },
     concrete_4000: { name: 'Cast Concrete (4000 psi)', e: 24800, g: 10300, rho: 2.35e-6, fy: 27.6, color: [0.69, 0.68, 0.64], metalness: 0.0, roughness: 0.88 },
     silicone_mold: { name: 'Mold Shell (Fiberglass/Silicone)', e: 8000, g: 3000, rho: 1.50e-6, fy: 50.0, color: [0.92, 0.44, 0.20], metalness: 0.0, roughness: 0.48 },
   },

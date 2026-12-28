@@ -1868,5 +1868,446 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  18. v0.11.3 eval fixes (LoRa Y=1.5 seam, default grids/goals persist, weld/sway warnings, diff deltas, plateNumber + slicerMeta slice, CNC gap/--min-gap, PASS WARN badge)`);
 }
 
-console.log('\nALL 18 BLIND-EVAL REGRESSION TESTS PASSED!');
+// ---------------------------------------------------------------------------
+// 19. v0.12.0 closed-loop goal workflow & medium polish fixes
+// ---------------------------------------------------------------------------
+{
+  const runCli = (argv) => {
+    try {
+      const stdout = execFileSync(process.execPath, [CLI, ...argv], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return { status: 0, stdout, stderr: '' };
+    } catch (err) {
+      return {
+        status: err.status ?? 1,
+        stdout: String(err.stdout || ''),
+        stderr: String(err.stderr || ''),
+      };
+    }
+  };
+
+  // 19a. validateGoals, evaluateGoals, recommendViews, buildReview
+  const rawGoalIn = { minSafetyFactor: 2.5, maxSheets: 1 };
+  const validFlat = forge.validateGoals(rawGoalIn);
+  validFlat.maxSheets = 99;
+  assert.equal(rawGoalIn.maxSheets, 1, 'validateGoals must return a shallow clone');
+  assert.deepEqual(forge.validateGoals({ goals: { maxPlates: 1 } }), { maxPlates: 1 });
+  assert.throws(() => forge.validateGoals('not-an-object'), /plain object/i);
+  assert.throws(() => forge.validateGoals({ minSF: 2.0 }), /minSafetyFactor/);
+  assert.throws(() => forge.validateGoals({ maxSheet: 1 }), /maxSheets/);
+
+  const encCleanSpec = { kind: 'enclosure', length: 90, width: 60, height: 30, wall: 2.6, floor: 3.0, lidThickness: 3.0 };
+  const encClean = forge.design(encCleanSpec);
+  assert.equal(encClean.sliceSummary, undefined);
+  const encEval = forge.evaluateGoals(encClean, { zeroWarnings: true, zeroThinWalls: true, maxPrintTimeMin: 9999 });
+  assert.equal(encEval.metAllGoals, true, `Expected encClean goals pass: ${JSON.stringify(encEval.checks)}`);
+  assert.ok(encClean.sliceSummary, 'zeroThinWalls/maxPrintTimeMin must lazily slice report');
+  assert.equal(forge.evaluateGoals(encClean, { maxPrintTimeMin: 1 }).metAllGoals, false);
+
+  const thinRep = forge.design({
+    kind: 'assembly',
+    parts: [
+      { name: 'outer', shape: 'box', sx: 20, sy: 12, sz: 20, restOnFloor: true, toolOnly: true },
+      { name: 'inner', shape: 'box', sx: 19.5, sy: 14, sz: 19.5, restOnFloor: -1, toolOnly: true },
+      { name: 'shell', shape: 'boolean', op: 'subtract', base: 'outer', tools: ['inner'], material: 'petg' },
+    ],
+  });
+  const thinEval = forge.evaluateGoals(thinRep, { zeroThinWalls: true });
+  assert.equal(thinEval.metAllGoals, false);
+  const thinChk = thinEval.checks.find((c) => c.name === 'zeroThinWalls');
+  assert.ok(thinChk && thinChk.actual > 0 && thinChk.hint);
+
+  const wbClr = forge.design({ kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' });
+  assert.equal(wbClr.warnings.some((w) => w.includes('CNC cutter diameter')), false);
+  const wbWasteFail = forge.evaluateGoals(wbClr, { maxCutWastePct: 0, maxSheetWastePct: 0 });
+  assert.equal(wbWasteFail.metAllGoals, false);
+  assert.ok(wbWasteFail.failedGoals.includes('maxCutWastePct') && wbWasteFail.failedGoals.includes('maxSheetWastePct'));
+  assert.equal(forge.evaluateGoals(wbClr, { maxCutWastePct: 99, maxSheetWastePct: 99 }).metAllGoals, true);
+
+  const clrWarnEval = forge.evaluateGoals(wbClr, { dxfClearance: { toolRadius: 3.175, kerf: 0.2 }, zeroWarnings: true });
+  assert.equal(clrWarnEval.metAllGoals, false);
+  assert.equal(clrWarnEval.checks.find((c) => c.name === 'dxfClearance').pass, false);
+  assert.equal(clrWarnEval.checks.find((c) => c.name === 'zeroWarnings').pass, false);
+  assert.ok(wbClr.warnings.some((w) => w.includes('CNC cutter diameter')), 'dxfClearance failure must push warning onto report.warnings');
+  const warnLenAfterFirst = wbClr.warnings.length;
+  forge.evaluateGoals(wbClr, { dxfClearance: { toolRadius: 3.175, kerf: 0.2 } });
+  assert.equal(wbClr.warnings.length, warnLenAfterFirst, 'dxfClearance warning push must be deduped');
+
+  const wbGap19 = forge.design({ kind: 'workbench', length: '5 ft', depth: '490 mm', height: '34 in', kerf: 3.2, sheetGap: 7 });
+  const wbGapRev = forge.buildReview(wbGap19, { maxSheets: 2, minSafetyFactor: 2.0, dxfClearance: { toolRadius: 3.175, kerf: 0.2 } });
+  assert.equal(wbGapRev.readyToShip, true);
+  assert.equal(wbGapRev.status, 'READY');
+
+  const wbNeedsRev = forge.buildReview(wbGap19, { maxSheetWastePct: 1 });
+  assert.equal(wbNeedsRev.readyToShip, false);
+  assert.equal(wbNeedsRev.status, 'NEEDS_CHANGES');
+
+  const plFail19 = forge.design({ kind: 'planter', length: '36 in', width: '18 in', height: '16 in', soilDepth: '14 in' });
+  assert.equal(plFail19.ok, false);
+  const plFailRev = forge.buildReview(plFail19, { minSafetyFactor: 1.5 });
+  assert.equal(plFailRev.readyToShip, false);
+  assert.equal(plFailRev.status, 'FAILED_BUILD');
+
+  // maxPlates + goalsFlipped (passed / regressed / stillFailing) on real reports
+  const plate1Rep = forge.design({
+    kind: 'assembly',
+    parts: [{ name: 'blk', shape: 'box', sx: 40, sy: 30, sz: 40, restOnFloor: true, slicerMeta: { plate: 1, wallLoops: 5, infillPct: 80 }, material: 'petg' }],
+  });
+  plate1Rep.printBed = forge.packForPrintBed(plate1Rep.exportParts, { bedW: 250, bedD: 210 });
+  const plate2Rep = forge.design({
+    kind: 'assembly',
+    parts: [
+      { name: 'blk', shape: 'box', sx: 40, sy: 30, sz: 40, restOnFloor: true, slicerMeta: { plate: 1, wallLoops: 2, infillPct: 10 }, material: 'petg' },
+      { name: 'pad', shape: 'box', sx: 20, sy: 8, sz: 20, restOnFloor: true, translate: [50, 0, 0], slicerMeta: { plate: 2, wallLoops: 2, infillPct: 20 }, material: 'tpu' },
+    ],
+  });
+  plate2Rep.printBed = forge.packForPrintBed(plate2Rep.exportParts, { bedW: 250, bedD: 210 });
+  assert.equal(forge.evaluateGoals(plate2Rep, { maxPlates: 1 }).metAllGoals, false);
+  assert.equal(forge.evaluateGoals(plate2Rep, { maxPlates: 2 }).metAllGoals, true);
+  const flipGoals = { maxFilamentG: 25, maxPrintTimeMin: 10, maxPlates: 1 };
+  const revBefore = forge.buildReview(plate1Rep, flipGoals);
+  const revAfter = forge.buildReview(plate2Rep, flipGoals, revBefore);
+  assert.deepEqual(revAfter.goalsFlipped.passed, ['maxFilamentG']);
+  assert.deepEqual(revAfter.goalsFlipped.regressed, ['maxPlates']);
+  assert.deepEqual(revAfter.goalsFlipped.stillFailing, ['maxPrintTimeMin']);
+
+  // recommendViews: hidden enclosure faces (left, back, bottom) + chamfer seam layer
+  const recEnc = forge.design({
+    kind: 'enclosure',
+    length: 100,
+    width: 70,
+    height: 30,
+    edgeChamfer: 1.5,
+    cutouts: [
+      { type: 'circle', face: 'left', x: 0, y: 15, r: 4 },
+      { type: 'circle', face: 'back', x: 0, y: 15, r: 4 },
+      { type: 'circle', face: 'bottom', x: 0, y: 0, r: 5 },
+    ],
+  });
+  const recViews = forge.recommendViews(recEnc);
+  for (const face of ['left', 'back', 'bottom']) {
+    assert.ok(recViews.some((rv) => rv.view === face && rv.colorBy === 'part'), `Expected recommended view for hidden face "${face}": ${JSON.stringify(recViews)}`);
+  }
+  assert.ok(recViews.some((rv) => rv.section === 'layer' && rv.layerY === 1.5), `Expected chamfer seam layer recommendation: ${JSON.stringify(recViews)}`);
+
+  // 19b. Surgical patchSpec + enclosure thin-floor chamfer advisory warning
+  const asmPatchBase = {
+    kind: 'assembly',
+    parts: [
+      { name: 'p1', shape: 'box', sx: 30, sy: 20, sz: 30, restOnFloor: true, slicerMeta: { plate: 1, extruder: 2, wallLoops: 3, infillPct: 20 } },
+      { name: 'p2', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: true, slicerMeta: { plate: 2, wallLoops: 2, infillPct: 15 } },
+    ],
+  };
+  const patchedMap = forge.patchSpec(asmPatchBase, { updateParts: { p1: { slicerMeta: { infillPct: 45 } } } });
+  assert.deepEqual(patchedMap.parts[0].slicerMeta, { plate: 1, extruder: 2, wallLoops: 3, infillPct: 45 });
+  const patchedArr = forge.patchSpec(asmPatchBase, { updateParts: [{ name: 'p2', sx: 25, slicerMeta: { wallLoops: 4 } }] });
+  assert.equal(patchedArr.parts[1].sx, 25);
+  assert.deepEqual(patchedArr.parts[1].slicerMeta, { plate: 2, wallLoops: 4, infillPct: 15 });
+  assert.throws(() => forge.patchSpec(asmPatchBase, { updateParts: { nope: { sx: 10 } } }), /p1.*p2/);
+
+  const framePatchBase = {
+    kind: 'frame',
+    nodes: { A: [0, 0, 0], B: [0, 1000, 0], C: [1000, 1000, 0], D: [1000, 0, 0] },
+    supports: { A: 'fixed', D: 'fixed' },
+    members: [
+      { name: 'col_L', ni: 'A', nj: 'B', section: 'shs_2x2x0120' },
+      { name: 'beam', ni: 'B', nj: 'C', section: 'rhs_2x3x0120' },
+      { name: 'col_R', ni: 'C', nj: 'D', section: 'shs_2x2x0120' },
+    ],
+    joints: [
+      { label: 'j1', type: 'weld', member: 'col_L', end: 'j', legMm: 3.0, weldGrade: 'er70s6' },
+      { label: 'j2', type: 'weld', member: 'col_R', end: 'j', legMm: 3.0, weldGrade: 'er70s6' },
+    ],
+    loads: [
+      { kind: 'nodal', target: 'B', dir: 'FY', mag: -1000 },
+      { kind: 'nodal', target: 'C', dir: 'FY', mag: -2000 },
+    ],
+  };
+  const fp = forge.patchSpec(framePatchBase, {
+    updateMembers: { col_L: { section: 'shs_3x3x0188' } },
+    removeMembers: ['col_R'],
+    updateJoints: [{ label: 'j1', legMm: 4.0 }],
+    removeJoints: ['j2'],
+    addJoints: [{ label: 'j3', type: 'weld', member: 'beam', end: 'i', legMm: 3.2, weldGrade: 'er70s6' }],
+    updateLoads: { 0: { mag: -1500 } },
+    removeLoads: [1],
+    removeNodes: ['D'],
+  });
+  assert.equal(fp.members.find((m) => m.name === 'col_L').section, 'shs_3x3x0188');
+  assert.equal(fp.members.some((m) => m.name === 'col_R'), false);
+  assert.equal(fp.joints.find((j) => j.label === 'j1').legMm, 4.0);
+  assert.equal(fp.joints.some((j) => j.label === 'j2'), false);
+  assert.equal(fp.joints.some((j) => j.label === 'j3'), true);
+  assert.equal(fp.loads.length, 1);
+  assert.equal(fp.loads[0].mag, -1500);
+  assert.equal('D' in fp.nodes, false);
+  assert.equal('D' in fp.supports, false);
+
+  const encCutBase = { kind: 'enclosure', cutouts: [{ face: 'front', type: 'circle', x: 0, y: 10, r: 4 }] };
+  const encCutUpd = forge.patchSpec(encCutBase, { updateCutouts: [{ index: 0, r: 6.5 }] });
+  assert.equal(encCutUpd.cutouts[0].r, 6.5);
+  assert.equal('index' in encCutUpd.cutouts[0], false, 'Synthetic index key must not be persisted on cutout');
+  assert.throws(() => forge.patchSpec(encCutBase, { updateCutouts: { 5: { r: 2 } } }), /range|0/i);
+
+  const thinFloorChamf = forge.design({ kind: 'enclosure', length: 80, width: 55, height: 30, floor: 1.8, lidType: 'recessed', lidThickness: 3, edgeChamfer: 1.5 });
+  assert.equal(thinFloorChamf.ok, true, 'edgeChamfer vs thin floor warning must be advisory (ok remains true)');
+  assert.ok(thinFloorChamf.warnings.some((w) => w.includes('edgeChamfer') && w.includes('vertical land')), `Expected chamfer land warning: ${JSON.stringify(thinFloorChamf.warnings)}`);
+
+  // 19c. diffReports sliceDelta & goalsFlipped
+  plate1Rep.review = revBefore;
+  plate2Rep.review = revAfter;
+  const d19 = forge.diffReports(plate1Rep, plate2Rep);
+  assert.ok(d19.sliceDelta, 'Expected sliceDelta in diffReports');
+  assert.equal(d19.sliceDelta.beforeMassG, Number(plate1Rep.sliceSummary.massG.total.toFixed(2)));
+  assert.equal(d19.sliceDelta.afterMassG, Number(plate2Rep.sliceSummary.massG.total.toFixed(2)));
+  assert.equal(d19.sliceDelta.deltaMassG, Number((d19.sliceDelta.afterMassG - d19.sliceDelta.beforeMassG).toFixed(2)));
+  assert.equal(d19.sliceDelta.beforeSupportG, Number(plate1Rep.sliceSummary.massG.support.toFixed(2)));
+  assert.equal(d19.sliceDelta.beforeTimeMin, Number(plate1Rep.sliceSummary.timeMin.total.toFixed(2)));
+  assert.equal(d19.sliceDelta.beforeThinWallLayers, plate1Rep.sliceSummary.thinWallLayerCount);
+  assert.deepEqual(d19.goalsFlipped, { passed: ['maxFilamentG'], regressed: ['maxPlates'], stillFailing: ['maxPrintTimeMin'] });
+
+  // 19d. sliceLayer per-part slicerMeta & floor-ledge top-skin detection
+  const yokeAsm = forge.design({
+    kind: 'assembly',
+    parts: [
+      { name: 'gimbal_yoke', shape: 'box', sx: 30, sy: 24, sz: 30, restOnFloor: true, plate: 1, wallLoops: 5, infillPct: 50, material: 'petg' },
+      { name: 'vibration_damper_pad', shape: 'box', sx: 20, sy: 8, sz: 20, restOnFloor: true, translate: [50, 0, 0], plate: 2, wallLoops: 2, infillPct: 20, material: 'tpu' },
+    ],
+  });
+  const slYoke = forge.slice(yokeAsm.exportParts, { layerHeightMm: 0.2 });
+  const layer14 = slYoke.sliceLayer({ layerY: 14.0 });
+  assert.equal(layer14.partName, 'gimbal_yoke');
+  assert.equal(layer14.wallLoops, 5);
+  assert.equal(layer14.infillPct, 50);
+  const layer14Png = slYoke.toLayerPNG({ layerY: 14.0 });
+  assert.ok(layer14Png.byteLength > 1000 && layer14Png[0] === 0x89 && layer14Png[1] === 0x50);
+
+  const encF30 = forge.design({ kind: 'enclosure', length: 80, width: 55, height: 30, floor: 3.0, lidType: 'recessed', lidThickness: 3 });
+  const encF18 = forge.design({ kind: 'enclosure', length: 80, width: 55, height: 30, floor: 1.8, lidType: 'recessed', lidThickness: 3 });
+  const bodyF30 = encF30.printParts.find((p) => p.name === 'enclosure_body');
+  const bodyF18 = encF18.printParts.find((p) => p.name === 'enclosure_body');
+  assert.equal(bodyF30.sliceLayer({ layerY: 1.5, layerHeightMm: 0.2, topLayers: 4 }).isSolidSkin, false);
+  assert.equal(bodyF18.sliceLayer({ layerY: 1.5, layerHeightMm: 0.2, topLayers: 4 }).isSolidSkin, true);
+
+  // 19e. Catalog TPU, SHS label, DXF 999 warning comment, renderShopMarkdown sections
+  assert.ok(forge.Catalog.materials.tpu, 'Expected Catalog.materials.tpu');
+  assert.equal(forge.Catalog.materials.tpu.e, 60);
+  assert.equal(forge.Catalog.materials.tpu.fy, 26);
+  assert.ok(forge.Catalog.sections.shs_2x2x0120.name.startsWith('SHS'), `Expected SHS label, got ${forge.Catalog.sections.shs_2x2x0120.name}`);
+
+  const dxfWarnStr = forge.exportDXF(wbClr.sheetNest, { kerf: 0.2, toolRadius: 3.175 });
+  const dxfLines = dxfWarnStr.split(/\r?\n/);
+  assert.equal(dxfLines[0], '999');
+  assert.ok(dxfLines[1].startsWith('blood-forge kerf=0.2 mm'));
+  assert.equal(dxfLines[2], '999');
+  assert.ok(dxfLines[3].startsWith('blood-forge WARNING:'), `Expected DXF 999 warning right after kerf comment, got: ${dxfLines.slice(0, 4).join(' | ')}`);
+
+  const mdReport = {
+    ...wbGap19,
+    warnings: [...wbGap19.warnings, 'Advisory check note'],
+    review: wbNeedsRev,
+    dxfExportMeta: { kerf: 0.2, toolRadius: 3.175, dogbone: 'none', clearGapMm: 6.8, minRecommendedGapMm: 6.55, ok: true },
+    sliceSummary: slYoke,
+  };
+  const shopMd = forge.renderShopMarkdown(mdReport, wbGap19.spec);
+  assert.ok(shopMd.includes('## Goal Acceptance Review'), 'Missing Goal Acceptance Review section');
+  assert.ok(/PASS \(\d+ WARNING/.test(shopMd), `Expected PASS (N WARNING badge in markdown: ${shopMd.slice(0, 400)}`);
+  assert.ok(shopMd.includes('Sheet Gap:'), 'Missing Sheet Gap label');
+  assert.ok(shopMd.includes('DXF Toolpath:'), 'Missing DXF Toolpath line');
+  assert.ok(shopMd.includes('Per-Part Slicer Overrides:'), 'Missing Per-Part Slicer Overrides line');
+  const mezzMd = forge.renderShopMarkdown(forge.design({
+    kind: 'frame',
+    material: 'steel_a500b',
+    nodes: { A: [0, 0, 0], B: [0, 2000, 0], C: [2000, 2000, 0] },
+    supports: { A: 'fixed' },
+    members: [
+      { name: 'c', ni: 'A', nj: 'B', section: 'shs_3x3x0188', effectiveLengthK: 2.0 },
+      { name: 'b', ni: 'B', nj: 'C', section: 'shs_3x3x0188' },
+    ],
+    loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -2000 }],
+    joints: [{ label: 'w1', type: 'weld', member: 'c', end: 'j', legMm: 4.0, weldGrade: 'er70s6', pattern: 'all_around' }],
+  }));
+  assert.ok(mezzMd.includes('er70s6'), 'Missing weld grade er70s6 in Joint Checks Spec column');
+
+  // 19f. CLI --goals, standalone --diff exit 2 hint, standalone --sheet-nest-svg, DXF clearance warning before blueprint SVG/PNG
+  const tmp19Cli = mkdtempSync(resolve(tmpdir(), 'bf-v0120-cli-'));
+  try {
+    const wbSpecStr = JSON.stringify({ kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' });
+    const gFail = runCli(['design', '--spec', wbSpecStr, '--goals', JSON.stringify({ maxSheetWastePct: 1 }), '--json']);
+    assert.equal(gFail.status, 1, `Expected exit 1 on failing --goals, got ${gFail.status}: ${gFail.stderr}`);
+    const gFailJson = JSON.parse(gFail.stdout);
+    assert.equal(gFailJson.review.readyToShip, false);
+    assert.equal(gFailJson.review.status, 'NEEDS_CHANGES');
+
+    const gPass = runCli(['design', '--spec', wbSpecStr, '--goals', JSON.stringify({ minSafetyFactor: 2.0, maxSheets: 2 }), '--json']);
+    assert.equal(gPass.status, 0, `Expected exit 0 on passing --goals, got ${gPass.status}: ${gPass.stderr}`);
+    const gPassJson = JSON.parse(gPass.stdout);
+    assert.equal(gPassJson.review.readyToShip, true);
+
+    const badDiff = runCli(['--diff', 'a.json', 'b.json']);
+    assert.equal(badDiff.status, 2, `Expected exit 2 for standalone --diff, got ${badDiff.status}`);
+    assert.ok(`${badDiff.stdout}\n${badDiff.stderr}`.includes('blood-forge diff'), 'Expected blood-forge diff hint on exit 2');
+
+    const nestOnly = runCli(['design', '--spec', wbSpecStr, '--sheet-nest-svg', '--out-dir', tmp19Cli, '--out-name', 'solo_nest']);
+    assert.equal(nestOnly.status, 0, `Expected exit 0 for --sheet-nest-svg: ${nestOnly.stderr}`);
+    assert.equal(existsSync(resolve(tmp19Cli, 'solo_nest.sheet-nest.svg')), true);
+    assert.equal(existsSync(resolve(tmp19Cli, 'README_SHOP.md')), false);
+
+    const dxfBp = runCli([
+      'design', '--spec', wbSpecStr,
+      '--dxf', '--kerf', '0.2', '--tool-radius', '3.175', '--svg', '--png',
+      '--detail', 'fast', '--out-dir', tmp19Cli, '--out-name', 'dxf_bp',
+    ]);
+    assert.equal(dxfBp.status, 0, `Expected exit 0 for workbench dxf+svg+png: ${dxfBp.stderr}`);
+    const bpSvg = readFileSync(resolve(tmp19Cli, 'dxf_bp.blueprint.svg'), 'utf8');
+    assert.ok(bpSvg.includes('PASS (') && bpSvg.includes('#fbbf24'), `Expected amber PASS ( badge in blueprint SVG after DXF clearance check: ${bpSvg.slice(0, 800)}`);
+    assert.ok(readFileSync(resolve(tmp19Cli, 'dxf_bp.blueprint.png')).byteLength > 1000);
+  } finally {
+    rmSync(tmp19Cli, { recursive: true, force: true });
+  }
+
+  // 19g. Stateful bin/blood-forge-mcp.mjs closed loop
+  const tmp19Mcp = mkdtempSync(resolve(tmpdir(), 'bf-v0120-mcp-'));
+  const mcpBin = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+  const proc = spawn(process.execPath, [mcpBin], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const rl = createInterface({ input: proc.stdout });
+  let nextId = 1;
+  const pending = new Map();
+  rl.on('line', (line) => {
+    const m = JSON.parse(line);
+    if (m.id !== undefined && pending.has(m.id)) {
+      pending.get(m.id)(m);
+      pending.delete(m.id);
+    }
+  });
+  const rpc = (method, params = {}) => new Promise((res, rej) => {
+    const id = nextId++;
+    const t = setTimeout(() => rej(new Error(`MCP timeout on ${method}`)), 30000);
+    pending.set(id, (msg) => {
+      clearTimeout(t);
+      if (msg.error) rej(new Error(msg.error.message));
+      else res(msg.result);
+    });
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+  try {
+    await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'v0120-test', version: '1.0' } });
+
+    const d1 = JSON.parse((await rpc('tools/call', {
+      name: 'design',
+      arguments: {
+        buildId: 'loop_v1',
+        spec: {
+          kind: 'assembly',
+          parts: [{ name: 'blk', shape: 'box', sx: 40, sy: 30, sz: 40, restOnFloor: true, material: 'petg', slicerMeta: { plate: 1, extruder: 1, wallLoops: 5, infillPct: 80 } }],
+        },
+        goals: { maxFilamentG: 20, maxPrintTimeMin: 60 },
+        includeBlueprintPng: false,
+      },
+    })).content[0].text);
+    assert.equal(d1.review.readyToShip, false);
+
+    const p2 = JSON.parse((await rpc('tools/call', {
+      name: 'patch_design',
+      arguments: {
+        buildId: 'loop_v1',
+        newBuildId: 'loop_v2',
+        patch: { updateParts: { blk: { slicerMeta: { wallLoops: 2, infillPct: 10 } } } },
+        includeBlueprintPng: false,
+      },
+    })).content[0].text);
+    assert.equal(p2.review.readyToShip, true, `Expected patch_design inherited goals to pass: ${JSON.stringify(p2.review)}`);
+    assert.equal(p2.diff.slicerMetaDelta.length, 1);
+    assert.ok(p2.diff.goalsFlipped.passed.includes('maxFilamentG'));
+    assert.ok(p2.diff.goalsFlipped.passed.includes('maxPrintTimeMin'));
+
+    const revInsp = JSON.parse((await rpc('tools/call', {
+      name: 'inspect_build',
+      arguments: { buildId: 'loop_v1', section: 'review' },
+    })).content[0].text);
+    assert.ok(Array.isArray(revInsp.recommendedViews));
+
+    await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'loop_v1', section: 'slice', format: 'json' } });
+    await rpc('tools/call', { name: 'inspect_build', arguments: { buildId: 'loop_v2', section: 'slice', format: 'json' } });
+    const db = JSON.parse((await rpc('tools/call', {
+      name: 'diff_builds',
+      arguments: { beforeId: 'loop_v1', afterId: 'loop_v2' },
+    })).content[0].text);
+    assert.ok(db.sliceDelta && db.sliceDelta.deltaMassG < 0 && db.sliceDelta.deltaTimeMin < 0, `Expected negative sliceDelta: ${JSON.stringify(db.sliceDelta)}`);
+    assert.ok(db.goalsFlipped && db.goalsFlipped.passed.includes('maxFilamentG'), `Expected goalsFlipped in diff_builds: ${JSON.stringify(db.goalsFlipped)}`);
+
+    await rpc('tools/call', {
+      name: 'design',
+      arguments: {
+        buildId: 'enc_opt',
+        spec: {
+          kind: 'enclosure',
+          length: '5 3/4 in',
+          width: '3 7/8 in',
+          height: '2 1/8 in',
+          wall: '1/8 in',
+          floor: '1/8 in',
+          cornerR: 4,
+          lidType: 'recessed',
+          lidThickness: 3,
+          material: 'petg',
+          screwSize: 'M4',
+          mountingEars: true,
+          edgeChamfer: 1.5,
+        },
+        goals: { maxFilamentG: 130 },
+        includeBlueprintPng: false,
+      },
+    });
+    const optV2 = JSON.parse((await rpc('tools/call', {
+      name: 'optimize_design',
+      arguments: {
+        buildId: 'enc_opt',
+        newBuildId: 'enc_opt_v2',
+        objective: 'filament',
+        lock: ['length', 'width', 'height', 'lidType', 'cornerR', 'edgeChamfer'],
+      },
+    })).content[0].text);
+    assert.equal(optV2.metAllConstraints, true, `Expected optimize_design to meet inherited goals: ${optV2.explanation}`);
+    assert.equal(optV2.review?.goals?.maxFilamentG, 130, 'optimize_design must inherit cached build goals');
+    assert.equal(optV2.review?.readyToShip, true);
+
+    await rpc('tools/call', {
+      name: 'design',
+      arguments: {
+        buildId: 'wb_dxf',
+        spec: { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' },
+        includeBlueprintPng: false,
+      },
+    });
+    const exp = JSON.parse((await rpc('tools/call', {
+      name: 'export_artifacts',
+      arguments: {
+        buildId: 'wb_dxf',
+        outDir: tmp19Mcp,
+        name: 'wb_dxf',
+        dxf: true,
+        blueprintSvg: true,
+        blueprintPng: true,
+        detail: 'fast',
+        kerf: 0.2,
+        toolRadius: 3.175,
+      },
+    })).content[0].text);
+    assert.ok(existsSync(resolve(tmp19Mcp, 'wb_dxf.dxf')));
+    assert.ok(readFileSync(resolve(tmp19Mcp, 'wb_dxf.dxf'), 'utf8').includes('blood-forge WARNING:'));
+    assert.ok(readFileSync(resolve(tmp19Mcp, 'wb_dxf.blueprint.png')).byteLength > 1000);
+    const mcpSvg = readFileSync(resolve(tmp19Mcp, 'wb_dxf.blueprint.svg'), 'utf8');
+    assert.ok(mcpSvg.includes('PASS (') && mcpSvg.includes('#fbbf24'), `Expected amber PASS ( badge in MCP blueprint SVG after DXF clearance check: ${mcpSvg.slice(0, 800)}`);
+    assert.ok(Array.isArray(exp.filesWritten) && exp.filesWritten.length >= 3);
+  } finally {
+    rl.close();
+    proc.stdin.end();
+    proc.kill();
+    rmSync(tmp19Mcp, { recursive: true, force: true });
+  }
+
+  console.log(`  PASS  19. v0.12.0 closed loop & polish (goals/review, surgical patch, sliceDelta/goalsFlipped, per-part sliceLayer/floor-ledge skin, TPU/SHS/DXF/markdown, CLI, MCP)`);
+}
+
+console.log('\nALL 19 BLIND-EVAL REGRESSION TESTS PASSED!');
 
