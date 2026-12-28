@@ -196,7 +196,7 @@ pub fn pack_3mf_vec(
     let mdl: Vec<u8> = Vec.with_capacity<u8>(verts.len() * 14 + tris.len() * 14 + 1024)
     mf_push_str(mut mdl, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/material/2015/02\" xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\" xmlns:BambuStudio=\"http://schemas.bambulab.com/package/2021\">\n  <metadata name=\"Title\">")
     if title_len > 0 { mf_push_xml_escaped(mut mdl, str_buf, title_off, title_len) } else { mf_push_str(mut mdl, "blood-forge model") }
-    mf_push_str(mut mdl, "</metadata>\n  <metadata name=\"Application\">blood-forge v0.11.2</metadata>\n")
+    mf_push_str(mut mdl, "</metadata>\n  <metadata name=\"Application\">blood-forge v0.11.3</metadata>\n")
     if des_len > 0 {
         mf_push_str(mut mdl, "  <metadata name=\"Designer\">")
         mf_push_xml_escaped(mut mdl, str_buf, des_off, des_len)
@@ -470,7 +470,7 @@ pub fn pack_3mf_vec(
     // 6. Metadata/slice_info.config
     if (doc_flags & 4u32) != 0u32 {
         let si: Vec<u8> = []
-        mf_push_str(mut si, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"blood-forge\" />\n    <header_item key=\"X-BBL-Client-Version\" value=\"0.11.2\" />\n  </header>\n")
+        mf_push_str(mut si, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"blood-forge\" />\n    <header_item key=\"X-BBL-Client-Version\" value=\"0.11.3\" />\n  </header>\n")
         for pli in 0..eff_plates {
             let pid: u32 = if n_plates > 0 { plate_meta[pli * 5].to_u32() } else { 1u32 }
             let bed_w: f64 = if n_plates > 0 { plate_meta[pli * 5 + 3] } else { 250.0 }

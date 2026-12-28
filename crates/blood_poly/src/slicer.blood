@@ -4,6 +4,7 @@
 namespace blood_poly
 
 const SL_NIL: u32 = 0xFFFF_FFFFu32
+const SL_PLANE_BAND: f64 = 2e-5
 
 @derive(Copy)
 priv struct SlEdge {
@@ -33,9 +34,9 @@ priv fn sl_hash2(ix: i64, iy: i64) -> u64 {
 priv fn sl_stitch_segments(
     su0: [f64], sv0: [f64], su1: [f64], sv1: [f64],
     seg_indices: [u32],
-) -> CrossSection {
+) -> (CrossSection, u32) {
     let m: u64 = seg_indices.len()
-    if m == 0 { return cs_empty() }
+    if m == 0 { return (cs_empty(), 0u32) }
 
     let q_scale: f64 = 100000.0
     let snap_tol2: f64 = 1e-8
@@ -53,6 +54,7 @@ priv fn sl_stitch_segments(
     let used: Vec<bool> = Vec.filled(m, false)
     let out_xy: Vec<f64> = []
     let out_off: Vec<u32> = []
+    let open_chains: u32 = 0u32
 
     for start_k in 0..m {
         if used[start_k] { continue }
@@ -63,6 +65,8 @@ priv fn sl_stitch_segments(
         let first_si: u64 = seg_indices[start_k].to_u64()
         let loop_su: f64 = su0[first_si]
         let loop_sv: f64 = sv0[first_si]
+        let closed: bool = false
+        let chain_len: f64 = 0.0
 
         while guard < m + 2 {
             guard += 1
@@ -72,11 +76,13 @@ priv fn sl_stitch_segments(
             loop_v.push(sv0[si])
             let ex: f64 = su1[si]
             let ey: f64 = sv1[si]
+            chain_len += std.f64.hypot(ex - su0[si], ey - sv0[si])
 
             // Check closure back to start vertex.
             let cdx: f64 = ex - loop_su
             let cdy: f64 = ey - loop_sv
             if loop_u.len() >= 3 && cdx * cdx + cdy * cdy <= snap_tol2 {
+                closed = true
                 break
             }
 
@@ -104,9 +110,12 @@ priv fn sl_stitch_segments(
                     }
                 }
             }
-            if next_k == SL_NIL { break }
+            if next_k == SL_NIL {
+                break
+            }
             cur_k = next_k.to_u64()
         }
+        if !closed && chain_len > 1e-3 { open_chains += 1u32 }
 
         let raw_n: u64 = loop_u.len()
         if raw_n < 3 { continue }
@@ -147,21 +156,35 @@ priv fn sl_stitch_segments(
         out_off.push(base_off)
     }
 
-    if out_off.len() == 0 { return cs_empty() }
-    cs_ensure_winding(CrossSection { xy: out_xy, offsets: out_off })
+    if out_off.len() == 0 { return (cs_empty(), open_chains) }
+    (cs_ensure_winding(CrossSection { xy: out_xy, offsets: out_off }), open_chains)
 }
 
-priv fn sl_slice_tris_at_y(
+priv fn sl_has_near_vertex_y(verts: [f64], tris: [u32], tri_list: [u32], y_target: f64, tol: f64) -> bool {
+    for idx in 0..tri_list.len() {
+        let t: u64 = tri_list[idx].to_u64()
+        let i0: u64 = tris[t * 3].to_u64()
+        let i1: u64 = tris[t * 3 + 1].to_u64()
+        let i2: u64 = tris[t * 3 + 2].to_u64()
+        if std.f64.abs(verts[i0 * 3 + 1] - y_target) < tol { return true }
+        if std.f64.abs(verts[i1 * 3 + 1] - y_target) < tol { return true }
+        if std.f64.abs(verts[i2 * 3 + 1] - y_target) < tol { return true }
+    }
+    false
+}
+
+priv fn sl_slice_tris_at_exact_y(
     verts: [f64],
     tris: [u32],
     tri_list: [u32],
-    y_plane: f64,
-) -> CrossSection {
+    y_eff: f64,
+) -> (CrossSection, u32, u32) {
     let su0: Vec<f64> = []
     let sv0: Vec<f64> = []
     let su1: Vec<f64> = []
     let sv1: Vec<f64> = []
     let seg_ids: Vec<u32> = []
+    let degen_crossings: u32 = 0u32
 
     for idx in 0..tri_list.len() {
         let t: u64 = tri_list[idx].to_u64()
@@ -171,9 +194,9 @@ priv fn sl_slice_tris_at_y(
         let y0: f64 = verts[i0 * 3 + 1]
         let y1: f64 = verts[i1 * 3 + 1]
         let y2: f64 = verts[i2 * 3 + 1]
-        let a0: bool = y0 >= y_plane
-        let a1: bool = y1 >= y_plane
-        let a2: bool = y2 >= y_plane
+        let a0: bool = y0 >= y_eff
+        let a1: bool = y1 >= y_eff
+        let a2: bool = y2 >= y_eff
         if a0 == a1 && a1 == a2 { continue }
 
         let ea: [u64; 3] = [i0, i1, i2]
@@ -196,8 +219,9 @@ priv fn sl_slice_tris_at_y(
             let ya: f64 = verts[va * 3 + 1]
             let yb: f64 = verts[vb * 3 + 1]
             let denom: f64 = yb - ya
+            if std.f64.abs(denom) <= 1e-10 { degen_crossings += 1u32 }
             if std.f64.abs(denom) <= 1e-15 { continue }
-            let s: f64 = std.f64.clamp((y_plane - ya) / denom, 0.0, 1.0)
+            let s: f64 = std.f64.clamp((y_eff - ya) / denom, 0.0, 1.0)
             let u: f64 = verts[va * 3] + s * (verts[vb * 3] - verts[va * 3])
             let v: f64 = -(verts[va * 3 + 2] + s * (verts[vb * 3 + 2] - verts[va * 3 + 2]))
             if !sa && sb {
@@ -224,7 +248,37 @@ priv fn sl_slice_tris_at_y(
         }
     }
 
-    sl_stitch_segments(su0.view_of(), sv0.view_of(), su1.view_of(), sv1.view_of(), seg_ids.view_of())
+    let (cs, open_chains) = sl_stitch_segments(su0.view_of(), sv0.view_of(), su1.view_of(), sv1.view_of(), seg_ids.view_of())
+    (cs, open_chains, degen_crossings)
+}
+
+priv fn sl_slice_tris_at_y(
+    verts: [f64],
+    tris: [u32],
+    tri_list: [u32],
+    y_plane: f64,
+) -> CrossSection {
+    let (cs, open_chains, degen_crossings) = sl_slice_tris_at_exact_y(verts, tris, tri_list, y_plane)
+    if open_chains == 0u32 && degen_crossings == 0u32 {
+        return cs
+    }
+    let offsets: [f64; 6] = [1e-9, 1e-8, 1e-7, 1e-6, 5e-6, 1e-5]
+    let best_cs: CrossSection = cs
+    let best_bad: u32 = open_chains + degen_crossings
+    for d in offsets {
+        let y_cand: f64 = y_plane - d
+        if sl_has_near_vertex_y(verts, tris, tri_list, y_cand, 0.25 * d) { continue }
+        let (cand_cs, cand_open, cand_degen) = sl_slice_tris_at_exact_y(verts, tris, tri_list, y_cand)
+        let bad: u32 = cand_open + cand_degen
+        if bad == 0u32 {
+            return cand_cs
+        }
+        if bad < best_bad {
+            best_bad = bad
+            best_cs = cand_cs
+        }
+    }
+    best_cs
 }
 
 // Public single-plane 2.5D slice helper returning a winding-normalized CrossSection (CCW outer, CW hole).
@@ -243,7 +297,7 @@ pub fn slice_mesh_at_y(verts: [f64], tris: [u32], y_plane: f64) -> CrossSection 
         let y2: f64 = verts[i2 * 3 + 1]
         let lo: f64 = std.f64.min(y0, std.f64.min(y1, y2))
         let hi: f64 = std.f64.max(y0, std.f64.max(y1, y2))
-        if lo < y_plane && hi >= y_plane {
+        if lo <= y_plane + SL_PLANE_BAND && hi >= y_plane - SL_PLANE_BAND {
             all_tris.push(t.to_u32())
         }
     }
@@ -779,7 +833,7 @@ pub fn slice_mesh_full(
         let hi: f64 = std.f64.max(y0, std.f64.max(y1, y2))
         tri_max_y[t] = hi
         if hi <= lo + 1e-12 { continue }
-        let f_k0: f64 = (lo - min_y) / layer_h - 0.5
+        let f_k0: f64 = (lo - SL_PLANE_BAND - min_y) / layer_h - 0.5
         let k0: u64 = if f_k0 <= 0.0 { 0 } else { std.f64.ceil(f_k0).to_u64() }
         if k0 < num_layers {
             tri_next[t] = bucket_head[k0]
@@ -809,11 +863,11 @@ pub fn slice_mesh_full(
             active.push(cur)
             cur = tri_next[cur.to_u64()]
         }
-        // Compact out triangles that end below y_k.
+        // Compact out triangles that end below y_k - SL_PLANE_BAND.
         let wr: u64 = 0
         for rd in 0..active.len() {
             let tid: u32 = active[rd]
-            if tri_max_y[tid.to_u64()] >= y_k {
+            if tri_max_y[tid.to_u64()] >= y_k - SL_PLANE_BAND {
                 active[wr] = tid
                 wr += 1
             }

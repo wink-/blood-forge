@@ -317,17 +317,23 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           let worstJoints = null;
           let govJointCombo = govName || feaComboList[0].name || 'Combo_1';
           let worstMinSF = Infinity;
+          const seenJointWarn = new Set();
+          const jointWarningsAll = [];
           for (let ci = 0; ci < feaComboList.length; ci++) {
             const cl = feaComboList[ci];
             const cName = cl.name || `Combo_${ci + 1}`;
             const cSolve = (cName === govName) ? fea : frameModel.solve(cl.factors || cl, 2);
             if (!cSolve?.ok) continue;
             const cj = frameModel.checkJoints(cSolve, jointSpec);
+            for (const jw of (cj.warnings || [])) {
+              if (!seenJointWarn.has(jw)) { seenJointWarn.add(jw); jointWarningsAll.push(jw); }
+            }
             if (!worstJoints) {
               worstJoints = {
                 ok: true,
                 summary: { ...cj.summary, governingJointCombo: cName },
                 joints: cj.joints.map((j) => ({ ...j, governingCombo: cName })),
+                warnings: [],
               };
               worstMinSF = cj.summary.minJointSF;
               govJointCombo = cName;
@@ -364,6 +370,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               governingJoint: govLabelJ,
               governingJointCombo: govComboJ,
             };
+            worstJoints.warnings = jointWarningsAll;
             feaJoints = worstJoints;
           }
         } else {
@@ -392,6 +399,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           hints.push('Match comboFactors keys in withFrame(fm, comboFactors) to the load case names passed to add*Load().');
         } else if (fw.includes('were NOT included in the FEA solve')) {
           hints.push('Include all loaded case names (e.g. "Dead": 1.0 or 1.2 when addSelfWeight is true) in combo/combos.');
+        } else if (fw.includes('Unbraced sway column')) {
+          hints.push('Set explicit effectiveLengthK (e.g. 1.5-2.0) on unbraced sway columns or add diagonal/knee bracing.');
+        }
+      }
+      if (feaJoints?.warnings?.length) {
+        let addedWeldWallHint = false;
+        for (const jw of feaJoints.warnings) {
+          if (!warnings.includes(jw)) warnings.push(jw);
+          if (!addedWeldWallHint && jw.includes('exceeds HSS tube wall thickness')) {
+            hints.push('Cap fillet weld legMm <= member wall thickness (e.g. 3.0 mm on 0.120" wall, 4.76 mm on 0.188" wall) or upsize the HSS section.');
+            addedWeldWallHint = true;
+          }
         }
       }
       if (fea && !fea.ok) {
@@ -426,6 +445,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
       }
+
+      const feaConfig = frameModel ? {
+        combos: feaComboList
+          ? feaComboList.map((cl) => ({ name: cl.name, factors: cl.factors || cl }))
+          : [{ name: 'Default', factors: frameCombo }],
+        explicitKCount: frameModel.members.filter((m) => m.effectiveK > 0).length,
+        kEffValues: [...new Set((feaBuckling?.members || []).map((m) => Number(m.kEff.toFixed(2))))].sort((a, b) => a - b),
+        jointCount: feaJoints?.joints?.length || 0,
+      } : null;
 
       // Pairwise 3D BVH + Moller interference detection across assembly parts.
       const interferences = [];
@@ -552,6 +580,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         feaJoints,
         feaEnvelopes,
         feaWarnings,
+        feaConfig,
         balance,
         cutList,
         sheetNest,
@@ -577,6 +606,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             feaJoints: report.feaJoints,
             feaEnvelopes: report.feaEnvelopes ? { summary: report.feaEnvelopes.summary, governingStressCombo: report.feaEnvelopes.governingStressCombo, governingDispCombo: report.feaEnvelopes.governingDispCombo, governingBucklingCombo: report.feaEnvelopes.governingBucklingCombo, combos: report.feaEnvelopes.combos } : null,
             feaWarnings: report.feaWarnings,
+            feaConfig: report.feaConfig,
             balance: report.balance,
             cutListSummary: report.cutList
               ? { stockLen: report.cutList.stockLen, kerf: report.cutList.kerf, sticksUsed: report.cutList.sticksUsed, wastePct: Number(report.cutList.wastePct.toFixed(2)) }

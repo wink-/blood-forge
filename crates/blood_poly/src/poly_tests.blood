@@ -1092,4 +1092,51 @@ test "solid_chamfer_3d and solid_shell_3d handle multi-hole 9-lobe cycloid slive
     assert r_sh.is_manifold && r_sh.open_edges == 0u32 && r_sh.non_manifold_edges == 0u32 && r_sh.volume > 0.0
 }
 
+test "slice_mesh_at_y and slice_mesh_full handle jittered coplanar seam at Y=1.5 mm" {
+    let lower: Mesh = solid_box(40.0, 1.5, 30.0, false)
+    let upper: Mesh = solid_box(40.0, 2.5, 30.0, false)
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    for i in 0..lower.verts.len() {
+        let v: f64 = lower.verts[i]
+        if i % 3 == 1 && std.f64.abs(v - 1.5) < 1e-6 {
+            let vi: u64 = i / 3
+            let jit: f64 = if vi % 2 == 0 { -3e-15 } else { 3e-15 }
+            verts.push(1.5 + jit)
+        } else {
+            verts.push(v)
+        }
+    }
+    for i in 0..lower.tris.len() { tris.push(lower.tris[i]) }
+    let base_v: u32 = (lower.verts.len() / 3).to_u32()
+    for i in 0..upper.verts.len() {
+        let v: f64 = upper.verts[i]
+        if i % 3 == 1 {
+            let y: f64 = v + 1.5
+            if std.f64.abs(y - 1.5) < 1e-6 {
+                let vi: u64 = i / 3
+                let jit: f64 = if vi % 2 == 0 { 3.3e-15 } else { -2.5e-15 }
+                verts.push(1.5 + jit)
+            } else {
+                verts.push(y)
+            }
+        } else {
+            verts.push(v)
+        }
+    }
+    for i in 0..upper.tris.len() { tris.push(upper.tris[i] + base_v) }
 
+    // Single-plane slice directly at Y=1.5 must stay intact (not shattered into micro-slivers).
+    let sl: CrossSection = slice_mesh_at_y(verts.view_of(), tris.view_of(), 1.5)
+    assert sl.offsets.len() == 1
+    assert std.f64.abs(cs_total_area(sl) - 1200.0) < 0.5
+
+    // Full 2.5D slice with 0.2 mm layers hits y_k=1.5 (layer 7) with 0 thin-wall hits.
+    let p: [f64; 13] = [0.2, 0.4, 0.4, 2.0, 2.0, 2.0, 15.0, 0.0, 1.75, 1.24, 45.0, 15.0, 60.0]
+    let sum: [f64; 26] = [0.0; 26]
+    let recs: [f64; 384] = [0.0; 384]
+    let cnt: [u32; 1] = [0u32; 1]
+    assert slice_mesh_full(verts.view_of(), tris.view_of(), p, mut sum, mut recs, mut cnt) == 1u32
+    assert sum[23] == 0.0
+    assert sum[22] > 29.0
+}

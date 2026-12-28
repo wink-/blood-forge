@@ -471,6 +471,9 @@ export function createStiffApi(ex) {
           solveRes.summary.minBucklingSF = bk.summary.minBucklingSF;
           solveRes.summary.governingBucklingMember = bk.summary.governingMember;
           solveRes.bucklingHotspots = bk.hotspots;
+          if (Array.isArray(bk.warnings) && bk.warnings.length > 0) {
+            solveWarnings.push(...bk.warnings);
+          }
           for (let mi = 0; mi < memberResults.length; mi++) {
             memberResults[mi].buckling = bk.members[mi];
           }
@@ -547,6 +550,56 @@ export function createStiffApi(ex) {
             critAxis: rm[b + 6] < 0.5 ? 'y' : 'z',
           };
         });
+        const nodeDeg = new Int32Array(this.nodes.length);
+        const hasDiagBrace = new Uint8Array(this.nodes.length);
+        for (let mi = 0; mi < this.members.length; mi++) {
+          const m = this.members[mi];
+          nodeDeg[m.ni]++;
+          nodeDeg[m.nj]++;
+          const ni = this.nodes[m.ni];
+          const nj = this.nodes[m.nj];
+          const len = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+          if (len > 1e-6) {
+            const ratio = Math.abs(nj.y - ni.y) / len;
+            if (ratio > 0.15 && ratio < 0.85) {
+              hasDiagBrace[m.ni] = 1;
+              hasDiagBrace[m.nj] = 1;
+            }
+          }
+        }
+        const swayCols = [];
+        let kVal = 1.0;
+        let maxSlend = 0;
+        let maxSwaySlend = 0;
+        let minSwaySF = Infinity;
+        for (let mi = 0; mi < this.members.length; mi++) {
+          const m = this.members[mi];
+          const bm = members[mi];
+          if (m.effectiveK > 0 || bm.kEff <= 0 || bm.kEff > 1.01 || bm.pCompN <= 10) continue;
+          const ni = this.nodes[m.ni];
+          const nj = this.nodes[m.nj];
+          const dy = Math.abs(nj.y - ni.y);
+          const len = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+          if (len <= 1e-6 || dy <= 0.85 * len) continue;
+          const topIdx = ni.y >= nj.y ? m.ni : m.nj;
+          const topNode = this.nodes[topIdx];
+          if (nodeDeg[topIdx] < 2) continue;
+          if (topNode.sup[0] && topNode.sup[2]) continue;
+          if (hasDiagBrace[topIdx]) continue;
+          const swaySlend = bm.slenderness * (2.0 / bm.kEff);
+          const swaySF = bm.bucklingSF * (bm.kEff / 2.0) ** 2;
+          if (swaySlend > 120 || swaySF < 4.0) {
+            swayCols.push(m.name);
+            kVal = bm.kEff;
+            if (bm.slenderness > maxSlend) maxSlend = bm.slenderness;
+            if (swaySlend > maxSwaySlend) maxSwaySlend = swaySlend;
+            if (swaySF < minSwaySF) minSwaySF = swaySF;
+          }
+        }
+        const bucklingWarnings = [];
+        if (swayCols.length > 0) {
+          bucklingWarnings.push(`Unbraced sway column(s) [${swayCols.join(', ')}] defaulted to K=${Number(kVal.toFixed(2))} (KL/r=${maxSlend.toFixed(1)}; at sway K=2.0, KL/r=${maxSwaySlend.toFixed(1)} and minBucklingSF drops to ${minSwaySF.toFixed(2)}). Set explicit effectiveLengthK (e.g. 1.5-2.0) or add diagonal/knee bracing.`);
+        }
         const govIdx = Math.round(rs[1]);
         const compressedCount = Math.round(rs[3]);
         const hotspots = [...members]
@@ -571,13 +624,14 @@ export function createStiffApi(ex) {
           },
           members,
           hotspots,
+          warnings: bucklingWarnings,
         };
       });
     }
     checkJoints(solveRes, jointSpecs = []) {
       const specs = Array.isArray(jointSpecs) ? jointSpecs : [];
       if (specs.length === 0) {
-        return { ok: true, summary: { minJointSF: 999, maxUtilization: 0, governingJoint: null }, joints: [] };
+        return { ok: true, summary: { minJointSF: 999, maxUtilization: 0, governingJoint: null }, joints: [], warnings: [] };
       }
       const modeNames = ['weld_throat', 'bolt_shear', 'bolt_tension', 'bolt_combined', 'bolt_bearing'];
       const arr = new Float64Array(specs.length * 16);
@@ -609,6 +663,18 @@ export function createStiffApi(ex) {
           const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
           const defB = mr?.sectionDims?.[0] || 50.8;
           const defH = mr?.sectionDims?.[1] || 50.8;
+          const memberWallMm = mr?.sectionDims?.[2] > 0 ? mr.sectionDims[2] : 0;
+          let minConnectedWallMm = memberWallMm;
+          if (mr && Array.isArray(solveRes?.members)) {
+            const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+            for (const cm of solveRes.members) {
+              if ((cm.ni === jointNode || cm.nj === jointNode) && cm.sectionDims?.[2] > 0) {
+                if (minConnectedWallMm <= 0 || cm.sectionDims[2] < minConnectedWallMm) {
+                  minConnectedWallMm = cm.sectionDims[2];
+                }
+              }
+            }
+          }
           const patStr = String(sp.pattern || 'all_around').toLowerCase();
           const pat = patStr === 'two_parallel' ? 1 : (patStr === 'single' ? 2 : 0);
           arr[b + 7] = Number(sp.legMm ?? preset?.defaultLegMm ?? 4.8);
@@ -617,7 +683,13 @@ export function createStiffApi(ex) {
           arr[b + 10] = Number(sp.h ?? defH);
           arr[b + 11] = pat;
           arr[b + 12] = Number(sp.length ?? sp.b ?? defB);
-          jMeta.push({ legMm: Number(arr[b + 7].toFixed(2)), pattern: patStr, weldGrade: sp.weldGrade || null });
+          jMeta.push({
+            legMm: Number(arr[b + 7].toFixed(2)),
+            pattern: patStr,
+            weldGrade: sp.weldGrade || null,
+            memberWallMm,
+            minConnectedWallMm,
+          });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
           arr[b + 7] = Number(sp.diaMm ?? 12);
@@ -641,6 +713,7 @@ export function createStiffApi(ex) {
         if (!ok) throw new Error('checkJoints failed (check weld leg/Fexx or bolt dia/count/grade)');
         const rj = outJ.read();
         const rs = outS.read();
+        const jointWarnings = [];
         const joints = specs.map((_, i) => {
           const b = i * 6;
           const isWeld = types[i] === 'weld';
@@ -654,12 +727,22 @@ export function createStiffApi(ex) {
             mode: modeNames[Math.round(rj[b + 4])] || 'unknown',
           };
           if (isWeld) {
+            const mw = jMeta[i].memberWallMm;
+            const mcw = jMeta[i].minConnectedWallMm;
+            let wallWarning = null;
+            if (mcw > 0 && jMeta[i].legMm > mcw + 0.05) {
+              wallWarning = `Fillet weld "${labels[i]}" legMm (${jMeta[i].legMm.toFixed(2)} mm) exceeds HSS tube wall thickness (${mcw.toFixed(2)} mm) — base-metal shear/burn-through may govern; cap legMm <= ${mcw.toFixed(2)} mm or upsize tube wall.`;
+              jointWarnings.push(wallWarning);
+            }
             return {
               ...base,
               throatMm: Number(rj[b + 5].toFixed(3)),
               legMm: jMeta[i].legMm,
               pattern: jMeta[i].pattern,
               weldGrade: jMeta[i].weldGrade,
+              ...(mcw > 0 ? { memberWallMm: Number(mw.toFixed(2)) } : {}),
+              ...(mcw > 0 && Math.abs(mcw - mw) > 0.01 ? { minConnectedWallMm: Number(mcw.toFixed(2)) } : {}),
+              ...(wallWarning ? { wallWarning } : {}),
               capacityBasis: '0.6*FEXX nominal (AWS D1.1; minJointSF acts as ASD Omega)',
             };
           }
@@ -681,6 +764,7 @@ export function createStiffApi(ex) {
             governingJoint: labels[govIdx] ?? null,
           },
           joints,
+          warnings: jointWarnings,
         };
       });
     }

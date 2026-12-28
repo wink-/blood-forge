@@ -280,6 +280,16 @@ export interface DxfExportOptions {
   poly?: Forge['poly'];
 }
 
+export interface DxfClearanceResult {
+  ok: boolean;
+  nestSpacingMm?: number;
+  dxfKerfMm?: number;
+  clearGapMm?: number;
+  toolDiameterMm?: number;
+  minRecommendedGapMm?: number;
+  warning: string | null;
+}
+
 export interface AutoOrientResult {
   solid: Solid;
   matrix: number[];
@@ -419,6 +429,8 @@ export interface PrintBedOptions {
 
 export interface PrintBedPlacement {
   plate: number;
+  plateIndex: number;
+  plateNumber: number;
   x: number;
   z: number;
   width: number;
@@ -699,6 +711,9 @@ export interface JointCheckItem {
   legMm?: number;
   pattern?: string;
   weldGrade?: string | null;
+  memberWallMm?: number;
+  minConnectedWallMm?: number;
+  wallWarning?: string;
   capacityBasis?: string;
   bearingStressMpa?: number;
   diaMm?: number;
@@ -716,6 +731,14 @@ export interface JointCheckReport {
     governingJointCombo?: string;
   };
   joints: JointCheckItem[];
+  warnings?: string[];
+}
+
+export interface FeaConfig {
+  combos: Array<{ name: string; factors: Record<string, number> }>;
+  explicitKCount: number;
+  kEffValues: number[];
+  jointCount: number;
 }
 
 export interface LoadComboDef {
@@ -926,12 +949,29 @@ export interface ReportDiff {
   partsAdded: string[];
   partsRemoved: string[];
   partsMoved: Array<{ name: string; centerShiftMm: number; sizeShiftMm: number; volumeDeltaCm3: number }>;
+  slicerMetaDelta: Array<{ name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }>;
   feaDelta: {
     beforeMaxVm: number | null; afterMaxVm: number | null; deltaMaxVm: number | null;
     beforeSF: number | null; afterSF: number | null; deltaSF: number | null;
     beforeMaxDisp: number | null; afterMaxDisp: number | null; deltaMaxDisp: number | null;
     beforeBucklingSF?: number | null; afterBucklingSF?: number | null; deltaBucklingSF?: number | null;
     beforeJointSF?: number | null; afterJointSF?: number | null; deltaJointSF?: number | null;
+  } | null;
+  feaConfigDelta: {
+    combosChanged: boolean;
+    beforeCombos?: Array<{ name: string; factors: Record<string, number> }> | null;
+    afterCombos?: Array<{ name: string; factors: Record<string, number> }> | null;
+    kEffChanged: boolean;
+    beforeKEffValues?: number[] | null;
+    afterKEffValues?: number[] | null;
+    beforeExplicitKCount?: number | null;
+    afterExplicitKCount?: number | null;
+    jointsChanged: boolean;
+    beforeJointCount?: number;
+    afterJointCount?: number;
+    jointsAdded?: string[];
+    jointsRemoved?: string[];
+    jointsModified?: Array<{ label: string; before: Record<string, unknown>; after: Record<string, unknown> }>;
   } | null;
   balanceDelta: {
     beforeTonguePct: number | null; afterTonguePct: number | null; deltaTonguePct: number | null;
@@ -986,6 +1026,7 @@ export interface AssemblyReport {
   feaBuckling?: BucklingReport | null;
   feaJoints?: JointCheckReport | null;
   feaEnvelopes?: EnvelopeReport | null;
+  feaConfig?: FeaConfig | null;
   feaWarnings: string[];
   balance: TrailerBalanceResult | null;
   cutList: CutListResult | null;
@@ -1277,6 +1318,7 @@ export interface Forge {
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Export3MFPartDescriptor | Array<Solid | Export3MFPartDescriptor>, titleOrOpts?: string | Export3MFOptions): Uint8Array;
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
+  checkDxfClearance(sheetNest: SheetNestResult, opts?: DxfExportOptions): DxfClearanceResult;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
@@ -1316,6 +1358,8 @@ export function renderShopMarkdown(report: AssemblyReport | Record<string, unkno
 export function sliceSolid(forge: Forge, target: Solid | Solid[] | AssemblyReport | PrintBedResult, opts?: SliceOptions): SliceReport;
 export function renderSliceLayerSVG(layerData: SliceLayerResult, opts?: SliceLayerOptions): string;
 export function renderSliceLayerPNG(layerData: SliceLayerResult, opts?: SliceLayerOptions, renderApi?: RenderApi | null): Uint8Array;
+
+export function checkDxfClearance(sheetNest: SheetNestResult, dxfOpts?: DxfExportOptions): DxfClearanceResult;
 
 export function exportDXF(
   source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>,

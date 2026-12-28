@@ -72,6 +72,7 @@ export const BUILDER_SCHEMAS = {
         sheetW: { type: 'length', default: 2440 },
         sheetH: { type: 'length', default: 1220 },
         kerf: { type: 'length', default: 3.2 },
+        sheetGap: { type: 'length', default: null, note: 'Optional CNC spacing between nested sheet panels (overrides nest kerf without changing lumber cut-list kerf).' },
         sheetMargin: { type: 'length', default: 6 },
         combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Live: 1.0, Rack: 1.0 }' },
         joints: { type: 'Array<JointSpec>', default: '2 leg-apron carriage bolt checks' },
@@ -898,6 +899,7 @@ function _bdBuildWorkbench(forge, raw) {
   const sheetW = _bdNumLen(raw.sheetW, 2440);
   const sheetH = _bdNumLen(raw.sheetH, 1220);
   const kerf = _bdNumLen(raw.kerf, 3.2);
+  const sheetSpacing = Math.max(kerf, _bdNumLen(raw.sheetGap, 0));
   const sheetMargin = _bdNumLen(raw.sheetMargin, 6);
   const minSF = Number(raw.minSafetyFactor ?? 2.0);
   const enforceL360 = raw.enforceL360 !== false;
@@ -1010,7 +1012,7 @@ function _bdBuildWorkbench(forge, raw) {
     { label: 'leg_apron_BL', type: 'bolt', member: 'AB1', end: 'i', diaMm: 9.525, count: 2, shearPlanes: 1, grade: 'a307', plateThickMm: 38.1, plateFu: 35, spacingMm: 50 },
   ];
   asm.withJoints(wbJoints);
-  asm.withSheetNest(sheetItems, sheetW, sheetH, { kerf, margin: sheetMargin });
+  asm.withSheetNest(sheetItems, sheetW, sheetH, { kerf: sheetSpacing, margin: sheetMargin });
 
   const report = asm.verify('wood', {
     minSafetyFactor: minSF,
@@ -1073,6 +1075,7 @@ function _bdBuildWorkbench(forge, raw) {
     sheetW: _bdRound(sheetW, 1),
     sheetH: _bdRound(sheetH, 1),
     kerf: _bdRound(kerf, 2),
+    ...(raw.sheetGap !== undefined && raw.sheetGap !== null ? { sheetGap: _bdRound(sheetSpacing, 2) } : {}),
     sheetMargin: _bdRound(sheetMargin, 1),
     ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
@@ -1197,10 +1200,11 @@ function _bdBuildTrailer(forge, raw) {
   massItems.push({ name: 'payload', massKg: payloadKg, x: L * 0.5 });
 
   asm.withFrame(fm, raw.combos || { Dead: 1.0, Payload: dynFactor }, 11);
+  const trLegMm = railSec.t > 0 ? Number(Math.min(4.8, railSec.t).toFixed(2)) : 4.8;
   const trJoints = Array.isArray(raw.joints) ? raw.joints : [
-    { label: 'tongue_L_weld', type: 'weld', member: 'tongue_L', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
-    { label: 'tongue_R_weld', type: 'weld', member: 'tongue_R', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
-    { label: 'cross_front_weld', type: 'weld', member: 'cross_0', end: 'i', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+    { label: 'tongue_L_weld', type: 'weld', member: 'tongue_L', end: 'j', legMm: trLegMm, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+    { label: 'tongue_R_weld', type: 'weld', member: 'tongue_R', end: 'j', legMm: trLegMm, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
+    { label: 'cross_front_weld', type: 'weld', member: 'cross_0', end: 'i', legMm: trLegMm, weldGrade: 'er70s6', pattern: 'all_around', b: railSec.b, h: railSec.h },
   ];
   asm.withJoints(trJoints);
   asm.withTrailerBalance(massItems, hitchX, actualAxleX);
@@ -2039,11 +2043,13 @@ function _bdBuildAssembly(forge, raw) {
     asm.withCutList(raw.cutList.items, _bdNumLen(raw.cutList.stockLen, 2438), _bdNumLen(raw.cutList.kerf, 3.2));
   }
   if (raw.sheetNest?.items) {
+    const snKerf = _bdNumLen(raw.sheetNest.kerf, 3.2);
+    const snGap = Math.max(snKerf, _bdNumLen(raw.sheetNest.sheetGap, 0));
     asm.withSheetNest(
       raw.sheetNest.items,
       _bdNumLen(raw.sheetNest.sheetW, 2440),
       _bdNumLen(raw.sheetNest.sheetH, 1220),
-      { kerf: _bdNumLen(raw.sheetNest.kerf, 3.2), margin: _bdNumLen(raw.sheetNest.margin, 6), allowRotate: raw.sheetNest.allowRotate !== false },
+      { kerf: snGap, margin: _bdNumLen(raw.sheetNest.margin, 6), allowRotate: raw.sheetNest.allowRotate !== false },
     );
   }
 
@@ -2060,12 +2066,14 @@ function _bdBuildAssembly(forge, raw) {
     if (partKeyHints[i]) report.hints.push(partKeyHints[i]);
   }
   if (raw.polyNest?.items && typeof forge.nestPolygons === 'function') {
+    const pnKerf = _bdNumLen(raw.polyNest.kerf, 3.2);
+    const pnGap = Math.max(pnKerf, _bdNumLen(raw.polyNest.sheetGap, 0));
     const pn = forge.nestPolygons(
       raw.polyNest.items,
       _bdNumLen(raw.polyNest.sheetW, 2440),
       _bdNumLen(raw.polyNest.sheetH, 1220),
       {
-        kerf: _bdNumLen(raw.polyNest.kerf, 3.2),
+        kerf: pnGap,
         margin: _bdNumLen(raw.polyNest.margin, 6),
         rotationSteps: raw.polyNest.rotationSteps ?? 4,
         allowHoles: raw.polyNest.allowHoles ?? true,

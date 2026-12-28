@@ -294,17 +294,32 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
     const legs = ['lumber_4x4', 'lumber_2x4'];
     if ((constraints.maxSheets !== undefined && constraints.maxSheets <= 1) || objective === 'sheets') {
       const sheetH = parseLengthMm(baseSpec.sheetH, 1220);
+      const margin = parseLengthMm(baseSpec.sheetMargin, 6);
+      const kerf = parseLengthMm(baseSpec.kerf, 3.2);
+      const sheetSpacing = Math.max(kerf, parseLengthMm(baseSpec.sheetGap, 0));
+      const maxRip2 = Math.floor((sheetH - 2 * margin - sheetSpacing) / 2);
+      const legSec = Catalog.sections[baseSpec.legSection || 'lumber_4x4'] || Catalog.sections.lumber_4x4;
+      const legD = Math.min(legSec.b, legSec.h);
+      const shelfInset = 2 * 55 + 2 * legD;
+      const maxRipAll = curLowerShelf
+        ? Math.floor((sheetH - 2 * margin - curPlies * sheetSpacing + shelfInset) / (curPlies + 1))
+        : Math.floor((sheetH - 2 * margin - (curPlies - 1) * sheetSpacing) / curPlies);
       let depths;
       if (lockedSet.has('depth')) {
         depths = [curD];
       } else {
-        depths = [];
-        // Generate depths descending from current down toward half-sheet width minus kerf/margin
-        for (let d = curD; d >= Math.max(480, curD - 60); d -= 5) depths.push(Math.round(d));
-        // Ensure exact single-sheet rip candidates around (sheetH - 2*margin - kerf) / 2 are included
-        const maxRip = Math.floor((sheetH - 2 * parseLengthMm(baseSpec.sheetMargin, 6) - parseLengthMm(baseSpec.kerf, 3.2)) / 2);
-        if (maxRip >= 480 && !depths.includes(maxRip)) depths.push(maxRip);
-        if (maxRip - 4 >= 480 && !depths.includes(maxRip - 4)) depths.push(maxRip - 4);
+        const depthSet = new Set();
+        const fineFloor = Math.max(450, curD - 60);
+        for (let d = curD; d >= fineFloor; d -= 5) depthSet.add(Math.round(d));
+        const coarseFloor = Math.max(420, Math.min(curD - 60, maxRipAll - 10));
+        for (let d = Math.floor(fineFloor / 10) * 10; d >= coarseFloor; d -= 10) {
+          if (d <= curD && d >= 420) depthSet.add(Math.round(d));
+        }
+        for (const rip of [maxRip2, maxRip2 - 4, maxRipAll, maxRipAll - 2, maxRipAll - 4]) {
+          if (rip >= 420 && rip <= curD) depthSet.add(Math.round(rip));
+        }
+        depths = [...depthSet].sort((a, b) => b - a);
+        if (depths.length === 0) depths = [curD];
       }
       let lengths;
       if (lockedSet.has('length')) {
@@ -431,6 +446,65 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
     return cands;
   }
   if (kind === 'enclosure') {
+    const varyShell = (
+      constraints.maxMassG !== undefined ||
+      constraints.maxFilamentG !== undefined ||
+      objective === 'mass' ||
+      objective === 'filament' ||
+      objective === 'volume'
+    );
+    if (varyShell) {
+      const curWall = parseLengthMm(baseSpec.wall, 2.4);
+      const curFloor = parseLengthMm(baseSpec.floor, curWall);
+      const curLidType = baseSpec.lidType || 'recessed';
+      const walls = lockedSet.has('wall')
+        ? [curWall]
+        : [...new Set([curWall, 3.0, 2.6, 2.4, 2.2, 2.0, 1.8].map((v) => Number(v.toFixed(2))))];
+      const lids = lockedSet.has('lidType')
+        ? [curLidType]
+        : [...new Set([curLidType, curLidType === 'recessed' ? 'flat' : 'recessed'])];
+      const seen = new Set();
+      const pushUnique = (cand) => {
+        const sig = JSON.stringify(cand);
+        if (!seen.has(sig)) {
+          seen.add(sig);
+          cands.push(cand);
+        }
+      };
+      const varyFloor = !lockedSet.has('floor');
+      const varyLidT = !lockedSet.has('lidThickness');
+      if (lockedSet.has('wall') && (varyFloor || varyLidT)) {
+        const shellThicks = [...new Set([curFloor, 2.6, 2.4, 2.0, 1.8].map((v) => Number(v.toFixed(2))))];
+        for (const lt of lids) {
+          for (const st of shellThicks) {
+            pushUnique({
+              ...(varyFloor ? { floor: st } : {}),
+              ...(varyLidT ? { lidThickness: st } : {}),
+              ...(!lockedSet.has('lidType') ? { lidType: lt } : {}),
+            });
+          }
+        }
+      } else {
+        for (const w of walls) {
+          for (const lt of lids) {
+            const uniform = {
+              ...(!lockedSet.has('wall') ? { wall: w } : {}),
+              ...(varyFloor ? { floor: w } : {}),
+              ...(varyLidT ? { lidThickness: w } : {}),
+              ...(!lockedSet.has('lidType') ? { lidType: lt } : {}),
+            };
+            pushUnique(uniform);
+            if (varyFloor || varyLidT) {
+              pushUnique({
+                ...(!lockedSet.has('wall') ? { wall: w } : {}),
+                ...(!lockedSet.has('lidType') ? { lidType: lt } : {}),
+              });
+            }
+          }
+        }
+      }
+      return cands.length > 0 ? cands : [{}];
+    }
     const walls = [2.0, 2.4, 2.6, 3.0, 3.6];
     const lids = ['recessed', 'flat'];
     for (const w of walls) {
@@ -706,13 +780,14 @@ function _opScoreWasmWorkbench(forge, baseSpec, candidates, constraints, objecti
       const sheetW = parseLengthMm(sp.sheetW, 2440);
       const sheetH = parseLengthMm(sp.sheetH, 1220);
       const kerf = parseLengthMm(sp.kerf, 3.2);
+      const sheetSpacing = Math.max(kerf, parseLengthMm(sp.sheetGap, 0));
       const margin = parseLengthMm(sp.sheetMargin, 6);
       const items = [{ label: 'Benchtop Lam', width: m.L, height: m.D, qty: m.topPlies }];
       if (m.lowerShelf) {
         items.push({ label: 'Lower Shelf', width: Math.max(40, m.fx * 2 - m.legW), height: Math.max(60, m.fz * 2 - m.legD), qty: 1 });
       }
       try {
-        const sn = forge.nestSheets(items, sheetW, sheetH, { kerf, margin });
+        const sn = forge.nestSheets(items, sheetW, sheetH, { kerf: sheetSpacing, margin });
         sheetsUsed = sn.sheetsUsed;
         sheetWastePct = sn.wastePct;
       } catch {
@@ -819,6 +894,29 @@ function _opScoreWasmFrame(forge, baseSpec, candidates, constraints, objective, 
   return out;
 }
 
+function _opConstraintSpecPatch(kind, constraints, lockedSet) {
+  const out = {};
+  const k = String(kind || '').toLowerCase();
+  if (k === 'trailer' || k === 'workbench' || k === 'frame' || k === 'planter') {
+    for (const key of ['minSafetyFactor', 'minBucklingSF', 'minJointSF']) {
+      if (constraints[key] !== undefined && !lockedSet.has(key)) {
+        out[key] = Number(constraints[key]);
+      }
+    }
+  }
+  if (k === 'frame' && constraints.maxDeflectionMm !== undefined && !lockedSet.has('maxDeflectionMm')) {
+    out.maxDeflectionMm = Number(constraints.maxDeflectionMm);
+  }
+  if (k === 'trailer' && Array.isArray(constraints.tongueWeightRange) && constraints.tongueWeightRange.length === 2) {
+    if (!lockedSet.has('targetTongueMinPct')) out.targetTongueMinPct = Number(constraints.tongueWeightRange[0]);
+    if (!lockedSet.has('targetTongueMaxPct')) out.targetTongueMaxPct = Number(constraints.tongueWeightRange[1]);
+  }
+  if (k === 'fountain' && constraints.minDraftDeg !== undefined && !lockedSet.has('minDraftDeg')) {
+    out.minDraftDeg = Number(constraints.minDraftDeg);
+  }
+  return out;
+}
+
 export async function optimizeDesign(forge, target, goalSpec = {}) {
   const t0 = performance.now();
   const { constraints, lockList, lockedSet } = _opValidateGoalSpec(goalSpec);
@@ -831,6 +929,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   let mode = 'spec';
   let baseSpec = null;
   let baseParams = {};
+  let constraintSpecPatch = {};
 
   if (typeof target === 'function') {
     mode = 'fn';
@@ -851,15 +950,17 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   } else if (target && typeof target === 'object' && target.kind) {
     mode = 'spec';
     baseSpec = overrideTitle ? { ...target, title: overrideTitle } : target;
-    evalFn = async (patch) => {
-      const sp = patchSpec(baseSpec, patch);
-      return { report: buildDesign(forge, sp), spec: sp, params: patch };
+    constraintSpecPatch = _opConstraintSpecPatch(baseSpec.kind, constraints, lockedSet);
+    evalFn = async (patch, withConstraints = true) => {
+      const mergedPatch = withConstraints ? { ...constraintSpecPatch, ...patch } : patch;
+      const sp = patchSpec(baseSpec, mergedPatch);
+      return { report: buildDesign(forge, sp), spec: sp, params: mergedPatch };
     };
   } else {
     throw new Error('forge.optimize expects a declarative spec ({ kind, ... }), { code, baseParams }, or an async builder function.');
   }
 
-  const startEval = await evalFn({});
+  const startEval = await evalFn({}, false);
   const startReport = startEval.report;
   const startScore = _opExtractMetric(startReport, objective);
   const startChecks = _opCheckConstraints(startReport, constraints);
@@ -900,7 +1001,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     constraints.fitsSinglePrintPlate === undefined &&
     (specKind !== 'workbench' || (constraints.maxSticks === undefined && !constraints.zeroInterference)) &&
     (specKind !== 'trailer' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste')) &&
-    (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && rawCandidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor'))))
+    (specKind !== 'frame' || (constraints.maxSticks === undefined && objective !== 'sticks' && objective !== 'waste' && !baseSpec.addSelfWeight && rawCandidates.every((p) => !Object.keys(p).some((k) => k !== 'section' && k !== 'minSafetyFactor' && k !== 'minBucklingSF' && k !== 'minJointSF' && k !== 'maxDeflectionMm'))))
   );
 
   // If candidate grid exceeds budget, stride-sample evenly instead of blind prefix truncation.
@@ -1058,7 +1159,24 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
     }
   }
 
-  const best = scored[0];
+  let best = scored[0];
+  if (mode === 'spec' && Object.keys(constraintSpecPatch).length > 0) {
+    if (Object.keys(best.patch || {}).length === 0) {
+      const evPersisted = await evalFn(constraintSpecPatch, true);
+      const checksP = _opCheckConstraints(evPersisted.report, constraints);
+      best = {
+        patch: { ...constraintSpecPatch },
+        spec: evPersisted.spec,
+        params: evPersisted.params,
+        report: evPersisted.report,
+        score: _opExtractMetric(evPersisted.report, objective),
+        checks: checksP,
+        metAll: checksP.every((c) => c.pass),
+      };
+    } else {
+      best = { ...best, patch: { ...constraintSpecPatch, ...best.patch } };
+    }
+  }
   if (overrideTitle && best?.report && typeof best.report === 'object' && mode !== 'spec') {
     best.report.title = overrideTitle;
   }

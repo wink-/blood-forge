@@ -317,9 +317,13 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const domain = opts.domain || input?.domain || 'generic';
   const ok = input?.ok !== false;
   const nInter = Array.isArray(input?.interferences) ? input.interferences.length : 0;
+  const nWarn = Array.isArray(input?.warnings) ? input.warnings.length : 0;
   const hasOverlapWarn = ok && nInter > 0;
-  const statusColor = !ok ? '#f87171' : (hasOverlapWarn ? '#fbbf24' : '#4ade80');
-  const statusLabel = !ok ? 'CHECK' : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : 'PASS');
+  const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
+  const statusColor = !ok ? '#f87171' : ((hasOverlapWarn || hasAdvisoryWarn) ? '#fbbf24' : '#4ade80');
+  const statusLabel = !ok
+    ? 'CHECK'
+    : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS'));
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
   const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
@@ -566,9 +570,13 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       ops.push(5, Math.round(x), Math.round(y), scale, align, rgb[0], rgb[1], rgb[2], off, len);
     };
 
+    const nWarn = Array.isArray(input?.warnings) ? input.warnings.length : 0;
+    const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
     const borderCol = [37, 49, 69];
-    const okCol = !ok ? [248, 113, 113] : (hasOverlapWarn ? [251, 191, 36] : [74, 222, 128]);
-    const statusLabel = !ok ? 'CHECK' : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : 'PASS');
+    const okCol = !ok ? [248, 113, 113] : ((hasOverlapWarn || hasAdvisoryWarn) ? [251, 191, 36] : [74, 222, 128]);
+    const statusLabel = !ok
+      ? 'CHECK'
+      : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS'));
     fillRect(0, 0, W, 3, okCol);
     strokeRect(0, 0, W, H, borderCol);
     drawText(14, 14, title, [241, 245, 249], 2, 0);

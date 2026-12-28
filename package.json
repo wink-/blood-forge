@@ -1,6 +1,6 @@
 {
   "name": "blood-forge",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",

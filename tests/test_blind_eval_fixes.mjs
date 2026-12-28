@@ -1660,5 +1660,213 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  17. Round 3 fixes (cycloid chamfer/fillet, bottom cutout/warn/3-dec, addSelfWeight warn, stock metric gating, HSS sections, maxFilamentG, CLI --patch, MCP opt/fea, nest label)`);
 }
 
-console.log('\nALL 17 BLIND-EVAL REGRESSION TESTS PASSED!');
+// ---------------------------------------------------------------------------
+// 18. v0.11.3 multi-turn LLM eval fixes (slicer seam, optimizer grids/goals, weld/sway guardrails,
+//     diff deltas, plate numbering + per-part slicerMeta, CNC sheetGap/--min-gap, advisory WARN badge)
+// ---------------------------------------------------------------------------
+{
+  // 18a. LoRa v2 chamfered enclosure coplanar seam at Y=1.5 mm
+  const loraSpec = {
+    kind: 'enclosure',
+    title: 'LoRa v2 Repro',
+    length: '5 3/4 in',
+    width: '3 7/8 in',
+    height: '2 1/8 in',
+    wall: '1/8 in',
+    floor: '1/8 in',
+    cornerR: 4,
+    lidType: 'recessed',
+    lidThickness: 3,
+    material: 'petg',
+    screwSize: 'M4',
+    mountingEars: true,
+    edgeChamfer: 1.5,
+    cutouts: [
+      { type: 'roundedRect', face: 'front', x: 0, y: 25, w: 24, h: 12, r: 2 },
+      { type: 'circle', face: 'top', x: 0, y: 0, r: 7 },
+      { type: 'circle', face: 'bottom', x: 0, y: 0, r: 8 },
+      { type: 'slot', face: 'left', x: 0, y: 25, len: 24, width: 4 },
+    ],
+  };
+  const loraRep = forge.design(loraSpec);
+  const loraSlice = loraRep.slice({ layerHeightMm: 0.2, nozzleWidthMm: 0.4, wallLoops: 2, infillPct: 15 });
+  assert.equal(loraSlice.ok, true, `LoRa v2 slice failed: ${JSON.stringify(loraSlice.warnings)}`);
+  assert.equal(loraSlice.thinWallLayerCount, 0, `Expected 0 thin-wall layers on LoRa v2, got ${loraSlice.thinWallLayerCount}`);
+  const loraBody = loraRep.printParts.find((p) => p.name === 'enclosure_body');
+  const y15 = loraBody.sliceLayer({ layerY: 1.5, nozzleWidthMm: 0.4 });
+  assert.ok(y15.areaMm2 > 14000, `Expected intact floor area > 14000 mm2 at Y=1.5, got ${y15.areaMm2}`);
+  assert.equal(y15.thinWallHits, 0);
+
+  // 18b. Default enclosure optimize solves maxFilamentG <= 130 without custom search
+  const optLora = await forge.optimize(loraSpec, {
+    goals: { maxFilamentG: 130 },
+    lock: ['length', 'width', 'height', 'lidType', 'cornerR', 'edgeChamfer'],
+    objective: 'filament',
+  });
+  assert.equal(optLora.metAllConstraints, true, `Enclosure default optimize failed: ${optLora.explanation}`);
+  assert.ok(optLora.bestReport.sliceSummary.massG.total <= 130);
+
+  // 18c. Default workbench optimize hits 1 sheet & persists minSafetyFactor: 2.5 (default AND custom search)
+  const wbBase = { kind: 'workbench', length: '5 ft', depth: '25 in', height: '34 in', load: '500 lbf', racking: '120 lbf', topPlies: 2, lowerShelf: true };
+  const optWbDef = await forge.optimize(wbBase, {
+    goals: { maxSheets: 1, minSafetyFactor: 2.5 },
+    lock: ['length', 'topPlies', 'lowerShelf'],
+    objective: 'waste',
+  });
+  assert.equal(optWbDef.metAllConstraints, true, `Workbench default optimize failed: ${optWbDef.explanation}`);
+  assert.equal(optWbDef.bestReport.sheetNest.sheetsUsed, 1);
+  assert.equal(optWbDef.bestSpec.minSafetyFactor, 2.5);
+  assert.equal(optWbDef.bestReport.spec.minSafetyFactor, 2.5);
+
+  const optWbCust = await forge.optimize(wbBase, {
+    goals: { maxSheets: 1, minSafetyFactor: 2.5 },
+    lock: ['length', 'topPlies', 'lowerShelf'],
+    search: { depth: { min: 480, max: 520, step: 4 } },
+    objective: 'waste',
+  });
+  assert.equal(optWbCust.metAllConstraints, true, `Workbench custom optimize failed: ${optWbCust.explanation}`);
+  assert.equal(optWbCust.bestSpec.minSafetyFactor, 2.5);
+  assert.equal(optWbCust.bestReport.spec.minSafetyFactor, 2.5);
+
+  // 18d. Weld legMm > HSS wall warning + unbraced sway-column warning + default trailer clean
+  const mezzBase = {
+    kind: 'frame',
+    title: 'Mezzanine v1',
+    material: 'steel_a500b',
+    addSelfWeight: true,
+    nodes: {
+      BL0: [0, 0, 0], BR0: [3600, 0, 0], FL0: [0, 0, 1600], FR0: [3600, 0, 1600],
+      BL1: [0, 2600, 0], BR1: [3600, 2600, 0], FL1: [0, 2600, 1600], FR1: [3600, 2600, 1600],
+      CL1: [0, 2600, 2400], CR1: [3600, 2600, 2400],
+    },
+    supports: { BL0: 'fixed', BR0: 'fixed', FL0: 'fixed', FR0: 'fixed' },
+    members: [
+      { name: 'col_BL', ni: 'BL0', nj: 'BL1', section: 'shs_2x2x0120' },
+      { name: 'col_BR', ni: 'BR0', nj: 'BR1', section: 'shs_2x2x0120' },
+      { name: 'col_FL', ni: 'FL0', nj: 'FL1', section: 'shs_2x2x0120' },
+      { name: 'col_FR', ni: 'FR0', nj: 'FR1', section: 'shs_2x2x0120' },
+      { name: 'gird_B', ni: 'BL1', nj: 'BR1', section: 'rhs_2x3x0120' },
+      { name: 'gird_F', ni: 'FL1', nj: 'FR1', section: 'rhs_2x3x0120' },
+      { name: 'joist_L1', ni: 'BL1', nj: 'FL1', section: 'rhs_2x3x0120' },
+      { name: 'joist_R1', ni: 'BR1', nj: 'FR1', section: 'rhs_2x3x0120' },
+      { name: 'cant_L', ni: 'FL1', nj: 'CL1', section: 'rhs_2x3x0120' },
+      { name: 'cant_R', ni: 'FR1', nj: 'CR1', section: 'rhs_2x3x0120' },
+      { name: 'rim_C', ni: 'CL1', nj: 'CR1', section: 'rhs_2x3x0120' },
+    ],
+    loads: [
+      { kind: 'nodal', target: 'CL1', dir: 'FY', mag: -4000, caseName: 'Live' },
+      { kind: 'nodal', target: 'CR1', dir: 'FY', mag: -4000, caseName: 'Live' },
+      { kind: 'nodal', target: 'FL1', dir: 'FZ', mag: 1000, caseName: 'Wind' },
+      { kind: 'nodal', target: 'FR1', dir: 'FZ', mag: 1000, caseName: 'Wind' },
+    ],
+    combos: [{ name: 'G+W', factors: { Dead: 1.0, Live: 1.0, Wind: 1.0 } }],
+    joints: [{ label: 'col_FL_top', type: 'weld', member: 'col_FL', end: 'j', legMm: 3.2, weldGrade: 'er70s6', pattern: 'all_around' }],
+  };
+  const mezz1 = forge.design(mezzBase);
+  assert.ok(mezz1.warnings.some((w) => w.includes('Unbraced sway column')), `Expected sway warning: ${JSON.stringify(mezz1.warnings)}`);
+  assert.ok(mezz1.warnings.some((w) => w.includes('exceeds HSS tube wall thickness')), `Expected weld wall warning: ${JSON.stringify(mezz1.warnings)}`);
+  assert.ok(mezz1.feaJoints.joints[0].wallWarning);
+
+  const mezz2 = forge.design({
+    ...mezzBase,
+    members: mezzBase.members.map((m) => (m.name.startsWith('col_') ? { ...m, section: 'shs_3x3x0188', effectiveLengthK: 2.0 } : m)),
+    combos: [{ name: 'G+W', factors: { Dead: 1.2, Live: 1.6, Wind: 1.0 } }],
+    joints: [
+      { label: 'col_FL_top', type: 'weld', member: 'col_FL', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around' },
+      { label: 'col_FR_top', type: 'weld', member: 'col_FR', end: 'j', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around' },
+    ],
+  });
+  assert.equal(mezz2.warnings.some((w) => w.includes('Unbraced sway column')), false, `Explicit K=2.0 should clear sway warning: ${JSON.stringify(mezz2.warnings)}`);
+  // col_FL_top meets rhs_2x3x0120 (3.05 mm wall) so 4.8 mm warns via minConnectedWallMm; check standalone shs_3x3x0188 only is clean
+  const fmClean = new forge.FrameModel();
+  fmClean.addNode('A', 0, 0, 0).addNode('B', 0, 2000, 0).defSupport('A', true, true, true, true, true, true);
+  fmClean.addMaterial('s', 'steel_a500b').addSection('c', 'shs_3x3x0188').addMember('col', 'A', 'B', 's', 'c', 0, null, 2.0).addNodalLoad('B', 'FY', -5000);
+  const sClean = fmClean.solve();
+  const jClean = fmClean.checkJoints(sClean, [{ label: 'base', type: 'weld', member: 'col', end: 'i', legMm: 4.8, weldGrade: 'er70s6', pattern: 'all_around' }]);
+  assert.equal(jClean.warnings.length, 0, `4.8 mm on 4.76 mm wall should pass within 0.05 mm tol: ${JSON.stringify(jClean.warnings)}`);
+  const trDef = forge.design({ kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '2000 lb', axleOffsetPct: 63 });
+  assert.equal(trDef.warnings.some((w) => w.includes('exceeds HSS tube wall thickness')), false, `Default trailer should have 0 weld-wall warnings: ${JSON.stringify(trDef.warnings)}`);
+  const wbDef = forge.design({ kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in' });
+  assert.equal(wbDef.warnings.some((w) => w.includes('Unbraced sway column')), false, `Workbench should have 0 sway warnings: ${JSON.stringify(wbDef.warnings)}`);
+
+  // 18e. diffReports populates slicerMetaDelta and feaConfigDelta
+  const fd = forge.diffReports(mezz1.toJSON(), mezz2.toJSON());
+  assert.ok(fd.feaConfigDelta, 'Expected feaConfigDelta');
+  assert.equal(fd.feaConfigDelta.combosChanged, true);
+  assert.equal(fd.feaConfigDelta.kEffChanged, true);
+  assert.equal(fd.feaConfigDelta.jointsChanged, true);
+  assert.equal(fd.feaConfigDelta.beforeJointCount, 1);
+  assert.equal(fd.feaConfigDelta.afterJointCount, 2);
+
+  // 18f. packForPrintBed plateIndex/plateNumber + sliceSolid per-part slicerMeta
+  const boxA = forge.Solid.box(40, 20, 40, false, { name: 'box_a', material: 'pla' }).withSlicerMeta({ plate: 1, wallLoops: 2, infillPct: 40 });
+  const boxB = forge.Solid.box(40, 20, 40, false, { name: 'box_b', material: 'petg' }).withSlicerMeta({ plate: 2, wallLoops: 2, infillPct: 10 });
+  const bedRes = forge.packForPrintBed([boxA, boxB], { bedW: 250, bedD: 210 });
+  assert.equal(bedRes.placements[0].plate, 0);
+  assert.equal(bedRes.placements[0].plateIndex, 0);
+  assert.equal(bedRes.placements[0].plateNumber, 1);
+  assert.equal(bedRes.placements[1].plate, 1);
+  assert.equal(bedRes.placements[1].plateIndex, 1);
+  assert.equal(bedRes.placements[1].plateNumber, 2);
+
+  const slMeta = forge.slice([boxA, boxB], { layerHeightMm: 0.4, infillPct: 25 });
+  assert.equal(slMeta.parts[0].infillPct, 40);
+  assert.equal(slMeta.parts[1].infillPct, 10);
+  assert.ok(slMeta.parts[0].massG.infill > slMeta.parts[1].massG.infill * 2, `Expected 40% infill mass >> 10% infill mass: ${slMeta.parts[0].massG.infill} vs ${slMeta.parts[1].massG.infill}`);
+
+  const asm1 = forge.design({ kind: 'assembly', parts: [{ name: 'p1', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: true, plate: 1, infillPct: 15 }] });
+  const asm2 = forge.design({ kind: 'assembly', parts: [{ name: 'p1', shape: 'box', sx: 20, sy: 10, sz: 20, restOnFloor: true, plate: 2, infillPct: 40 }] });
+  const sd = forge.diffReports(asm1.toJSON(), asm2.toJSON());
+  assert.equal(sd.slicerMetaDelta.length, 1);
+  assert.equal(sd.slicerMetaDelta[0].before.plate, 1);
+  assert.equal(sd.slicerMetaDelta[0].after.plate, 2);
+
+  // 18g. checkDxfClearance + workbench sheetGap / CLI --min-gap preserving lumber cut-list kerf
+  const clrBad = forge.checkDxfClearance(wbDef.sheetNest, { kerf: 0.2, toolRadius: 3.175 });
+  assert.equal(clrBad.ok, false);
+  assert.ok(clrBad.warning.includes('6.35') && clrBad.warning.includes('3'));
+  const wbGap = forge.design({ kind: 'workbench', length: '5 ft', depth: '490 mm', height: '34 in', kerf: 3.2, sheetGap: 7 });
+  assert.equal(wbGap.sheetNest.kerf, 7);
+  assert.equal(wbGap.cutList.kerf, 3.2);
+  assert.equal(forge.checkDxfClearance(wbGap.sheetNest, { kerf: 0.2, toolRadius: 3.175 }).ok, true);
+
+  const tmp18 = mkdtempSync(resolve(tmpdir(), 'bf-v0113-cli-'));
+  try {
+    const cli = resolve(ROOT, 'bin/blood-forge.mjs');
+    const cliOut = JSON.parse(execFileSync(process.execPath, [
+      cli, 'design',
+      '--spec', JSON.stringify({ kind: 'workbench', length: '5 ft', depth: '490 mm', height: '34 in', kerf: 3.2 }),
+      '--min-gap', '7', '--dxf', '--kerf', '0.2', '--tool-radius', '3.175',
+      '--out-dir', tmp18, '--out-name', 'gap_wb',
+    ], { encoding: 'utf8' }));
+    assert.equal(cliOut.sheetNestSummary.kerf, 7);
+    assert.equal(cliOut.cutListSummary.kerf, 3.2);
+    assert.equal((cliOut.warnings || []).some((w) => w.includes('CNC cutter diameter')), false);
+  } finally {
+    rmSync(tmp18, { recursive: true, force: true });
+  }
+
+  // 18h. Blueprint SVG & PNG show red CHECK on ok:false and amber PASS (N WARN) on advisory warnings
+  const mezzFailSvg = mezz1.toBlueprintSVG({ detail: 'fast' });
+  assert.ok(mezzFailSvg.includes('CHECK') && mezzFailSvg.includes('#f87171'), `Expected red CHECK badge on failing mezz1: ${mezzFailSvg.slice(0, 800)}`);
+  const mezzWarn = forge.design({
+    ...mezzBase,
+    loads: [
+      { kind: 'nodal', target: 'CL1', dir: 'FY', mag: -1200, caseName: 'Live' },
+      { kind: 'nodal', target: 'CR1', dir: 'FY', mag: -1200, caseName: 'Live' },
+      { kind: 'nodal', target: 'FL1', dir: 'FZ', mag: 300, caseName: 'Wind' },
+      { kind: 'nodal', target: 'FR1', dir: 'FZ', mag: 300, caseName: 'Wind' },
+    ],
+  });
+  assert.equal(mezzWarn.ok, true, `Expected mezzWarn ok=true, got warnings=${JSON.stringify(mezzWarn.warnings)}`);
+  assert.ok(mezzWarn.warnings.length >= 2, `Expected >=2 advisory warnings on mezzWarn, got ${JSON.stringify(mezzWarn.warnings)}`);
+  const mezzSvg = mezzWarn.toBlueprintSVG({ detail: 'fast' });
+  assert.ok(mezzSvg.includes(`PASS (${mezzWarn.warnings.length} WARN)`) && mezzSvg.includes('#fbbf24'), `Expected amber advisory PASS badge in SVG: ${mezzSvg.slice(0, 800)}`);
+  const mezzPng = mezzWarn.toBlueprintPNG({ detail: 'fast' });
+  assert.ok(mezzPng.byteLength > 1000);
+
+  console.log(`  PASS  18. v0.11.3 eval fixes (LoRa Y=1.5 seam, default grids/goals persist, weld/sway warnings, diff deltas, plateNumber + slicerMeta slice, CNC gap/--min-gap, PASS WARN badge)`);
+}
+
+console.log('\nALL 18 BLIND-EVAL REGRESSION TESTS PASSED!');
 

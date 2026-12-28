@@ -9,6 +9,7 @@ import {
   BUILDER_SCHEMAS,
   Catalog,
   VERSION,
+  checkDxfClearance,
   compileCodemodeScript,
   createForge,
   diffReports,
@@ -768,6 +769,7 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
+    const dxfWarnings = [];
     if (wantDxf) {
       const dxfOpts = {};
       if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
@@ -780,6 +782,13 @@ async function callTool(name, rawArgs) {
         const p = resolve(absOutDir, `${slug}.dxf`);
         writeFileSync(p, dxfStr, 'utf8');
         filesWritten.push(p);
+        if (report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
+          const clr = checkDxfClearance(report.sheetNest, dxfOpts);
+          if (!clr.ok && clr.warning) {
+            dxfWarnings.push(clr.warning);
+            artifactNotes.push(clr.warning);
+          }
+        }
       } else if (args.dxf) {
         artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
       }
@@ -874,6 +883,10 @@ async function callTool(name, rawArgs) {
 
     const out = { ok: !printBedFailed, filesWritten };
     if (artifactNotes.length > 0) out.artifactNotes = artifactNotes;
+    if (dxfWarnings.length > 0) {
+      out.dxfWarnings = dxfWarnings;
+      out.warnings = dxfWarnings;
+    }
     if (printBedSummary !== undefined) out.printBedSummary = printBedSummary;
     return jsonResult(out);
   }

@@ -161,6 +161,8 @@ export function packForPrintBed(forge, parts, opts = {}) {
       placedSolids[idx] = solid;
       placements[idx] = {
         plate: targetPlate,
+        plateIndex: targetPlate,
+        plateNumber: targetPlate + 1,
         // x, z are plate-local bed coordinates inside [0, bedW] x [0, bedD].
         x: r2(p.x),
         z: r2(p.y),

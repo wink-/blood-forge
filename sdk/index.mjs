@@ -15,6 +15,7 @@ export {
   export3MF,
   exportDXF,
   exportCutSVG,
+  checkDxfClearance,
   renderSheetNestSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,

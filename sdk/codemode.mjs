@@ -206,6 +206,70 @@ export function diffReports(beforeRaw, afterRaw) {
   const warningsAdded = [...aw].filter((w) => !bw.has(w));
   const warningsResolved = [...bw].filter((w) => !aw.has(w));
 
+  const slicerMetaDelta = [];
+  const allPartNames = new Set([...bParts.keys(), ...aParts.keys()]);
+  for (const name of allPartNames) {
+    const bsm = bParts.get(name)?.slicerMeta || null;
+    const asm = aParts.get(name)?.slicerMeta || null;
+    if (JSON.stringify(bsm) !== JSON.stringify(asm)) {
+      slicerMetaDelta.push({ name, before: bsm, after: asm });
+    }
+  }
+
+  const _cmNormJoint = (j) => ({
+    label: j.label,
+    type: j.type,
+    ...(j.legMm !== undefined ? { legMm: j.legMm } : {}),
+    ...(j.pattern !== undefined ? { pattern: j.pattern } : {}),
+    ...(j.weldGrade !== undefined ? { weldGrade: j.weldGrade } : {}),
+    ...(j.diaMm !== undefined ? { diaMm: j.diaMm } : {}),
+    ...(j.count !== undefined ? { count: j.count } : {}),
+    ...(j.grade !== undefined ? { grade: j.grade } : {}),
+  });
+  const bFc = b.feaConfig || null;
+  const aFc = a.feaConfig || null;
+  const bJointMap = new Map(((b.feaJoints?.joints) || []).map((j) => [j.label, _cmNormJoint(j)]));
+  const aJointMap = new Map(((a.feaJoints?.joints) || []).map((j) => [j.label, _cmNormJoint(j)]));
+  const jointsAdded = [];
+  const jointsRemoved = [];
+  const jointsModified = [];
+  for (const [lbl, aj] of aJointMap) {
+    if (!bJointMap.has(lbl)) jointsAdded.push(lbl);
+    else if (JSON.stringify(bJointMap.get(lbl)) !== JSON.stringify(aj)) {
+      jointsModified.push({ label: lbl, before: bJointMap.get(lbl), after: aj });
+    }
+  }
+  for (const lbl of bJointMap.keys()) {
+    if (!aJointMap.has(lbl)) jointsRemoved.push(lbl);
+  }
+  const combosChanged = Boolean((bFc || aFc) && JSON.stringify(bFc?.combos || null) !== JSON.stringify(aFc?.combos || null));
+  const kEffChanged = Boolean((bFc || aFc) && (
+    JSON.stringify(bFc?.kEffValues || null) !== JSON.stringify(aFc?.kEffValues || null) ||
+    (bFc?.explicitKCount ?? null) !== (aFc?.explicitKCount ?? null)
+  ));
+  const jointsChanged = jointsAdded.length > 0 || jointsRemoved.length > 0 || jointsModified.length > 0 || bJointMap.size !== aJointMap.size;
+  const feaConfigDelta = (combosChanged || kEffChanged || jointsChanged)
+    ? {
+        combosChanged,
+        ...(combosChanged ? { beforeCombos: bFc?.combos || null, afterCombos: aFc?.combos || null } : {}),
+        kEffChanged,
+        ...(kEffChanged ? {
+          beforeKEffValues: bFc?.kEffValues || null,
+          afterKEffValues: aFc?.kEffValues || null,
+          beforeExplicitKCount: bFc?.explicitKCount ?? null,
+          afterExplicitKCount: aFc?.explicitKCount ?? null,
+        } : {}),
+        jointsChanged,
+        ...(jointsChanged ? {
+          beforeJointCount: bJointMap.size,
+          afterJointCount: aJointMap.size,
+          jointsAdded,
+          jointsRemoved,
+          jointsModified,
+        } : {}),
+      }
+    : null;
+
   return {
     okChanged: Boolean(b.ok) !== Boolean(a.ok),
     beforeOk: Boolean(b.ok),
@@ -214,7 +278,9 @@ export function diffReports(beforeRaw, afterRaw) {
     partsAdded,
     partsRemoved,
     partsMoved,
+    slicerMetaDelta,
     feaDelta,
+    feaConfigDelta,
     balanceDelta,
     cutListDelta,
     sheetNestDelta,

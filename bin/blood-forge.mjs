@@ -12,6 +12,7 @@ import {
   BUILDER_SCHEMAS,
   Catalog,
   VERSION,
+  checkDxfClearance,
   compileCodemodeScript,
   createForge,
   diffReports,
@@ -39,7 +40,7 @@ const CLI_BOOL_FLAGS = new Set([
 ]);
 const CLI_VALUE_FLAGS = new Set([
   '--spec', '--patch', '--write-spec', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
-  '--infill', '--kerf', '--tool-radius', '--dogbone', '--diff', '--color-by',
+  '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height',
   '--eval', '--params',
@@ -59,6 +60,7 @@ const CLI_ALIASES = {
   '--out': '--out-dir',
   '--name': '--out-name',
   '--color': '--color-by',
+  '--sheet-gap': '--min-gap',
 };
 
 function cliLevenshtein(a, b) {
@@ -102,7 +104,7 @@ function printUsage(subcmd = 'help') {
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --dxf  --print-bed  --codemode  --json  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --no-edges  --detail fast|high',
-    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
+    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
     '           --layer-index IDX  --nozzle MM  --layer-height MM  --auto-orient',
     '  Help:    --help | -h  --version | -v',
@@ -223,6 +225,7 @@ function serializeReport(res) {
     feaJoints: res.feaJoints || res.fea?.joints || null,
     feaEnvelopes: res.feaEnvelopes ? { summary: res.feaEnvelopes.summary, governingStressCombo: res.feaEnvelopes.governingStressCombo, governingDispCombo: res.feaEnvelopes.governingDispCombo, governingBucklingCombo: res.feaEnvelopes.governingBucklingCombo, combos: res.feaEnvelopes.combos } : (res.fea?.envelopes ? { summary: res.fea.envelopes.summary, governingStressCombo: res.fea.envelopes.governingStressCombo, governingDispCombo: res.fea.envelopes.governingDispCombo, governingBucklingCombo: res.fea.envelopes.governingBucklingCombo, combos: res.fea.envelopes.combos } : null),
     feaWarnings: res.fea?.warnings || [],
+    feaConfig: res.feaConfig || null,
     balance: res.balance || null,
     cutListSummary: res.cutList
       ? { stockLen: res.cutList.stockLen, kerf: res.cutList.kerf, sticksUsed: res.cutList.sticksUsed, wastePct: Number(res.cutList.wastePct.toFixed(2)) }
@@ -371,6 +374,14 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       const p = resolve(outDir, `${slug}.dxf`);
       writeFileSync(p, dxf, 'utf8');
       filesWritten.push(p);
+      if (res.sheetNest && Number(dxfOpts.toolRadius) > 0) {
+        const clr = checkDxfClearance(res.sheetNest, dxfOpts);
+        if (!clr.ok && clr.warning) {
+          summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
+          if (!summary.warnings.includes(clr.warning)) summary.warnings.push(clr.warning);
+          artifactNotes.push(clr.warning);
+        }
+      }
     } else if (wantDxf) {
       artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
     }
@@ -532,6 +543,19 @@ if (cmd === 'design') {
     }
     const titleFlag = flagVal('--title');
     if (titleFlag) spec.title = titleFlag;
+    const minGapRaw = flagVal('--min-gap');
+    if (minGapRaw !== null) {
+      const mg = Number(minGapRaw);
+      if (Number.isFinite(mg) && mg > 0) {
+        const spKind = String(spec.kind || '').toLowerCase();
+        if (spKind === 'workbench') {
+          spec.sheetGap = mg;
+        } else if (spKind === 'assembly') {
+          if (spec.sheetNest && typeof spec.sheetNest === 'object') spec.sheetNest.kerf = Math.max(Number(spec.sheetNest.kerf ?? 0), mg);
+          if (spec.polyNest && typeof spec.polyNest === 'object') spec.polyNest.kerf = Math.max(Number(spec.polyNest.kerf ?? 0), mg);
+        }
+      }
+    }
     const writeSpecPath = flagVal('--write-spec');
     const optRaw = flagVal('--optimize');
     const forge = await createForge();

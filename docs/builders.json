@@ -1,5 +1,5 @@
 {
-  "version": "0.11.2",
+  "version": "0.11.3",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -225,6 +225,11 @@
         "kerf": {
           "type": "length",
           "default": 3.2
+        },
+        "sheetGap": {
+          "type": "length",
+          "default": null,
+          "note": "Optional CNC spacing between nested sheet panels (overrides nest kerf without changing lumber cut-list kerf)."
         },
         "sheetMargin": {
           "type": "length",

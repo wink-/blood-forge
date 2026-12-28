@@ -8,7 +8,7 @@ import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
 import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
-import { exportDXF, exportCutSVG } from './export_dxf.mjs';
+import { exportDXF, exportCutSVG, checkDxfClearance } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { units } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
@@ -51,6 +51,7 @@ export async function createForge(opts = {}) {
     export3MF: (parts, titleOrOpts) => export3MF(parts, titleOrOpts, render),
     exportDXF: (input, dxfOpts) => exportDXF(input, dxfOpts, poly),
     exportCutSVG: (input, svgOpts) => exportCutSVG(input, svgOpts, poly),
+    checkDxfClearance,
     renderSheetNestSVG,
     renderBlueprintSVG: (input, bpOpts) => renderBlueprintSVG(input, bpOpts, render, poly),
     renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render, poly),
@@ -89,6 +90,7 @@ export {
   export3MF,
   exportDXF,
   exportCutSVG,
+  checkDxfClearance,
   renderSheetNestSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,

@@ -25,7 +25,10 @@ function _slNormText(s) {
 
 function _slDensityForSolid(solid, override) {
   if (Number.isFinite(override) && override > 0.05) return override;
-  const key = String(solid?.material || '').toLowerCase();
+  const rawMat = String(solid?.material || '').toLowerCase();
+  const key = (rawMat && rawMat !== 'generic')
+    ? rawMat
+    : String(solid?.slicerMeta?.filamentType || rawMat).toLowerCase();
   const mat = Catalog?.materials?.[key];
   if (mat && Number.isFinite(mat.rho) && mat.rho > 0) {
     return Number((mat.rho * 1e6).toFixed(3));
@@ -123,11 +126,20 @@ export function sliceSolid(forge, target, rawOpts = {}) {
     orientedSolids.push(solid);
     const partIdx = orientedSolids.length - 1;
     const density = _slDensityForSolid(solid, opts.densityGCm3);
-    const pr = solid._sliceRaw({ ...opts, densityGCm3: density });
+    const useMeta = rawOpts.ignorePartSlicerMeta !== true;
+    const partWallLoops = useMeta && Number.isFinite(solid.slicerMeta?.wallLoops) && solid.slicerMeta.wallLoops >= 0
+      ? Math.round(solid.slicerMeta.wallLoops)
+      : opts.wallLoops;
+    const partInfillPct = useMeta && Number.isFinite(solid.slicerMeta?.infillPct) && solid.slicerMeta.infillPct >= 0 && solid.slicerMeta.infillPct <= 100
+      ? Number(solid.slicerMeta.infillPct)
+      : opts.infillPct;
+    const pr = solid._sliceRaw({ ...opts, wallLoops: partWallLoops, infillPct: partInfillPct, densityGCm3: density });
     partReports.push({
       name: solid.name || `part_${partIdx + 1}`,
       material: solid.material || 'generic',
       densityGCm3: density,
+      wallLoops: partWallLoops,
+      infillPct: partInfillPct,
       plate: solid.slicerMeta?.plate ?? null,
       oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct } : null,
       ...pr,

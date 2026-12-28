@@ -352,6 +352,36 @@ function _dxfCompComment(opts, dogboneRelieved = null) {
   return msg;
 }
 
+/**
+ * Checks whether the clear gap between adjacent nested sheet parts (nestSpacing - dxfKerf)
+ * can accommodate the CNC endmill diameter (2 * toolRadius) without overcutting neighbors.
+ */
+export function checkDxfClearance(sheetNest, dxfOpts = {}) {
+  if (!sheetNest || !Array.isArray(sheetNest.sheets)) return { ok: true, warning: null };
+  const toolRadius = Number(dxfOpts?.toolRadius ?? 0);
+  if (!(Number.isFinite(toolRadius) && toolRadius > 1e-6)) return { ok: true, warning: null };
+  const hasAdjacent = sheetNest.sheets.some((sh) => {
+    const list = sh?.placements || sh?.parts || sh?.items || [];
+    return list.length >= 2;
+  });
+  if (!hasAdjacent) return { ok: true, warning: null };
+  const nestSpacingMm = Number(sheetNest.kerf ?? 0);
+  const dxfKerfMm = Number(dxfOpts?.kerf ?? 0);
+  const clearGapMm = Number((nestSpacingMm - dxfKerfMm).toFixed(3));
+  const toolDiameterMm = Number((2 * toolRadius).toFixed(3));
+  if (clearGapMm >= toolDiameterMm - 1e-6) return { ok: true, nestSpacingMm, dxfKerfMm, clearGapMm, toolDiameterMm, warning: null };
+  const minRecommendedGapMm = Number((toolDiameterMm + dxfKerfMm).toFixed(2));
+  return {
+    ok: false,
+    nestSpacingMm,
+    dxfKerfMm,
+    clearGapMm,
+    toolDiameterMm,
+    minRecommendedGapMm,
+    warning: `CNC cutter diameter (${toolDiameterMm} mm) exceeds clear gap between nested sheet parts (${clearGapMm} mm = nest spacing ${nestSpacingMm} mm - DXF kerf ${dxfKerfMm} mm). Re-nest with sheetGap >= ${minRecommendedGapMm} mm (or --min-gap ${minRecommendedGapMm}) to prevent adjacent part overcut.`,
+  };
+}
+
 export function exportDXF(source, opts = {}, polyApi = null) {
   const api = polyApi || opts.poly || null;
   const scene = _dxfCollectScene(source, opts, api);
