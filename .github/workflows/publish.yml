@@ -1,0 +1,34 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check npm version (requires >= 11.5.1 for OIDC)
+        run: npm --version
+      - name: Verify tag matches package.json version
+        if: github.event_name == 'release'
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$PKG_VER" != "$TAG_VER" ]; then
+            echo "Release tag ($GITHUB_REF_NAME) does not match package.json version ($PKG_VER)"
+            exit 1
+          fi
+      - name: Run full verification suite
+        run: npm run verify
+      - name: Publish to npm via OIDC Trusted Publishing
+        run: npm publish --access public
