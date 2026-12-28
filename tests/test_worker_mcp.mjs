@@ -189,6 +189,69 @@ const diffObj = JSON.parse(diff.json.result.content[0].text);
 assert.ok(diffObj.metricsDelta && diffObj.cutListDelta, `Expected metricsDelta and cutListDelta in diff_builds: ${JSON.stringify(diffObj)}`);
 console.log('  PASS  get_catalog, design, patch_design, optimize_design, inspect_spec (explode+callouts & cutlist SVG), export_inline, diff_builds');
 
+// 6. Free-tier hardening: get_docs unknown-key rejection, optimize_design cap, patch_design beforeReport fast-path, and repeated-call reuse.
+const badDoc = await rpc({ jsonrpc: '2.0', id: 201, method: 'tools/call', params: { name: 'get_docs', arguments: { doc: 'builders' } } });
+assert.equal(badDoc.json.result.isError, true, 'get_docs must reject unknown argument keys');
+assert.ok(badDoc.json.result.content[0].text.includes('Unknown argument(s) [doc]'));
+
+const encSpec = {
+  kind: 'enclosure',
+  title: 'Worker Reuse Enclosure',
+  length: 100,
+  width: 72,
+  height: 30,
+  wall: 2.6,
+  floor: 2.6,
+  cornerR: 4,
+  edgeChamfer: 1.0,
+  mountingEars: true,
+  lidType: 'flat',
+  lidThickness: 3.4,
+  bossScrew: 'M3',
+  bossInsert: true,
+  bossMode: 'lid',
+  lidCounterbore: true,
+};
+const encDes = await rpc({ jsonrpc: '2.0', id: 202, method: 'tools/call', params: { name: 'design', arguments: { spec: encSpec, goals: { zeroWarnings: true } } } });
+assert.notEqual(encDes.json.result.isError, true);
+const encReport = JSON.parse(encDes.json.result.content[0].text);
+assert.equal(encReport.ok, true);
+assert.equal(encDes.json.result.content[1].mimeType, 'image/png');
+
+const encFastPatch = await rpc({
+  jsonrpc: '2.0',
+  id: 203,
+  method: 'tools/call',
+  params: { name: 'patch_design', arguments: { spec: encSpec, beforeReport: encReport, patch: { wall: 2.8 }, goals: { zeroWarnings: true }, includeBlueprintPng: false } },
+});
+assert.notEqual(encFastPatch.json.result.isError, true);
+const encFastPatchJson = JSON.parse(encFastPatch.json.result.content[0].text);
+assert.equal(encFastPatchJson.ok, true);
+assert.ok(encFastPatchJson.diff?.metricsDelta, 'patch_design with beforeReport must return diff');
+
+const encOpt = await rpc({
+  jsonrpc: '2.0',
+  id: 204,
+  method: 'tools/call',
+  params: { name: 'optimize_design', arguments: { spec: encSpec, goals: { zeroWarnings: true }, search: { wall: [2.4, 2.6] }, maxEvaluations: 80 } },
+});
+assert.notEqual(encOpt.json.result.isError, true);
+const encOptJson = JSON.parse(encOpt.json.result.content[0].text);
+assert.ok(encOptJson.iterations <= 20, `Heavy CSG optimize must clamp to <= 20, got ${encOptJson.iterations}`);
+assert.ok((encOptJson.warnings || []).some((w) => w.includes('capped optimization at 20')), 'Expected free-tier cap warning');
+
+// 12 consecutive mixed enclosure calls confirming flat isolate memory reuse (zero OOM/error).
+for (let i = 0; i < 12; i++) {
+  const stepTool = i % 3 === 0 ? 'design' : (i % 3 === 1 ? 'inspect_spec' : 'export_inline');
+  const stepArgs = stepTool === 'design'
+    ? { spec: encSpec, includeBlueprintPng: i % 2 === 0 }
+    : (stepTool === 'inspect_spec' ? { spec: encSpec, section: 'layer', layerY: 0.2 } : { spec: encSpec, shopMarkdown: true, threeMf: true });
+  const r = await rpc({ jsonrpc: '2.0', id: 210 + i, method: 'tools/call', params: { name: stepTool, arguments: stepArgs } });
+  assert.equal(r.status, 200, `Repeated call #${i + 1} (${stepTool}) failed with HTTP ${r.status}`);
+  assert.notEqual(r.json.result.isError, true, `Repeated call #${i + 1} (${stepTool}) returned error: ${r.json.result.content?.[0]?.text}`);
+}
+console.log('  PASS  get_docs validation, optimize_design free-tier cap, patch_design beforeReport fast-path, 12x isolate-reuse loop');
+
 console.log('\nALL Cloudflare Workers remote MCP tests PASSED');
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });

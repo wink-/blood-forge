@@ -10889,11 +10889,23 @@ function createPolyApi(ex, Catalog = null) {
       let layer = (solids || []).filter((s) => s && s.tris && s.tris.length > 0);
       if (layer.length === 0) return new Solid(new Float64Array(0), new Uint32Array(0), meta);
       if (layer.length === 1) return layer[0].withMeta(meta);
+      const isDisjoint = (a, b, tol = 1e-4) => (
+        a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol ||
+        a.max[1] < b.min[1] - tol || b.max[1] < a.min[1] - tol ||
+        a.max[2] < b.min[2] - tol || b.max[2] < a.min[2] - tol
+      );
       while (layer.length > 1) {
         const next = [];
         for (let i = 0; i < layer.length; i += 2) {
-          if (i + 1 < layer.length) next.push(layer[i].union(layer[i + 1]));
-          else next.push(layer[i]);
+          if (i + 1 < layer.length) {
+            if (isDisjoint(layer[i].bbox(), layer[i + 1].bbox(), 1e-4)) {
+              next.push(Solid.merge([layer[i], layer[i + 1]]));
+            } else {
+              next.push(layer[i].union(layer[i + 1]));
+            }
+          } else {
+            next.push(layer[i]);
+          }
         }
         layer = next;
       }
@@ -10905,16 +10917,39 @@ function createPolyApi(ex, Catalog = null) {
       }
       let cur = base;
       const list = (cutters || []).filter((c) => c && c.tris && c.tris.length > 0);
+      if (list.length === 0 || cur.isEmpty()) {
+        return meta ? cur.withMeta(meta) : cur.withMeta(base);
+      }
+      const isDisjoint = (a, b, tol = 1e-4) => (
+        a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol ||
+        a.max[1] < b.min[1] - tol || b.max[1] < a.min[1] - tol ||
+        a.max[2] < b.min[2] - tol || b.max[2] < a.min[2] - tol
+      );
+      const baseBox = cur.bbox();
+      const active = [];
       for (const cutter of list) {
-        if (cur.isEmpty()) break;
-        const a = cur.bbox();
-        const b = cutter.bbox();
-        if (a.max[0] < b.min[0] - 1e-4 || b.max[0] < a.min[0] - 1e-4 ||
-            a.max[1] < b.min[1] - 1e-4 || b.max[1] < a.min[1] - 1e-4 ||
-            a.max[2] < b.min[2] - 1e-4 || b.max[2] < a.min[2] - 1e-4) {
-          continue;
+        const bb = cutter.bbox();
+        if (!isDisjoint(baseBox, bb, 1e-4)) {
+          active.push({ solid: cutter, bbox: bb });
         }
-        cur = cur.subtract(cutter);
+      }
+      // Greedily batch pairwise-disjoint cutters so a single CSG subtract cuts all of them.
+      const batches = [];
+      for (const item of active) {
+        let placed = false;
+        for (const batch of batches) {
+          if (batch.every((b) => isDisjoint(b.bbox, item.bbox, 1e-3))) {
+            batch.push(item);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) batches.push([item]);
+      }
+      for (const batch of batches) {
+        if (cur.isEmpty()) break;
+        const tool = batch.length === 1 ? batch[0].solid : Solid.merge(batch.map((b) => b.solid));
+        cur = cur.subtract(tool);
       }
       return meta ? cur.withMeta(meta) : cur.withMeta(base);
     }

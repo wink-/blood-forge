@@ -81,7 +81,7 @@ function _wmBuildPngOpts(args, defaultView = undefined) {
   else if (defaultView !== undefined && !hasOrbit) opts.view = defaultView;
   if (args.colorBy !== undefined) opts.colorBy = args.colorBy;
   if (args.edges !== undefined) opts.edges = args.edges;
-  if (args.detail !== undefined) opts.detail = args.detail;
+  opts.detail = args.detail !== undefined ? args.detail : 'fast';
   if (args.width !== undefined) opts.width = args.width;
   if (args.height !== undefined) opts.height = args.height;
   if (args.yawDeg !== undefined) opts.yawDeg = args.yawDeg;
@@ -136,7 +136,7 @@ function _wmTools() {
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
           sectionPct: { type: 'number' },
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
@@ -153,12 +153,13 @@ function _wmTools() {
         properties: {
           spec: { type: 'object', additionalProperties: true },
           patch: { type: 'object', additionalProperties: true },
+          beforeReport: { type: 'object', additionalProperties: true },
           goals: { type: 'object', additionalProperties: true },
           includeBlueprintPng: { type: 'boolean', default: true },
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
           sectionPct: { type: 'number' },
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
@@ -180,7 +181,7 @@ function _wmTools() {
           search: { type: 'object', additionalProperties: true },
           lock: { type: 'array', items: { type: 'string' } },
           title: { type: 'string' },
-          maxEvaluations: { type: 'number', default: 80 },
+          maxEvaluations: { type: 'number', default: 24 },
           includeBlueprintPng: { type: 'boolean', default: false },
         },
         required: ['spec'],
@@ -206,7 +207,7 @@ function _wmTools() {
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
           width: { type: 'number' },
           height: { type: 'number' },
           layerHeightMm: { type: 'number' },
@@ -302,7 +303,16 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
     },
   ];
 
-  const makeForge = () => createForge({ polyWasm, stiffWasm, renderWasm });
+  let cachedForgePromise = null;
+  const getForge = () => {
+    if (!cachedForgePromise) {
+      cachedForgePromise = createForge({ polyWasm, stiffWasm, renderWasm }).catch((err) => {
+        cachedForgePromise = null;
+        throw err;
+      });
+    }
+    return cachedForgePromise;
+  };
 
   async function callTool(name, rawArgs) {
     const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
@@ -322,6 +332,10 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       });
     }
     if (name === 'get_docs') {
+      const unknownKeys = Object.keys(args).filter((k) => k !== 'kind');
+      if (unknownKeys.length > 0) {
+        throw new Error(`Unknown argument(s) [${unknownKeys.join(', ')}] for get_docs. Expected: kind ("llms" | "skill" | "types" | "builders").`);
+      }
       const kind = args.kind ?? 'llms';
       if (kind === 'builders') return _wmJsonResult(BUILDER_SCHEMAS);
       if (kind === 'llms') return _wmTextResult(docs.llms || '');
@@ -330,7 +344,7 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       throw new Error(`Invalid doc kind "${kind}". Expected one of: llms, skill, types, builders.`);
     }
     if (name === 'design') {
-      const forge = await makeForge();
+      const forge = await getForge();
       const report = forge.design(args.spec);
       const json = _wmSerializeReport(report);
       if (_wmHasGoals(args.goals)) {
@@ -347,21 +361,24 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       return { content };
     }
     if (name === 'patch_design') {
-      const forge = await makeForge();
-      const prevReport = forge.design(args.spec);
-      const prevJson = _wmSerializeReport(prevReport);
+      const forge = await getForge();
+      const hasBeforeReport = Boolean(args.beforeReport && typeof args.beforeReport === 'object' && !Array.isArray(args.beforeReport));
+      const prevReport = hasBeforeReport ? null : forge.design(args.spec);
+      const prevJson = hasBeforeReport ? args.beforeReport : _wmSerializeReport(prevReport);
       const nextSpec = patchSpec(args.spec, args.patch || {});
       const report = forge.design(nextSpec);
       const json = _wmSerializeReport(report);
-      let prevReview = null;
+      let prevReview = hasBeforeReport ? (prevJson.review || null) : null;
       if (_wmHasGoals(args.goals)) {
-        prevReview = buildReview(prevReport, args.goals);
+        if (!prevReview && prevReport) {
+          prevReview = buildReview(prevReport, args.goals);
+        }
         const review = buildReview(report, args.goals, prevReview);
         report.review = review;
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
         json.review = review;
       }
-      const diff = diffReports(prevReview ? { ...prevJson, review: prevReview } : prevJson, json);
+      const diff = diffReports(prevReview && !prevJson.review ? { ...prevJson, review: prevReview } : prevJson, json);
       const content = [{ type: 'text', text: JSON.stringify({ ...json, spec: report.spec, diff }) }];
       if (args.includeBlueprintPng !== false) {
         const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
@@ -370,8 +387,17 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       return { content };
     }
     if (name === 'optimize_design') {
-      const forge = await makeForge();
+      const forge = await getForge();
       const goals = _wmHasGoals(args.goals) ? args.goals : {};
+      const kind = String(args.spec?.kind || '').toLowerCase();
+      const isHeavyCsg = kind === 'enclosure' || kind === 'assembly' || kind === 'fountain';
+      const defaultMaxEval = isHeavyCsg ? 12 : 32;
+      const hardMaxEval = isHeavyCsg ? 20 : 48;
+      const reqMaxEval = args.maxEvaluations !== undefined ? Number(args.maxEvaluations) : defaultMaxEval;
+      const effMaxEval = Number.isFinite(reqMaxEval) && reqMaxEval > 0
+        ? Math.min(hardMaxEval, Math.max(1, Math.round(reqMaxEval)))
+        : defaultMaxEval;
+      const cappedByWorker = Number.isFinite(reqMaxEval) && reqMaxEval > hardMaxEval;
       const opt = await forge.optimize(args.spec, {
         constraints: goals,
         objective: args.objective || 'mass',
@@ -379,8 +405,12 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
         search: args.search,
         lock: args.lock,
         title: args.title,
-        maxEvaluations: args.maxEvaluations,
+        maxEvaluations: effMaxEval,
       });
+      const optWarnings = Array.isArray(opt.warnings) ? [...opt.warnings] : [];
+      if (cappedByWorker) {
+        optWarnings.push(`Hosted free-tier Worker capped optimization at ${effMaxEval} evaluations to stay within free limits; run locally via npx blood-forge for exhaustive sweeps.`);
+      }
       const report = opt.bestReport;
       const json = _wmSerializeReport(report);
       let review = null;
@@ -405,7 +435,7 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
           constraintChecks: opt.constraintChecks,
           bestParams: opt.bestParams,
           changedParams: opt.changedParams,
-          warnings: opt.warnings,
+          warnings: optWarnings,
           bestSpec: opt.bestSpec,
           diffFromStart: opt.diffFromStart,
           topCandidates: opt.topCandidates,
@@ -420,7 +450,7 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       return { content };
     }
     if (name === 'inspect_spec') {
-      const forge = await makeForge();
+      const forge = await getForge();
       const report = forge.design(args.spec);
       const json = _wmSerializeReport(report);
       const sec = args.section || 'summary';
@@ -475,14 +505,14 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       throw new Error(`Unknown inspect_spec section "${sec}".`);
     }
     if (name === 'diff_builds') {
-      const forge = (args.beforeSpec || args.afterSpec) ? await makeForge() : null;
+      const forge = (args.beforeSpec || args.afterSpec) ? await getForge() : null;
       const before = args.beforeReport ?? (args.beforeSpec ? _wmSerializeReport(forge.design(args.beforeSpec)) : null);
       const after = args.afterReport ?? (args.afterSpec ? _wmSerializeReport(forge.design(args.afterSpec)) : null);
       if (!before || !after) throw new Error('Provide beforeReport/afterReport or beforeSpec/afterSpec.');
       return _wmJsonResult(diffReports(before, after));
     }
     if (name === 'export_inline') {
-      const forge = await makeForge();
+      const forge = await getForge();
       const report = forge.design(args.spec);
       const out = { ok: report.ok, artifacts: {} };
       const pngOpts = _wmBuildPngOpts(args);
@@ -588,6 +618,9 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
         try {
           return { response: { jsonrpc: '2.0', id, result: await callTool(params.name, params.arguments) }, proto: reqProto };
         } catch (err) {
+          if (err instanceof WebAssembly.RuntimeError || /wasm|unreachable|out of bounds/i.test(String(err?.message || ''))) {
+            cachedForgePromise = null;
+          }
           return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }], isError: true } }, proto: reqProto };
         }
       }
