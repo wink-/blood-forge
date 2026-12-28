@@ -644,7 +644,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   canvas.addEventListener('pointerup', () => { dragging = false; });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    state.cam.dist = Math.max(40, Math.min(12000, state.cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
+    state.cam.dist = Math.max(40, Math.min(Math.max(16000, state.cam.dist * 3), state.cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
     renderFrame();
   }, { passive: false });
 

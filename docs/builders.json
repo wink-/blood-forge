@@ -466,6 +466,11 @@
           "type": "angle",
           "default": 6
         },
+        "minDraftDeg": {
+          "type": "angle",
+          "default": 3,
+          "note": "Minimum required mold draft angle (deg) for mold_draft DFM check."
+        },
         "includePedestal": {
           "type": "boolean",
           "default": true
@@ -635,7 +640,7 @@
         "parts": {
           "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>",
           "default": [],
-          "note": "Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:[\"top\"|\"bottom\"|\"front\"|\"back\"|\"left\"|\"right\"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating)."
+          "note": "shape:\"extrude\" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:[\"top\"|\"bottom\"|\"front\"|\"back\"|\"left\"|\"right\"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating)."
         },
         "cutList": {
           "type": "{items, stockLen, kerf?}",

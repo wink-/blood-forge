@@ -383,6 +383,7 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
                 wallThick: w,
                 ...(h !== curH ? { basinHeight: h } : {}),
                 ...(ped !== curPed ? { includePedestal: ped } : {}),
+                ...(constraints.minDraftDeg !== undefined ? { minDraftDeg: Number(constraints.minDraftDeg) } : {}),
               });
             }
           }
@@ -802,7 +803,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}) {
   const overrideTitle = (typeof goalSpec.title === 'string' && goalSpec.title.trim().length > 0) ? goalSpec.title.trim() : null;
   const objective = goalSpec.objective || 'mass';
   const direction = goalSpec.direction || (objective === 'safetyFactor' ? 'max' : 'min');
-  const maxEval = Math.max(1, Math.min(600, Math.round(Number(goalSpec.maxEvaluations ?? 80))));
+  const maxEval = Math.max(1, Math.min(600, Math.round(Number(goalSpec.maxEvaluations ?? 100))));
 
   let evalFn;
   let mode = 'spec';

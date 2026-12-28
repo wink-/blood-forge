@@ -139,6 +139,7 @@ export const BUILDER_SCHEMAS = {
         basinHeight: { type: 'length', default: 175 },
         wallThick: { type: 'length', default: 28 },
         draftDeg: { type: 'angle', default: 6 },
+        minDraftDeg: { type: 'angle', default: 3, note: 'Minimum required mold draft angle (deg) for mold_draft DFM check.' },
         includePedestal: { type: 'boolean', default: true },
         includeMold: { type: 'boolean', default: true },
         moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right." },
@@ -187,7 +188,7 @@ export const BUILDER_SCHEMAS = {
         parts: {
           type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|centered?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?}>',
           default: [],
-          note: 'Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
+          note: 'shape:"extrude" extrudes along +Y (lies flat on XZ; do NOT rotate:[-90,0,0]). Order: primitive -> transforms -> chamfer(num|{distance,minAngleDeg?,edgeFilter?,clamp?}) -> fillet(num|{radius,segments?,minAngleDeg?,edgeFilter?,clamp?}) -> shell(num|{thickness,openFaces?:["top"|"bottom"|"front"|"back"|"left"|"right"],openDirs?,outward?,clamp?}) -> inline booleans subtract/unionWith/intersectWith (earlier part name string(s), NOT inline objects) -> slicerMeta (1-based extruder/plate; floor-seated parts on distinct plates pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -385,6 +386,17 @@ export function patchSpec(baseSpec, patch = {}) {
   return out;
 }
 
+function _bdFitSliders(defaults, sliders) {
+  for (const s of sliders) {
+    const v = Number(defaults[s.key]);
+    if (!Number.isFinite(v)) continue;
+    const step = Number(s.step) > 0 ? Number(s.step) : 1;
+    if (v < s.min) s.min = Math.max(0, Math.floor((v * 0.6) / step) * step);
+    if (v > s.max) s.max = Math.ceil((v * 1.4) / step) * step;
+  }
+  return { defaults, sliders };
+}
+
 function _bdDefaultSlidersForSpec(spec) {
   const k = spec.kind;
   if (k === 'enclosure') {
@@ -393,44 +405,44 @@ function _bdDefaultSlidersForSpec(spec) {
     const H = _bdRound(parseLengthMm(spec.height, 36), 2);
     const w = _bdRound(parseLengthMm(spec.wall, 2.6), 2);
     const gap = _bdRound(parseLengthMm(spec.lidGap, 0), 2);
-    return {
-      defaults: { length: L, width: W, height: H, wall: w, lidGap: gap },
-      sliders: [
+    return _bdFitSliders(
+      { length: L, width: W, height: H, wall: w, lidGap: gap },
+      [
         { key: 'length', label: 'Length (mm)', min: Math.max(40, Math.floor(L - 50)), max: Math.max(180, Math.ceil(L + 60)), step: 2 },
         { key: 'width', label: 'Width (mm)', min: Math.max(30, Math.floor(W - 40)), max: Math.max(140, Math.ceil(W + 50)), step: 2 },
         { key: 'height', label: 'Height (mm)', min: Math.max(16, Math.floor(H - 18)), max: Math.max(80, Math.ceil(H + 40)), step: 2 },
         { key: 'wall', label: 'Wall (mm)', min: 1.6, max: 5.0, step: 0.2 },
         { key: 'lidGap', label: 'Explode Lid (mm)', min: 0, max: 45, step: 1 },
       ],
-    };
+    );
   }
   if (k === 'workbench') {
     const L = _bdRound(parseLengthMm(spec.length, 1524), 2);
     const D = _bdRound(parseLengthMm(spec.depth, 610), 2);
     const H = _bdRound(parseLengthMm(spec.height, 865), 2);
     const load = _bdRound(parseForceN(spec.load ?? spec.loadN, 1800), 2);
-    return {
-      defaults: { length: L, depth: D, height: H, load },
-      sliders: [
+    return _bdFitSliders(
+      { length: L, depth: D, height: H, load },
+      [
         { key: 'length', label: 'Length (mm)', min: 1100, max: 2400, step: 20 },
         { key: 'depth', label: 'Depth (mm)', min: 480, max: 900, step: 10 },
         { key: 'height', label: 'Height (mm)', min: 720, max: 1000, step: 15 },
         { key: 'load', label: 'Bench Load (N)', min: 400, max: 6000, step: 100 },
       ],
-    };
+    );
   }
   if (k === 'trailer') {
     const payload = _bdRound(parseMassKg(spec.payload ?? spec.payloadKg, 1134), 2);
     const axleOffsetPct = _bdRound(Number(spec.axleOffsetPct ?? 63), 2);
     const tongueLength = _bdRound(parseLengthMm(spec.tongueLength, 1150), 2);
-    return {
-      defaults: { payload, axleOffsetPct, tongueLength },
-      sliders: [
+    return _bdFitSliders(
+      { payload, axleOffsetPct, tongueLength },
+      [
         { key: 'payload', label: 'Payload (kg)', min: 300, max: 2200, step: 50 },
         { key: 'axleOffsetPct', label: 'Axle Position (%)', min: 50, max: 72, step: 0.5 },
         { key: 'tongueLength', label: 'Tongue Len (mm)', min: 850, max: 1600, step: 50 },
       ],
-    };
+    );
   }
   if (k === 'planter') {
     const useInterior = spec.interiorDepth !== undefined && spec.interiorDepth !== null && (spec.height === undefined || spec.height === null);
@@ -454,23 +466,23 @@ function _bdDefaultSlidersForSpec(spec) {
       defaults.soilDepth = _bdRound(parseLengthMm(spec.soilDepth, 350), 2);
       sliders.push({ key: 'soilDepth', label: 'Soil Depth (mm)', min: 100, max: 600, step: 10 });
     }
-    return { defaults, sliders };
+    return _bdFitSliders(defaults, sliders);
   }
   if (k === 'fountain') {
-    return {
-      defaults: {
+    return _bdFitSliders(
+      {
         basinRadius: _bdRound(parseLengthMm(spec.basinRadius, 210), 2),
         basinHeight: _bdRound(parseLengthMm(spec.basinHeight, 175), 2),
         draftDeg: _bdRound(parseAngleDeg(spec.draftDeg, 6), 2),
         moldGap: _bdRound(parseLengthMm(spec.moldGap, 70), 2),
       },
-      sliders: [
+      [
         { key: 'basinRadius', label: 'Basin Radius (mm)', min: 130, max: 320, step: 5 },
         { key: 'basinHeight', label: 'Basin Height (mm)', min: 110, max: 260, step: 5 },
         { key: 'draftDeg', label: 'Draft Angle (°)', min: 1, max: 14, step: 1 },
         { key: 'moldGap', label: 'Explode Mold (mm)', min: 0, max: 150, step: 5 },
       ],
-    };
+    );
   }
   return { defaults: {}, sliders: [] };
 }
@@ -1569,10 +1581,11 @@ function _bdBuildFountain(forge, raw) {
     { item: 'Silicone Mold Release Spray', qty: '1 can', note: 'Apply 2 coats before pour' },
   ]);
 
-  const report = asm.verify('cast_cement', { minDraftDeg: 3.0 });
-  if (draftDeg < 3) {
-    report.warnings.push(`Draft angle ${draftDeg.toFixed(1)}° < 3.0° risks concrete demolding tear-out.`);
-    report.hints.push('Increase draftDeg to >= 3° (typically 5–8° for sand/concrete casting).');
+  const minDraftDeg = Math.max(0.5, parseAngleDeg(raw.minDraftDeg, 3.0));
+  const report = asm.verify('cast_cement', { minDraftDeg });
+  if (draftDeg < minDraftDeg) {
+    report.warnings.push(`Draft angle ${draftDeg.toFixed(1)}° < ${minDraftDeg.toFixed(1)}° risks concrete demolding tear-out.`);
+    report.hints.push(`Increase draftDeg to >= ${minDraftDeg.toFixed(1)}° (typically 5–8° for sand/concrete casting).`);
     report.ok = false;
   }
   report.metrics.basinRadiusMm = _bdRound(R, 1);
@@ -1594,6 +1607,7 @@ function _bdBuildFountain(forge, raw) {
     basinHeight: _bdRound(H, 1),
     wallThick: _bdRound(tw, 1),
     draftDeg: _bdRound(draftDeg, 1),
+    ...(raw.minDraftDeg !== undefined ? { minDraftDeg: _bdRound(minDraftDeg, 1) } : {}),
     includePedestal,
     includeMold,
     moldMode,
@@ -1706,6 +1720,23 @@ function _bdBuildFrame(forge, raw) {
   return _bdAttachHelpers(report, { ...raw, kind: 'frame', title, material: defMatId, section: defSecId });
 }
 
+const _bdAssemblyPartKeys = new Set([
+  'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
+  'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
+  'cutouts', 'section', 'p0', 'p1', 'b', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
+  'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
+  'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
+  'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
+  'color', 'material', 'roughness', 'metalness', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
+]);
+const _bdAssemblyPartAliases = {
+  size: 'sx/sy/sz',
+  at: 'translate',
+  pos: 'translate',
+  position: 'translate',
+  rot: 'rotate',
+};
+
 function _bdBuildAssembly(forge, raw) {
   const { CrossSection, Solid, Catalog } = forge;
   const title = raw.title || 'Custom Assembly';
@@ -1713,14 +1744,35 @@ function _bdBuildAssembly(forge, raw) {
   const asm = forge.assembly(title, { bom: Array.isArray(raw.bom) ? raw.bom : [] });
   const solidMap = new Map();
   const modWarnings = [];
+  const partKeyWarnings = [];
+  const partKeyHints = [];
+  const isFlatSheetKit = Boolean(raw.polyNest?.items || raw.sheetNest?.items);
 
   for (let i = 0; i < (raw.parts || []).length; i++) {
     const p = raw.parts[i];
     const name = p.name || `part_${i + 1}`;
+    for (const pk of Object.keys(p || {})) {
+      if (_bdAssemblyPartKeys.has(pk)) continue;
+      let sug = _bdAssemblyPartAliases[pk.toLowerCase()] || null;
+      if (!sug) {
+        let bestD = 99;
+        for (const vk of _bdAssemblyPartKeys) {
+          const dist = _bdLevenshtein(pk.toLowerCase(), vk.toLowerCase());
+          if (dist <= 3 && dist < bestD) { bestD = dist; sug = vk; }
+        }
+      }
+      if (sug) {
+        partKeyWarnings.push(`Unknown assembly part "${name}" parameter "${pk}" was ignored (did you mean "${sug}"?).`);
+        partKeyHints.push(`Replace "${pk}" on assembly part "${name}" with "${sug}".`);
+      } else {
+        partKeyWarnings.push(`Unknown assembly part "${name}" parameter "${pk}" was ignored.`);
+        partKeyHints.push(`Check valid part fields in BUILDER_SCHEMAS.builders.assembly.params.parts.`);
+      }
+    }
     const matObj = p.material && Catalog.materials[p.material] ? Catalog.materials[p.material] : null;
     const meta = {
       name,
-      color: p.color || matObj?.color || [0.68, 0.72, 0.78],
+      color: _bdParseColor(p.color, matObj?.color || [0.68, 0.72, 0.78]),
       roughness: p.roughness ?? matObj?.roughness ?? 0.45,
       metalness: p.metalness ?? matObj?.metalness ?? 0.08,
       material: matObj?.name || p.material || 'generic',
@@ -1892,8 +1944,9 @@ function _bdBuildAssembly(forge, raw) {
     }
     solidMap.set(name, s);
     if (p.toolOnly === true) continue;
+    const autoSheetFloor = isFlatSheetKit && p.allowFloating === undefined && Math.abs(s.bbox().min[1]) <= 0.5;
     asm.add(s, {
-      allowFloating: p.allowFloating === true,
+      allowFloating: p.allowFloating === true || autoSheetFloor,
       allowOverlap: p.allowOverlap === true,
       exportable: p.exportable !== false,
     });
@@ -1918,6 +1971,10 @@ function _bdBuildAssembly(forge, raw) {
   for (const mw of modWarnings) {
     report.warnings.push(mw);
     report.hints.push('Reduce chamfer/fillet/shell size, adjust edgeFilter/minAngleDeg, or apply the modifier to a simpler primitive.');
+  }
+  for (let i = 0; i < partKeyWarnings.length; i++) {
+    report.warnings.push(partKeyWarnings[i]);
+    if (partKeyHints[i]) report.hints.push(partKeyHints[i]);
   }
   if (raw.polyNest?.items && typeof forge.nestPolygons === 'function') {
     const pn = forge.nestPolygons(

@@ -1128,4 +1128,109 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log(`  PASS  14. Planter depth/cleat/screw-joint fixes, non-masking connectivity, and 7-builder invariant sweep`);
 }
 
-console.log('\nALL 14 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 15. Eclectic 5-build dogfood fixes: assembly hex colors & part key validation, polyNest waste/SVG/floor-kit,
+//     3D bounding-sphere camera fit, dynamic slider bounds, fountain minDraftDeg, and full 88-candidate trailer optimize
+{
+  // 15a. Assembly hex colors parse to numeric RGB tuples matching requested hex
+  const colAsm = forge.design({
+    kind: 'assembly',
+    title: 'Hex Color Test',
+    parts: [
+      { name: 'dark', shape: 'box', sx: 20, sy: 20, sz: 20, restOnFloor: 0, color: '#262b34', material: 'petg' },
+      { name: 'orange', shape: 'box', sx: 20, sy: 20, sz: 20, placeOnTopOf: 'dark', color: '#ef6c20', material: 'pla' },
+    ],
+  });
+  const darkCol = colAsm.parts.find((p) => p.solid.name === 'dark').solid.color;
+  const orgCol = colAsm.parts.find((p) => p.solid.name === 'orange').solid.color;
+  assert.ok(Array.isArray(darkCol) && darkCol.length === 3 && Math.abs(darkCol[0] - 0x26 / 255) < 1e-3 && Math.abs(darkCol[2] - 0x34 / 255) < 1e-3, `Expected #262b34 RGB, got ${JSON.stringify(darkCol)}`);
+  assert.ok(Array.isArray(orgCol) && orgCol.length === 3 && Math.abs(orgCol[0] - 0xef / 255) < 1e-3 && Math.abs(orgCol[1] - 0x6c / 255) < 1e-3, `Expected #ef6c20 RGB, got ${JSON.stringify(orgCol)}`);
+
+  // 15b. polyNest CCW hole-area parity, compact SVG footer (3.175 mm, Rotated), autoSheetFloor vs elevated floating part
+  const cncSpec = {
+    kind: 'assembly',
+    domain: 'wood',
+    title: 'CNC Flat Kit',
+    parts: [
+      { name: 'speaker_baffle', shape: 'extrude', rings: [[[0, 0], [300, 0], [300, 300], [0, 300]], [[210, 150], [192, 192], [150, 210], [108, 192], [90, 150], [108, 108], [150, 90], [192, 108]]], height: 18, restOnFloor: 0, translate: [0, 0, 0], material: 'baltic_birch_ply' },
+      { name: 'U2', shape: 'extrude', rings: [[[0, 0], [240, 0], [240, 110], [185, 110], [185, 45], [55, 45], [55, 110], [0, 110]]], height: 18, restOnFloor: 0, translate: [340, 0, 0], material: 'baltic_birch_ply' },
+    ],
+    polyNest: {
+      items: [
+        { label: 'speaker_baffle', rings: [[[0, 0], [300, 0], [300, 300], [0, 300]], [[210, 150], [192, 192], [150, 210], [108, 192], [90, 150], [108, 108], [150, 90], [192, 108]]] },
+        { label: 'U2', rings: [[[0, 0], [240, 0], [240, 110], [185, 110], [185, 45], [55, 45], [55, 110], [0, 110]]] },
+      ],
+      sheetW: 1220, sheetH: 610, kerf: 3.175, margin: 8, rotationSteps: 4, allowHoles: true,
+    },
+  };
+  const cnc = forge.design(cncSpec);
+  assert.equal(cnc.ok, true, `CNC flat kit failed ok: ${cnc.warnings.join('; ')}`);
+  assert.equal(cnc.detachedParts.length, 0, `Floor-seated CNC kit must not flag detachedParts: ${JSON.stringify(cnc.detachedParts)}`);
+  assert.ok(Math.abs(cnc.sheetNest.wastePct - cnc.sheetNest.sheets[0].wastePct) < 0.05, `wastePct mismatch: overall=${cnc.sheetNest.wastePct} vs sheet0=${cnc.sheetNest.sheets[0].wastePct}`);
+  const narrowSvg = cnc.toSheetNestSVG({ width: 560, columns: 1 });
+  assert.ok(narrowSvg.includes('Kerf: 3.175 mm'), `Expected exact 3-decimal kerf in SVG footer`);
+  assert.ok(narrowSvg.includes('>Rotated<') && !narrowSvg.includes('Rotated 90°'), `Polygon nest SVG must label rotation as Rotated`);
+  assert.ok(narrowSvg.includes('Polygon Nest · mm'), `Expected compact polygon nest footer label at width 560`);
+  const cncFloat = forge.design({
+    ...cncSpec,
+    parts: [...cncSpec.parts, { name: 'sky_tab', shape: 'box', sx: 20, sy: 10, sz: 20, translate: [0, 50, 0] }],
+  });
+  assert.equal(cncFloat.detachedParts.length, 1, `Elevated part in flat-sheet kit must still trigger detachedParts`);
+  assert.equal(cncFloat.detachedParts[0].part, 'sky_tab');
+
+  // 15c. Nested assembly.parts[] unknown key validation with alias suggestions
+  const badPartKeys = forge.design({
+    kind: 'assembly',
+    parts: [{ name: 'blk', shape: 'box', size: [40, 20, 40], at: [0, 10, 0] }],
+  });
+  assert.ok(badPartKeys.warnings.some((w) => w.includes('"size"') && w.includes('sx/sy/sz')), `Expected size->sx/sy/sz warning: ${JSON.stringify(badPartKeys.warnings)}`);
+  assert.ok(badPartKeys.warnings.some((w) => w.includes('"at"') && w.includes('translate')), `Expected at->translate warning: ${JSON.stringify(badPartKeys.warnings)}`);
+
+  // 15d. Tall 3D frame camera auto-fit covers full bounding sphere
+  const carport = forge.design({
+    kind: 'frame',
+    nodes: {
+      FL_B: [0, 0, 0], FL_T: [0, 2600, 0], FR_B: [3600, 0, 0], FR_T: [3600, 2600, 0],
+      BL_B: [0, 0, 2800], BL_T: [0, 2100, 2800], BR_B: [3600, 0, 2800], BR_T: [3600, 2100, 2800],
+    },
+    supports: { FL_B: 'fixed', FR_B: 'fixed', BL_B: 'fixed', BR_B: 'fixed' },
+    members: [
+      { name: 'c1', ni: 'FL_B', nj: 'FL_T' }, { name: 'c2', ni: 'FR_B', nj: 'FR_T' },
+      { name: 'c3', ni: 'BL_B', nj: 'BL_T' }, { name: 'c4', ni: 'BR_B', nj: 'BR_T' },
+      { name: 'h1', ni: 'FL_T', nj: 'FR_T' }, { name: 'h2', ni: 'BL_T', nj: 'BR_T' },
+    ],
+    loads: [{ kind: 'nodal', target: 'FL_T', dir: 'FY', mag: -500 }],
+  });
+  const minFitDist = 0.5 * Math.hypot(3651, 2651, 2851) / Math.sin((21 * Math.PI) / 180);
+  assert.ok(carport.camera.dist >= minFitDist, `Expected camera.dist=${carport.camera.dist} >= ${minFitDist}`);
+
+  // 15e. Fountain minDraftDeg propagated directly & via optimize; dynamic slider expands for 16 in bowl
+  const fnt5 = forge.design({ kind: 'fountain', basinRadius: '16 in', basinHeight: '5.5 in', wallThick: '2 in', draftDeg: 5, minDraftDeg: 5, includeMold: true, moldMode: 'boolean' });
+  assert.equal(fnt5.dfm.minDraftReqDeg, 5, `Expected dfm.minDraftReqDeg=5, got ${fnt5.dfm.minDraftReqDeg}`);
+  const fntOpt = await forge.optimize(
+    { kind: 'fountain', basinRadius: '16 in', basinHeight: '5.5 in', wallThick: '2 in', draftDeg: 2, includePedestal: true, includeMold: true, moldMode: 'boolean', moldGap: '3 in' },
+    { goals: { minDraftDeg: 5, zeroUndercuts: true, zeroShallowDraft: true, maxWeightKg: 80 }, lock: ['basinRadius', 'includePedestal'], objective: 'mass' },
+  );
+  assert.equal(fntOpt.metAllConstraints, true, `fntOpt failed: ${fntOpt.explanation}`);
+  assert.equal(fntOpt.bestReport.dfm.minDraftReqDeg, 5, `Expected optimized dfm.minDraftReqDeg=5, got ${fntOpt.bestReport.dfm.minDraftReqDeg}`);
+  const fntCm = specToCodemode(fntOpt.bestSpec);
+  const fntMeta = JSON.parse(fntCm.match(/export const meta = (\{[\s\S]*?\n\});/)[1]);
+  const rSlider = fntMeta.sliders.find((s) => s.key === 'basinRadius');
+  assert.ok(rSlider && rSlider.max >= 406.4, `Expected basinRadius slider max >= 406.4, got ${JSON.stringify(rSlider)}`);
+
+  // 15f. Multi-combo trailer default optimize evaluates all 88 grid candidates (no stride truncation)
+  const trOpt = await forge.optimize(
+    {
+      kind: 'trailer',
+      deckLength: '6.5 ft', deckWidth: '4 ft', tongueLength: '54 in', axleOffsetPct: 62, payload: '1800 lb',
+      railSection: 'shs_1_5x1_5x0120', crossSection: 'shs_1_5x1_5x0120',
+      combos: { LC1_Highway: { Dead: 1.0, Payload: 1.5 }, LC2_Offroad_Bump: { Dead: 1.0, Payload: 2.5 } },
+    },
+    { goals: { minSafetyFactor: 2.5, minJointSF: 2.0, tongueWeightRange: [11, 14] }, lock: ['deckLength', 'deckWidth', 'tongueLength'], objective: 'mass', direction: 'min' },
+  );
+  assert.equal(trOpt.metAllConstraints, true, `trOpt failed: ${trOpt.explanation}`);
+  assert.ok(!trOpt.explanation.includes('stride-sampled'), `Expected all 88 trailer candidates evaluated without stride sampling, got: ${trOpt.explanation}`);
+
+  console.log(`  PASS  15. Eclectic dogfood fixes (hex colors, polyNest waste/SVG/floor-kit, part keys, camera fit, minDraftDeg, sliders, 88-eval trailer)`);
+}
+
+console.log('\nALL 15 BLIND-EVAL REGRESSION TESTS PASSED!');

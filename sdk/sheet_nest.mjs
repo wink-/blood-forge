@@ -350,6 +350,29 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
   const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm · WASTE ${_snFmt(data.wastePct, 1)}%`;
   const fy = totalH - footerH;
 
+  const isPoly = nestResult?.packingMode === 'polygon';
+  const kerfLabel = _snFmt(data.kerf, 3);
+  const rotLegend = isPoly ? 'Rotated' : 'Rotated 90°';
+  const footerSvg = totalW < 760
+    ? [
+        `<rect x="14" y="${_snFmt(fy + 11)}" width="18" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>`,
+        `<text x="38" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Margin (${_snFmt(data.margin, 1)} mm)</text>`,
+        `<text x="162" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+        `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
+        `<text x="285" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+        `<text x="298" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? 'Polygon Nest · mm' : 'MaxRects · mm'}</text>`,
+      ].join('\n  ')
+    : [
+        `<rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>`,
+        `<text x="42" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>`,
+        `<text x="235" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+        `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
+        `<text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+        `<text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? 'Blood Polygon Nest · Top-left origin · mm' : 'MaxRects BSSF · Top-left origin · mm'}</text>`,
+      ].join('\n  ');
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${_snFmt(totalW, 0)}" height="${_snFmt(totalH, 0)}" viewBox="0 0 ${_snFmt(totalW, 0)} ${_snFmt(totalH, 0)}">
   <defs>
@@ -365,12 +388,6 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
   <text x="${_snFmt(totalW - 14, 0)}" y="26" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_snEscXml(headerStats)}</text>
   ${body.join('\n  ')}
   <line x1="0" y1="${_snFmt(fy, 0)}" x2="${_snFmt(totalW, 0)}" y2="${_snFmt(fy, 0)}" stroke="#253145" stroke-width="1"/>
-  <rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>
-  <text x="42" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>
-  <text x="235" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${_snFmt(data.kerf, 2)} mm</text>
-  <rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>
-  <text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>
-  <text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Rotated 90°</text>
-  <text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${nestResult?.packingMode === 'polygon' ? 'Blood Polygon Nest · Top-left origin · mm' : 'MaxRects BSSF · Top-left origin · mm'}</text>
+  ${footerSvg}
 </svg>`;
 }

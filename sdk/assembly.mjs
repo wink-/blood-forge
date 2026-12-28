@@ -459,10 +459,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const sy = hasBounds ? maxY - minY : 0;
       const sz = hasBounds ? maxZ - minZ : 0;
       const maxDim = Math.max(sx, sy, sz, 50);
+      const boundRadius = hasBounds ? 0.5 * Math.hypot(sx, sy, sz) : 50;
+      const fitDist = Math.max(maxDim * 1.65, (boundRadius / Math.sin((21 * Math.PI) / 180)) * 1.08);
       const camera = {
         yaw: 0.68,
         pitch: 0.42,
-        dist: maxDim * 1.65,
+        dist: fitDist,
         target: hasBounds ? [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] : [0, 0, 0],
       };
 

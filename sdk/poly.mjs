@@ -1303,9 +1303,9 @@ export function createPolyApi(ex) {
           for (let k = st, j = en - 1; k < en; j = k++) {
             acc += cs.xy[j * 2] * cs.xy[k * 2 + 1] - cs.xy[k * 2] * cs.xy[j * 2 + 1];
           }
-          sum += 0.5 * acc;
+          sum += (r === 0 ? Math.abs(acc) : -Math.abs(acc)) * 0.5;
         }
-        return Math.abs(sum);
+        return Math.max(0, sum);
       };
       for (let i = 0; i < expanded.length; i++) {
         const b = i * 8;
