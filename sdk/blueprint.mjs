@@ -126,7 +126,8 @@ function _bpApplyExplode(entries, opts = {}) {
     return { entries, exploded: false, factor: 0 };
   }
   const origParts = entries.map((e) => e.solid);
-  const b = _bpComputeBounds(origParts);
+  const realOrigParts = origParts.filter((s) => s?.role !== 'keepout');
+  const b = _bpComputeBounds(realOrigParts.length > 0 ? realOrigParts : origParts);
   const maxSpan = Math.max(b.sx, b.sy, b.sz, 50);
   const aabbs = origParts.map((s) => _bpSolidAabb(s));
   const centroids = aabbs.map((bb) => {
@@ -142,25 +143,53 @@ function _bpApplyExplode(entries, opts = {}) {
     const key = `${Math.round(px * 1000)}|${Math.round(py * 1000)}|${Math.round(pz * 1000)}`;
     const rank = seenKeyCounts.get(key) || 0;
     seenKeyCounts.set(key, rank + 1);
-    const dx = (px - b.cx) * factor * 0.65;
-    let dy = (py - b.cy) * factor * 0.65 + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
-    let dz = (pz - b.cz) * factor * 0.65;
-    if (bb) {
-      const psx = bb[3] - bb[0];
-      const psy = bb[4] - bb[1];
-      const psz = bb[5] - bb[2];
-      const isTopPlate = (psy < Math.max(psx, psz) * 0.15 && (psx * psz) > (b.sx * b.sz * 0.22) && bb[4] >= b.maxY - b.sy * 0.18)
-        || nm === 'deck_plate'
-        || nm === 'birch_benchtop'
-        || nm === 'enclosure_lid'
-        || nm === 'lid_seal_lip';
-      if (isTopPlate) {
-        const extraDy = Math.max(b.sy * 0.22, Math.max(b.sx, b.sz) * 0.16) * factor;
-        dy += nm === 'lid_seal_lip' ? extraDy * 0.85 : extraDy;
+    let dx = 0;
+    let dy = 0;
+    let dz = 0;
+    const ed = Array.isArray(s.explodeDir) && s.explodeDir.length === 3
+      ? s.explodeDir.map(Number)
+      : null;
+    const edLen = ed && ed.every(Number.isFinite) ? Math.hypot(ed[0], ed[1], ed[2]) : 0;
+    if (edLen > 1e-6) {
+      const mag = factor * maxSpan * 0.55;
+      dx = (ed[0] / edLen) * mag;
+      dy = (ed[1] / edLen) * mag;
+      dz = (ed[2] / edLen) * mag;
+    } else {
+      dx = (px - b.cx) * factor * 0.65;
+      dy = (py - b.cy) * factor * 0.65 + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
+      dz = (pz - b.cz) * factor * 0.65;
+      if (bb) {
+        const psx = bb[3] - bb[0];
+        const psy = bb[4] - bb[1];
+        const psz = bb[5] - bb[2];
+        const isTopPlate = (psy < Math.max(psx, psz) * 0.15 && (psx * psz) > (b.sx * b.sz * 0.22) && bb[4] >= b.maxY - b.sy * 0.18)
+          || nm === 'deck_plate'
+          || nm === 'birch_benchtop'
+          || nm === 'enclosure_lid'
+          || nm === 'lid_seal_lip';
+        if (isTopPlate) {
+          const extraDy = Math.max(b.sy * 0.22, Math.max(b.sx, b.sz) * 0.16) * factor;
+          dy += nm === 'lid_seal_lip' ? extraDy * 0.85 : extraDy;
+        } else if (s?.role !== 'keepout') {
+          const isFlatRingLike = psy < 0.22 * Math.max(psx, psz);
+          const xzDist = Math.hypot(px - b.cx, pz - b.cz);
+          const hasTallerPartBelow = origParts.some((other, j) => {
+            if (j === i || other?.role === 'keepout') return false;
+            const ob = aabbs[j];
+            if (!ob) return false;
+            const osy = ob[4] - ob[1];
+            return osy > psy && ob[1] < bb[1] - 2.0;
+          });
+          if (isFlatRingLike && xzDist <= 0.15 * maxSpan && py < b.cy - 0.05 * b.sy && hasTallerPartBelow) {
+            dy = Math.max(Math.abs(py - b.cy) * factor * 0.65, b.sy * 0.1 * factor)
+              + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
+          }
+        }
       }
-    }
-    if (nm.includes('tire') || nm.includes('rim')) {
-      dz *= 1.4;
+      if (nm.includes('tire') || nm.includes('rim')) {
+        dz *= 1.4;
+      }
     }
     const srcV = s.verts;
     if (typeof s.translate === 'function') {
@@ -815,9 +844,10 @@ function _bpBuildFeaMap(input, parts, opts) {
       }
     }
   }
+  const isWoodDefault = input?.domain === 'wood' || input?.domain === 'wood_frame';
   const colorByFea = opts.colorBy === 'fea'
     ? matchedFeaCount > 0
-    : (opts.colorBy === undefined && !opts.pose && matchedExactCount > 0);
+    : (opts.colorBy === undefined && !opts.pose && !isWoodDefault && matchedExactCount > 0);
   return { feaByName, colorByFea, feaLegendRight };
 }
 
@@ -1199,9 +1229,85 @@ function _bpDrawDashedLine(drawLine, x0, y0, x1, y1, clip, rgb, dashLen = 6, gap
   }
 }
 
+function _bpEdgeKey(x0, y0, z0, x1, y1, z1) {
+  const k0 = `${Math.round(x0 * 1000)},${Math.round(y0 * 1000)},${Math.round(z0 * 1000)}`;
+  const k1 = `${Math.round(x1 * 1000)},${Math.round(y1 * 1000)},${Math.round(z1 * 1000)}`;
+  return k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+}
+
+function _bpExtractSilhouetteEdges(solid, viewDir, skipKeys = null) {
+  const v = solid?.verts;
+  const t = solid?.tris;
+  if (!v || v.length < 3 || !t || t.length < 3) return [];
+  let dvx = 0, dvy = 0, dvz = 1;
+  if (Array.isArray(viewDir) && viewDir.length === 3) {
+    const dLen = Math.hypot(viewDir[0], viewDir[1], viewDir[2]);
+    if (dLen > 1e-10) {
+      dvx = viewDir[0] / dLen;
+      dvy = viewDir[1] / dLen;
+      dvz = viewDir[2] / dLen;
+    }
+  }
+  const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+  const edgeMap = new Map();
+  const nVerts = Math.floor(v.length / 3);
+  for (let i = 0; i + 2 < t.length; i += 3) {
+    const ia = t[i], ib = t[i + 1], ic = t[i + 2];
+    if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
+    const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
+    const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
+    const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const wx = cx - ax, wy = cy - ay, wz = cz - az;
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-10) continue;
+    const dot = (nx * dvx + ny * dvy + nz * dvz) / nLen;
+    const sign = dot > 1e-6 ? 1 : (dot < -1e-6 ? -1 : 0);
+    if (sign === 0) continue;
+    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
+    const keys = [keyOf(ax, ay, az), keyOf(bx, by, bz), keyOf(cx, cy, cz)];
+    for (let e = 0; e < 3; e++) {
+      const p0 = pts[e];
+      const p1 = pts[(e + 1) % 3];
+      const k0 = keys[e];
+      const k1 = keys[(e + 1) % 3];
+      if (k0 === k1) continue;
+      const eKey = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+      if (skipKeys && skipKeys.has(eKey)) continue;
+      let rec = edgeMap.get(eKey);
+      if (!rec) {
+        rec = { ax: p0[0], ay: p0[1], az: p0[2], bx: p1[0], by: p1[1], bz: p1[2], hasFront: sign > 0, hasBack: sign < 0 };
+        edgeMap.set(eKey, rec);
+      } else {
+        if (sign > 0) rec.hasFront = true;
+        if (sign < 0) rec.hasBack = true;
+      }
+    }
+  }
+  const out = [];
+  for (const rec of edgeMap.values()) {
+    if (rec.hasFront && rec.hasBack) {
+      out.push([rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]);
+    }
+  }
+  if (out.length > 600) {
+    out.sort((e1, e2) => {
+      const d1 = (e1[3] - e1[0]) ** 2 + (e1[4] - e1[1]) ** 2 + (e1[5] - e1[2]) ** 2;
+      const d2 = (e2[3] - e2[0]) ** 2 + (e2[4] - e2[1]) ** 2 + (e2[5] - e2[2]) ** 2;
+      return d2 - d1;
+    });
+    return out.slice(0, 600);
+  }
+  return out;
+}
+
 function _bpRenderKeepoutWireOps(keepoutParts, allParts, box, drawLine, pad = 42, rgb = [56, 189, 248], edgeCache = null) {
   if (!keepoutParts || keepoutParts.length === 0) return;
   const proj = _bpPanelProjector(allParts, box, pad);
+  const viewDir = box.dir || [0, 0, 1];
   const clip = [box.x + 2, box.y + 2, box.x + box.w - 2, box.y + box.h - 2];
   for (const s of keepoutParts) {
     let edges = edgeCache ? edgeCache.get(s) : null;
@@ -1209,8 +1315,15 @@ function _bpRenderKeepoutWireOps(keepoutParts, allParts, box, drawLine, pad = 42
       edges = _bpExtractWireEdges(s, 20);
       if (edgeCache) edgeCache.set(s, edges);
     }
+    const skipKeys = new Set();
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
+      skipKeys.add(_bpEdgeKey(e[0], e[1], e[2], e[3], e[4], e[5]));
+    }
+    const silEdges = _bpExtractSilhouetteEdges(s, viewDir, skipKeys);
+    const allEdges = silEdges.length > 0 ? edges.concat(silEdges) : edges;
+    for (let i = 0; i < allEdges.length; i++) {
+      const e = allEdges[i];
       const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
       const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
       _bpDrawDashedLine(drawLine, px0, py0, px1, py1, clip, rgb, 6, 4);
@@ -1241,7 +1354,8 @@ function _bpConvexHull2D(pts) {
 function _bpRenderKeepoutSvg(keepoutParts, allParts, box, pad = 42, edgeCache = null) {
   if (!keepoutParts || keepoutParts.length === 0) return '';
   const proj = _bpPanelProjector(allParts, box, pad);
-  const [vx, vy, vz] = box.dir || [0, 0, 1];
+  const viewDir = box.dir || [0, 0, 1];
+  const [vx, vy, vz] = viewDir;
   const chunks = [];
   for (const s of keepoutParts) {
     const v = s?.verts;
@@ -1285,8 +1399,15 @@ function _bpRenderKeepoutSvg(keepoutParts, allParts, box, pad = 42, edgeCache = 
       edges = _bpExtractWireEdges(s, 20);
       if (edgeCache) edgeCache.set(s, edges);
     }
+    const skipKeys = new Set();
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
+      skipKeys.add(_bpEdgeKey(e[0], e[1], e[2], e[3], e[4], e[5]));
+    }
+    const silEdges = _bpExtractSilhouetteEdges(s, viewDir, skipKeys);
+    const allEdges = silEdges.length > 0 ? edges.concat(silEdges) : edges;
+    for (let i = 0; i < allEdges.length; i++) {
+      const e = allEdges[i];
       const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
       const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
       chunks.push(`<line x1="${_bpFmt(px0)}" y1="${_bpFmt(py0)}" x2="${_bpFmt(px1)}" y2="${_bpFmt(py1)}" stroke="#38bdf8" stroke-dasharray="5,3" stroke-width="1" stroke-opacity="0.82"/>`);
@@ -1479,6 +1600,8 @@ function _bpNormFontText(str) {
     .replace(/[·•]/g, ' - ')
     .replace(/[—–]/g, '-')
     .replace(/[°]/g, 'DEG')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
     .replace(/[^\x20-\x7E]/g, ' ')
     .toUpperCase();
 }
@@ -1896,7 +2019,10 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
       throw new Error(`Unknown poseB "${reqB}". Available: base, ${poseKeys.join(', ')}`);
     }
   } else {
-    poseBKey = poseKeys.find((k) => /fold|retract|clos|stow/i.test(k)) || poseKeys[0];
+    const nonIntermediate = poseKeys.filter((k) => !/^(deployed|base|home|rest|zero|0deg)$/i.test(k) && !/half|mid|_45|45deg|partial/i.test(k));
+    const pool = nonIntermediate.length > 0 ? nonIntermediate : poseKeys;
+    const termRe = /fold.*90|folded$|stow|retract|exten|open|jounce|flip.*180|180/i;
+    poseBKey = pool.find((k) => termRe.test(k)) || (nonIntermediate.length > 0 ? nonIntermediate[nonIntermediate.length - 1] : poseKeys[poseKeys.length - 1]);
     poseBIsBase = false;
   }
 

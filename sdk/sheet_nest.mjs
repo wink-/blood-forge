@@ -641,6 +641,8 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
   const fy = totalH - footerH;
 
   const isPoly = nestResult?.packingMode === 'polygon';
+  const useSpacingLabel = isPoly || opts.spacingLabel === true;
+  const gapPrefix = useSpacingLabel ? 'Part spacing' : 'Kerf';
   const kerfLabel = _snFmt(data.kerf, 3);
   const hasRotated = data.sheets.some((s) => s.parts.some((p) => p.rotated));
   const rotLegend = isPoly ? 'Rotated' : 'Rotated 90°';
@@ -656,7 +658,7 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
     const marginLbl = totalW < 760
       ? (unitMode === 'both' ? `Margin: ${marginTxt}` : `Margin (${marginTxt})`)
       : (unitMode === 'both' ? `Usable margin: ${marginTxt}` : `Usable margin (${marginTxt})`);
-    const kerfLbl = `Kerf: ${kerfTxt}`;
+    const kerfLbl = `${gapPrefix}: ${kerfTxt}`;
     const swatchW = totalW < 760 ? 18 : 22;
     let fx = 14;
     footerItems = [
@@ -680,26 +682,30 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
       : (isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`);
     footerItems.push(`<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${brandTxt}</text>`);
   } else {
+    const gapText = `${gapPrefix}: ${kerfLabel} mm`;
+    const gapX = totalW < 760 ? 162 : 235;
+    const minRotX = totalW < 760 ? 278 : 355;
+    const rotX = Math.max(minRotX, Math.round(gapX + gapText.length * 6.2 + 16));
     footerItems = totalW < 760
       ? [
           `<rect x="14" y="${_snFmt(fy + 11)}" width="18" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
           `<text x="38" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Margin (${_snFmt(data.margin, 1)} mm)</text>`,
-          `<text x="162" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+          `<text x="${gapX}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${_snEscXml(gapText)}</text>`,
           ...(hasRotated ? [
-            `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
-            `<text x="285" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-            `<text x="298" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+            `<rect x="${rotX}" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
+            `<text x="${rotX + 7}" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+            `<text x="${rotX + 20}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
           ] : []),
           `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Polygon Nest · ${unitLabel}` : `MaxRects · ${unitLabel}`}</text>`,
         ]
       : [
           `<rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
           `<text x="42" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>`,
-          `<text x="235" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+          `<text x="${gapX}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${_snEscXml(gapText)}</text>`,
           ...(hasRotated ? [
-            `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
-            `<text x="362" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-            `<text x="375" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+            `<rect x="${rotX}" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
+            `<text x="${rotX + 7}" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+            `<text x="${rotX + 20}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
           ] : []),
           `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`}</text>`,
         ];

@@ -17,6 +17,20 @@ function _pkIsNum(v) {
   return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 }
 
+const _PK_LENGTH_METRIC_KEYS = new Set([
+  'interiorDepthMm',
+  'soilDepthMm',
+  'floorTopYMm',
+  'legClearanceMm',
+  'topOpeningWidthMm',
+  'drainSideVoidMm',
+  'stockLenMm',
+  'deflectionLimitMm',
+  'tireClearanceMm',
+  'slatRipHeightMm',
+  'drainRipWidthMm',
+]);
+
 function _pkIsPoint(p) {
   if (Array.isArray(p)) return p.length >= 2 && p.length <= 3 && p.every((v) => typeof v === 'number' && Number.isFinite(v));
   return Boolean(p && typeof p === 'object' && !Array.isArray(p) && typeof p.x === 'number' && typeof p.y === 'number');
@@ -231,10 +245,17 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     lines.push('| Metric | Value |');
     lines.push('| --- | ---: |');
     for (const [k, v] of metricEntries) {
-      const disp = (k === 'minBucklingSF' && Number(v) >= 998.5 && noCompBuckling)
-        ? 'N/A (no compression)'
-        : v;
-      lines.push(`| \`${_pkEsc(k)}\` | ${_pkEsc(disp)} |`);
+      let label = k;
+      let disp;
+      if (k === 'minBucklingSF' && Number(v) >= 998.5 && noCompBuckling) {
+        disp = 'N/A (no compression)';
+      } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
+        label = k.replace(/Mm$/, '');
+        disp = fmtLen(v, 1);
+      } else {
+        disp = v;
+      }
+      lines.push(`| \`${_pkEsc(label)}\` | ${_pkEsc(disp)} |`);
     }
     lines.push('');
   }
@@ -280,7 +301,8 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
         lines.push('| Hotspot Member | Section | Material | Peak σvM (MPa) | SF | Utilization |');
         lines.push('| --- | --- | --- | ---: | ---: | ---: |');
         for (const h of hotspots) {
-          lines.push(`| \`${_pkEsc(h.name)}\` | ${_pkEsc(h.section)} | ${_pkEsc(h.material)} | ${h.peakVmStress} | ${h.safetyFactor} | ${(h.peakUtilization * 100).toFixed(1)}% |`);
+          const secStr = (h.section && typeof h.section === 'object') ? (h.section.name || JSON.stringify(h.section)) : String(h.section ?? '—');
+          lines.push(`| \`${_pkEsc(h.name)}\` | ${_pkEsc(secStr)} | ${_pkEsc(h.material)} | ${h.peakVmStress} | ${h.safetyFactor} | ${(h.peakUtilization * 100).toFixed(1)}% |`);
         }
       }
       const env = r.feaEnvelopes || r.fea.envelopes;
@@ -296,9 +318,49 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
         for (const c of env.combos) {
           const star = c.name === env.governingStressCombo ? ' ★' : '';
           const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember)
-            ? 'N/A (999)'
-            : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`;
+            ? 'N/A (no compression)'
+            : (c.minBucklingSF >= 998.5 && c.governingBucklingMember
+              ? `>999 (\`${_pkEsc(c.governingBucklingMember)}\`)`
+              : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`);
           lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDispCell(c.maxDisp)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
+        }
+      }
+      const bk = r.feaBuckling || r.fea.buckling;
+      if (bk && Array.isArray(bk.members)) {
+        const compressed = bk.members
+          .filter((m) => m && Number(m.pCompN ?? m.pComp ?? 0) > 1e-6)
+          .sort((a, b) => (
+            (Number(a.bucklingSF ?? Infinity) - Number(b.bucklingSF ?? Infinity))
+            || String(a.name ?? '').localeCompare(String(b.name ?? ''))
+          ));
+        if (compressed.length > 0) {
+          const maxRows = 24;
+          lines.push('');
+          lines.push('### Euler Buckling Check (All Compressed Members)');
+          lines.push('');
+          lines.push('| Member | K_eff | KL/r | P_comp (N) | P_cr (N) | Buckling SF | Axis |');
+          lines.push('| --- | ---: | ---: | ---: | ---: | ---: | :---: |');
+          for (const m of compressed.slice(0, maxRows)) {
+            const pComp = Number(m.pCompN ?? m.pComp ?? 0);
+            const pCrRaw = m.pCrN ?? m.pCr;
+            const kEffStr = _pkIsNum(m.kEff)
+              ? ((_pkIsNum(m.ky) && _pkIsNum(m.kz) && Math.abs(Number(m.ky) - Number(m.kz)) > 1e-3)
+                ? `${Number(m.kEff).toFixed(2)} (y:${Number(m.ky).toFixed(2)}/z:${Number(m.kz).toFixed(2)})`
+                : Number(m.kEff).toFixed(2))
+              : '—';
+            const slendStr = _pkIsNum(m.slenderness) ? Number(m.slenderness).toFixed(1) : '—';
+            const pCrStr = _pkIsNum(pCrRaw) ? Number(pCrRaw).toFixed(1) : '—';
+            const sfStr = _pkIsNum(m.bucklingSF)
+              ? (Number(m.bucklingSF) >= 998.5 ? '>999' : Number(m.bucklingSF).toFixed(2))
+              : '—';
+            const axisStr = _pkEsc(m.critAxis || m.axis || '—');
+            lines.push(`| \`${_pkEsc(m.name || '—')}\` | ${kEffStr} | ${slendStr} | ${pComp.toFixed(1)} | ${pCrStr} | ${sfStr} | ${axisStr} |`);
+          }
+          if (compressed.length > maxRows) {
+            const omitted = compressed.length - maxRows;
+            lines.push('');
+            lines.push(`*Showing lowest ${maxRows} of ${compressed.length} compressed members sorted by ascending Buckling SF (${omitted} additional member${omitted === 1 ? '' : 's'} omitted).*`);
+          }
         }
       }
       const joints = r.feaJoints || r.fea.joints;
@@ -470,6 +532,42 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     lines.push('');
   }
 
+  // Tipping & Stability
+  if (r.stability && typeof r.stability === 'object') {
+    const st = r.stability;
+    const stStatus = st.ok === false ? 'FAIL' : 'PASS';
+    lines.push('## Tipping & Stability Check');
+    lines.push('');
+    lines.push(`- **Status:** ${stStatus}`);
+    if (_pkIsNum(st.totalMassKg)) {
+      const mk = Number(st.totalMassKg);
+      lines.push(`- **Total Mass:** ${mk.toFixed(1)} kg (${(mk / 0.45359237).toFixed(0)} lb)`);
+    }
+    if (Array.isArray(st.cgMm) && st.cgMm.length === 3 && st.cgMm.every(_pkIsNum)) {
+      lines.push(`- **CG Coordinates (X, Y, Z):** (${fmtLen(st.cgMm[0], 1)}, ${fmtLen(st.cgMm[1], 1)}, ${fmtLen(st.cgMm[2], 1)})`);
+    }
+    if (_pkIsNum(st.tippingForceN)) {
+      const tf = Number(st.tippingForceN);
+      lines.push(`- **Tipping Force:** ${tf.toFixed(1)} N (${(tf / 4.4482216).toFixed(1)} lbf)`);
+    }
+    if (_pkIsNum(st.heightYMm)) {
+      lines.push(`- **Height:** ${fmtLen(st.heightYMm, 1)}`);
+    }
+    if (_pkIsNum(st.minTippingSF)) {
+      const sfVal = Number(st.minTippingSF);
+      const sfStr = sfVal >= 998.5 ? '>999' : sfVal.toFixed(2);
+      const tgtStr = _pkIsNum(st.minTippingSFTarget) ? ` (target ≥ ${Number(st.minTippingSFTarget).toFixed(2)})` : '';
+      lines.push(`- **Min Tipping SF:** ${sfStr}${tgtStr}`);
+    }
+    if (st.governingDirection !== undefined && st.governingDirection !== null) {
+      const dirStr = Array.isArray(st.governingDirection)
+        ? `[${st.governingDirection.map((v) => (_pkIsNum(v) ? Number(v).toFixed(2) : v)).join(', ')}]`
+        : String(st.governingDirection);
+      lines.push(`- **Governing Direction:** \`${_pkEsc(dirStr)}\``);
+    }
+    lines.push('');
+  }
+
   // DFM Summary
   if (r.dfm && typeof r.dfm === 'object') {
     lines.push('## Manufacturing (DFM) Check');
@@ -561,8 +659,49 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   }
 
   // 1D Cut-List
-  if (r.cutList && Array.isArray(r.cutList.sticks) && r.cutList.sticks.length > 0) {
-    const cl = r.cutList;
+  let cl = (r.cutList && Array.isArray(r.cutList.sticks) && r.cutList.sticks.length > 0)
+    ? r.cutList
+    : null;
+  const clBySecEntries = (r.cutListsBySection && typeof r.cutListsBySection === 'object')
+    ? Object.entries(r.cutListsBySection).filter(([, scl]) => scl && Array.isArray(scl.sticks) && scl.sticks.length > 0)
+    : [];
+  if (!cl && clBySecEntries.length > 0) {
+    const sticks = [];
+    let totalStockLen = 0;
+    let totalUsedLen = 0;
+    let maxEndTrim = 0;
+    let kerfVal = Number.isFinite(Number(r.cutList?.kerf)) ? Number(r.cutList.kerf) : null;
+    let firstStockLen = null;
+    for (const [sec, scl] of clBySecEntries) {
+      if (kerfVal === null && Number.isFinite(Number(scl.kerf))) kerfVal = Number(scl.kerf);
+      if (firstStockLen === null && Number.isFinite(Number(scl.stockLen))) firstStockLen = Number(scl.stockLen);
+      if (_pkIsNum(scl.endTrim)) maxEndTrim = Math.max(maxEndTrim, Number(scl.endTrim));
+      const secStockLen = Number(scl.stockLen) || 0;
+      totalStockLen += Number.isFinite(Number(scl.totalStockLen))
+        ? Number(scl.totalStockLen)
+        : scl.sticks.length * secStockLen;
+      totalUsedLen += Number.isFinite(Number(scl.totalUsedLen))
+        ? Number(scl.totalUsedLen)
+        : scl.sticks.reduce((a, st) => a + (st.cuts || []).reduce((ca, c) => ca + (Number(c.length) || 0), 0), 0);
+      for (const st of scl.sticks) {
+        sticks.push({
+          ...st,
+          stick: sticks.length + 1,
+          section: st.section ? String(st.section) : sec,
+        });
+      }
+    }
+    cl = {
+      sticks,
+      sticksUsed: sticks.length,
+      wastePct: totalStockLen > 0 ? Math.max(0, ((totalStockLen - totalUsedLen) / totalStockLen) * 100) : 0,
+      kerf: kerfVal ?? 3.2,
+      stockLen: firstStockLen ?? (sticks[0]?.stockLen || 0),
+      ...(maxEndTrim > 0 ? { endTrim: maxEndTrim } : {}),
+      isCenterline: Boolean(r.cutList?.isCenterline) || clBySecEntries.some(([, scl]) => scl.isCenterline === true),
+    };
+  }
+  if (cl && Array.isArray(cl.sticks) && cl.sticks.length > 0) {
     const clKerfStr = unitMode
       ? formatLength(cl.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 })
       : `${cl.kerf} mm`;
@@ -571,8 +710,15 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     const clTrimNote = (_pkIsNum(cl.endTrim) && Number(cl.endTrim) > 0)
       ? ` · End trim: ${fmtLen(cl.endTrim, 1)}`
       : '';
-    lines.push(`Stock length: ${fmtLen(cl.stockLen)}${clTrimNote}`);
-    if (domain === 'steel_frame') {
+    const secStockEntries = (r.cutListsBySection && typeof r.cutListsBySection === 'object')
+      ? Object.entries(r.cutListsBySection).filter(([, scl]) => scl && _pkIsNum(scl.stockLen))
+      : [];
+    const distinctStockLens = new Set(secStockEntries.map(([, scl]) => Math.round(Number(scl.stockLen) * 100) / 100));
+    const stockLenLabel = distinctStockLens.size > 1
+      ? secStockEntries.map(([sec, scl]) => `${_pkEsc(sec)}: ${fmtLen(scl.stockLen)}`).join(' · ')
+      : fmtLen(cl.stockLen);
+    lines.push(`Stock length: ${stockLenLabel}${clTrimNote}`);
+    if (cl.isCenterline === true) {
       lines.push('*Lengths are node-to-node centerlines; deduct half-width or add cope/miter allowance at intersecting joints.*');
     }
     lines.push('');
@@ -655,7 +801,10 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     const snKerfStr = unitMode
       ? formatLength(sn.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 })
       : `${sn.kerf} mm`;
-    const gapLabel = isDiffGap ? `Sheet Gap: ${snKerfStr}` : `Kerf: ${snKerfStr}`;
+    const isSpacingLabel = sn.packingMode === 'polygon' || isDiffGap;
+    const gapLabel = isSpacingLabel
+      ? `Part spacing: ${snKerfStr}${isDiffGap ? ' *(Sheet Gap: differs from 1D saw kerf)*' : ''}`
+      : `Kerf: ${snKerfStr}`;
     const marginStr = unitMode
       ? formatLength(sn.margin, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 1 })
       : `${sn.margin} mm`;

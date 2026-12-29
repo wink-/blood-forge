@@ -274,15 +274,20 @@ function verifyNestExact(nest, label) {
 // PART 2: Kerf + dogbone/T-bone + 3D footprint2D projection torture
 // ============================================================================
 {
-  // Concave notches at 45°, 90°, 120°
+  // Concave notches at 45°, 90° receive reliefs; obtuse 120° notch is skipped (v0.16.0 selective dogbone)
   const notch45 = CrossSection.from([[0, 0], [80, 0], [80, 60], [50, 60], [50, 30], [20, 60], [0, 60]]);
   const notch90 = CrossSection.from([[0, 0], [80, 0], [80, 30], [30, 30], [30, 80], [0, 80]]);
   const notch120 = CrossSection.from([[0, 0], [90, 0], [90, 60], [60, 60], [45, 51.34], [30, 60], [0, 60]]);
-  for (const [name, cs] of [['45deg', notch45], ['90deg', notch90], ['120deg', notch120]]) {
+  for (const [name, cs, expectRelief] of [['45deg', notch45, true], ['90deg', notch90, true], ['120deg', notch120, false]]) {
     const v0 = csVertCount(cs);
     for (const mode of ['dogbone', 'tbone_x', 'tbone_y']) {
       const r = cs.addDogbones(2.5, mode);
-      assert.ok(!r.isEmpty() && csVertCount(r) > v0, `${name} ${mode}: expected relief vertices > ${v0}, got ${csVertCount(r)}`);
+      assert.ok(!r.isEmpty(), `${name} ${mode}: result must not be empty`);
+      if (expectRelief) {
+        assert.ok(csVertCount(r) > v0, `${name} ${mode}: expected relief vertices > ${v0}, got ${csVertCount(r)}`);
+      } else {
+        assert.equal(csVertCount(r), v0, `${name} ${mode}: expected obtuse corner skipped (vertices === ${v0}), got ${csVertCount(r)}`);
+      }
     }
   }
 

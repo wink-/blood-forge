@@ -3,6 +3,41 @@ import { withArena } from './wasm_loader.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
+import { parseLengthMm } from './units.mjs';
+
+function _poParseLen(val, label, { allowZero = false } = {}) {
+  let mm;
+  try {
+    mm = parseLengthMm(val, NaN);
+  } catch (err) {
+    throw new Error(`${label}: ${err.message}`);
+  }
+  if (!Number.isFinite(mm) || (allowZero ? mm < 0 : mm <= 0)) {
+    throw new Error(`${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
+  }
+  return mm;
+}
+
+function _poCloneMetaVal(val) {
+  if (val === undefined || val === null || val === '') return undefined;
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) return val.map(Number);
+  if (ArrayBuffer.isView(val)) return Array.from(val, Number);
+  return undefined;
+}
+
+function _poCloneProfile2D(prof) {
+  if (!prof || !prof.xy || !prof.offsets) return undefined;
+  return { xy: prof.xy.slice(), offsets: prof.offsets.slice() };
+}
+
+function _poRingSignedArea2(pts) {
+  let a = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    a += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  }
+  return a;
+}
 
 function normalizeRings(rings) {
   // Accepts [{xy, offsets}] (CrossSection), or array of [[x,y], ...] rings, or single ring [[x,y], ...]
@@ -269,6 +304,9 @@ export function createPolyApi(ex, Catalog = null) {
     addDogbones(toolRadius, mode = 'dogbone', opts = {}) {
       return this.kerfCompensate(0, { ...opts, toolRadius, dogbone: mode });
     }
+    applyDogbones(toolRadius, mode = 'dogbone', opts = {}) {
+      return this.kerfCompensate(0, { toolRadius, dogbone: mode, ...opts });
+    }
     bbox() {
       if (this.isEmpty()) {
         return { min: [0, 0], max: [0, 0], size: [0, 0], center: [0, 0] };
@@ -296,7 +334,7 @@ export function createPolyApi(ex, Catalog = null) {
         throw new Error('CrossSection.extrude called on an empty CrossSection (an inward offset may have collapsed the profile to nothing).');
       }
       const { divisions = 1, twistDeg = 0, scaleX = 1, scaleY = 1 } = opts;
-      return callMeshOut((a, outV, outT, counts) => {
+      const out = callMeshOut((a, outV, outT, counts) => {
         const xIn = a.f64In(this.xy);
         const oIn = a.u32In(this.offsets);
         return ex.poly_extrude(
@@ -305,6 +343,10 @@ export function createPolyApi(ex, Catalog = null) {
           outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
         );
       }, Math.max(1024, this.xy.length * (divisions + 2) * 3), Math.max(1024, this.xy.length * (divisions + 2) * 6));
+      if (Math.abs(Number(twistDeg) || 0) < 1e-9 && Math.abs((Number(scaleX) || 1) - 1) < 1e-9 && Math.abs((Number(scaleY) || 1) - 1) < 1e-9) {
+        out._profile2D = _poCloneProfile2D(this);
+      }
+      return out;
     }
     revolve(segs = 48, deg = 360) {
       if (this.isEmpty()) {
@@ -384,6 +426,12 @@ export function createPolyApi(ex, Catalog = null) {
       if (feaList.length > 0) this.feaMembers = feaList;
       const role = normalizeSolidRole(meta.role);
       if (role) this.role = role;
+      const pullAxis = _poCloneMetaVal(meta.pullAxis);
+      if (pullAxis !== undefined) this.pullAxis = pullAxis;
+      const printOrient = _poCloneMetaVal(meta.printOrient);
+      if (printOrient !== undefined) this.printOrient = printOrient;
+      const explodeDir = _poCloneMetaVal(meta.explodeDir);
+      if (explodeDir !== undefined) this.explodeDir = explodeDir;
     }
     withMeta(meta = {}) {
       const m = meta || {};
@@ -399,7 +447,10 @@ export function createPolyApi(ex, Catalog = null) {
       const mergedRole = m.role !== undefined
         ? normalizeSolidRole(m.role)
         : normalizeSolidRole(this.role);
-      return new Solid(this.verts, this.tris, {
+      const mergedPullAxis = m.pullAxis !== undefined ? _poCloneMetaVal(m.pullAxis) : _poCloneMetaVal(this.pullAxis);
+      const mergedPrintOrient = m.printOrient !== undefined ? _poCloneMetaVal(m.printOrient) : _poCloneMetaVal(this.printOrient);
+      const mergedExplodeDir = m.explodeDir !== undefined ? _poCloneMetaVal(m.explodeDir) : _poCloneMetaVal(this.explodeDir);
+      const out = new Solid(this.verts, this.tris, {
         name: m.name ?? this.name,
         color: m.color ?? this.color,
         roughness: m.roughness ?? this.roughness,
@@ -410,7 +461,14 @@ export function createPolyApi(ex, Catalog = null) {
         ...(Array.isArray(mergedHistory) && mergedHistory.length > 0 ? { modifierHistory: mergedHistory } : {}),
         ...(mergedFea.length > 0 ? { feaMembers: mergedFea } : {}),
         ...(mergedRole ? { role: mergedRole } : {}),
+        ...(mergedPullAxis !== undefined ? { pullAxis: mergedPullAxis } : {}),
+        ...(mergedPrintOrient !== undefined ? { printOrient: mergedPrintOrient } : {}),
+        ...(mergedExplodeDir !== undefined ? { explodeDir: mergedExplodeDir } : {}),
       });
+      if (this._profile2D && m._profile2D !== null) {
+        out._profile2D = _poCloneProfile2D(this._profile2D);
+      }
+      return out;
     }
     withSlicerMeta(slicerMeta) {
       return this.withMeta({ slicerMeta: slicerMeta ? { ...slicerMeta } : null });
@@ -820,7 +878,17 @@ export function createPolyApi(ex, Catalog = null) {
     translate(tx, ty, tz) {
       const v = this.verts.slice();
       for (let i = 0; i < v.length; i += 3) { v[i] += tx; v[i + 1] += ty; v[i + 2] += tz; }
-      return new Solid(v, this.tris.slice(), this);
+      const out = new Solid(v, this.tris.slice(), this);
+      if (this._profile2D) {
+        const xy = this._profile2D.xy.slice();
+        const dx = Number(tx) || 0;
+        const dz = Number(tz) || 0;
+        if (dx !== 0 || dz !== 0) {
+          for (let i = 0; i < xy.length; i += 2) { xy[i] += dx; xy[i + 1] -= dz; }
+        }
+        out._profile2D = { xy, offsets: this._profile2D.offsets.slice() };
+      }
+      return out;
     }
     rotateX(deg) {
       const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
@@ -893,6 +961,9 @@ export function createPolyApi(ex, Catalog = null) {
             ...meta,
             ...(meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers ? { feaMembers: this.feaMembers } : {}),
             ...(meta.role === undefined && this.role ? { role: this.role } : {}),
+            ...(meta.pullAxis === undefined && this.pullAxis !== undefined ? { pullAxis: this.pullAxis } : {}),
+            ...(meta.printOrient === undefined && this.printOrient !== undefined ? { printOrient: this.printOrient } : {}),
+            ...(meta.explodeDir === undefined && this.explodeDir !== undefined ? { explodeDir: this.explodeDir } : {}),
           }
         : this;
       return out.withMeta(nextMeta);
@@ -1508,6 +1579,65 @@ export function createPolyApi(ex, Catalog = null) {
         );
       }, 512, 32);
     }
+    extractProfile2D(opts = {}) {
+      const o = opts || {};
+      if (!o.forceSlice && !o.axis && this._profile2D) {
+        return new CrossSection(this._profile2D.xy.slice(), this._profile2D.offsets.slice());
+      }
+      if (this.isEmpty()) {
+        throw new Error(`Solid.extractProfile2D: solid "${this.name}" is empty (no triangles).`);
+      }
+      const b = this.bbox();
+      let axis;
+      if (o.axis !== undefined && o.axis !== null && o.axis !== '') {
+        axis = String(o.axis).trim().toLowerCase();
+        if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
+          throw new Error(`Solid.extractProfile2D: invalid axis "${o.axis}" (expected 'x', 'y', or 'z').`);
+        }
+      } else {
+        axis = 'y';
+        let minDim = b.size[1];
+        if (b.size[0] < minDim) { minDim = b.size[0]; axis = 'x'; }
+        if (b.size[2] < minDim) { minDim = b.size[2]; axis = 'z'; }
+      }
+      const work = axis === 'x' ? this.rotateZ(90) : (axis === 'z' ? this.rotateX(90) : this);
+      const wb = work.bbox();
+      const midY = (wb.min[1] + wb.max[1]) * 0.5;
+      const sl = work.sliceLayer({ layerY: midY, wallLoops: 0, infillPct: 0, isSolidSkin: false });
+      const outers = [];
+      const holes = [];
+      for (const ring of (sl.rings || [])) {
+        if (!ring || (ring.kind !== 0 && ring.kind !== 1) || !Array.isArray(ring.points) || ring.points.length < 3) continue;
+        // Map sliceLayer (x, z) back to CrossSection (x, -z) to match CrossSection.extrude() handedness.
+        const pts = ring.points.map(([x, z]) => [x, -z]);
+        if (pts.length > 3) {
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          if (Math.hypot(last[0] - first[0], last[1] - first[1]) < 1e-9) pts.pop();
+        }
+        if (pts.length < 3) continue;
+        const area2 = _poRingSignedArea2(pts);
+        if (Math.abs(area2) < 1e-6) continue;
+        if (ring.kind === 0) {
+          if (area2 < 0) pts.reverse();
+          outers.push(pts);
+        } else {
+          if (area2 > 0) pts.reverse();
+          holes.push(pts);
+        }
+      }
+      const ordered = [...outers, ...holes];
+      if (ordered.length === 0) {
+        throw new Error(`Solid.extractProfile2D: no valid contour rings found for "${this.name}" along axis "${axis}" at y=${midY.toFixed(2)}.`);
+      }
+      const xy = [];
+      const offsets = [];
+      for (const pts of ordered) {
+        offsets.push(xy.length / 2);
+        for (let i = 0; i < pts.length; i++) xy.push(pts[i][0], pts[i][1]);
+      }
+      return new CrossSection(xy, offsets);
+    }
   }
 
   const writeDXF2D = (polylines, sheetRects = []) => {
@@ -1553,40 +1683,66 @@ export function createPolyApi(ex, Catalog = null) {
     throw new Error('poly.writeDXF2D buffer expansion exceeded retries');
   };
 
-  const nestPolygons = (items, sheetW, sheetH, opts = {}) => {
-    if (!(Number.isFinite(sheetW) && sheetW > 0 && Number.isFinite(sheetH) && sheetH > 0)) {
-      throw new Error(`nestPolygons requires positive sheetW and sheetH (got ${sheetW}, ${sheetH}).`);
-    }
-    const kerf = opts.kerf ?? 3.2;
-    const margin = opts.margin ?? 5;
+  const nestPolygons = (items, rawSheetW, rawSheetH, opts = {}) => {
+    const sheetW = _poParseLen(rawSheetW, 'nestPolygons sheetW', { allowZero: false });
+    const sheetH = _poParseLen(rawSheetH, 'nestPolygons sheetH', { allowZero: false });
+    const kerf = _poParseLen(opts.kerf ?? 3.2, 'nestPolygons kerf', { allowZero: true });
+    const margin = _poParseLen(opts.margin ?? 5, 'nestPolygons margin', { allowZero: true });
     const defaultRotSteps = opts.rotationSteps ?? (opts.allowRotate === false ? 1 : 4);
     const allowHoles = opts.allowHoles ?? true;
     const title = opts.title ?? 'Polygon Nesting Cut Map';
-    if (!(Number.isFinite(kerf) && kerf >= 0)) throw new Error(`nestPolygons kerf must be >= 0 (got ${kerf}).`);
-    if (!(Number.isFinite(margin) && margin >= 0)) throw new Error(`nestPolygons margin must be >= 0 (got ${margin}).`);
     if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
       throw new Error(`nestPolygons usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
     }
 
+    const toCsWithHoles = (rawShape, holes) => {
+      if (!rawShape) return null;
+      if (rawShape instanceof CrossSection || (rawShape.xy && rawShape.offsets)) {
+        return rawShape instanceof CrossSection ? rawShape : new CrossSection(rawShape.xy, rawShape.offsets);
+      }
+      if (!Array.isArray(rawShape) || rawShape.length === 0) return null;
+      const baseList = Array.isArray(rawShape[0]?.[0]) ? rawShape : [rawShape];
+      const extraHoles = Array.isArray(holes) && holes.length > 0
+        ? (Array.isArray(holes[0]?.[0]) ? holes : [holes])
+        : [];
+      return CrossSection.from([...baseList, ...extraHoles]);
+    };
+
     const expanded = [];
     for (let i = 0; i < (items || []).length; i++) {
       const it = items[i];
-      if (!it) continue;
-      let cs;
+      const lbl = (it && typeof it === 'object') ? (it.label ?? it.name ?? `Part ${i + 1}`) : `Part ${i + 1}`;
+      const geomErr = () => new Error(
+        `nestPolygons item[${i}] ("${lbl}") has no valid geometry (expected rings, outer/polygon/profile [+ holes], crossSection, or w/h).`,
+      );
+      if (!it || typeof it !== 'object') {
+        throw geomErr();
+      }
+      let cs = null;
+      const polyRaw = it.outer ?? it.polygon ?? it.profile;
+      const rawW = it.width ?? it.w;
+      const rawH = it.height ?? it.h;
       if (it instanceof CrossSection || (it.xy && it.offsets)) {
         cs = it instanceof CrossSection ? it : new CrossSection(it.xy, it.offsets);
       } else if (it.crossSection) {
-        cs = it.crossSection instanceof CrossSection ? it.crossSection : CrossSection.from(it.crossSection);
+        cs = toCsWithHoles(it.crossSection, it.holes);
       } else if (it.rings) {
-        cs = CrossSection.from(it.rings);
-      } else if (Number.isFinite(it.width ?? it.w) && Number.isFinite(it.height ?? it.h)) {
-        cs = CrossSection.rect(Number(it.width ?? it.w), Number(it.height ?? it.h), false);
-      } else {
-        continue;
+        cs = toCsWithHoles(it.rings, it.holes);
+      } else if (polyRaw) {
+        cs = toCsWithHoles(polyRaw, it.holes);
+      } else if (rawW !== undefined && rawH !== undefined) {
+        const w = _poParseLen(rawW, `nestPolygons item[${i}] ("${lbl}") width`, { allowZero: false });
+        const h = _poParseLen(rawH, `nestPolygons item[${i}] ("${lbl}") height`, { allowZero: false });
+        cs = CrossSection.rect(w, h, false);
       }
-      if (cs.isEmpty()) continue;
-      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
-      const qty = Math.max(1, Math.round(it.qty ?? 1));
+      if (!cs || cs.isEmpty()) {
+        throw geomErr();
+      }
+      const rawQty = it.qty ?? it.count ?? 1;
+      const qty = Number(rawQty);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw new Error(`nestPolygons item[${i}] ("${lbl}") qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+      }
       const rSteps = Math.max(1, Math.min(36, Math.round(it.rotationSteps ?? (it.allowRotate === false ? 1 : defaultRotSteps))));
       for (let q = 0; q < qty; q++) {
         expanded.push({

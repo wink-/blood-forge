@@ -309,7 +309,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
     },
     {
       name: 'export_inline',
-      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, isoPng, explodedPng, poseComparePng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
+      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, overhangPng, isoPng, explodedPng, poseComparePng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -318,6 +318,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           blueprintSvg: { type: 'boolean' },
           blueprintPng: { type: 'boolean' },
           feaPng: { type: 'boolean' },
+          overhangPng: { type: 'boolean' },
           isoPng: { type: 'boolean' },
           explodedPng: { type: 'boolean' },
           poseComparePng: { type: 'boolean' },
@@ -332,6 +333,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           kerf: { type: 'number' },
           toolRadius: { type: 'number' },
           dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'] },
+          dxfUnits: { type: 'string', enum: ['mm', 'in'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           theme: { type: 'string', enum: ['dark', 'light'] },
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
@@ -359,7 +361,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.15.0',
+  version = '0.16.0',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,
@@ -657,6 +659,7 @@ export function createMcpWorkerHandler({
       if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
       if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
       if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
+      if (args.dxfUnits !== undefined) dxfOpts.dxfUnits = args.dxfUnits;
       if (args.dxf && report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
         const clr = checkDxfClearance(report.sheetNest, dxfOpts);
         if (!clr.ok && clr.warning) out.warnings = [clr.warning];
@@ -675,6 +678,16 @@ export function createMcpWorkerHandler({
           ...(workerFreeTier && args.width === undefined && args.height === undefined ? { width: 960, height: 640 } : {}),
         };
         out.artifacts.feaPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, feaOpts));
+      }
+      if (args.overhangPng) {
+        const ovOpts = {
+          ...pngOpts,
+          view: 'all',
+          colorBy: 'overhang',
+          detail: args.detail || (workerFreeTier ? 'fast' : defaultDetail),
+          ...(workerFreeTier && args.width === undefined && args.height === undefined ? { width: 960, height: 640 } : {}),
+        };
+        out.artifacts.overhangPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, ovOpts));
       }
       if (args.isoPng) {
         const isoOpts = {

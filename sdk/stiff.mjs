@@ -3,6 +3,133 @@
 import { withArena } from './wasm_loader.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { exportDXF } from './export_dxf.mjs';
+import { parseLengthMm } from './units.mjs';
+
+function _stParseLen(val, label, { allowZero = false } = {}) {
+  let mm;
+  try {
+    mm = parseLengthMm(val, NaN);
+  } catch (err) {
+    throw new Error(`${label}: ${err.message}`);
+  }
+  if (!Number.isFinite(mm) || (allowZero ? mm < 0 : mm <= 0)) {
+    throw new Error(`${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
+  }
+  return mm;
+}
+
+function _stCleanK(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function _stNormalizeKSpec(kSpec, kyArg = 0, kzArg = 0) {
+  if (kSpec && typeof kSpec === 'object') {
+    return {
+      effectiveK: _stCleanK(kSpec.k ?? kSpec.effectiveLengthK ?? 0),
+      effectiveKy: _stCleanK(kSpec.ky ?? kSpec.effectiveLengthKy ?? kyArg),
+      effectiveKz: _stCleanK(kSpec.kz ?? kSpec.effectiveLengthKz ?? kzArg),
+    };
+  }
+  return {
+    effectiveK: _stCleanK(kSpec),
+    effectiveKy: _stCleanK(kyArg),
+    effectiveKz: _stCleanK(kzArg),
+  };
+}
+
+function _stMemberKEq(m, sec) {
+  const k = m.effectiveK > 0 ? m.effectiveK : 0;
+  const ky = m.effectiveKy > 0 ? m.effectiveKy : 0;
+  const kz = m.effectiveKz > 0 ? m.effectiveKz : 0;
+  if (ky > 0 || kz > 0) {
+    const kyEff = ky > 0 ? ky : (k > 0 ? k : 1.0);
+    const kzEff = kz > 0 ? kz : (k > 0 ? k : 1.0);
+    if (sec && sec.iy > 1e-12 && sec.iz > 1e-12) {
+      const iMin = Math.min(sec.iy, sec.iz);
+      return {
+        kEq: Math.max(kyEff * Math.sqrt(iMin / sec.iy), kzEff * Math.sqrt(iMin / sec.iz)),
+        kyEff,
+        kzEff,
+        dualAxis: true,
+      };
+    }
+    return { kEq: Math.max(kyEff, kzEff), kyEff, kzEff, dualAxis: true };
+  }
+  return { kEq: k, kyEff: k, kzEff: k, dualAxis: false };
+}
+
+function _stBucklingAxisInfo(m, sec, len, kEffFromWasm) {
+  const ki = _stMemberKEq(m, sec);
+  const ky = ki.dualAxis ? ki.kyEff : kEffFromWasm;
+  const kz = ki.dualAxis ? ki.kzEff : kEffFromWasm;
+  if (sec && sec.a > 1e-12 && sec.iy > 1e-12 && sec.iz > 1e-12 && len > 1e-12) {
+    const ry = Math.sqrt(sec.iy / sec.a);
+    const rz = Math.sqrt(sec.iz / sec.a);
+    const slendY = (ky * len) / ry;
+    const slendZ = (kz * len) / rz;
+    return {
+      ky,
+      kz,
+      critAxis: slendY >= slendZ ? 'y' : 'z',
+      slenderness: Math.max(slendY, slendZ),
+    };
+  }
+  return {
+    ky,
+    kz,
+    critAxis: sec && sec.iy <= sec.iz ? 'y' : 'z',
+    slenderness: 0,
+  };
+}
+
+function _stInferWoodSg(sp, mr, solveRes, modelMembers, modelMaterials) {
+  if (sp.woodSg !== undefined && sp.woodSg !== null && sp.woodSg !== '') {
+    const sg = Number(sp.woodSg);
+    if (!Number.isFinite(sg) || sg <= 0) {
+      throw new Error(`checkJoints woodSg must be finite and > 0 (got ${JSON.stringify(sp.woodSg)}).`);
+    }
+    return sg;
+  }
+  const candidates = [];
+  if (mr?.material) candidates.push(String(mr.material));
+  if (mr && Array.isArray(solveRes?.members)) {
+    const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+    for (const cm of solveRes.members) {
+      if ((cm.ni === jointNode || cm.nj === jointNode) && cm.material) {
+        candidates.push(String(cm.material));
+      }
+    }
+  }
+  if (Array.isArray(modelMembers) && Array.isArray(modelMaterials) && sp.member) {
+    const mm = modelMembers.find((m) => m.name === sp.member);
+    if (mm) {
+      const mObj = modelMaterials[mm.matIdx];
+      if (mObj?.catalogKey) candidates.push(String(mObj.catalogKey));
+      if (mObj?.catalogName) candidates.push(String(mObj.catalogName));
+      if (mObj?.name) candidates.push(String(mObj.name));
+    }
+    if (mr && Array.isArray(solveRes?.members)) {
+      const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+      for (const cm of modelMembers) {
+        if (cm.niName === jointNode || cm.njName === jointNode) {
+          const mObj = modelMaterials[cm.matIdx];
+          if (mObj?.catalogKey) candidates.push(String(mObj.catalogKey));
+          if (mObj?.catalogName) candidates.push(String(mObj.catalogName));
+          if (mObj?.name) candidates.push(String(mObj.name));
+        }
+      }
+    }
+  }
+  for (const raw of candidates) {
+    const s = raw.toLowerCase();
+    if (s.includes('cedar')) return 0.36;
+    if (s.includes('douglas_fir') || s.includes('fir')) return 0.50;
+    if (s.includes('syp') || s.includes('pressure_treated')) return 0.55;
+    if (s.includes('birch') || s.includes('ply')) return 0.62;
+  }
+  return 0.50;
+}
 
 const NODAL_DIR = { FX: 0, FY: 1, FZ: 2, MX: 3, MY: 4, MZ: 5 };
 const PT_DIR = { Fx: 0, Fy: 1, Fz: 2, Mx: 3, My: 4, Mz: 5, FX: 6, FY: 7, FZ: 8, MX: 9, MY: 10, MZ: 11 };
@@ -35,12 +162,16 @@ export const Catalog = {
     // Units: E (MPa = N/mm^2), G (MPa), rho (kg/mm^3), fy (MPa)
     steel_a500b: { name: 'ASTM A500 Gr B Steel', e: 200000, g: 77200, rho: 7.85e-6, fy: 317, color: [0.36, 0.40, 0.46], metalness: 0.85, roughness: 0.34 },
     steel_a36: { name: 'ASTM A36 Steel', e: 200000, g: 77200, rho: 7.85e-6, fy: 250, color: [0.40, 0.43, 0.48], metalness: 0.82, roughness: 0.38 },
+    steel_4140: { name: '4140 Chromoly Steel', e: 205000, g: 80000, rho: 7.85e-6, fy: 655, color: [0.32, 0.35, 0.42], metalness: 0.88, roughness: 0.28 },
     al_6061_t6: { name: '6061-T6 Aluminum', e: 68900, g: 26000, rho: 2.70e-6, fy: 276, color: [0.76, 0.79, 0.82], metalness: 0.90, roughness: 0.25 },
     cedar_western_red: { name: 'Western Red Cedar', e: 7700, g: 550, rho: 0.37e-6, fy: 20.0, color: [0.66, 0.40, 0.24], metalness: 0.0, roughness: 0.78 },
     douglas_fir: { name: 'Douglas Fir (#2)', e: 11000, g: 700, rho: 0.53e-6, fy: 25.0, color: [0.76, 0.57, 0.35], metalness: 0.0, roughness: 0.72 },
+    pressure_treated: { name: 'Pressure-Treated SYP Lumber', e: 11700, g: 730, rho: 0.59e-6, fy: 26.0, color: [0.56, 0.52, 0.36], metalness: 0.0, roughness: 0.78 },
     baltic_birch_ply: { name: 'Baltic Birch Plywood', e: 9500, g: 650, rho: 0.68e-6, fy: 28.0, color: [0.85, 0.74, 0.55], metalness: 0.0, roughness: 0.60 },
     pla: { name: 'PLA (3D Printed)', e: 3200, g: 1180, rho: 1.24e-6, fy: 45.0, color: [0.22, 0.60, 0.88], metalness: 0.0, roughness: 0.36 },
     petg: { name: 'PETG (3D Printed)', e: 2100, g: 760, rho: 1.27e-6, fy: 38.0, color: [0.16, 0.72, 0.58], metalness: 0.0, roughness: 0.30 },
+    asa: { name: 'ASA (3D Printed)', e: 2100, g: 760, rho: 1.07e-6, fy: 42.0, color: [0.30, 0.34, 0.40], metalness: 0.0, roughness: 0.38 },
+    abs: { name: 'ABS (3D Printed)', e: 2200, g: 800, rho: 1.04e-6, fy: 40.0, color: [0.26, 0.28, 0.32], metalness: 0.0, roughness: 0.35 },
     tpu: { name: 'TPU 95A (Flexible 3D Printed)', e: 60, g: 21, rho: 1.21e-6, fy: 26.0, color: [0.90, 0.52, 0.16], metalness: 0.0, roughness: 0.55 },
     concrete_4000: { name: 'Cast Concrete (4000 psi)', e: 24800, g: 10300, rho: 2.35e-6, fy: 27.6, color: [0.69, 0.68, 0.64], metalness: 0.0, roughness: 0.88 },
     silicone_mold: { name: 'Mold Shell (Fiberglass/Silicone)', e: 8000, g: 3000, rho: 1.50e-6, fy: 50.0, color: [0.92, 0.44, 0.20], metalness: 0.0, roughness: 0.48 },
@@ -60,6 +191,7 @@ export const Catalog = {
     shs_4x4x0250: rectTube(101.6, 101.6, 6.35),
     rhs_2x6x0188: rectTube(50.8, 152.4, 4.76),
     rhs_3x5x0188: rectTube(76.2, 127.0, 4.76),
+    solid_2x2: rectTube(50.8, 50.8, 0),
     // Dimensional lumber (actual dressed mm)
     cedar_picket: rectTube(15.875, 139.7, 0),
     lumber_1x2: rectTube(19.05, 38.1, 0),
@@ -140,13 +272,22 @@ export function createStiffApi(ex) {
       return this;
     }
     addMaterial(name, props) {
-      const mat = typeof props === 'string' ? Catalog.materials[props] : props;
+      const ref = (props === undefined && typeof name === 'string') ? name : props;
+      const mat = typeof ref === 'string' ? Catalog.materials[ref] : ref;
       if (!mat) {
         const valid = Object.keys(Catalog.materials).join(', ');
-        throw new Error(`Unknown material "${props}". Valid materials: ${valid}`);
+        throw new Error(`Unknown material "${ref}". Valid materials: ${valid}`);
       }
       const idx = this.materials.length;
-      this.materials.push({ name, e: mat.e, g: mat.g, rho: mat.rho ?? 0, fy: mat.fy ?? 0 });
+      this.materials.push({
+        name,
+        catalogKey: typeof ref === 'string' ? ref : '',
+        catalogName: mat.name || '',
+        e: mat.e,
+        g: mat.g,
+        rho: mat.rho ?? 0,
+        fy: mat.fy ?? 0,
+      });
       this.matMap.set(name, idx);
       return this;
     }
@@ -158,40 +299,89 @@ export function createStiffApi(ex) {
         const valid = Object.keys(Catalog.materials).join(', ');
         throw new Error(`Unknown material "${props}". Valid materials: ${valid}`);
       }
-      this.materials[idx] = { name, e: mat.e, g: mat.g, rho: mat.rho ?? 0, fy: mat.fy ?? 0 };
+      this.materials[idx] = {
+        name,
+        catalogKey: typeof props === 'string' ? props : '',
+        catalogName: mat.name || '',
+        e: mat.e,
+        g: mat.g,
+        rho: mat.rho ?? 0,
+        fy: mat.fy ?? 0,
+      };
       return this;
     }
-    addSection(name, props) {
-      const sec = typeof props === 'string' ? Catalog.sections[props] : props;
+    _resolveSection(name, props, allowShorthand = false) {
+      const ref = (allowShorthand && props === undefined && typeof name === 'string') ? name : props;
+      let sec = typeof ref === 'string'
+        ? (ref === 'customRect' ? null : Catalog.sections[ref])
+        : ref;
       if (!sec || typeof sec !== 'object') {
         const valid = Object.keys(Catalog.sections).filter((k) => k !== 'customRect').join(', ');
-        throw new Error(`Unknown section "${props}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
+        throw new Error(`Unknown section "${ref}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
       }
-      const idx = this.sections.length;
-      this.sections.push({
-        name, a: sec.a, iy: sec.iy, iz: sec.iz, j: sec.j,
+      let bVal = sec.b ?? 0;
+      let hVal = sec.h ?? 0;
+      let tVal = sec.t ?? 0;
+      let outName = name;
+      const missingProp = sec.a === undefined || sec.iy === undefined || sec.iz === undefined || sec.j === undefined;
+      if (missingProp && sec.b !== undefined && sec.h !== undefined) {
+        const bMm = _stParseLen(sec.b, `section "${name}" b`, { allowZero: false });
+        const hMm = _stParseLen(sec.h, `section "${name}" h`, { allowZero: false });
+        const tMm = (sec.t === undefined || sec.t === null || sec.t === 0 || sec.t === '')
+          ? 0
+          : _stParseLen(sec.t, `section "${name}" t`, { allowZero: true });
+        const computed = rectTube(bMm, hMm, tMm);
+        outName = sec.name || name || computed.name;
+        bVal = bMm;
+        hVal = hMm;
+        tVal = tMm;
+        sec = {
+          ...computed,
+          ...sec,
+          name: sec.name || computed.name,
+          a: sec.a ?? computed.a,
+          iy: sec.iy ?? computed.iy,
+          iz: sec.iz ?? computed.iz,
+          j: sec.j ?? computed.j,
+          sy: sec.sy ?? computed.sy,
+          sz: sec.sz ?? computed.sz,
+          ct: sec.ct ?? computed.ct,
+        };
+      } else {
+        if (typeof sec.b === 'string') bVal = _stParseLen(sec.b, `section "${name}" b`, { allowZero: true });
+        if (typeof sec.h === 'string') hVal = _stParseLen(sec.h, `section "${name}" h`, { allowZero: true });
+        if (typeof sec.t === 'string') tVal = _stParseLen(sec.t, `section "${name}" t`, { allowZero: true });
+      }
+      for (const prop of ['a', 'iy', 'iz', 'j']) {
+        const raw = sec[prop];
+        if (raw === undefined || raw === null || raw === '') {
+          throw new Error(`Invalid section "${name}": missing required property "${prop}". Provide a Catalog section, { b, h, t }, or finite non-negative { a, iy, iz, j }.`);
+        }
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0) {
+          throw new Error(`Invalid section "${name}": property "${prop}" must be finite and >= 0 (got ${JSON.stringify(raw)}). Provide a Catalog section, { b, h, t }, or valid { a, iy, iz, j }.`);
+        }
+      }
+      return {
+        name: outName,
+        a: Number(sec.a), iy: Number(sec.iy), iz: Number(sec.iz), j: Number(sec.j),
         sy: sec.sy ?? 1, sz: sec.sz ?? 1, ct: sec.ct ?? 1,
-        b: sec.b ?? 0, h: sec.h ?? 0, t: sec.t ?? 0,
-      });
+        b: bVal, h: hVal, t: tVal,
+      };
+    }
+    addSection(name, props) {
+      const idx = this.sections.length;
+      this.sections.push(this._resolveSection(name, props, true));
       this.secMap.set(name, idx);
       return this;
     }
     setSection(name, props) {
       const idx = this.secMap.get(name);
       if (idx === undefined) throw new Error(`Unknown section alias "${name}". Call addSection('${name}', ...) first.`);
-      const sec = typeof props === 'string' ? Catalog.sections[props] : props;
-      if (!sec || typeof sec !== 'object') {
-        const valid = Object.keys(Catalog.sections).filter((k) => k !== 'customRect').join(', ');
-        throw new Error(`Unknown section "${props}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
-      }
-      this.sections[idx] = {
-        name, a: sec.a, iy: sec.iy, iz: sec.iz, j: sec.j,
-        sy: sec.sy ?? 1, sz: sec.sz ?? 1, ct: sec.ct ?? 1,
-        b: sec.b ?? 0, h: sec.h ?? 0, t: sec.t ?? 0,
-      };
+      this.sections[idx] = this._resolveSection(name, props, false);
       return this;
     }
-    addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null, effectiveK = 0) {
+    addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null, effectiveK = 0, effectiveKy = 0, effectiveKz = 0) {
       if (this.memberMap.has(name)) {
         throw new Error(`Duplicate member "${name}". Choose a unique member ID.`);
       }
@@ -206,16 +396,36 @@ export function createStiffApi(ex) {
         throw new Error(`Member "${name}" releases must be an array of 12 booleans (got length ${releases?.length}).`);
       }
       const rel = releases ? releases.map((v) => (v ? 1 : 0)) : new Array(12).fill(0);
+      const kSpec = _stNormalizeKSpec(effectiveK, effectiveKy, effectiveKz);
       const idx = this.members.length;
-      this.members.push({ name, niName, njName, ni, nj, matIdx: mi, secIdx: si, rotationDeg, releases: rel, effectiveK: Number(effectiveK) || 0 });
+      this.members.push({
+        name,
+        niName,
+        njName,
+        ni,
+        nj,
+        matIdx: mi,
+        secIdx: si,
+        rotationDeg,
+        releases: rel,
+        effectiveK: kSpec.effectiveK,
+        effectiveKy: kSpec.effectiveKy,
+        effectiveKz: kSpec.effectiveKz,
+      });
       this.memberMap.set(name, idx);
       return this;
     }
     setMemberK(memberName, k) {
       const mi = this.memberMap.get(memberName);
       if (mi === undefined) throw new Error(`Unknown member "${memberName}"`);
-      this.members[mi].effectiveK = Number(k) || 0;
+      const kSpec = _stNormalizeKSpec(k);
+      this.members[mi].effectiveK = kSpec.effectiveK;
+      this.members[mi].effectiveKy = kSpec.effectiveKy;
+      this.members[mi].effectiveKz = kSpec.effectiveKz;
       return this;
+    }
+    setMemberEffectiveK(memberName, kSpec) {
+      return this.setMemberK(memberName, kSpec);
     }
     setMemberSection(memberName, secName) {
       const mi = this.memberMap.get(memberName);
@@ -518,7 +728,8 @@ export function createStiffApi(ex) {
       const kArr = new Float64Array(nm);
       this.members.forEach((m, i) => {
         memsArr.set([m.ni, m.nj, m.matIdx, m.secIdx, m.rotationDeg, ...m.releases], i * 17);
-        kArr[i] = m.effectiveK || 0;
+        const sec = this.sections[m.secIdx];
+        kArr[i] = _stMemberKEq(m, sec).kEq;
       });
       const nlArr = new Float64Array(this.nodalLoads.length * 4);
       this.nodalLoads.forEach((l, i) => nlArr.set([l.ni, l.dir, l.mag, l.caseId], i * 4));
@@ -563,15 +774,22 @@ export function createStiffApi(ex) {
         const rs = outS.read();
         const members = this.members.map((m, mi) => {
           const b = mi * 7;
+          const sec = this.sections[m.secIdx];
+          const ni = this.nodes[m.ni];
+          const nj = this.nodes[m.nj];
+          const len = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+          const axInfo = _stBucklingAxisInfo(m, sec, len, rm[b + 2]);
           return {
             name: m.name,
             pCompN: rm[b],
             pCrN: rm[b + 1],
             kEff: rm[b + 2],
-            slenderness: rm[b + 3],
+            ky: axInfo.ky,
+            kz: axInfo.kz,
+            slenderness: axInfo.slenderness > 0 ? axInfo.slenderness : rm[b + 3],
             bucklingSF: rm[b + 4],
             utilization: rm[b + 5],
-            critAxis: rm[b + 6] < 0.5 ? 'y' : 'z',
+            critAxis: axInfo.critAxis,
           };
         });
         const nodeDeg = new Int32Array(this.nodes.length);
@@ -599,7 +817,7 @@ export function createStiffApi(ex) {
         for (let mi = 0; mi < this.members.length; mi++) {
           const m = this.members[mi];
           const bm = members[mi];
-          if (m.effectiveK > 0 || bm.kEff <= 0 || bm.kEff > 1.01 || bm.pCompN <= 10) continue;
+          if (m.effectiveK > 0 || m.effectiveKy > 0 || m.effectiveKz > 0 || bm.kEff <= 0 || bm.kEff > 1.01 || bm.pCompN <= 10) continue;
           const ni = this.nodes[m.ni];
           const nj = this.nodes[m.nj];
           const dy = Math.abs(nj.y - ni.y);
@@ -657,6 +875,29 @@ export function createStiffApi(ex) {
       if (specs.length === 0) {
         return { ok: true, summary: { minJointSF: 999, maxUtilization: 0, governingJoint: null }, joints: [], warnings: [] };
       }
+      const memberDir = (mObj) => {
+        if (!mObj) return null;
+        const niIdx = this.nodeMap.get(mObj.ni);
+        const njIdx = this.nodeMap.get(mObj.nj);
+        if (niIdx === undefined || njIdx === undefined) return null;
+        const a = this.nodes[niIdx];
+        const b = this.nodes[njIdx];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dy, dz);
+        return len > 1e-6 ? [dx / len, dy / len, dz / len] : null;
+      };
+      const sameSection = (a, b) => {
+        if (!a || !b) return false;
+        if (a.section && b.section && a.section === b.section) return true;
+        const ad = a.sectionDims;
+        const bd = b.sectionDims;
+        if (Array.isArray(ad) && Array.isArray(bd) && ad.length >= 3 && bd.length >= 3) {
+          return Math.abs(ad[0] - bd[0]) < 1e-3 && Math.abs(ad[1] - bd[1]) < 1e-3 && Math.abs(ad[2] - bd[2]) < 1e-3;
+        }
+        return false;
+      };
       const modeNames = ['weld_throat', 'bolt_shear', 'bolt_tension', 'bolt_combined', 'bolt_bearing'];
       const arr = new Float64Array(specs.length * 16);
       const labels = [];
@@ -664,9 +905,12 @@ export function createStiffApi(ex) {
       const jMeta = [];
       for (let i = 0; i < specs.length; i++) {
         const sp = specs[i];
+        const lbl = sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`);
         const rawType = String(sp.type || 'weld').toLowerCase();
         const isPin = rawType === 'pin' || rawType === 'clevis' || rawType === 'shear_pin';
-        const jType = (rawType === 'bolt' || isPin) ? 1 : 0;
+        const isWoodType = rawType === 'wood_screw' || rawType === 'lag_bolt';
+        const isWood = isWoodType || Boolean(sp.woodCheck) || sp.embedMm !== undefined;
+        const jType = (rawType === 'bolt' || isPin || isWood) ? 1 : 0;
         const axialInShear = jType === 1 && (isPin || Boolean(sp.axialInShear || sp.clevis));
         let f6 = sp.forces;
         if (!Array.isArray(f6) && solveRes?.ok && sp.member) {
@@ -681,6 +925,9 @@ export function createStiffApi(ex) {
           }
         }
         const [P = 0, Vy = 0, Vz = 0, T = 0, My = 0, Mz = 0] = f6 || [0, 0, 0, 0, 0, 0];
+        if (!Number.isFinite(P) || !Number.isFinite(Vy) || !Number.isFinite(Vz) || !Number.isFinite(T) || !Number.isFinite(My) || !Number.isFinite(Mz)) {
+          throw new Error(`checkJoints "${lbl}" has non-finite force components.`);
+        }
         const b = i * 16;
         arr[b] = jType;
         if (axialInShear) {
@@ -701,10 +948,43 @@ export function createStiffApi(ex) {
           const defH = mr?.sectionDims?.[1] || 50.8;
           const memberWallMm = mr?.sectionDims?.[2] > 0 ? mr.sectionDims[2] : 0;
           let minConnectedWallMm = memberWallMm;
-          if (mr && Array.isArray(solveRes?.members)) {
+          if (sp.matingWallMm !== undefined && sp.matingWallMm !== null && sp.matingWallMm !== '') {
+            const matingWallMm = _stParseLen(sp.matingWallMm, `checkJoints "${lbl}" matingWallMm`, { allowZero: false });
+            minConnectedWallMm = Math.min(memberWallMm > 0 ? memberWallMm : Infinity, matingWallMm);
+          } else if (sp.connectedMember !== undefined && sp.connectedMember !== null && sp.connectedMember !== '') {
+            const allowed = new Set(Array.isArray(sp.connectedMember) ? sp.connectedMember : [sp.connectedMember]);
+            if (sp.member) allowed.add(sp.member);
+            if (Array.isArray(solveRes?.members)) {
+              for (const cm of solveRes.members) {
+                if (allowed.has(cm.name) && cm.sectionDims?.[2] > 0) {
+                  if (minConnectedWallMm <= 0 || cm.sectionDims[2] < minConnectedWallMm) {
+                    minConnectedWallMm = cm.sectionDims[2];
+                  }
+                }
+              }
+            }
+          } else if (mr && Array.isArray(solveRes?.members)) {
             const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+            const mrDir = memberDir(mr);
+            const mrMaxDim = Math.max(mr.sectionDims?.[0] || 0, mr.sectionDims?.[1] || 0);
+            const isThroughMember = mrDir !== null && solveRes.members.some((other) => {
+              if (other.name === mr.name || (other.ni !== jointNode && other.nj !== jointNode)) return false;
+              if (!sameSection(mr, other)) return false;
+              const oDir = memberDir(other);
+              if (!oDir) return false;
+              const dot = Math.abs(mrDir[0] * oDir[0] + mrDir[1] * oDir[1] + mrDir[2] * oDir[2]);
+              return dot > 0.99;
+            });
             for (const cm of solveRes.members) {
               if ((cm.ni === jointNode || cm.nj === jointNode) && cm.sectionDims?.[2] > 0) {
+                if (isThroughMember && cm.name !== mr.name) {
+                  const cmMaxDim = Math.max(cm.sectionDims[0] || 0, cm.sectionDims[1] || 0);
+                  const cDir = memberDir(cm);
+                  const dot = (mrDir && cDir)
+                    ? Math.abs(mrDir[0] * cDir[0] + mrDir[1] * cDir[1] + mrDir[2] * cDir[2])
+                    : 0;
+                  if (dot < 0.5 && mrMaxDim > 0 && cmMaxDim < 0.55 * mrMaxDim) continue;
+                }
                 if (minConnectedWallMm <= 0 || cm.sectionDims[2] < minConnectedWallMm) {
                   minConnectedWallMm = cm.sectionDims[2];
                 }
@@ -713,14 +993,22 @@ export function createStiffApi(ex) {
           }
           const patStr = String(sp.pattern || 'all_around').toLowerCase();
           const pat = patStr === 'two_parallel' ? 1 : (patStr === 'single' ? 2 : 0);
-          arr[b + 7] = Number(sp.legMm ?? preset?.defaultLegMm ?? 4.8);
-          arr[b + 8] = Number(sp.fExx ?? preset?.fExx ?? 482.6);
-          arr[b + 9] = Number(sp.b ?? defB);
-          arr[b + 10] = Number(sp.h ?? defH);
+          const legMm = _stParseLen(sp.legMm ?? preset?.defaultLegMm ?? 4.8, `checkJoints "${lbl}" legMm`, { allowZero: false });
+          const fExx = Number(sp.fExx ?? preset?.fExx ?? 482.6);
+          if (!Number.isFinite(fExx) || fExx <= 0) {
+            throw new Error(`checkJoints "${lbl}" fExx must be finite and > 0 (got ${JSON.stringify(sp.fExx)}).`);
+          }
+          const bMm = _stParseLen(sp.b ?? defB, `checkJoints "${lbl}" b`, { allowZero: false });
+          const hMm = _stParseLen(sp.h ?? defH, `checkJoints "${lbl}" h`, { allowZero: false });
+          const lenMm = _stParseLen(sp.length ?? bMm, `checkJoints "${lbl}" length`, { allowZero: false });
+          arr[b + 7] = legMm;
+          arr[b + 8] = fExx;
+          arr[b + 9] = bMm;
+          arr[b + 10] = hMm;
           arr[b + 11] = pat;
-          arr[b + 12] = Number(sp.length ?? sp.b ?? defB);
+          arr[b + 12] = lenMm;
           jMeta.push({
-            legMm: Number(arr[b + 7].toFixed(2)),
+            legMm: Number(legMm.toFixed(2)),
             pattern: patStr,
             weldGrade: sp.weldGrade || null,
             memberWallMm,
@@ -728,35 +1016,67 @@ export function createStiffApi(ex) {
           });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
-          const count = Number(sp.count ?? sp.nBolts ?? (isPin ? 1 : 2));
-          const shearPlanes = Number(sp.shearPlanes ?? (isPin ? 2 : 1));
+          const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
+          const rawCount = sp.count ?? sp.nBolts ?? (isPin ? 1 : 2);
+          const count = Number(rawCount);
+          if (!Number.isFinite(count) || count < 1) {
+            throw new Error(`checkJoints "${lbl}" count must be finite and >= 1 (got ${JSON.stringify(rawCount)}).`);
+          }
+          const rawShearPlanes = sp.shearPlanes ?? (isPin ? 2 : 1);
+          const shearPlanes = Number(rawShearPlanes);
+          if (!Number.isFinite(shearPlanes) || shearPlanes < 1) {
+            throw new Error(`checkJoints "${lbl}" shearPlanes must be finite and >= 1 (got ${JSON.stringify(rawShearPlanes)}).`);
+          }
           const threadsInShear = isPin
             ? Boolean(sp.threadsInShear ?? false)
             : Boolean(sp.threadsInShear ?? preset?.threadsInShear ?? true);
-          const plateThickMm = Number(sp.plateThickMm ?? 0);
-          arr[b + 7] = Number(sp.diaMm ?? 12);
+          const defaultDia = rawType === 'lag_bolt' ? 9.525 : (rawType === 'wood_screw' ? 4.83 : 12);
+          const diaMm = _stParseLen(sp.diaMm ?? defaultDia, `checkJoints "${lbl}" diaMm`, { allowZero: false });
+          const plateThickMm = _stParseLen(sp.plateThickMm ?? 0, `checkJoints "${lbl}" plateThickMm`, { allowZero: true });
+          const spacingMm = _stParseLen(sp.spacingMm ?? 0, `checkJoints "${lbl}" spacingMm`, { allowZero: true });
+          const fUb = Number(sp.fUb ?? preset?.fUb ?? (isWoodType ? 414 : 827));
+          if (!Number.isFinite(fUb) || fUb <= 0) {
+            throw new Error(`checkJoints "${lbl}" fUb must be finite and > 0 (got ${JSON.stringify(sp.fUb)}).`);
+          }
+          const plateFu = Number(sp.plateFu ?? 400);
+          if (!Number.isFinite(plateFu) || plateFu <= 0) {
+            throw new Error(`checkJoints "${lbl}" plateFu must be finite and > 0 (got ${JSON.stringify(sp.plateFu)}).`);
+          }
+          let embedMm = 0;
+          let woodSg = 0;
+          if (isWood) {
+            embedMm = _stParseLen(sp.embedMm ?? Math.max(25, diaMm * 4), `checkJoints "${lbl}" embedMm`, { allowZero: false });
+            woodSg = _stInferWoodSg(sp, mr, solveRes, this.members, this.materials);
+          }
+          arr[b + 7] = diaMm;
           arr[b + 8] = count;
           arr[b + 9] = shearPlanes;
-          arr[b + 10] = Number(sp.fUb ?? preset?.fUb ?? 827);
+          arr[b + 10] = fUb;
           arr[b + 11] = threadsInShear ? 1 : 0;
           arr[b + 12] = plateThickMm;
-          arr[b + 13] = Number(sp.plateFu ?? 400);
-          arr[b + 14] = Number(sp.spacingMm ?? 0);
+          arr[b + 13] = plateFu;
+          arr[b + 14] = spacingMm;
           jMeta.push({
             isPin,
+            isWood,
+            isWoodType,
             axialInShear,
             P,
             Vy,
             Vz,
-            diaMm: Number(arr[b + 7].toFixed(2)),
-            count: Math.round(arr[b + 8]),
-            shearPlanes: Math.round(arr[b + 9]),
+            diaMmRaw: diaMm,
+            diaMm: Number(diaMm.toFixed(2)),
+            count: Math.round(count),
+            countRaw: count,
+            shearPlanes: Math.round(shearPlanes),
             grade: sp.grade || null,
             plateThickMm,
+            embedMm,
+            woodSg,
           });
         }
-        labels.push(sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`));
-        types.push(jType === 0 ? 'weld' : (isPin ? 'pin' : 'bolt'));
+        labels.push(lbl);
+        types.push(jType === 0 ? 'weld' : (isWood ? rawType : (isPin ? 'pin' : 'bolt')));
       }
       return withArena(ex, (a) => {
         const jIn = a.f64In(arr);
@@ -775,6 +1095,9 @@ export function createStiffApi(ex) {
         };
         const joints = specs.map((_, i) => {
           const b = i * 6;
+          if (!Number.isFinite(rj[b]) || !Number.isFinite(rj[b + 2]) || !Number.isFinite(rj[b + 3])) {
+            throw new Error(`checkJoints "${labels[i]}" produced non-finite WASM output (demand=${rj[b]}, util=${rj[b + 2]}, safetyFactor=${rj[b + 3]}).`);
+          }
           const isWeld = types[i] === 'weld';
           const base = {
             label: labels[i],
@@ -807,16 +1130,59 @@ export function createStiffApi(ex) {
           }
           const jm = jMeta[i];
           const isBearing = base.mode === 'bolt_bearing';
-          const mode = jm.isPin ? (pinModeMap[base.mode] || base.mode) : base.mode;
+          let mode = jm.isPin ? (pinModeMap[base.mode] || base.mode) : base.mode;
+          let demandMpa = base.demandMpa;
+          let capacityMpa = base.capacityMpa;
+          let utilization = base.utilization;
+          let safetyFactor = base.safetyFactor;
+          let woodFields = null;
+          if (jm.isWood) {
+            const wN = jm.countRaw * (1800 * Math.pow(jm.woodSg, 1.5) * Math.pow(jm.diaMmRaw / 25.4, 0.75)) * (jm.embedMm / 25.4) * 4.44822;
+            const feMpa = 11200 * jm.woodSg * 0.00689476;
+            const bearingLenMm = Math.min(jm.embedMm, jm.plateThickMm > 0 ? jm.plateThickMm : jm.embedMm);
+            const vCapN = jm.countRaw * jm.diaMmRaw * bearingLenMm * feMpa;
+            const tDem = jm.axialInShear ? 0 : Math.max(0, -jm.P);
+            const vDem = jm.axialInShear ? Math.hypot(jm.P, jm.Vy, jm.Vz) : Math.hypot(jm.Vy, jm.Vz);
+            const uWithdraw = wN > 1e-12 ? tDem / wN : 0;
+            const uWoodBear = vCapN > 1e-12 ? vDem / vCapN : 0;
+            if (uWithdraw > utilization) {
+              const areaW = jm.countRaw * Math.PI * jm.diaMmRaw * jm.embedMm;
+              utilization = uWithdraw;
+              demandMpa = areaW > 1e-12 ? tDem / areaW : 0;
+              capacityMpa = areaW > 1e-12 ? wN / areaW : 0;
+              mode = 'wood_withdrawal';
+            }
+            if (uWoodBear > utilization) {
+              const areaB = jm.countRaw * jm.diaMmRaw * bearingLenMm;
+              utilization = uWoodBear;
+              demandMpa = areaB > 1e-12 ? vDem / areaB : 0;
+              capacityMpa = areaB > 1e-12 ? vCapN / areaB : 0;
+              mode = 'wood_bearing';
+            }
+            safetyFactor = utilization > 1e-12 ? Math.min(999, 1 / utilization) : 999;
+            if (!Number.isFinite(demandMpa) || !Number.isFinite(capacityMpa) || !Number.isFinite(utilization) || !Number.isFinite(safetyFactor)) {
+              throw new Error(`checkJoints "${labels[i]}" produced non-finite wood check output.`);
+            }
+            woodFields = {
+              withdrawalCapN: Number(wN.toFixed(1)),
+              bearingCapN: Number(vCapN.toFixed(1)),
+              woodSg: jm.woodSg,
+              embedMm: Number(jm.embedMm.toFixed(2)),
+            };
+          }
           // In blood_stiff check_joints, P > 0 is compression and produces zero bolt tension (max(0, -P)).
-          if (!jm.isPin && !jm.axialInShear && jm.P > 10 && Math.hypot(jm.Vy, jm.Vz) < Math.abs(jm.P) * 0.05 && base.demandMpa < 0.05) {
-            jointWarnings.push(`Bolt joint "${labels[i]}" carries axial compression (P=${jm.P.toFixed(1)} N) with negligible shear (V=${Math.hypot(jm.Vy, jm.Vz).toFixed(1)} N) and near-zero reported stress (${base.demandMpa.toFixed(3)} MPa). For pinned compression struts or clevises where axial load loads the pin in shear, use type: "pin" or axialInShear: true.`);
+          if (!jm.isWood && !jm.isPin && !jm.axialInShear && jm.P > 10 && Math.hypot(jm.Vy, jm.Vz) < Math.abs(jm.P) * 0.05 && demandMpa < 0.05) {
+            jointWarnings.push(`Bolt joint "${labels[i]}" carries axial compression (P=${jm.P.toFixed(1)} N) with negligible shear (V=${Math.hypot(jm.Vy, jm.Vz).toFixed(1)} N) and near-zero reported stress (${demandMpa.toFixed(3)} MPa). For pinned compression struts or clevises where axial load loads the pin in shear, use type: "pin" or axialInShear: true.`);
           }
           return {
             ...base,
+            demandMpa,
+            capacityMpa,
+            utilization,
+            safetyFactor,
             mode,
             auxStressMpa: rj[b + 5],
-            ...(isBearing ? {
+            ...(isBearing && mode === 'bolt_bearing' ? {
               bearingStressMpa: Number(rj[b].toFixed(2)),
               shearStressMpa: Number(rj[b + 5].toFixed(2)),
             } : {}),
@@ -828,14 +1194,31 @@ export function createStiffApi(ex) {
               shearPlanes: jm.shearPlanes,
             } : {}),
             ...(jm.isPin && jm.plateThickMm > 0 ? { plateThickMm: jm.plateThickMm } : {}),
+            ...(woodFields || {}),
           };
         });
-        const govIdx = Math.round(rs[2]);
+        let minJointSF = rs[0];
+        let maxUtilization = rs[1];
+        let govIdx = Math.round(rs[2]);
+        if (jMeta.some((m) => m.isWood)) {
+          minJointSF = 999;
+          maxUtilization = 0;
+          govIdx = 0;
+          for (let i = 0; i < joints.length; i++) {
+            if (joints[i].utilization > maxUtilization) {
+              maxUtilization = joints[i].utilization;
+              govIdx = i;
+            }
+            if (joints[i].safetyFactor < minJointSF) {
+              minJointSF = joints[i].safetyFactor;
+            }
+          }
+        }
         return {
           ok: true,
           summary: {
-            minJointSF: rs[0],
-            maxUtilization: rs[1],
+            minJointSF,
+            maxUtilization,
             governingJoint: labels[govIdx] ?? null,
           },
           joints,
@@ -917,6 +1300,11 @@ export function createStiffApi(ex) {
         });
         const envMembers = this.members.map((m, mi) => {
           const b = mi * 12;
+          const sec = this.sections[m.secIdx];
+          const ni = this.nodes[m.ni];
+          const nj = this.nodes[m.nj];
+          const len = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
+          const axInfo = _stBucklingAxisInfo(m, sec, len, rem[b + 11]);
           return {
             name: m.name,
             peakVmStress: rem[b],
@@ -931,6 +1319,10 @@ export function createStiffApi(ex) {
             maxShear: rem[b + 9],
             maxMoment: rem[b + 10],
             kEff: rem[b + 11],
+            ky: axInfo.ky,
+            kz: axInfo.kz,
+            critAxis: axInfo.critAxis,
+            slenderness: axInfo.slenderness,
             endForces: Array.from(ref.slice(b, b + 12)),
           };
         });
@@ -1100,35 +1492,48 @@ export function createStiffApi(ex) {
     }
   }
 
-  const optimizeCutList = (items, stockLen, kerf = 3.2, opts = {}) => {
-    if (!(Number.isFinite(stockLen) && stockLen > 0)) {
-      throw new Error(`optimizeCutList stockLen must be > 0 (got ${stockLen}).`);
-    }
-    if (!(Number.isFinite(kerf) && kerf >= 0)) {
-      throw new Error(`optimizeCutList kerf must be >= 0 (got ${kerf}).`);
-    }
-    const endTrim = Number(opts?.endTrim ?? 0);
-    if (!(Number.isFinite(endTrim) && endTrim >= 0)) {
-      throw new Error(`optimizeCutList endTrim must be >= 0 (got ${opts?.endTrim}).`);
-    }
+  const optimizeCutList = (items, rawStockLen, rawKerf = 3.2, opts = {}) => {
+    const stockLen = _stParseLen(rawStockLen, 'optimizeCutList stockLen', { allowZero: false });
+    const kerf = _stParseLen(rawKerf, 'optimizeCutList kerf', { allowZero: true });
+    const endTrim = _stParseLen(opts?.endTrim ?? 0, 'optimizeCutList endTrim', { allowZero: true });
     const effectiveStockLen = stockLen - endTrim;
     if (!(effectiveStockLen > 0)) {
       throw new Error(`optimizeCutList usable stockLen (stockLen=${stockLen} - endTrim=${endTrim} = ${effectiveStockLen}) must be > 0.`);
     }
-    const lens = items.map((x, i) => {
-      const len = typeof x === 'number' ? x : x.length;
-      const lbl = typeof x === 'number' ? `Part ${i + 1}` : (x.label || `Part ${i + 1}`);
-      if (!(Number.isFinite(len) && len > 0)) {
-        throw new Error(`optimizeCutList item "${lbl}" has invalid length ${len} (must be > 0).`);
+    const expandedItems = [];
+    const lens = [];
+    for (let i = 0; i < (items || []).length; i++) {
+      const x = items[i];
+      const isPrimitive = typeof x === 'number' || typeof x === 'string';
+      if (!isPrimitive && (!x || typeof x !== 'object')) {
+        throw new Error(`optimizeCutList item[${i}] must be a length (number/string) or object (got ${JSON.stringify(x)}).`);
       }
+      const lbl = isPrimitive ? `Part ${i + 1}` : (x.label ?? x.name ?? `Part ${i + 1}`);
+      const rawLen = isPrimitive ? x : (x.length ?? x.len);
+      const len = _stParseLen(rawLen, `optimizeCutList item "${lbl}" length`, { allowZero: false });
       if (len > effectiveStockLen) {
         if (endTrim > 0) {
           throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds usable stockLen=${effectiveStockLen} mm (stockLen=${stockLen} mm - endTrim=${endTrim} mm). Split the member or use longer stock.`);
         }
         throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds stockLen=${stockLen} mm. Split the member or use longer stock.`);
       }
-      return len;
-    });
+      const rawQty = isPrimitive ? 1 : (x.qty ?? x.count ?? 1);
+      const qty = Number(rawQty);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw new Error(`optimizeCutList item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+      }
+      const baseEntry = isPrimitive
+        ? { label: lbl, length: len, miterStart: 0, miterEnd: 0 }
+        : { ...x, label: lbl, length: len, miterStart: x.miterStart ?? 0, miterEnd: x.miterEnd ?? 0 };
+      if (!isPrimitive) {
+        delete baseEntry.qty;
+        delete baseEntry.count;
+      }
+      for (let q = 0; q < qty; q++) {
+        expandedItems.push({ ...baseEntry });
+        lens.push(len);
+      }
+    }
     if (lens.length === 0) {
       return {
         stockLen,
@@ -1162,8 +1567,7 @@ export function createStiffApi(ex) {
         rem: effectiveStockLen,
         ...(endTrim > 0 ? { rawRem: stockLen } : {}),
       }));
-      items.forEach((item, i) => {
-        const entry = typeof item === 'number' ? { label: `Part ${i + 1}`, length: item, miterStart: 0, miterEnd: 0 } : item;
+      expandedItems.forEach((entry, i) => {
         const bin = packed[sIdx[i]];
         const kCost = bin.cuts.length === 0 ? 0 : kerf;
         bin.cuts.push(entry);
@@ -1220,15 +1624,12 @@ export function createStiffApi(ex) {
     });
   };
 
-  const nestSheets = (items, sheetW, sheetH, opts = {}) => {
-    if (!(Number.isFinite(sheetW) && sheetW > 0 && Number.isFinite(sheetH) && sheetH > 0)) {
-      throw new Error(`nestSheets requires positive sheetW and sheetH (got ${sheetW}, ${sheetH}).`);
-    }
-    const kerf = opts.kerf ?? 3.2;
-    const margin = opts.margin ?? 5;
+  const nestSheets = (items, rawSheetW, rawSheetH, opts = {}) => {
+    const sheetW = _stParseLen(rawSheetW, 'nestSheets sheetW', { allowZero: false });
+    const sheetH = _stParseLen(rawSheetH, 'nestSheets sheetH', { allowZero: false });
+    const kerf = _stParseLen(opts.kerf ?? 3.2, 'nestSheets kerf', { allowZero: true });
+    const margin = _stParseLen(opts.margin ?? 5, 'nestSheets margin', { allowZero: true });
     const defaultAllowRotate = opts.allowRotate !== false;
-    if (!(Number.isFinite(kerf) && kerf >= 0)) throw new Error(`nestSheets kerf must be >= 0 (got ${kerf}).`);
-    if (!(Number.isFinite(margin) && margin >= 0)) throw new Error(`nestSheets margin must be >= 0 (got ${margin}).`);
     if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
       throw new Error(`nestSheets usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
     }
@@ -1236,14 +1637,18 @@ export function createStiffApi(ex) {
     const expanded = [];
     for (let i = 0; i < (items || []).length; i++) {
       const it = items[i];
-      const w = Number(it.width ?? it.w);
-      const h = Number(it.height ?? it.h);
-      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
-      const qty = Math.max(1, Math.round(it.qty ?? 1));
-      const allowRot = it.allowRotate ?? defaultAllowRotate;
-      if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) {
-        throw new Error(`nestSheets item "${lbl}" requires positive width and height (got ${w}, ${h}).`);
+      if (!it || typeof it !== 'object') {
+        throw new Error(`nestSheets item[${i}] must be an object with width and height (got ${JSON.stringify(it)}).`);
       }
+      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+      const w = _stParseLen(it.width ?? it.w, `nestSheets item "${lbl}" width`, { allowZero: false });
+      const h = _stParseLen(it.height ?? it.h, `nestSheets item "${lbl}" height`, { allowZero: false });
+      const rawQty = it.qty ?? it.count ?? 1;
+      const qty = Number(rawQty);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw new Error(`nestSheets item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+      }
+      const allowRot = it.allowRotate ?? defaultAllowRotate;
       const fitsNormal = w <= sheetW - 2 * margin + 1e-6 && h <= sheetH - 2 * margin + 1e-6;
       const fitsRot = allowRot && h <= sheetW - 2 * margin + 1e-6 && w <= sheetH - 2 * margin + 1e-6;
       if (!fitsNormal && !fitsRot) {
@@ -1251,6 +1656,7 @@ export function createStiffApi(ex) {
       }
       for (let q = 0; q < qty; q++) {
         expanded.push({
+          origIdx: expanded.length,
           label: qty > 1 ? `${lbl} #${q + 1}` : lbl,
           origWidth: w,
           origHeight: h,
@@ -1272,71 +1678,142 @@ export function createStiffApi(ex) {
       return emptyRes;
     }
 
-    const whArr = new Float64Array(expanded.length * 3);
-    expanded.forEach((p, i) => {
-      whArr[i * 3] = p.origWidth;
-      whArr[i * 3 + 1] = p.origHeight;
-      whArr[i * 3 + 2] = p.allowRotate ? 1 : 0;
-    });
-
-    return withArena(ex, (a) => {
-      const inWh = a.f64In(whArr);
-      const outPlaced = a.f64Out(expanded.length * 6);
-      const outSum = a.f64Out(4);
-      const ok = ex.stiff_nest_sheets_2d(inWh.ptr, inWh.len, sheetW, sheetH, kerf, margin, outPlaced.ptr, outPlaced.len, outSum.ptr, outSum.len) >>> 0;
-      if (!ok) throw new Error('nestSheets failed (check part dimensions against usable sheet size).');
-      const pl = outPlaced.read();
-      const s = outSum.read();
-      const sheetsUsed = Math.round(s[0]);
-      const sheets = Array.from({ length: sheetsUsed }, (_, idx) => ({
-        sheet: idx + 1,
-        sheetW,
-        sheetH,
-        margin,
-        kerf,
-        usedAreaMm2: 0,
-        wastePct: 0,
-        placements: [],
-      }));
-      const placements = [];
-      for (let i = 0; i < expanded.length; i++) {
-        const b = i * 6;
-        const sIdx = Math.round(pl[b]);
-        const entry = {
-          index: i,
-          sheet: sIdx,
-          label: expanded[i].label,
-          material: expanded[i].material,
-          x: pl[b + 1],
-          y: pl[b + 2],
-          width: pl[b + 3],
-          height: pl[b + 4],
-          rotated: pl[b + 5] > 0.5,
+    const runTrial = (orderIndices, trialW, trialH, transposed) => {
+      const whArr = new Float64Array(expanded.length * 3);
+      for (let k = 0; k < orderIndices.length; k++) {
+        const p = expanded[orderIndices[k]];
+        whArr[k * 3] = p.origWidth;
+        whArr[k * 3 + 1] = p.origHeight;
+        whArr[k * 3 + 2] = p.allowRotate ? 1 : 0;
+      }
+      return withArena(ex, (a) => {
+        const inWh = a.f64In(whArr);
+        const outPlaced = a.f64Out(expanded.length * 6);
+        const outSum = a.f64Out(4);
+        const ok = ex.stiff_nest_sheets_2d(inWh.ptr, inWh.len, trialW, trialH, kerf, margin, outPlaced.ptr, outPlaced.len, outSum.ptr, outSum.len) >>> 0;
+        if (!ok) return null;
+        const pl = outPlaced.read();
+        const s = outSum.read();
+        const sheetsUsed = Math.round(s[0]);
+        const placements = new Array(expanded.length);
+        const sheets = Array.from({ length: sheetsUsed }, (_, idx) => ({
+          sheet: idx + 1,
+          sheetW,
+          sheetH,
+          margin,
+          kerf,
+          usedAreaMm2: 0,
+          wastePct: 0,
+          placements: [],
+        }));
+        for (let k = 0; k < orderIndices.length; k++) {
+          const origIdx = orderIndices[k];
+          const item = expanded[origIdx];
+          const b = k * 6;
+          const sIdx = Math.round(pl[b]);
+          const px = pl[b + 1];
+          const py = pl[b + 2];
+          const pw = pl[b + 3];
+          const ph = pl[b + 4];
+          const rot = pl[b + 5] > 0.5;
+          const entry = {
+            index: origIdx,
+            sheet: sIdx,
+            label: item.label,
+            material: item.material,
+            x: transposed ? py : px,
+            y: transposed ? px : py,
+            width: transposed ? ph : pw,
+            height: transposed ? pw : ph,
+            rotated: transposed ? !rot : rot,
+          };
+          placements[origIdx] = entry;
+        }
+        for (let i = 0; i < placements.length; i++) {
+          const entry = placements[i];
+          sheets[entry.sheet].placements.push(entry);
+          sheets[entry.sheet].usedAreaMm2 += entry.width * entry.height;
+        }
+        const sheetArea = sheetW * sheetH;
+        for (const sh of sheets) {
+          sh.wastePct = sheetArea > 0 ? ((sheetArea - sh.usedAreaMm2) / sheetArea) * 100 : 0;
+        }
+        const lastSheetUsedArea = sheetsUsed > 0 ? sheets[sheetsUsed - 1].usedAreaMm2 : 0;
+        return {
+          sheetsUsed,
+          lastSheetUsedArea,
+          totalSheetAreaMm2: s[1],
+          totalPartsAreaMm2: s[2],
+          wastePct: s[3],
+          sheets,
+          placements,
         };
-        placements.push(entry);
-        sheets[sIdx].placements.push(entry);
-        sheets[sIdx].usedAreaMm2 += entry.width * entry.height;
-      }
-      const sheetArea = sheetW * sheetH;
-      for (const sh of sheets) {
-        sh.wastePct = sheetArea > 0 ? ((sheetArea - sh.usedAreaMm2) / sheetArea) * 100 : 0;
-      }
-      const result = {
-        sheetW,
-        sheetH,
-        kerf,
-        margin,
-        sheetsUsed,
-        totalSheetAreaMm2: s[1],
-        totalPartsAreaMm2: s[2],
-        wastePct: s[3],
-        sheets,
-        placements,
-        toSVG(o = {}) { return renderSheetNestSVG(result, o); },
-        toDXF(o = {}) { return exportDXF(result, o); },
+      });
+    };
+
+    const baseIndices = expanded.map((_, i) => i);
+    const candidateOrders = [baseIndices];
+    const canTranspose = expanded.length >= 2
+      && expanded.length <= 64
+      && defaultAllowRotate
+      && expanded.every((p) => p.allowRotate)
+      && Math.abs(sheetW - sheetH) > 1;
+    if (expanded.length >= 2 && expanded.length <= 64) {
+      const seenOrders = new Set([baseIndices.join(',')]);
+      const pushOrder = (arr) => {
+        const key = arr.join(',');
+        if (!seenOrders.has(key)) {
+          seenOrders.add(key);
+          candidateOrders.push(arr);
+        }
       };
-      return result;
-    });
+      pushOrder([...baseIndices].sort((ia, ib) => {
+        const a = expanded[ia];
+        const b = expanded[ib];
+        return (b.origWidth * b.origHeight - a.origWidth * a.origHeight) || (ia - ib);
+      }));
+      pushOrder([...baseIndices].sort((ia, ib) => {
+        const a = expanded[ia];
+        const b = expanded[ib];
+        const dMax = Math.max(b.origWidth, b.origHeight) - Math.max(a.origWidth, a.origHeight);
+        return dMax || (b.origWidth * b.origHeight - a.origWidth * a.origHeight) || (ia - ib);
+      }));
+      pushOrder([...baseIndices].sort((ia, ib) => {
+        const a = expanded[ia];
+        const b = expanded[ib];
+        return (b.origHeight - a.origHeight) || (b.origWidth - a.origWidth) || (ia - ib);
+      }));
+    }
+
+    let best = null;
+    for (const order of candidateOrders) {
+      const cand = runTrial(order, sheetW, sheetH, false);
+      if (cand && (!best || cand.sheetsUsed < best.sheetsUsed || (cand.sheetsUsed === best.sheetsUsed && cand.lastSheetUsedArea < best.lastSheetUsedArea - 1e-6))) {
+        best = cand;
+      }
+      if (canTranspose) {
+        const candT = runTrial(order, sheetH, sheetW, true);
+        if (candT && (!best || candT.sheetsUsed < best.sheetsUsed || (candT.sheetsUsed === best.sheetsUsed && candT.lastSheetUsedArea < best.lastSheetUsedArea - 1e-6))) {
+          best = candT;
+        }
+      }
+    }
+    if (!best) throw new Error('nestSheets failed (check part dimensions against usable sheet size).');
+    const result = {
+      sheetW,
+      sheetH,
+      kerf,
+      margin,
+      sheetsUsed: best.sheetsUsed,
+      totalSheetAreaMm2: best.totalSheetAreaMm2,
+      totalPartsAreaMm2: best.totalPartsAreaMm2,
+      wastePct: best.wastePct,
+      sheets: best.sheets,
+      placements: best.placements,
+      toSVG(o = {}) { return renderSheetNestSVG(result, o); },
+      toDXF(o = {}) { return exportDXF(result, o); },
+    };
+    return result;
   };
 
   return {

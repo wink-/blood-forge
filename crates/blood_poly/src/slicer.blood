@@ -716,7 +716,7 @@ priv fn sl_compute_support_vol(
     layer_h: f64,
     support_density_pct: f64,
 ) -> (f64, f64) {
-    let sin_ov: f64 = std.f64.sin(overhang_deg * (std.f64.PI / 180.0))
+    let sin_ov: f64 = std.f64.sin(std.f64.min(89.9, overhang_deg + 0.05) * (std.f64.PI / 180.0))
     let bvh: ColBvh = col_build_bvh(verts, tris, nv, nt)
     let sup_env_vol: f64 = 0.0
     let sup_proj_area: f64 = 0.0

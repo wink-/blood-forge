@@ -15,12 +15,16 @@
 export type MaterialId =
   | 'steel_a500b'
   | 'steel_a36'
+  | 'steel_4140'
   | 'al_6061_t6'
   | 'cedar_western_red'
   | 'douglas_fir'
+  | 'pressure_treated'
   | 'baltic_birch_ply'
   | 'pla'
   | 'petg'
+  | 'asa'
+  | 'abs'
   | 'tpu'
   | 'concrete_4000'
   | 'silicone_mold';
@@ -39,6 +43,7 @@ export type SectionId =
   | 'shs_4x4x0250'
   | 'rhs_2x6x0188'
   | 'rhs_3x5x0188'
+  | 'solid_2x2'
   | 'cedar_picket'
   | 'lumber_1x2'
   | 'lumber_1x4'
@@ -78,7 +83,8 @@ export interface UnitFormatOptions {
 }
 
 export interface CutListOptions {
-  endTrim?: number;
+  endTrim?: LengthInput;
+  endTrimBySection?: Record<string, LengthInput>;
 }
 
 export interface CutListSvgOptions {
@@ -109,7 +115,7 @@ export interface ShopMarkdownOptions {
 export type NodalLoadDir = 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
 export type MemberPtLoadDir = 'Fx' | 'Fy' | 'Fz' | 'Mx' | 'My' | 'Mz' | 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
 export type MemberDistLoadDir = 'Fx' | 'Fy' | 'Fz' | 'FX' | 'FY' | 'FZ';
-export type DomainKind = '3d_print' | 'cast_cement' | 'wood' | 'steel_frame' | 'generic';
+export type DomainKind = '3d_print' | 'cast_cement' | 'wood' | 'wood_frame' | 'steel_frame' | 'generic';
 
 export interface MaterialProps {
   name: string;
@@ -167,6 +173,9 @@ export interface SolidMeta {
   role?: SolidRole;
   feaMember?: string | string[];
   feaMembers?: string[];
+  pullAxis?: [number, number, number];
+  printOrient?: 'auto' | [number, number, number];
+  explodeDir?: [number, number, number];
 }
 
 export interface MeshReport {
@@ -195,6 +204,8 @@ export interface DfmReport {
   severeTris?: number;
   minFoundDeg?: number;
   undercutTris?: number;
+  pullAxis?: [number, number, number];
+  printOrient?: 'auto' | [number, number, number];
   vertRisk: Float32Array;
 }
 
@@ -219,6 +230,8 @@ export interface CrossSection {
   kerfCompensate(kerf?: number, opts?: KerfCompensateOptions): CrossSection;
   /** Adds CNC dogbone or T-bone internal corner reliefs for a round bit of radius `toolRadius`. */
   addDogbones(toolRadius: number, mode?: 'dogbone' | 'tbone_x' | 'tbone_y', opts?: Omit<KerfCompensateOptions, 'toolRadius' | 'dogbone'>): CrossSection;
+  /** Applies selective CNC dogbone or T-bone reliefs (`kerfCompensate(0, { toolRadius, dogbone: mode, ...opts })`). */
+  applyDogbones(toolRadius: number, mode?: 'dogbone' | 'tbone_x' | 'tbone_y', opts?: Omit<KerfCompensateOptions, 'toolRadius' | 'dogbone'>): CrossSection;
   boolean(op: 'union' | 'difference' | 'intersection', other: CrossSection | number[][]): CrossSection;
   union(other: CrossSection | number[][]): CrossSection;
   subtract(other: CrossSection | number[][]): CrossSection;
@@ -255,13 +268,15 @@ export interface AssemblyInterference {
 export interface SheetNestItem {
   label?: string;
   name?: string;
-  width?: number;
-  height?: number;
-  w?: number;
-  h?: number;
+  width?: LengthInput;
+  height?: LengthInput;
+  w?: LengthInput;
+  h?: LengthInput;
   qty?: number;
+  count?: number;
   allowRotate?: boolean;
   material?: string;
+  note?: string;
 }
 
 export interface PolygonNestItem {
@@ -269,15 +284,32 @@ export interface PolygonNestItem {
   name?: string;
   layer?: string;
   material?: string;
+  note?: string;
   crossSection?: CrossSection | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> };
   rings?: number[][] | number[][][];
-  width?: number;
-  height?: number;
-  w?: number;
-  h?: number;
+  outer?: number[][] | number[][][];
+  polygon?: number[][] | number[][][];
+  profile?: number[][] | number[][][];
+  holes?: number[][] | number[][][];
+  xy?: ArrayLike<number>;
+  offsets?: ArrayLike<number>;
+  width?: LengthInput;
+  height?: LengthInput;
+  w?: LengthInput;
+  h?: LengthInput;
   qty?: number;
+  count?: number;
   rotationSteps?: number;
   allowRotate?: boolean;
+}
+
+export interface PolyNestOptions {
+  kerf?: LengthInput;
+  margin?: LengthInput;
+  rotationSteps?: number;
+  allowHoles?: boolean;
+  allowRotate?: boolean;
+  title?: string;
 }
 
 export interface SheetNestPlacement {
@@ -350,6 +382,7 @@ export interface DxfExportOptions {
   joinType?: 'miter' | 'round' | 'bevel';
   miterLimit?: number;
   arcSegs?: number;
+  dxfUnits?: 'mm' | 'in';
   poly?: Forge['poly'];
 }
 
@@ -558,6 +591,7 @@ export interface SlicerPartMeta {
   infillPct?: number;
   support?: boolean;
   printable?: boolean;
+  printOrient?: 'auto' | [number, number, number];
   transform?: number[];
   triColors?: Array<number | string | [number, number, number] | [number, number, number, number]> | Int32Array | Uint32Array;
   metadata?: Record<string, string | number | boolean>;
@@ -628,6 +662,9 @@ export interface Solid {
   readonly metalness: number;
   readonly material: string;
   readonly role?: SolidRole;
+  readonly pullAxis?: [number, number, number];
+  readonly printOrient?: 'auto' | [number, number, number];
+  readonly explodeDir?: [number, number, number];
   readonly slicerMeta?: SlicerPartMeta;
   readonly feaMembers?: string[];
   readonly modifierInfo?: ModifierInfo;
@@ -665,6 +702,8 @@ export interface Solid {
   convexHull(meta?: SolidMeta | null): Solid;
   /** Projects 3D mesh onto XZ plane as a conservative 2D CrossSection footprint (with holes/concavities). */
   footprint2D(gridRes?: number): CrossSection;
+  /** Extracts a 2D CrossSection (saved `_profile2D` for straight extrudes, or mid-height slice recovering boolean holes). */
+  extractProfile2D(opts?: { axis?: 'x' | 'y' | 'z'; forceSlice?: boolean }): CrossSection;
   /** Multi-axis Quickhull resting-facet print auto-orientation minimizing supports & overhangs. */
   autoOrient(opts?: { maxOverhangDeg?: number; bedYTol?: number }): AutoOrientResult;
   /** Full 2.5D horizontal mesh slicer estimating walls, skins, sparse infill, supports, mass & time. */
@@ -715,11 +754,15 @@ export interface BoltProps {
   threadsInShear: boolean;
 }
 
+export type EffectiveLengthKSpec = number | { k?: number; ky?: number; kz?: number };
+
 export interface BucklingMemberResult {
   name: string;
   pCompN: number;
   pCrN: number;
   kEff: number;
+  ky?: number;
+  kz?: number;
   slenderness: number;
   bucklingSF: number;
   utilization: number;
@@ -738,11 +781,14 @@ export interface BucklingReport {
   hotspots: Array<{
     name: string;
     kEff: number;
+    ky?: number;
+    kz?: number;
     slenderness: number;
     pCompN: number;
     pCrN: number;
     bucklingSF: number;
     utilization: number;
+    critAxis?: 'y' | 'z';
     governingCombo?: string | null;
   }>;
 }
@@ -750,19 +796,21 @@ export interface BucklingReport {
 export interface JointSpec {
   label?: string;
   name?: string;
-  type: 'weld' | 'bolt' | 'pin' | 'clevis' | 'shear_pin';
+  type: 'weld' | 'bolt' | 'pin' | 'clevis' | 'shear_pin' | 'wood_screw' | 'lag_bolt';
   member?: string;
   end?: 'i' | 'j';
   forces?: [number, number, number, number, number, number];
   weldGrade?: WeldGradeId | string;
-  legMm?: number;
+  legMm?: LengthInput;
   fExx?: number;
   pattern?: 'all_around' | 'two_parallel' | 'single';
-  b?: number;
-  h?: number;
-  length?: number;
+  connectedMember?: string | string[];
+  matingWallMm?: LengthInput;
+  b?: LengthInput;
+  h?: LengthInput;
+  length?: LengthInput;
   grade?: BoltGradeId | string;
-  diaMm?: number;
+  diaMm?: LengthInput;
   count?: number;
   nBolts?: number;
   shearPlanes?: number;
@@ -770,19 +818,22 @@ export interface JointSpec {
   threadsInShear?: boolean;
   axialInShear?: boolean;
   clevis?: boolean;
-  plateThickMm?: number;
+  plateThickMm?: LengthInput;
   plateFu?: number;
-  spacingMm?: number;
+  spacingMm?: LengthInput;
+  woodCheck?: boolean;
+  embedMm?: LengthInput;
+  woodSg?: number;
 }
 
 export interface JointCheckItem {
   label: string;
-  type: 'weld' | 'bolt' | 'pin';
+  type: 'weld' | 'bolt' | 'pin' | 'wood_screw' | 'lag_bolt' | string;
   demandMpa: number;
   capacityMpa: number;
   utilization: number;
   safetyFactor: number;
-  mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | 'pin_shear' | 'pin_bearing' | string;
+  mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | 'pin_shear' | 'pin_bearing' | 'wood_withdrawal' | 'wood_bearing' | string;
   auxStressMpa?: number;
   throatMm?: number;
   legMm?: number;
@@ -800,6 +851,10 @@ export interface JointCheckItem {
   axialInShear?: boolean;
   shearPlanes?: number;
   plateThickMm?: number;
+  withdrawalCapN?: number;
+  bearingCapN?: number;
+  woodSg?: number;
+  embedMm?: number;
   governingCombo?: string;
 }
 
@@ -940,16 +995,33 @@ export interface FrameSolveResult {
   }>;
 }
 
+export interface InlineSectionSpec {
+  name?: string;
+  b: LengthInput;
+  h: LengthInput;
+  t?: LengthInput;
+  a?: number;
+  iy?: number;
+  iz?: number;
+  j?: number;
+  sy?: number;
+  sz?: number;
+  ct?: number;
+}
+
 export interface FrameModel {
   addNode(name: string, x: number, y: number, z: number): this;
   defSupport(name: string, dx: boolean, dy: boolean, dz: boolean, rx?: boolean, ry?: boolean, rz?: boolean): this;
-  addMaterial(name: string, props: MaterialId | MaterialProps): this;
+  /** Accepts either `(alias, MaterialId | MaterialProps)` or 1-arg catalog shorthand `addMaterial('steel_a500b')`. */
+  addMaterial(name: MaterialId | string, props?: MaterialId | MaterialProps): this;
   setMaterial(name: string, props: MaterialId | MaterialProps): this;
-  addSection(name: string, props: SectionId | SectionProps): this;
-  setSection(name: string, props: SectionId | SectionProps): this;
-  addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null, effectiveLengthK?: number): this;
+  /** Accepts `(alias, SectionId | SectionProps | InlineSectionSpec)` or 1-arg catalog shorthand `addSection('rhs_2x4x0120')`. */
+  addSection(name: SectionId | string, props?: SectionId | SectionProps | InlineSectionSpec): this;
+  setSection(name: string, props: SectionId | SectionProps | InlineSectionSpec): this;
+  addMember(name: string, ni: string, nj: string, mat: string, sec: string, rotationDeg?: number, releases?: boolean[] | null, effectiveLengthK?: EffectiveLengthKSpec, effectiveLengthKy?: number, effectiveLengthKz?: number): this;
   setMemberSection(memberName: string, secName: string): this;
-  setMemberK(memberName: string, k: number): this;
+  setMemberK(memberName: string, k: EffectiveLengthKSpec): this;
+  setMemberEffectiveK(memberName: string, kSpec: EffectiveLengthKSpec): this;
   defReleases(name: string, r: boolean[]): this;
   addNodalLoad(node: string, dir: NodalLoadDir, mag: number, caseName?: string): this;
   addMemberPtLoad(member: string, dir: MemberPtLoadDir, mag: number, x: number, caseName?: string): this;
@@ -962,17 +1034,24 @@ export interface FrameModel {
 }
 
 export interface CutItem {
-  label: string;
-  length: number;
+  label?: string;
+  name?: string;
+  length?: LengthInput;
+  len?: LengthInput;
+  qty?: number;
+  count?: number;
   miterStart?: number;
   miterEnd?: number;
   section?: string;
+  material?: string;
+  note?: string;
 }
 
 export interface CutListResult {
   stockLen: number;
   kerf: number;
   endTrim?: number;
+  isCenterline?: boolean;
   sticksUsed: number;
   totalStockLen: number;
   totalUsedLen: number;
@@ -990,6 +1069,7 @@ export interface CutListResult {
 }
 
 export type PoseAnchor =
+  | string
   | [LengthInput, LengthInput, LengthInput]
   | { part?: string; point?: [LengthInput, LengthInput, LengthInput]; local?: [LengthInput, LengthInput, LengthInput] };
 
@@ -1003,12 +1083,16 @@ export interface TrackBetweenSpec {
   maxLen?: LengthInput;
   offsetA?: LengthInput;
   offsetB?: LengthInput;
+  applyToBase?: boolean;
 }
 
 export interface AssemblyPosePartOverride {
   pivot?: [number, number, number] | 'center';
   rotate?: [AngleInput, AngleInput, AngleInput];
   translate?: [LengthInput, LengthInput, LengthInput];
+  tRange?: [number, number];
+  stage?: number;
+  parent?: string;
   visible?: boolean;
   hidden?: boolean;
   trackBetween?: TrackBetweenSpec;
@@ -1016,6 +1100,7 @@ export interface AssemblyPosePartOverride {
 
 export interface AssemblyPoseSpecObject {
   sweepSteps?: number;
+  stages?: number;
   transforms?: Record<string, AssemblyPosePartOverride>;
   [partName: string]: AssemblyPosePartOverride | number | Record<string, AssemblyPosePartOverride> | undefined;
 }
@@ -1152,6 +1237,7 @@ export interface BuildReview {
   goalChecks: GoalCheck[];
   goalsFlipped: GoalsFlipped | null;
   recommendedViews: RecommendedView[];
+  blockers?: string[];
   nextAction: string;
 }
 
@@ -1248,6 +1334,54 @@ export interface AssemblyThresholds {
   interferenceTolMm?: number;
 }
 
+export interface StabilityLoadSpec {
+  name?: string;
+  label?: string;
+  massKg?: MassInput;
+  mass?: MassInput;
+  pos?: [LengthInput, LengthInput, LengthInput];
+}
+
+export interface StabilitySpec {
+  loads?: StabilityLoadSpec[];
+  tippingForceN?: ForceInput;
+  tippingForce?: ForceInput;
+  heightY?: LengthInput;
+  height?: LengthInput;
+  directions?: Array<[number, number]>;
+  minTippingSF?: number;
+}
+
+export interface StabilityReport {
+  ok: boolean;
+  totalMassKg: number;
+  cgMm: [number, number, number];
+  supportPolygonXZ: Array<[number, number]>;
+  minTippingSF: number;
+  governingDirection: [number, number];
+  minTippingSFTarget: number;
+  tippingForceN: number;
+  heightYMm: number;
+  cases: Array<{
+    direction: [number, number];
+    edgeDistMm: number;
+    restoringMomentNmm: number;
+    overturningMomentNmm: number;
+    tippingSF: number;
+  }>;
+}
+
+export interface PrintOrientedSummary {
+  flaggedPartsChecked: number;
+  minOverhangAreaMm2: number;
+  suggestions: Array<{
+    part: string;
+    tiltDeg: number;
+    supportSavedPct: number;
+    overhangAreaMm2: number;
+  }>;
+}
+
 export interface AssemblyReport {
   ok: boolean;
   domain: string;
@@ -1255,12 +1389,23 @@ export interface AssemblyReport {
   defaultMode: 'pbr' | 'mold_draft' | 'fea';
   parts: Array<{ solid: Solid; overhangRisk: Float32Array; draftRisk: Float32Array }>;
   exportParts: Solid[];
-  partReports: Array<MeshReport & { name: string }>;
+  partReports: Array<MeshReport & { name: string; dfm?: DfmReport }>;
   partsSummary: PartSummary[];
   detachedParts: DetachedPart[];
   interferences: AssemblyInterference[];
-  metrics: Record<string, string | number | boolean>;
-  dfm: Record<string, string | number> | null;
+  metrics: {
+    sweepInterferences?: number;
+    poseInterferences?: number;
+    strokeViolationCount?: number;
+    minTippingSF?: number;
+    deckSlopeDeg?: number;
+    pedestalMode?: string;
+    pedestalHeightMm?: number;
+    totalHeightMm?: number;
+    postMaterial?: string;
+    [key: string]: string | number | boolean | undefined;
+  };
+  dfm: (Record<string, unknown> & { printOrientedSummary?: PrintOrientedSummary }) | null;
   fea: FrameSolveResult | null;
   feaHotspots: FrameHotspot[];
   feaBuckling?: BucklingReport | null;
@@ -1269,6 +1414,7 @@ export interface AssemblyReport {
   feaConfig?: FeaConfig | null;
   feaWarnings: string[];
   balance: TrailerBalanceResult | null;
+  stability?: StabilityReport | null;
   cutList: CutListResult | null;
   cutListsBySection?: Record<string, CutListResult>;
   printParts?: Solid[];
@@ -1287,13 +1433,15 @@ export interface AssemblyReport {
   toBlueprintSVG(opts?: BlueprintSvgOptions): string;
   /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
   toBlueprintPNG(opts?: BlueprintPngOptions): Uint8Array;
-  /** Blood-rasterized side-by-side pose comparison PNG (defaults to Base vs first fold/retract/stow pose). */
+  /** Blood-rasterized side-by-side pose comparison PNG (defaults to Base vs first terminal non-intermediate pose; CLI `--pose-a` / `--pose-b`). */
   toPoseComparePNG?(opts?: PoseCompareOptions): Uint8Array;
   /** Dimensioned SVG cutting map for sheetNest (empty string if none). */
   toSheetNestSVG(opts?: SheetNestSvgOptions): string;
   toCutListSVG(opts?: CutListSvgOptions): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
   toDXF(opts?: DxfExportOptions): string;
+  /** 1:1 mm hairline laser/CNC cut SVG for sheetNest/polyNest (empty string if none). */
+  toCutSVG?(opts?: DxfExportOptions): string;
   /** Auto-orient and polygon- or MaxRects-pack exportable parts onto 3D printer build plate(s). */
   toPrintBed(opts?: PrintBedOptions): PrintBedResult;
   /** Ready-to-fabricate shop build packet Markdown (`README_SHOP.md`). */
@@ -1417,6 +1565,9 @@ export interface TrailerSpec {
   railSection?: SectionId | string;
   crossSection?: SectionId | string;
   material?: MaterialId | string;
+  tireDiameter?: LengthInput;
+  tireWidth?: LengthInput;
+  fenders?: boolean;
   steelStockLen?: LengthInput;
   kerf?: LengthInput;
   endTrim?: LengthInput;
@@ -1440,6 +1591,7 @@ export interface PlanterSpec {
   soilDepth?: LengthInput | null;
   legClearance?: LengthInput;
   material?: MaterialId | string;
+  postMaterial?: MaterialId | string;
   postSection?: SectionId | string;
   slatSection?: SectionId | string;
   slatGap?: LengthInput;
@@ -1449,6 +1601,7 @@ export interface PlanterSpec {
   stockLen?: LengthInput;
   kerf?: LengthInput;
   endTrim?: LengthInput;
+  endTrimBySection?: Record<string, LengthInput>;
   joints?: JointSpec[];
   minSafetyFactor?: number;
   minBucklingSF?: number;
@@ -1465,6 +1618,10 @@ export interface FountainSpec {
   draftDeg?: AngleInput;
   minDraftDeg?: AngleInput;
   includePedestal?: boolean;
+  pedestalMode?: 'elevated' | 'base';
+  pedestalHeight?: LengthInput;
+  pedestalBottomRadius?: LengthInput;
+  pedestalTopRadius?: LengthInput;
   includeMold?: boolean;
   moldMode?: 'revolve' | 'boolean';
   moldGap?: LengthInput;
@@ -1479,6 +1636,14 @@ export interface FrameDeckSpec {
   zMin?: LengthInput;
   zMax?: LengthInput;
   y?: LengthInput;
+  slopeDeg?: AngleInput;
+  pitch?: number | string;
+  slopeAxis?: 'x' | 'z';
+  axis?: 'x' | 'z';
+  yFront?: LengthInput;
+  yBack?: LengthInput;
+  yLeft?: LengthInput;
+  yRight?: LengthInput;
 }
 
 export interface FrameMemberSpec {
@@ -1486,10 +1651,12 @@ export interface FrameMemberSpec {
   ni: string;
   nj: string;
   material?: MaterialId | string;
-  section?: SectionId | string;
+  section?: SectionId | InlineSectionSpec | string;
   rotationDeg?: AngleInput;
   releases?: boolean[] | null;
-  effectiveLengthK?: number;
+  effectiveLengthK?: EffectiveLengthKSpec;
+  effectiveLengthKy?: number;
+  effectiveLengthKz?: number;
   miterStart?: AngleInput;
   miterEnd?: AngleInput;
   caseName?: string;
@@ -1498,11 +1665,16 @@ export interface FrameMemberSpec {
 export interface FrameSpec {
   kind: 'frame';
   title?: string;
+  /** Optional explicit domain; auto-infers `'wood_frame'` when all members use wood materials, else `'steel_frame'`. */
+  domain?: DomainKind | string;
   nodes?: Record<string, [LengthInput, LengthInput, LengthInput]>;
   supports?: Record<string, 'fixed' | 'pinned' | 'roller_y' | 'roller_yz' | boolean[]>;
   material?: MaterialId | string;
-  section?: SectionId | string;
+  section?: SectionId | InlineSectionSpec | string;
+  sections?: Record<string, SectionProps | InlineSectionSpec>;
   members?: FrameMemberSpec[];
+  continuousGroups?: string[][];
+  mergeCollinearCuts?: boolean;
   loads?: Array<Record<string, unknown>>;
   addSelfWeight?: boolean;
   combo?: Record<string, number>;
@@ -1513,6 +1685,7 @@ export interface FrameSpec {
   deck?: FrameDeckSpec;
   kerf?: LengthInput;
   endTrim?: LengthInput;
+  endTrimBySection?: Record<string, LengthInput>;
   minSafetyFactor?: number;
   minBucklingSF?: number;
   minJointSF?: number;
@@ -1531,7 +1704,9 @@ export interface AssemblyPartSpec {
   height?: LengthInput;
   depth?: LengthInput;
   segs?: number;
+  /** For `extrude`, accepts `'circle' | 'teardrop' | 'roundedRect'` or ring arrays; for `revolve`, serves as an alias for `rings` (`[[r, y], ...]`). */
   profile?: 'circle' | 'teardrop' | 'roundedRect' | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> };
+  /** For `revolve`, required (unless `profile` is provided) as `[[r, y], ...]` lathe ring pairs (>= 3 finite points). */
   rings?: number[][] | number[][][];
   material?: MaterialId | string;
   color?: [number, number, number] | string;
@@ -1575,9 +1750,17 @@ export interface AssemblyPartSpec {
   placeOnTopOf?: string;
   gap?: LengthInput;
   align?: Record<string, LengthInput>;
+  /** Must be an `[rx, ry, rz]` degree array (object forms throw). */
   rotate?: [AngleInput, AngleInput, AngleInput];
+  /** Must be an `[x, y, z]` length array (object forms throw). */
   translate?: [LengthInput, LengthInput, LengthInput];
   role?: SolidRole;
+  pullAxis?: [number, number, number];
+  printOrient?: 'auto' | [number, number, number];
+  explodeDir?: [number, number, number];
+  sectionGroup?: string;
+  dogbone?: boolean | 'dogbone' | 'tbone_x' | 'tbone_y' | { mode?: 'dogbone' | 'tbone_x' | 'tbone_y'; toolRadius?: LengthInput; radius?: LengthInput };
+  toolRadius?: LengthInput;
   allowFloating?: boolean;
   allowOverlap?: boolean;
   exportable?: boolean;
@@ -1588,7 +1771,8 @@ export interface AssemblyFeaSpec {
   nodes?: Record<string, [LengthInput, LengthInput, LengthInput]>;
   supports?: Record<string, 'fixed' | 'pinned' | 'roller_y' | 'roller_yz' | boolean[]>;
   material?: MaterialId | string;
-  section?: SectionId | string;
+  section?: SectionId | InlineSectionSpec | string;
+  sections?: Record<string, SectionProps | InlineSectionSpec>;
   members?: FrameMemberSpec[];
   loads?: Array<Record<string, unknown>>;
   addSelfWeight?: boolean;
@@ -1602,17 +1786,38 @@ export interface AssemblyFeaSpec {
   maxDeflectionMm?: LengthInput | null;
 }
 
+export interface AssemblyCutListSpec {
+  items?: Array<number | string | CutItem>;
+  fromBeams?: boolean;
+  stockLen: LengthInput;
+  stockLenBySection?: Record<string, LengthInput>;
+  kerf?: LengthInput;
+  endTrim?: LengthInput;
+  endTrimBySection?: Record<string, LengthInput>;
+}
+
+export interface AssemblyTrailerBalanceSpec {
+  components?: Array<{ name?: string; label?: string; massKg?: MassInput; mass?: MassInput; x: LengthInput }>;
+  masses?: Array<{ name?: string; label?: string; massKg?: MassInput; mass?: MassInput; x: LengthInput }>;
+  hitchX: LengthInput;
+  axleX: LengthInput;
+}
+
 export interface AssemblySpec {
   kind: 'assembly';
   title?: string;
-  domain?: DomainKind;
+  domain?: DomainKind | string;
+  vars?: Record<string, unknown>;
+  sectionGroups?: Record<string, SectionId | InlineSectionSpec | string>;
   parts?: AssemblyPartSpec[];
   fea?: AssemblyFeaSpec | null;
+  trailerBalance?: AssemblyTrailerBalanceSpec | null;
+  stability?: StabilitySpec | null;
   poseSweepSteps?: number;
   poses?: Record<string, AssemblyPoseConfig> | null;
-  cutList?: { items: Array<number | CutItem>; stockLen: LengthInput; kerf?: LengthInput; endTrim?: LengthInput } | null;
-  sheetNest?: { items: SheetNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; allowRotate?: boolean } | null;
-  polyNest?: { items: PolygonNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; rotationSteps?: number; allowHoles?: boolean } | null;
+  cutList?: AssemblyCutListSpec | null;
+  sheetNest?: { items: SheetNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; sheetGap?: LengthInput; margin?: LengthInput; allowRotate?: boolean } | null;
+  polyNest?: { items?: PolygonNestItem[]; fromParts?: boolean | string[]; qty?: number; qtyByPart?: Record<string, number>; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; sheetGap?: LengthInput; margin?: LengthInput; rotationSteps?: number; allowHoles?: boolean } | null;
   bom?: BomItem[];
   checkInterference?: boolean;
   strictInterference?: boolean;
@@ -1634,15 +1839,16 @@ export interface OptimizeGoalSpec {
     minSafetyFactor?: number;
     minBucklingSF?: number;
     minJointSF?: number;
-    maxDeflectionMm?: number;
+    minTippingSF?: number;
+    maxDeflectionMm?: LengthInput;
     tongueWeightRange?: [number, number];
     maxSheets?: number;
     maxSticks?: number;
-    maxWeightKg?: number;
-    /** Solid estimated mass in grams (metrics.estimatedMassG). For sliced filament mass use maxFilamentG. */
-    maxMassG?: number;
-    /** Sliced filament mass in grams (lazily invokes report.slice({ autoOrient: true })). */
-    maxFilamentG?: number;
+    maxWeightKg?: MassInput;
+    /** Solid estimated mass in grams or mass unit string (metrics.estimatedMassG). For sliced filament mass use maxFilamentG. */
+    maxMassG?: MassInput;
+    /** Sliced filament mass in grams or mass unit string (lazily invokes report.slice({ autoOrient: true })). */
+    maxFilamentG?: MassInput;
     zeroInterference?: boolean;
     zeroUndercuts?: boolean;
     zeroShallowDraft?: boolean;
@@ -1663,7 +1869,7 @@ export interface OptimizeGoalSpec {
   objective?: 'mass' | 'filament' | 'waste' | 'sheets' | 'sticks' | 'deflection' | 'volume' | 'safetyFactor' | string;
   direction?: 'min' | 'max';
   search?: Record<string, unknown[] | { min: number; max: number; step?: number; steps?: number }>;
-  /** Parameter names to hold fixed during default optimization search. */
+  /** Parameter names (incl. dotted paths like `sectionGroups.legs`) to hold fixed during optimization search. */
   lock?: string | string[];
   /** Optional title override applied to the optimized design spec and report. */
   title?: string;
@@ -1694,17 +1900,37 @@ export interface OptimizeResult {
   explanation: string;
 }
 
+export interface AssemblyAddOptions {
+  name?: string;
+  role?: SolidRole;
+  exportable?: boolean;
+  dfm?: boolean;
+  allowFloating?: boolean;
+  allowOverlap?: boolean;
+  material?: string;
+  color?: [number, number, number];
+  roughness?: number;
+  metalness?: number;
+  feaMember?: string | string[];
+  feaMembers?: string[];
+  pullAxis?: [number, number, number];
+  printOrient?: 'auto' | [number, number, number];
+  explodeDir?: [number, number, number];
+}
+
 export interface AssemblyBuilder {
-  add(solid: Solid, opts?: { name?: string; role?: SolidRole; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
+  add(solid: Solid, opts?: AssemblyAddOptions): this;
   addMany(solids: Solid[], opts?: { role?: SolidRole; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
   withFrame(fm: FrameModel, comboFactors?: Record<string, number> | Record<string, Record<string, number>> | LoadComboDef[], nStations?: number): this;
   withJoints(jointSpecs: JointSpec[]): this;
-  withPoses(posesSpec: Record<string, AssemblyPoseConfig>, poseOpts?: { sweepSteps?: number }): this;
-  withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number, opts?: CutListOptions): this;
-  withSheetNest(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): this;
+  withPoses(posesSpec: Record<string, AssemblyPoseConfig>, poseOpts?: { sweepSteps?: number; baseTrackBetween?: TrackBetweenSpec | TrackBetweenSpec[] | Record<string, TrackBetweenSpec> }): this;
+  withStability(spec?: StabilitySpec): this;
+  withCutList(items: Array<number | string | CutItem>, stockLen: LengthInput, kerf?: LengthInput, opts?: CutListOptions): this;
+  withSheetNest(items: SheetNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: { kerf?: LengthInput; margin?: LengthInput; allowRotate?: boolean }): this;
+  withPolyNest(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, polyOpts?: PolyNestOptions): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
   withBom(items: BomItem[]): this;
-  verify(domain?: DomainKind, thresholds?: AssemblyThresholds): AssemblyReport;
+  verify(domain?: DomainKind | string, thresholds?: AssemblyThresholds): AssemblyReport;
 }
 
 export type BlueprintView = 'all' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'iso' | 'iso_back';
@@ -1733,8 +1959,11 @@ export interface BlueprintPngOptions extends BlueprintSvgOptions {
   view?: BlueprintView;
 }
 
+/** Options for side-by-side pose comparison PNG (CLI: `--pose-a` / `--pose-b`; MCP `export_artifacts`: `poseA` / `poseB`). */
 export interface PoseCompareOptions {
+  /** Left pose name or `'base'` (CLI: `--pose-a`). */
   poseA?: string;
+  /** Right pose name (defaults to first terminal non-intermediate pose, skipping `mid`/`_45`; CLI: `--pose-b`). */
   poseB?: string;
   view?: BlueprintView;
   units?: UnitDisplayMode;
@@ -1834,7 +2063,7 @@ export interface Forge {
     Solid: Forge['Solid'];
     /** Emits AutoCAD R12 DXF. Each sheetRect tuple is `[x, y, width, height]` in mm. */
     writeDXF2D(polylines: Array<{ layer?: string; pts: Array<[number, number]> }>, sheetRects?: Array<[number, number, number, number]>): string;
-    nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
+    nestPolygons(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: PolyNestOptions): PolygonNestResult;
   };
   stiff: {
     version: number;
@@ -1846,12 +2075,13 @@ export interface Forge {
   };
   render: RenderApi;
   packStudioScene: RenderApi['packStudioScene'];
+  /** Factory function returning an `AssemblyBuilder` (call `forge.assembly(title)`, NOT `new forge.Assembly()`). */
   assembly(title?: string, opts?: { bom?: BomItem[] }): AssemblyBuilder;
-  optimizeCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number, opts?: CutListOptions): CutListResult;
+  optimizeCutList(items: Array<number | string | CutItem>, stockLen: LengthInput, kerf?: LengthInput, opts?: CutListOptions): CutListResult;
   /** 2D MaxRects BSSF sheet-goods nesting with kerf, edge margins, and grain-lock rotation flags. */
-  nestSheets(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): SheetNestResult;
-  /** Blood-native irregular polygon-with-holes nesting with multi-angle rotation and hole packing. */
-  nestPolygons(items: PolygonNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; rotationSteps?: number; allowHoles?: boolean; title?: string }): PolygonNestResult;
+  nestSheets(items: SheetNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: { kerf?: LengthInput; margin?: LengthInput; allowRotate?: boolean }): SheetNestResult;
+  /** Blood-native irregular polygon-with-holes nesting with multi-angle rotation and hole packing (accepts `rings`/`outer`/`polygon`/`profile` [+ `holes`], `crossSection`, `w`/`h`, unit strings, `qty`/`count`; throws on invalid items). */
+  nestPolygons(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: PolyNestOptions): PolygonNestResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Export3MFPartDescriptor | Array<Solid | Export3MFPartDescriptor>, titleOrOpts?: string | Export3MFOptions): Uint8Array;
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;

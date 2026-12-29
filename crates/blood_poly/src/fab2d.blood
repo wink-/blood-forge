@@ -180,7 +180,7 @@ pub fn fab_kerf_compensate_2d(
                 // Both CCW outer concave notches and CW hole internal corners turn right (cross < 0).
                 let cross_u: f64 = u1x * u2y - u1y * u2x
                 let dot_u: f64 = u1x * u2x + u1y * u2y
-                if cross_u < -0.5 && dot_u < 0.72 {
+                if cross_u < -0.7 && dot_u < 0.26 && l1 >= tool_radius * 0.6 && l2 >= tool_radius * 0.6 {
                     // Left-hand normals point INTO material for both CCW outer and CW hole rings.
                     let ln1x: f64 = -u1y
                     let ln1y: f64 = u1x

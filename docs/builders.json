@@ -1,5 +1,5 @@
 {
-  "version": "0.15.0",
+  "version": "0.16.0",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -376,6 +376,21 @@
           "type": "MaterialId",
           "default": "steel_a500b"
         },
+        "tireDiameter": {
+          "type": "length",
+          "default": "530 (<500 kg) | 650",
+          "note": "Optional tire outer diameter override (mm or length string)."
+        },
+        "tireWidth": {
+          "type": "length",
+          "default": "145 (<500 kg) | 175",
+          "note": "Optional tire section width override (mm or length string)."
+        },
+        "fenders": {
+          "type": "boolean",
+          "default": false,
+          "note": "When true, adds non-overlapping 3-panel welded steel fenders + mounting brackets clearing the tires by >= 50 mm vertically and radially."
+        },
         "steelStockLen": {
           "type": "length",
           "default": 6096
@@ -391,7 +406,7 @@
         },
         "combos": {
           "type": "Array<{name, factors}> | Record<string, number|Record<string, number>>",
-          "default": "{ Dead: 1.0, Payload: dynFactor }"
+          "default": "{ Dead: 1.0, Payload: dynFactor } (adds Brake, Sway, Brake+Sway, Bump_Brake_Sway when brakeG/swayG > 0)"
         },
         "joints": {
           "type": "Array<JointSpec>",
@@ -467,6 +482,11 @@
           "type": "MaterialId",
           "default": "cedar_western_red"
         },
+        "postMaterial": {
+          "type": "MaterialId",
+          "default": "material",
+          "note": "Optional separate material for corner posts (e.g. \"pressure_treated\" while slats remain \"cedar_western_red\")."
+        },
         "postSection": {
           "type": "SectionId",
           "default": "lumber_4x4",
@@ -510,6 +530,11 @@
           "default": 0,
           "note": "Total end-trim deducted per stock length before packing."
         },
+        "endTrimBySection": {
+          "type": "Record<string, length>",
+          "default": null,
+          "note": "Optional per-section end-trim overrides (e.g. { lumber_2x4: \"1 in\", cedar_picket: 0 })."
+        },
         "joints": {
           "type": "Array<JointSpec>",
           "default": "2 bottom-rail post fastener checks (#10 SS deck screws)"
@@ -535,7 +560,7 @@
       }
     },
     "fountain": {
-      "description": "Cast-concrete revolved garden fountain basin with optional pedestal tier, 2-part split casting mold (revolved or 3D boolean cavity), and mold-draft / undercut DFM.",
+      "description": "Cast-concrete revolved garden fountain basin with optional pedestal tier or elevated birdbath pedestal, 2-part split casting mold (revolved or 3D boolean cavity) with per-part pullAxis, and mold-draft / undercut DFM.",
       "params": {
         "title": {
           "type": "string",
@@ -566,6 +591,26 @@
           "type": "boolean",
           "default": true
         },
+        "pedestalMode": {
+          "type": "'base' | 'elevated'",
+          "default": "base",
+          "note": "Use 'elevated' (or provide pedestalHeight) to place a tapered pedestal from Y=0 to Y=pedestalHeight under the basin."
+        },
+        "pedestalHeight": {
+          "type": "length",
+          "default": null,
+          "note": "Optional elevated pedestal height; triggers elevated pedestal mode when set."
+        },
+        "pedestalBottomRadius": {
+          "type": "length",
+          "default": null,
+          "note": "Optional bottom radius of elevated tapered pedestal."
+        },
+        "pedestalTopRadius": {
+          "type": "length",
+          "default": null,
+          "note": "Optional top radius of elevated tapered pedestal."
+        },
         "includeMold": {
           "type": "boolean",
           "default": true
@@ -573,7 +618,7 @@
         "moldMode": {
           "type": "'revolve' | 'boolean'",
           "default": "revolve",
-          "note": "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right."
+          "note": "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right. Sets per-part pullAxis (±Z revolve, ±X boolean)."
         },
         "moldGap": {
           "type": "length",
@@ -588,11 +633,15 @@
       }
     },
     "frame": {
-      "description": "General declarative 3D structural frame with auto-generated watertight beam solids, optional deck plate, FEA solver, and per-section 1D stock cut-lists with diagonal miter angles.",
+      "description": "General declarative 3D structural frame with auto-generated watertight beam solids, optional flat or sloped deck plate, FEA solver (incl. dual-axis Ky/Kz buckling), and per-section 1D stock cut-lists with continuousGroups / mergeCollinearCuts and realistic diagonal miter angles.",
       "params": {
         "title": {
           "type": "string",
           "default": "Structural Frame"
+        },
+        "domain": {
+          "type": "DomainKind",
+          "default": "auto (\"wood_frame\" if all member materials are wood, else \"steel_frame\")"
         },
         "nodes": {
           "type": "Record<string, [x, y, z]>",
@@ -607,13 +656,28 @@
           "default": "steel_a500b"
         },
         "section": {
-          "type": "SectionId",
+          "type": "SectionId | {b, h, t?}",
           "default": "rhs_2x3x0120"
         },
+        "sections": {
+          "type": "Record<string, {b, h, t?} | SectionProps>",
+          "default": null,
+          "note": "Optional named custom rectangular/HSS sections converted via Catalog.sections.customRect(b, h, t)."
+        },
         "members": {
-          "type": "Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, miterStart?, miterEnd?}>",
+          "type": "Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, effectiveLengthKy?, effectiveLengthKz?, miterStart?, miterEnd?}>",
           "default": [],
-          "note": "rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines and auto-compute acute diagonal miter angles to the nearest orthogonal frame axis when omitted."
+          "note": "rotationDeg=0 puts section height h vertical in the XY bending plane; section accepts a Catalog ID, key in sections, or inline {b,h,t?}. effectiveLengthK accepts a number or {k?, ky?, kz?}. Cut-lists use node-to-node centerlines (isCenterline=true) and auto-compute acute diagonal miter angles preferring vertical-coplanar/orthogonal peers within [0, 65] deg."
+        },
+        "continuousGroups": {
+          "type": "string[][]",
+          "default": null,
+          "note": "Explicit chains of same-section members merged into single continuous cut items summing lengths with outer end miters."
+        },
+        "mergeCollinearCuts": {
+          "type": "boolean",
+          "default": false,
+          "note": "When true, auto-merges collinear (|dot| > 0.999) same-section same-material member chains sharing degree-2 nodes into continuous cut items."
         },
         "loads": {
           "type": "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>",
@@ -635,9 +699,9 @@
           "default": null
         },
         "joints": {
-          "type": "Array<{label?, type:\"weld\"|\"bolt\"|\"pin\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?}>",
+          "type": "Array<{label?, type:\"weld\"|\"bolt\"|\"pin\"|\"wood_screw\"|\"lag_bolt\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", connectedMember?, matingWallMm?, b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?, embedMm?, woodSg?, woodCheck?}>",
           "default": null,
-          "note": "b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX. For clevis/pinned struts, use type:\"pin\" or axialInShear:true to route axial force into shear."
+          "note": "b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX (supports connectedMember/matingWallMm scoping). For clevis/pinned struts, use type:\"pin\" or axialInShear:true. Wood fasteners support type:\"wood_screw\"|\"lag_bolt\" or embedMm."
         },
         "stockLen": {
           "type": "length",
@@ -649,9 +713,9 @@
           "note": "Optional per-section stock length overrides (e.g. { shs_2x2x0188: \"4 ft\" })."
         },
         "deck": {
-          "type": "{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?}",
+          "type": "{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?, slopeDeg?, slopeAxis?, pitch?, yFront?, yBack?, yLeft?, yRight?}",
           "default": null,
-          "note": "Optional solid deck plate resting on top of the frame (adds deck_plate solid, BOM line, metrics.deckMassKg, and metrics.totalDryMassKg)."
+          "note": "Optional solid flat or sloped deck plate resting on top of the frame/rafters (computes sloped length dx/cos or dz/cos and rotates via rotateX/rotateZ; sets allowOverlap when explicit y or sloped)."
         },
         "kerf": {
           "type": "length",
@@ -661,6 +725,11 @@
           "type": "length",
           "default": 0,
           "note": "Total end-trim deducted per stock length before packing."
+        },
+        "endTrimBySection": {
+          "type": "Record<string, length>",
+          "default": null,
+          "note": "Optional per-section end-trim overrides."
         },
         "minSafetyFactor": {
           "type": "number",
@@ -743,7 +812,7 @@
       }
     },
     "assembly": {
-      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional fea/poses/cutList/sheetNest/polyNest.",
+      "description": "General declarative multi-part CAD assembly supporting $vars, sectionGroups, boxes, cylinders, spheres, extrusions (incl. teardrop & pre-extrude CNC dogbones), revolves, wallWithCutouts, beams, hardware/fastener primitives, 3D boolean CSG, chamfer/fillet/shell modifiers, slicer/DFM/explode metadata (pullAxis, printOrient, explodeDir), slicer-native 3MF metadata, placement helpers, optional fea/poses (multi-stage & parent-child)/cutList (incl. fromBeams)/sheetNest/polyNest (incl. fromParts)/trailerBalance/stability.",
       "params": {
         "title": {
           "type": "string",
@@ -753,15 +822,25 @@
           "type": "DomainKind",
           "default": "generic"
         },
+        "vars": {
+          "type": "Record<string, any>",
+          "default": null,
+          "note": "Optional parametric variables; exact string \"$varName\" anywhere inside parts/fea/cutList/sheetNest/polyNest/poses/stability/trailerBalance is recursively substituted."
+        },
+        "sectionGroups": {
+          "type": "Record<string, SectionId | {b,h,t?}>",
+          "default": null,
+          "note": "Named section groups inherited by parts and FEA members specifying sectionGroup. Also automatically swept by optimizeDesign()."
+        },
         "parts": {
-          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
+          "type": "Array<{name, shape, sectionGroup?, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|dogbone?|toolRadius?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, pullAxis?, printOrient?, explodeDir?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y (profile: \"circle\"|\"teardrop\"|\"roundedRect\"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. role:\"keepout\"|\"reference\" (keepout defaults exportable/dfm:false, collides w/ parts). feaMember/feaMembers map solids to fea members."
+          "note": "shape:\"extrude\" extrudes along +Y and supports dogbone (\"dogbone\"|\"tbone_x\"|\"tbone_y\"|{mode,toolRadius}) + toolRadius applied before extrude. shape:\"revolve\" requires rings (or profile) as [[r,y],...]. sectionGroup inherits from top-level sectionGroups. Forwarded metadata: pullAxis, printOrient, explodeDir. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans -> slicerMeta."
         },
         "fea": {
-          "type": "{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}",
+          "type": "{nodes, supports, material?, section?, sections?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}",
           "default": null,
-          "note": "Optional 3D FEA solved with assembly; joints accept type:\"weld\"|\"bolt\"|\"pin\" and axialInShear."
+          "note": "Optional 3D FEA solved with assembly; members support sectionGroup and effectiveLengthKy/effectiveLengthKz (or effectiveLengthK:{k,ky,kz}). fea.sections defines custom {b,h,t?} profiles."
         },
         "poseSweepSteps": {
           "type": "number",
@@ -771,19 +850,32 @@
         "poses": {
           "type": "Record<string, PoseCfg>",
           "default": null,
-          "note": "Flat part map or {sweepSteps?, transforms:{part:{pivot?, rotate?, translate?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?}}}}."
+          "note": "Flat part map or {sweepSteps?, stages?, transforms:{part:{pivot?, rotate?, translate?, tRange?, stage?, stages?, parent?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}."
         },
         "cutList": {
-          "type": "{items, stockLen, kerf?, endTrim?}",
-          "default": null
+          "type": "{items?, fromBeams?, stockLen, stockLenBySection?, kerf?, endTrim?, endTrimBySection?}",
+          "default": null,
+          "note": "items: Array<number | lengthString | {label?, name?, length|len, qty?|count?, section?, miterStart?, miterEnd?, material?, note?}>. fromBeams:true auto-collects non-keepout shape:\"beam\" parts routed through _bdOptimizeCutListsBySection."
         },
         "sheetNest": {
-          "type": "{items, sheetW, sheetH, kerf?, margin?, allowRotate?}",
-          "default": null
+          "type": "{items, sheetW, sheetH, kerf?, sheetGap?, margin?, allowRotate?}",
+          "default": null,
+          "note": "items: Array<{label?, name?, w|width, h|height, qty?|count?, allowRotate?, material?, note?}>. Lengths accept numbers (mm) or unit strings; qty/count must be integer >= 1."
         },
         "polyNest": {
-          "type": "{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}",
-          "default": null
+          "type": "{items?, fromParts?, qty?, qtyByPart?, sheetW, sheetH, kerf?, sheetGap?, margin?, rotationSteps?, allowHoles?}",
+          "default": null,
+          "note": "fromParts: true or part name array extracts 2D profiles via solid.extractProfile2D() (preserving boolean cutouts & dogbones). items accepts rings/outer/polygon/profile [+ holes], crossSection, xy/offsets, or w/h."
+        },
+        "trailerBalance": {
+          "type": "{components?|masses?, hitchX, axleX}",
+          "default": null,
+          "note": "Declarative axle/hitch CG & tongue-weight solver wired to asm.withTrailerBalance(). masses/components accept {name?, massKg|mass, x} with unit strings."
+        },
+        "stability": {
+          "type": "{loads?, tippingForceN?|tippingForce?, heightY?|height?, directions?, minTippingSF?}",
+          "default": null,
+          "note": "Declarative CG tipping / stability check wired to asm.withStability(). loads accept {name?, massKg|mass, pos:[x,y,z]}."
         },
         "bom": {
           "type": "Array<{item, qty, note?}>",

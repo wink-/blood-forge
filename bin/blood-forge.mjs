@@ -3,8 +3,8 @@
 // Usage:
 //   blood-forge catalog | types | docs | skill | builders
 //   blood-forge diff <before.json> <after.json>
-//   blood-forge design --spec <file.json|JSON> [--goals <file.json|JSON>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
-//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--goals <file.json|JSON>] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+//   blood-forge design --spec <file.json|JSON> [--goals <file.json|JSON>] [--optimize JSON] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--dxf-units mm|in] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--codemode] [--json] [--diff prev.json] [--color-by material|fea|overhang|mold_draft|part] [--view all|top|bottom|front|back|left|right|iso|iso_back] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
+//   blood-forge run <script.mjs> | --eval "<code>" [--params JSON] [--goals <file.json|JSON>] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--slicer all|bambu|prusa|orca|core] [--wall-loops N] [--svg] [--png] [--sheet-nest-svg] [--dxf] [--dxf-units mm|in] [--kerf MM] [--tool-radius MM] [--dogbone none|dogbone|tbone_x|tbone_y] [--print-bed] [--slice] [--layer-svg] [--layer-png] [--json] [--diff prev.json] [--color-by ...] [--view ...] [--yaw DEG] [--pitch DEG] [--section-pct PCT] [--section-y MM] [--no-edges] [--detail fast|high] [--layer-pct PCT] [--layer-y MM] [--layer-index IDX] [--nozzle MM] [--layer-height MM] [--infill PCT] [--auto-orient]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -42,8 +42,8 @@ const CLI_BOOL_FLAGS = new Set([
 ]);
 const CLI_VALUE_FLAGS = new Set([
   '--spec', '--patch', '--write-spec', '--goals', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
-  '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by', '--theme',
-  '--units', '--fraction-denom', '--pose',
+  '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--dxf-units', '--diff', '--color-by', '--theme',
+  '--units', '--fraction-denom', '--pose', '--pose-a', '--pose-b',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--explode', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height', '--print-speed',
   '--bed-w', '--bed-d', '--eval', '--params',
@@ -55,6 +55,7 @@ const CLI_ENUMS = {
   '--fraction-denom': ['8', '16', '32', '64'],
   '--slicer': ['all', 'bambu', 'prusa', 'orca', 'core'],
   '--dogbone': ['none', 'dogbone', 'tbone_x', 'tbone_y'],
+  '--dxf-units': ['mm', 'in'],
   '--detail': ['fast', 'high'],
   '--view': ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'],
 };
@@ -110,11 +111,11 @@ function printUsage(subcmd = 'help') {
   ].join('\n');
   const commonFlags = [
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
-    '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME',
+    '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME  --pose-a NAME  --pose-b NAME',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high',
-    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
+    '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --dxf-units mm|in (default mm; "in" writes $INSUNITS = 1)  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
-    '           --layer-index IDX  --nozzle MM  --layer-height MM  --print-speed MM_S  --bed-w MM  --bed-d MM  --auto-orient',
+    '           --layer-index IDX  --nozzle MM  --layer-height MM  --print-speed MM_S  --bed-w MM  --bed-d MM  --auto-orient (auto-rotate 3d_print parts flat to bed before slicing; off by default for --slice)',
     '  Help:    --help | -h  --version | -v',
     '  Exit codes: 0 = ok:true (and review.readyToShip if --goals), 1 = build/goal checks failed or runtime error, 2 = usage / unknown flag error',
   ].join('\n');
@@ -157,7 +158,7 @@ function validateCliFlags(subcmd, argv) {
     if (CLI_BOOL_FLAGS.has(tok)) continue;
     if (CLI_VALUE_FLAGS.has(tok)) {
       if (i + 1 >= argv.length) {
-        usageFail(`Flag "${tok}" requires a value.`, `Pass a value after ${tok}, or run \`node bin/blood-forge.mjs ${subcmd} --help\`.`);
+        usageFail(`Flag "${tok}" requires a value.`, `Pass a value after ${tok}, or run \`npx -y blood-forge ${subcmd} --help\`.`);
       }
       const val = argv[i + 1];
       if (CLI_ENUMS[tok] && !CLI_ENUMS[tok].includes(val)) {
@@ -169,7 +170,7 @@ function validateCliFlags(subcmd, argv) {
     const sug = suggestFlag(tok);
     usageFail(
       `Unknown flag "${tok}"${sug ? `. Did you mean "${sug}"?` : '.'}`,
-      sug ? `Replace "${tok}" with "${sug}". Run \`node bin/blood-forge.mjs ${subcmd} --help\` to list all flags.` : `Run \`node bin/blood-forge.mjs ${subcmd} --help\` to list all flags.`,
+      sug ? `Replace "${tok}" with "${sug}". Run \`npx -y blood-forge ${subcmd} --help\` to list all flags.` : `Run \`npx -y blood-forge ${subcmd} --help\` to list all flags.`,
     );
   }
 }
@@ -204,10 +205,10 @@ function makeHint(err, cmdName = '') {
   const msg = String(err?.message || err || '');
   if (err?.name === 'FileNotFound') return 'Verify the JSON file path exists, or pass inline JSON starting with `{`.';
   if (msg.includes("Cannot find package 'blood-forge'")) return 'Remove `import { createForge } from \'blood-forge\';` — `blood-forge run` injects `forge` directly into `export async function build(forge, params)`.';
-  if (msg.includes('Unknown material')) return 'Run `node bin/blood-forge.mjs catalog` to list valid MaterialId keys.';
-  if (msg.includes('Unknown section')) return 'Run `node bin/blood-forge.mjs catalog` to list valid SectionId keys or use Catalog.sections.customRect(b, h, t).';
-  if (msg.includes('Unknown builder kind')) return 'Run `node bin/blood-forge.mjs builders` to list valid declarative builder schemas.';
-  if (msg.includes('Unknown optimize') || msg.includes('Invalid optimize')) return 'Run `node bin/blood-forge.mjs design --help` to list valid optimize options and goal keys.';
+  if (msg.includes('Unknown material')) return 'Run `npx -y blood-forge catalog` to list valid MaterialId keys.';
+  if (msg.includes('Unknown section')) return 'Run `npx -y blood-forge catalog` to list valid SectionId keys or use Catalog.sections.customRect(b, h, t).';
+  if (msg.includes('Unknown builder kind')) return 'Run `npx -y blood-forge builders` to list valid declarative builder schemas.';
+  if (msg.includes('Unknown optimize') || msg.includes('Invalid optimize')) return 'Run `npx -y blood-forge design --help` to list valid optimize options and goal keys.';
   if (msg.includes('empty CrossSection')) return 'Check inward CrossSection.offset() delta — it exceeded half the narrowest wall thickness.';
   if (msg.includes('exceeds stockLen')) return 'Split the long member into shorter segments or pass a larger stockLen to optimizeCutList().';
   if (msg.includes('SyntaxError') || err?.name === 'SyntaxError') {
@@ -216,7 +217,7 @@ function makeHint(err, cmdName = '') {
       : 'Check JSON syntax in --spec, --patch, --goals, or --optimize.';
   }
   if (err?.name === 'RuntimeError' || msg.includes('unreachable') || msg.includes('RuntimeError')) return 'A Blood WASM kernel trapped on degenerate or extreme geometry. Check modifier parameters (chamfer/fillet/shell distance), valid watertight CrossSection/Solid inputs, and report a repro if valid geometry trapped.';
-  return 'Run `node bin/blood-forge.mjs docs`, `builders`, or `types` for exact API conventions.';
+  return 'Run `npx -y blood-forge docs`, `builders`, or `types` for exact API conventions.';
 }
 
 function parseJsonArg(raw, label = 'argument') {
@@ -384,6 +385,8 @@ function parseDxfOpts() {
   if (tr !== null && Number.isFinite(Number(tr))) opts.toolRadius = Number(tr);
   const db = flagVal('--dogbone');
   if (db && ['none', 'dogbone', 'tbone_x', 'tbone_y'].includes(db)) opts.dogbone = db;
+  const du = flagVal('--dxf-units');
+  if (du === 'mm' || du === 'in') opts.dxfUnits = du;
   return opts;
 }
 
@@ -466,6 +469,15 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
         filesWritten.push(p);
       }
     }
+    if (res.domain === '3d_print') {
+      const ovOpts = { ...renderOpts, view: 'all', colorBy: 'overhang' };
+      const ovPng = forge.renderBlueprintPNG(res, ovOpts);
+      if (ovPng && ovPng.byteLength > 0) {
+        const p = resolve(outDir, `${slug}-overhang.blueprint.png`);
+        writeFileSync(p, ovPng);
+        filesWritten.push(p);
+      }
+    }
     const isoOpts = { ...renderOpts, view: 'iso', colorBy: 'material' };
     delete isoOpts.explodePct;
     delete isoOpts.explode;
@@ -501,12 +513,17 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
     if (res.poses && typeof res.poses === 'object' && Object.keys(res.poses).length > 0) {
       try {
-        const pcPng = forge.renderPoseComparePNG(res, {
+        const pcOpts = {
           units: renderOpts.units,
           fractionDenom: renderOpts.fractionDenom,
           detail: renderOpts.detail,
           colorBy: renderOpts.colorBy || 'material',
-        });
+        };
+        const poseA = flagVal('--pose-a');
+        const poseB = flagVal('--pose-b');
+        if (poseA !== null) pcOpts.poseA = poseA;
+        if (poseB !== null) pcOpts.poseB = poseB;
+        const pcPng = forge.renderPoseComparePNG(res, pcOpts);
         if (pcPng && pcPng.byteLength > 0) {
           const p = resolve(outDir, `${slug}-poses-compare.png`);
           writeFileSync(p, pcPng);

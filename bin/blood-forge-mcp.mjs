@@ -327,6 +327,7 @@ const TOOLS = [
         cutListSvg: { type: 'boolean' },
         theme: { type: 'string', enum: ['dark', 'light'] },
         dxf: { type: 'boolean' },
+        dxfUnits: { type: 'string', enum: ['mm', 'in'], description: 'DXF output coordinate units ("mm" default or "in" with $INSUNITS = 1).' },
         kerf: { type: 'number', description: 'Optional CNC/laser kerf compensation width in mm for DXF export.' },
         toolRadius: { type: 'number', description: 'Optional CNC cutter radius in mm for internal corner relief.' },
         dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'], description: 'Internal-corner CNC relief mode for DXF export.' },
@@ -345,7 +346,7 @@ const TOOLS = [
         layerY: { type: 'number' },
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
-        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -iso.png, -exploded.png, -poses-compare.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
+        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -overhang.blueprint.png for 3d_print, -iso.png, -exploded.png, -poses-compare.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -359,6 +360,8 @@ const TOOLS = [
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
+        poseA: { type: 'string', description: 'Optional pose A name (or "base") for -poses-compare.png when packet is true.' },
+        poseB: { type: 'string', description: 'Optional pose B name (or "base") for -poses-compare.png when packet is true.' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -1004,6 +1007,7 @@ async function callTool(name, rawArgs) {
     if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
     if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
     if (args.dogbone !== undefined) dxfOpts.dogbone = args.dogbone;
+    if (args.dxfUnits !== undefined) dxfOpts.dxfUnits = args.dxfUnits;
     const dxfWarnings = [];
     if (wantDxf && report.sheetNest && Number(dxfOpts.toolRadius) > 0) {
       const clr = checkDxfClearance(report.sheetNest, dxfOpts);
@@ -1079,6 +1083,15 @@ async function callTool(name, rawArgs) {
           filesWritten.push(p);
         }
       }
+      if (report.domain === '3d_print') {
+        const ovOpts = { ...expPngOpts, view: 'all', colorBy: 'overhang' };
+        const ovPng = forge.renderBlueprintPNG(report, ovOpts);
+        if (ovPng && ovPng.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}-overhang.blueprint.png`);
+          writeFileSync(p, ovPng);
+          filesWritten.push(p);
+        }
+      }
       const isoOpts = { ...expPngOpts, view: 'iso', colorBy: 'material' };
       delete isoOpts.explodePct;
       delete isoOpts.explode;
@@ -1114,12 +1127,15 @@ async function callTool(name, rawArgs) {
       }
       if (report.poses && typeof report.poses === 'object' && Object.keys(report.poses).length > 0) {
         try {
-          const pcPng = forge.renderPoseComparePNG(report, {
+          const pcOpts = {
             units: expPngOpts.units,
             fractionDenom: expPngOpts.fractionDenom,
             detail: expPngOpts.detail,
             colorBy: args.colorBy || 'material',
-          });
+          };
+          if (args.poseA !== undefined) pcOpts.poseA = args.poseA;
+          if (args.poseB !== undefined) pcOpts.poseB = args.poseB;
+          const pcPng = forge.renderPoseComparePNG(report, pcOpts);
           if (pcPng && pcPng.byteLength > 0) {
             const p = resolve(absOutDir, `${slug}-poses-compare.png`);
             writeFileSync(p, pcPng);

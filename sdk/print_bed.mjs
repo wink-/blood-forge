@@ -304,7 +304,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
       const list = sliceOpts.plateIdx !== undefined
         ? _pbSelectPlate(placedSolids, placements, sliceOpts.plateIdx)
         : placedSolids;
-      return forge.slice(list, { title, ...sliceOpts });
+      return forge.slice(list, { title, autoOrient: false, ...sliceOpts });
     },
   };
 }

@@ -25,17 +25,27 @@ function _slNormText(s) {
 
 function _slDensityForSolid(solid, override) {
   if (Number.isFinite(override) && override > 0.05) return override;
-  const rawMat = String(solid?.material || '').toLowerCase();
+  const rawMat = String(solid?.material || '').trim().toLowerCase();
   const key = (rawMat && rawMat !== 'generic')
     ? rawMat
-    : String(solid?.slicerMeta?.filamentType || rawMat).toLowerCase();
-  const mat = Catalog?.materials?.[key];
+    : String(solid?.slicerMeta?.filamentType || rawMat).trim().toLowerCase();
+  let mat = Catalog?.materials?.[key];
+  if (!mat && key && Catalog?.materials) {
+    for (const [mk, mv] of Object.entries(Catalog.materials)) {
+      if (mk.toLowerCase() === key || String(mv?.name || '').toLowerCase() === key) {
+        mat = mv;
+        break;
+      }
+    }
+  }
   if (mat && Number.isFinite(mat.rho) && mat.rho > 0) {
     return Number((mat.rho * 1e6).toFixed(3));
   }
+  if (key.includes('asa')) return 1.07;
   if (key.includes('petg')) return 1.27;
   if (key.includes('abs')) return 1.04;
   if (key.includes('tpu')) return 1.21;
+  if (key.includes('al_6061') || key.includes('aluminum')) return 2.70;
   return _SL_DEFAULT_DENSITY_G_CM3;
 }
 
@@ -119,16 +129,40 @@ export function sliceSolid(forge, target, rawOpts = {}) {
   let worstThinPartIdx = 0;
   let worstThinMm = Infinity;
 
+  const useMeta = rawOpts.ignorePartSlicerMeta !== true;
+  let anyOriented = opts.autoOrient;
+  let anyAutoOriented = opts.autoOrient;
   for (let i = 0; i < rawSolids.length; i++) {
     const src = rawSolids[i];
     if (!src || src.isEmpty()) continue;
-    const orientInfo = opts.autoOrient ? src.autoOrient({ maxOverhangDeg: opts.overhangDeg }) : null;
-    const solid = orientInfo ? orientInfo.solid : src;
+    const partOrient = useMeta && rawOpts.autoOrient !== false ? src.slicerMeta?.printOrient : undefined;
+    let orientInfo = null;
+    let solid = src;
+    if (Array.isArray(partOrient) && partOrient.length >= 3 && partOrient.slice(0, 3).every((v) => Number.isFinite(Number(v)))) {
+      const rx = Number(partOrient[0]);
+      const ry = Number(partOrient[1]);
+      const rz = Number(partOrient[2]);
+      if (Math.abs(rx) > 1e-6) solid = solid.rotateX(rx);
+      if (Math.abs(ry) > 1e-6) solid = solid.rotateY(ry);
+      if (Math.abs(rz) > 1e-6) solid = solid.rotateZ(rz);
+      solid = solid.restOnFloor(0);
+      orientInfo = {
+        tiltDeg: _slRound(Math.min(180, Math.hypot(rx, rz)), 2),
+        downDir: [0, -1, 0],
+        supportSavedPct: 0,
+        manualOrient: [rx, ry, rz],
+      };
+      anyOriented = true;
+    } else if (opts.autoOrient || partOrient === 'auto') {
+      orientInfo = src.autoOrient({ maxOverhangDeg: opts.overhangDeg });
+      solid = orientInfo.solid;
+      anyOriented = true;
+      anyAutoOriented = true;
+    }
     if (solid.bbox().size[1] <= 1e-6) continue;
     orientedSolids.push(solid);
     const partIdx = orientedSolids.length - 1;
     const density = _slDensityForSolid(solid, opts.densityGCm3);
-    const useMeta = rawOpts.ignorePartSlicerMeta !== true;
     const partWallLoops = useMeta && Number.isFinite(solid.slicerMeta?.wallLoops) && solid.slicerMeta.wallLoops >= 0
       ? Math.round(solid.slicerMeta.wallLoops)
       : opts.wallLoops;
@@ -143,7 +177,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       wallLoops: partWallLoops,
       infillPct: partInfillPct,
       plate: solid.slicerMeta?.plate ?? null,
-      oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct } : null,
+      oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct, ...(orientInfo.manualOrient ? { manualOrient: orientInfo.manualOrient } : {}) } : null,
       ...pr,
     });
 
@@ -192,7 +226,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
   thinWallLayers.sort((a, b) => a.minWallMm - b.minWallMm);
   if (thinWallLayers.length > 64) thinWallLayers.length = 64;
 
-  if (!opts.autoOrient && orientedSolids.length > 1 && Number.isFinite(minY) && Number.isFinite(maxY)) {
+  if (!anyOriented && orientedSolids.length > 1 && Number.isFinite(minY) && Number.isFinite(maxY)) {
     heightMm = Math.max(heightMm, maxY - minY);
     layerCount = Math.max(layerCount, Math.max(1, Math.ceil(heightMm / opts.layerHeightMm)));
   }
@@ -206,12 +240,12 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       `Thicken wall features to >= ${(opts.nozzleWidthMm * 2).toFixed(2)} mm (2 perimeters) or switch to a smaller nozzleWidthMm (e.g., 0.25 mm).`,
     );
   }
-  if (volSupport > 1.0 && !opts.autoOrient) {
+  if (volSupport > 1.0 && !anyOriented) {
     warnings.push(`Estimated ${_slRound(massSupport, 2)} g of support material (${_slRound(volSupport, 1)} mm³).`);
     hints.push('Re-run with autoOrient: true or packForPrintBed() to search Quickhull resting faces that reduce supports.');
   }
 
-  if (opts.autoOrient && orientedSolids.length > 1) {
+  if (anyOriented && orientedSolids.length > 1) {
     const gap = 10;
     const bboxes = orientedSolids.map((s) => s.bbox());
     const totalW = bboxes.reduce((acc, bb) => acc + (bb.max[0] - bb.min[0]), 0) + gap * (orientedSolids.length - 1);
@@ -288,7 +322,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
     overhangDeg: opts.overhangDeg,
     supportDensityPct: opts.supportDensityPct,
     printSpeedMmS: opts.printSpeedMmS,
-    autoOriented: opts.autoOrient,
+    autoOriented: anyAutoOriented,
     heightMm: _slRound(heightMm, 2),
     minY: Number.isFinite(minY) ? _slRound(minY, 3) : 0,
     maxY: Number.isFinite(maxY) ? _slRound(maxY, 3) : 0,

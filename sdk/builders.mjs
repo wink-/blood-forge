@@ -109,10 +109,13 @@ export const BUILDER_SCHEMAS = {
         railSection: { type: 'SectionId', default: 'rhs_2x3x0120' },
         crossSection: { type: 'SectionId', default: 'shs_2x2x0120' },
         material: { type: 'MaterialId', default: 'steel_a500b' },
+        tireDiameter: { type: 'length', default: '530 (<500 kg) | 650', note: 'Optional tire outer diameter override (mm or length string).' },
+        tireWidth: { type: 'length', default: '145 (<500 kg) | 175', note: 'Optional tire section width override (mm or length string).' },
+        fenders: { type: 'boolean', default: false, note: 'When true, adds non-overlapping 3-panel welded steel fenders + mounting brackets clearing the tires by >= 50 mm vertically and radially.' },
         steelStockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
         endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
-        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Dead: 1.0, Payload: dynFactor }' },
+        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Dead: 1.0, Payload: dynFactor } (adds Brake, Sway, Brake+Sway, Bump_Brake_Sway when brakeG/swayG > 0)' },
         joints: { type: 'Array<JointSpec>', default: '3 fillet weld checks (tongue_L, tongue_R, cross_0)' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
@@ -133,6 +136,7 @@ export const BUILDER_SCHEMAS = {
         soilDepth: { type: 'length', default: null, note: 'Optional wet soil depth for gravity + K0 lateral pressure FEA (defaults to cavity minus ~29 mm below cap). Fails ok=false if exceeding planting cavity.' },
         legClearance: { type: 'length', default: 40, note: 'Ground clearance below bottom wall slat and floor ledger cleats (set 0 for low-profile ground-contact box).' },
         material: { type: 'MaterialId', default: 'cedar_western_red' },
+        postMaterial: { type: 'MaterialId', default: 'material', note: 'Optional separate material for corner posts (e.g. "pressure_treated" while slats remain "cedar_western_red").' },
         postSection: { type: 'SectionId', default: 'lumber_4x4', note: 'Rectangular posts orient wide face along Z when interiorW - 2*postWide >= 40 mm, else flip wide face along X to preserve drainage floor clearance.' },
         slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
         slatGap: { type: 'length', default: 3, note: 'Vertical gap/reveal between horizontal wall slats (mm; 0 for tight edge-to-edge).' },
@@ -142,6 +146,7 @@ export const BUILDER_SCHEMAS = {
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
         endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
+        endTrimBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section end-trim overrides (e.g. { lumber_2x4: "1 in", cedar_picket: 0 }).' },
         joints: { type: 'Array<JointSpec>', default: '2 bottom-rail post fastener checks (#10 SS deck screws)' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
@@ -150,7 +155,7 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'planter', length: '4 ft', width: '20 in', height: '19 in' },
     },
     fountain: {
-      description: 'Cast-concrete revolved garden fountain basin with optional pedestal tier, 2-part split casting mold (revolved or 3D boolean cavity), and mold-draft / undercut DFM.',
+      description: 'Cast-concrete revolved garden fountain basin with optional pedestal tier or elevated birdbath pedestal, 2-part split casting mold (revolved or 3D boolean cavity) with per-part pullAxis, and mold-draft / undercut DFM.',
       params: {
         title: { type: 'string', default: 'Cement Fountain + Mold' },
         basinRadius: { type: 'length', default: 210 },
@@ -159,31 +164,40 @@ export const BUILDER_SCHEMAS = {
         draftDeg: { type: 'angle', default: 6 },
         minDraftDeg: { type: 'angle', default: 3, note: 'Minimum required mold draft angle (deg) for mold_draft DFM check.' },
         includePedestal: { type: 'boolean', default: true },
+        pedestalMode: { type: "'base' | 'elevated'", default: 'base', note: "Use 'elevated' (or provide pedestalHeight) to place a tapered pedestal from Y=0 to Y=pedestalHeight under the basin." },
+        pedestalHeight: { type: 'length', default: null, note: 'Optional elevated pedestal height; triggers elevated pedestal mode when set.' },
+        pedestalBottomRadius: { type: 'length', default: null, note: 'Optional bottom radius of elevated tapered pedestal.' },
+        pedestalTopRadius: { type: 'length', default: null, note: 'Optional top radius of elevated tapered pedestal.' },
         includeMold: { type: 'boolean', default: true },
-        moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right." },
+        moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right. Sets per-part pullAxis (±Z revolve, ±X boolean)." },
         moldGap: { type: 'length', default: 70 },
       },
       example: { kind: 'fountain', basinRadius: '8.5 in', basinHeight: '7 in', draftDeg: 6 },
     },
     frame: {
-      description: 'General declarative 3D structural frame with auto-generated watertight beam solids, optional deck plate, FEA solver, and per-section 1D stock cut-lists with diagonal miter angles.',
+      description: 'General declarative 3D structural frame with auto-generated watertight beam solids, optional flat or sloped deck plate, FEA solver (incl. dual-axis Ky/Kz buckling), and per-section 1D stock cut-lists with continuousGroups / mergeCollinearCuts and realistic diagonal miter angles.',
       params: {
         title: { type: 'string', default: 'Structural Frame' },
+        domain: { type: 'DomainKind', default: 'auto ("wood_frame" if all member materials are wood, else "steel_frame")' },
         nodes: { type: 'Record<string, [x, y, z]>', default: {} },
         supports: { type: "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
         material: { type: 'MaterialId', default: 'steel_a500b' },
-        section: { type: 'SectionId', default: 'rhs_2x3x0120' },
-        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, miterStart?, miterEnd?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines and auto-compute acute diagonal miter angles to the nearest orthogonal frame axis when omitted.' },
+        section: { type: 'SectionId | {b, h, t?}', default: 'rhs_2x3x0120' },
+        sections: { type: 'Record<string, {b, h, t?} | SectionProps>', default: null, note: 'Optional named custom rectangular/HSS sections converted via Catalog.sections.customRect(b, h, t).' },
+        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, effectiveLengthKy?, effectiveLengthKz?, miterStart?, miterEnd?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; section accepts a Catalog ID, key in sections, or inline {b,h,t?}. effectiveLengthK accepts a number or {k?, ky?, kz?}. Cut-lists use node-to-node centerlines (isCenterline=true) and auto-compute acute diagonal miter angles preferring vertical-coplanar/orthogonal peers within [0, 65] deg.' },
+        continuousGroups: { type: 'string[][]', default: null, note: 'Explicit chains of same-section members merged into single continuous cut items summing lengths with outer end miters.' },
+        mergeCollinearCuts: { type: 'boolean', default: false, note: 'When true, auto-merges collinear (|dot| > 0.999) same-section same-material member chains sharing degree-2 nodes into continuous cut items.' },
         loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
         addSelfWeight: { type: 'boolean', default: false, note: 'Applies member gravity distributed loads under caseName "Dead" (or per-member caseName). Include "Dead" in combo/combos factors to activate.' },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type:"weld"|"bolt"|"pin", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX. For clevis/pinned struts, use type:"pin" or axialInShear:true to route axial force into shear.' },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt"|"pin"|"wood_screw"|"lag_bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", connectedMember?, matingWallMm?, b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?, embedMm?, woodSg?, woodCheck?}>', default: null, note: 'b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX (supports connectedMember/matingWallMm scoping). For clevis/pinned struts, use type:"pin" or axialInShear:true. Wood fasteners support type:"wood_screw"|"lag_bolt" or embedMm.' },
         stockLen: { type: 'length', default: 6096 },
         stockLenBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section stock length overrides (e.g. { shs_2x2x0188: "4 ft" }).' },
-        deck: { type: '{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?}', default: null, note: 'Optional solid deck plate resting on top of the frame (adds deck_plate solid, BOM line, metrics.deckMassKg, and metrics.totalDryMassKg).' },
+        deck: { type: '{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?, slopeDeg?, slopeAxis?, pitch?, yFront?, yBack?, yLeft?, yRight?}', default: null, note: 'Optional solid flat or sloped deck plate resting on top of the frame/rafters (computes sloped length dx/cos or dz/cos and rotates via rotateX/rotateZ; sets allowOverlap when explicit y or sloped).' },
         kerf: { type: 'length', default: 3.2 },
         endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
+        endTrimBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section end-trim overrides.' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
@@ -204,21 +218,49 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional fea/poses/cutList/sheetNest/polyNest.',
+      description: 'General declarative multi-part CAD assembly supporting $vars, sectionGroups, boxes, cylinders, spheres, extrusions (incl. teardrop & pre-extrude CNC dogbones), revolves, wallWithCutouts, beams, hardware/fastener primitives, 3D boolean CSG, chamfer/fillet/shell modifiers, slicer/DFM/explode metadata (pullAxis, printOrient, explodeDir), slicer-native 3MF metadata, placement helpers, optional fea/poses (multi-stage & parent-child)/cutList (incl. fromBeams)/sheetNest/polyNest (incl. fromParts)/trailerBalance/stability.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
+        vars: { type: 'Record<string, any>', default: null, note: 'Optional parametric variables; exact string "$varName" anywhere inside parts/fea/cutList/sheetNest/polyNest/poses/stability/trailerBalance is recursively substituted.' },
+        sectionGroups: { type: 'Record<string, SectionId | {b,h,t?}>', default: null, note: 'Named section groups inherited by parts and FEA members specifying sectionGroup. Also automatically swept by optimizeDesign().' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
+          type: 'Array<{name, shape, sectionGroup?, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|dogbone?|toolRadius?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, pullAxis?, printOrient?, explodeDir?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y (profile: "circle"|"teardrop"|"roundedRect"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. role:"keepout"|"reference" (keepout defaults exportable/dfm:false, collides w/ parts). feaMember/feaMembers map solids to fea members.',
+          note: 'shape:"extrude" extrudes along +Y and supports dogbone ("dogbone"|"tbone_x"|"tbone_y"|{mode,toolRadius}) + toolRadius applied before extrude. shape:"revolve" requires rings (or profile) as [[r,y],...]. sectionGroup inherits from top-level sectionGroups. Forwarded metadata: pullAxis, printOrient, explodeDir. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans -> slicerMeta.',
         },
-        fea: { type: '{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}', default: null, note: 'Optional 3D FEA solved with assembly; joints accept type:"weld"|"bolt"|"pin" and axialInShear.' },
+        fea: {
+          type: '{nodes, supports, material?, section?, sections?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}',
+          default: null,
+          note: 'Optional 3D FEA solved with assembly; members support sectionGroup and effectiveLengthKy/effectiveLengthKz (or effectiveLengthK:{k,ky,kz}). fea.sections defines custom {b,h,t?} profiles.',
+        },
         poseSweepSteps: { type: 'number', default: 0, note: 'Default pose sweep steps (0..24).' },
-        poses: { type: 'Record<string, PoseCfg>', default: null, note: 'Flat part map or {sweepSteps?, transforms:{part:{pivot?, rotate?, translate?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?}}}}.' },
-        cutList: { type: '{items, stockLen, kerf?, endTrim?}', default: null },
-        sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
-        polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
+        poses: { type: 'Record<string, PoseCfg>', default: null, note: 'Flat part map or {sweepSteps?, stages?, transforms:{part:{pivot?, rotate?, translate?, tRange?, stage?, stages?, parent?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}.' },
+        cutList: {
+          type: '{items?, fromBeams?, stockLen, stockLenBySection?, kerf?, endTrim?, endTrimBySection?}',
+          default: null,
+          note: 'items: Array<number | lengthString | {label?, name?, length|len, qty?|count?, section?, miterStart?, miterEnd?, material?, note?}>. fromBeams:true auto-collects non-keepout shape:"beam" parts routed through _bdOptimizeCutListsBySection.',
+        },
+        sheetNest: {
+          type: '{items, sheetW, sheetH, kerf?, sheetGap?, margin?, allowRotate?}',
+          default: null,
+          note: 'items: Array<{label?, name?, w|width, h|height, qty?|count?, allowRotate?, material?, note?}>. Lengths accept numbers (mm) or unit strings; qty/count must be integer >= 1.',
+        },
+        polyNest: {
+          type: '{items?, fromParts?, qty?, qtyByPart?, sheetW, sheetH, kerf?, sheetGap?, margin?, rotationSteps?, allowHoles?}',
+          default: null,
+          note: 'fromParts: true or part name array extracts 2D profiles via solid.extractProfile2D() (preserving boolean cutouts & dogbones). items accepts rings/outer/polygon/profile [+ holes], crossSection, xy/offsets, or w/h.',
+        },
+        trailerBalance: {
+          type: '{components?|masses?, hitchX, axleX}',
+          default: null,
+          note: 'Declarative axle/hitch CG & tongue-weight solver wired to asm.withTrailerBalance(). masses/components accept {name?, massKg|mass, x} with unit strings.',
+        },
+        stability: {
+          type: '{loads?, tippingForceN?|tippingForce?, heightY?|height?, directions?, minTippingSF?}',
+          default: null,
+          note: 'Declarative CG tipping / stability check wired to asm.withStability(). loads accept {name?, massKg|mass, pos:[x,y,z]}.',
+        },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
         strictInterference: { type: 'boolean', default: false },
@@ -277,8 +319,9 @@ function _bdParseColor(col, fallback) {
 }
 
 function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection = null, cutOpts = {}) {
-  const endTrim = Math.max(0, _bdNumLen(cutOpts?.endTrim, 0));
-  const optArg = endTrim > 0 ? { endTrim } : {};
+  const globalEndTrim = Math.max(0, _bdNumLen(cutOpts?.endTrim, 0));
+  const rawTrimBySec = _bdIsPlainObj(cutOpts?.endTrimBySection) ? cutOpts.endTrimBySection : null;
+  const normTrimBySec = rawTrimBySec ? {} : null;
   const bySec = new Map();
   for (const c of cuts) {
     const secId = c.section || 'default';
@@ -293,6 +336,14 @@ function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySec
   for (const [secId, items] of bySec.entries()) {
     const rawSecLen = _bdIsPlainObj(stockLenBySection) ? stockLenBySection[secId] : undefined;
     const secStockLen = rawSecLen !== undefined && rawSecLen !== null ? _bdNumLen(rawSecLen, stockLen) : stockLen;
+    const rawSecTrim = rawTrimBySec && Object.prototype.hasOwnProperty.call(rawTrimBySec, secId)
+      ? rawTrimBySec[secId]
+      : undefined;
+    const secEndTrim = rawSecTrim !== undefined && rawSecTrim !== null && rawSecTrim !== ''
+      ? Math.max(0, _bdNumLen(rawSecTrim, globalEndTrim))
+      : globalEndTrim;
+    if (normTrimBySec) normTrimBySec[secId] = _bdRound(secEndTrim, 3);
+    const optArg = secEndTrim > 0 ? { endTrim: secEndTrim } : {};
     const cl = forge.optimizeCutList(items, secStockLen, kerf, optArg);
     cutListsBySection[secId] = cl;
     totalSticks += cl.sticksUsed;
@@ -312,7 +363,8 @@ function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySec
     cutList: {
       stockLen,
       kerf,
-      ...(endTrim > 0 ? { endTrim } : {}),
+      ...(globalEndTrim > 0 ? { endTrim: globalEndTrim } : {}),
+      ...(normTrimBySec && Object.keys(normTrimBySec).length > 0 ? { endTrimBySection: normTrimBySec } : {}),
       sticksUsed: totalSticks,
       totalStockLen,
       totalUsedLen,
@@ -1596,9 +1648,20 @@ function _bdBuildTrailer(forge, raw) {
   const railSec = Catalog.sections[railSecId] || Catalog.sections.rhs_2x3x0120;
   const crossSec = Catalog.sections[crossSecId] || Catalog.sections.shs_2x2x0120;
   const isLightGear = payloadKg < 500;
-  const tireR = isLightGear ? 265 : 325;
-  const tireW = isLightGear ? 145 : 175;
-  const rimR = isLightGear ? 165 : 190;
+  const hasTireDia = raw.tireDiameter !== undefined && raw.tireDiameter !== null && raw.tireDiameter !== '';
+  const hasTireWidth = raw.tireWidth !== undefined && raw.tireWidth !== null && raw.tireWidth !== '';
+  const tireDiameter = hasTireDia ? _bdNumLen(raw.tireDiameter, isLightGear ? 530 : 650) : (isLightGear ? 530 : 650);
+  if (!(Number.isFinite(tireDiameter) && tireDiameter > 0)) {
+    throw new Error(`Trailer tireDiameter must be > 0 (got ${raw.tireDiameter}).`);
+  }
+  const tireW = hasTireWidth ? _bdNumLen(raw.tireWidth, isLightGear ? 145 : 175) : (isLightGear ? 145 : 175);
+  if (!(Number.isFinite(tireW) && tireW > 0)) {
+    throw new Error(`Trailer tireWidth must be > 0 (got ${raw.tireWidth}).`);
+  }
+  const hasFenders = raw.fenders === true;
+  const tireR = tireDiameter * 0.5;
+  const defaultRimR = isLightGear ? 165 : 190;
+  const rimR = hasTireDia ? Math.max(20, Math.min(defaultRimR, tireR * 0.62)) : defaultRimR;
   const axleR = isLightGear ? 24 : 32;
   const axleGearMassKg = isLightGear ? 32 : 48;
   const axleBomLabel = isLightGear
@@ -1706,6 +1769,72 @@ function _bdBuildTrailer(forge, raw) {
   asm.add(Solid.cylinder(rimW, rimRad, rimRad, 24, true, { name: 'rim_right', color: [0.75, 0.78, 0.82], roughness: 0.25, metalness: 0.9, material: 'Steel Rim' }).rotateX(90).translate(actualAxleX, yAxle, wheelZ), { allowOverlap: true });
   asm.add(Solid.box(160, 82, 92, true, { name: 'hitch_coupler', color: [0.85, 0.28, 0.14], roughness: 0.36, metalness: 0.45, material: 'Painted Steel' }).translate(hitchX - 30, yFrame + 12, 0), { allowOverlap: true });
 
+  // Optional 3-panel welded steel fenders clearing tire by >= 55 mm vertically & radially, connected to side rails.
+  let fenderMassKg = 0;
+  if (hasFenders) {
+    const fClear = 55;
+    const rClear = tireR + fClear;
+    const fT = 3.2;
+    const fW = tireW + 24; // 12 mm lateral overhang past each tire sidewall; leaves >= 43 mm gap to side rail
+    const sin60 = Math.sin(Math.PI / 3);
+    const cos60 = 0.5;
+    const xBend = (rClear * cos60) / sin60;
+    const seamGap = 0.6;
+    const topLen = Math.max(40, (xBend - seamGap) * 2);
+    const ySkirtBot = Math.min(yFrame - railSec.h * 0.5, yAxle + Math.max(25, tireR * 0.15));
+    const skirtLen = Math.max(40, (yAxle + rClear - ySkirtBot) / sin60 - seamGap);
+    const railOuterZ = hw + railSec.b * 0.5;
+    const fenderInnerZ = wheelZ - fW * 0.5;
+    const brkW = Math.max(6, fenderInnerZ - railOuterZ - 0.6);
+    const brkZ = railOuterZ + 0.3 + brkW * 0.5;
+    const brkLenX = 20;
+    const brkT = 8;
+    const dyBrk = yFrame - yAxle;
+    const xInBrk = (rClear - cos60 * dyBrk) / sin60;
+    const fCol = [0.22, 0.25, 0.29];
+    const fMetaBase = { color: fCol, roughness: steel.roughness ?? 0.36, metalness: steel.metalness ?? 0.84, material: steel.name };
+    const skirtMidOff = seamGap + skirtLen * 0.5;
+    for (const [side, sfx] of [[-1, 'L'], [1, 'R']]) {
+      const zc = side * wheelZ;
+      asm.add(Solid.box(topLen, fT, fW, true, { name: `fender_top_${sfx}`, ...fMetaBase }).translate(actualAxleX, yAxle + rClear + fT * 0.5, zc));
+      const rearCx = actualAxleX + xBend + cos60 * skirtMidOff + sin60 * (fT * 0.5);
+      const rearCy = yAxle + rClear - sin60 * skirtMidOff + cos60 * (fT * 0.5);
+      asm.add(Solid.box(skirtLen, fT, fW, true, { name: `fender_rear_${sfx}`, ...fMetaBase }).rotateZ(-60).translate(rearCx, rearCy, zc));
+      const frontCx = actualAxleX - xBend - cos60 * skirtMidOff - sin60 * (fT * 0.5);
+      const frontCy = rearCy;
+      asm.add(Solid.box(skirtLen, fT, fW, true, { name: `fender_front_${sfx}`, ...fMetaBase }).rotateZ(60).translate(frontCx, frontCy, zc));
+      const fBrkRearX = Math.min(L - brkLenX * 0.5 - 2, actualAxleX + xInBrk + 6);
+      const fBrkFrontX = Math.max(brkLenX * 0.5 + 2, actualAxleX - xInBrk - 6);
+      asm.add(Solid.box(brkLenX, brkT, brkW, true, { name: `fender_mount_rear_${sfx}`, ...fMetaBase }).translate(fBrkRearX, yFrame, side * brkZ));
+      asm.add(Solid.box(brkLenX, brkT, brkW, true, { name: `fender_mount_front_${sfx}`, ...fMetaBase }).translate(fBrkFrontX, yFrame, side * brkZ));
+      const fVolMm3 = (topLen + 2 * skirtLen) * fT * fW + 2 * (brkLenX * brkT * brkW);
+      fenderMassKg += fVolMm3 * steel.rho;
+    }
+    massItems.push({ name: 'fenders', massKg: fenderMassKg, x: actualAxleX });
+  }
+
+  // Non-overlapping visual tongue cargo box when frontPayload > 0 (excluded from structural steel mass/export).
+  if (frontPayloadKg > 0 && tongueL >= 120) {
+    const yRailTop = yFrame + railSec.h * 0.5;
+    const availTongueX = Math.max(100, tongueL - 65);
+    const boxLen = Math.max(100, Math.min(360, availTongueX * 0.48));
+    const minBoxCx = hitchX + 55 + boxLen * 0.5;
+    const maxBoxCx = -10 - boxLen * 0.5;
+    const boxCx = maxBoxCx >= minBoxCx
+      ? Math.max(minBoxCx, Math.min(maxBoxCx, frontPayloadX))
+      : (hitchX + tongueL * 0.55);
+    const railSpanAtBox = hw * 2 * Math.max(0.15, (boxCx - hitchX) / Math.max(1, tongueL));
+    const boxW = Math.min(W, Math.max(200, railSpanAtBox + railSec.b * 0.5));
+    const boxH = Math.max(120, Math.min(360, 140 + Math.sqrt(frontPayloadKg) * 18));
+    asm.add(Solid.box(boxLen, boxH, boxW, true, {
+      name: 'front_payload_box',
+      color: [0.32, 0.34, 0.38],
+      roughness: 0.48,
+      metalness: 0.35,
+      material: 'Cargo Box',
+    }).translate(boxCx, yRailTop + 0.2 + boxH * 0.5, 0), { exportable: false, allowOverlap: false });
+  }
+
   const payloadWeightN = payloadKg * 9.81;
   const wAvg = -(payloadWeightN * 0.5) / L;
   const wSelf = -railSec.a * steel.rho * 9.81;
@@ -1754,7 +1883,10 @@ function _bdBuildTrailer(forge, raw) {
         { name: 'Gravity', factors: { Dead: 1.0, Payload: dynFactor } },
         ...(brakeG > 0 ? [{ name: 'Brake', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0 } }] : []),
         ...(swayG > 0 ? [{ name: 'Sway', factors: { Dead: 1.0, Payload: 1.0, Sway: 1.0 } }] : []),
-        ...(brakeG > 0 && swayG > 0 ? [{ name: 'Brake+Sway', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0, Sway: 1.0 } }] : []),
+        ...(brakeG > 0 && swayG > 0 ? [
+          { name: 'Brake+Sway', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0, Sway: 1.0 } },
+          { name: 'Bump_Brake_Sway', factors: { Dead: 1.0, Payload: dynFactor, Brake: 1.0, Sway: 1.0 } },
+        ] : []),
       ]
     : { Dead: 1.0, Payload: dynFactor });
   asm.withFrame(fm, trCombos, 11);
@@ -1823,8 +1955,14 @@ function _bdBuildTrailer(forge, raw) {
   }
   report.metrics.deckMm = `${Math.round(L)} × ${Math.round(W)} (+${Math.round(tongueL)} tongue)`;
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
-  report.metrics.totalEmptyKg = _bdRound(frameMassKg + axleGearMassKg, 2);
+  report.metrics.totalEmptyKg = _bdRound(frameMassKg + axleGearMassKg + fenderMassKg, 2);
   report.metrics.tireClearanceMm = _bdRound(tireClearanceMm, 1);
+  if (hasTireDia) report.metrics.tireDiameterMm = _bdRound(tireDiameter, 1);
+  if (hasTireWidth) report.metrics.tireWidthMm = _bdRound(tireW, 1);
+  if (hasFenders) {
+    report.metrics.fenders = true;
+    report.metrics.fenderMassKg = _bdRound(fenderMassKg, 2);
+  }
   report.metrics.steelVolumeCm3 = _bdRound(steelVolumeCm3, 1);
   report.metrics.payloadKg = _bdRound(payloadKg, 1);
   if (frontPayloadKg > 0) {
@@ -1850,6 +1988,7 @@ function _bdBuildTrailer(forge, raw) {
   report.bom = [
     ...steelBom,
     { item: axleBomLabel, qty: '1 kit', note: `Axle load ${report.balance.axleLoadKg.toFixed(0)} kg (${axleGearMassKg} kg gear)` },
+    ...(hasFenders ? [{ item: 'Welded Steel Trailer Fenders (3-panel + brackets)', qty: '1 pair', note: `11-ga (~${fenderMassKg.toFixed(1)} kg), 55 mm tire clearance` }] : []),
     { item: '2" Class III A-Frame Coupler + Chains', qty: '1 set', note: `Hitch ${report.balance.hitchLoadKg.toFixed(0)} kg (${report.balance.tongueWeightPct.toFixed(1)}%)` },
     { item: 'ER70S-6 MIG Wire (.035")', qty: '2 lb', note: 'Full perimeter fillet welds' },
   ];
@@ -1869,6 +2008,9 @@ function _bdBuildTrailer(forge, raw) {
     railSection: railSecId,
     crossSection: crossSecId,
     material: matId,
+    ...(hasTireDia ? { tireDiameter: _bdRound(tireDiameter, 1) } : {}),
+    ...(hasTireWidth ? { tireWidth: _bdRound(tireW, 1) } : {}),
+    ...(hasFenders ? { fenders: true } : {}),
     steelStockLen: _bdRound(steelStockLen, 1),
     kerf: _bdRound(kerf, 3),
     ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
@@ -1888,6 +2030,7 @@ function _bdBuildPlanter(forge, raw) {
   const L = _bdNumLen(raw.length, 1200);
   const W = _bdNumLen(raw.width, 500);
   const matId = raw.material || 'cedar_western_red';
+  const postMatId = raw.postMaterial || matId;
   const postSecId = raw.postSection || 'lumber_4x4';
   const slatSecId = raw.slatSection || 'lumber_1x6';
   const hasCap = raw.capSection !== 'none' && raw.capSection !== null && raw.capSection !== false;
@@ -1897,10 +2040,14 @@ function _bdBuildPlanter(forge, raw) {
   const stockLen = _bdNumLen(raw.stockLen, 2438);
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
+  const endTrimBySection = _bdIsPlainObj(raw.endTrimBySection) ? raw.endTrimBySection : null;
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
   const title = raw.title || 'Cedar Planter Box';
 
   const cedar = Catalog.materials[matId] || Catalog.materials.cedar_western_red;
+  const postMat = Catalog.materials[postMatId] || cedar;
+  const hasSeparatePostMat = postMatId !== matId;
+  const postCol = hasSeparatePostMat ? postMat.color : [0.58, 0.34, 0.19];
   const postSec = Catalog.sections[postSecId] || Catalog.sections.lumber_4x4;
   const slatSec = Catalog.sections[slatSecId] || Catalog.sections.lumber_1x6;
   const capSec = hasCap ? (Catalog.sections[capSecId] || Catalog.sections.lumber_2x4) : null;
@@ -1962,15 +2109,36 @@ function _bdBuildPlanter(forge, raw) {
   const ph = H - capT;
   const postCoords = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
   postCoords.forEach(([x, z], idx) => {
-    asm.add(Solid.box(postX, ph, postZ, true, { name: `post_${idx + 1}`, color: [0.58, 0.34, 0.19], roughness: 0.8, metalness: 0.0, material: cedar.name }).translate(x, ph * 0.5, z));
-    cuts.push({ label: `Post #${idx + 1}`, length: Math.round(ph), section: postSecId });
+    asm.add(Solid.box(postX, ph, postZ, true, {
+      name: `post_${idx + 1}`,
+      color: postCol,
+      roughness: hasSeparatePostMat ? (postMat.roughness ?? 0.8) : 0.8,
+      metalness: hasSeparatePostMat ? (postMat.metalness ?? 0.0) : 0.0,
+      material: hasSeparatePostMat ? postMat.name : cedar.name,
+      feaMembers: [`P${idx + 1}a`, `P${idx + 1}b`],
+    }).translate(x, ph * 0.5, z));
+    cuts.push({ label: `Post #${idx + 1}`, length: Math.round(ph), section: postSecId, ...(hasSeparatePostMat ? { material: postMatId } : {}) });
   });
   for (let r = 0; r < slatRows; r++) {
     const yc = legClearance + r * pitch + sh * 0.5;
     for (const side of [-1, 1]) {
-      asm.add(Solid.box(longSlatLen, sh, slatT, true, { name: `slat_long_r${r + 1}_${side > 0 ? 'f' : 'b'}`, color: cedar.color, roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(0, yc, side * (W * 0.5 - slatT * 0.5)));
+      asm.add(Solid.box(longSlatLen, sh, slatT, true, {
+        name: `slat_long_r${r + 1}_${side > 0 ? 'f' : 'b'}`,
+        color: cedar.color,
+        roughness: 0.78,
+        metalness: 0.0,
+        material: cedar.name,
+        ...(r === 0 ? { feaMember: side > 0 ? 'DF' : 'DB' } : {}),
+      }).translate(0, yc, side * (W * 0.5 - slatT * 0.5)));
       cuts.push({ label: `Long Slat R${r + 1}`, length: Math.round(longSlatLen), section: slatSecId });
-      asm.add(Solid.box(slatT, sh, shortSlatLen, true, { name: `slat_end_r${r + 1}_${side > 0 ? 'r' : 'l'}`, color: [0.62, 0.37, 0.22], roughness: 0.78, metalness: 0.0, material: cedar.name }).translate(side * (L * 0.5 - slatT * 0.5), yc, 0));
+      asm.add(Solid.box(slatT, sh, shortSlatLen, true, {
+        name: `slat_end_r${r + 1}_${side > 0 ? 'r' : 'l'}`,
+        color: [0.62, 0.37, 0.22],
+        roughness: 0.78,
+        metalness: 0.0,
+        material: cedar.name,
+        ...(r === 0 ? { feaMember: side > 0 ? 'DR' : 'DL' } : {}),
+      }).translate(side * (L * 0.5 - slatT * 0.5), yc, 0));
       cuts.push({ label: `End Slat R${r + 1}`, length: Math.round(shortSlatLen), section: slatSecId });
     }
   }
@@ -2085,13 +2253,14 @@ function _bdBuildPlanter(forge, raw) {
   fm.addNode('BL1', -hx, botRailY, -hz).addNode('BR1', hx, botRailY, -hz).addNode('FR1', hx, botRailY, hz).addNode('FL1', -hx, botRailY, hz);
   fm.addNode('BL2', -hx, topY, -hz).addNode('BR2', hx, topY, -hz).addNode('FR2', hx, topY, hz).addNode('FL2', -hx, topY, hz);
   fm.addMaterial(matId, matId);
+  if (hasSeparatePostMat) fm.addMaterial(postMatId, postMatId);
   fm.addSection(postSecId, postSecId);
   if (slatSecId !== postSecId) fm.addSection(slatSecId, slatSecId);
   if (topRailSecId !== postSecId && topRailSecId !== slatSecId) fm.addSection(topRailSecId, topRailSecId);
-  fm.addMember('P1a', 'BL0', 'BL1', matId, postSecId).addMember('P1b', 'BL1', 'BL2', matId, postSecId);
-  fm.addMember('P2a', 'BR0', 'BR1', matId, postSecId).addMember('P2b', 'BR1', 'BR2', matId, postSecId);
-  fm.addMember('P3a', 'FR0', 'FR1', matId, postSecId).addMember('P3b', 'FR1', 'FR2', matId, postSecId);
-  fm.addMember('P4a', 'FL0', 'FL1', matId, postSecId).addMember('P4b', 'FL1', 'FL2', matId, postSecId);
+  fm.addMember('P1a', 'BL0', 'BL1', postMatId, postSecId).addMember('P1b', 'BL1', 'BL2', postMatId, postSecId);
+  fm.addMember('P2a', 'BR0', 'BR1', postMatId, postSecId).addMember('P2b', 'BR1', 'BR2', postMatId, postSecId);
+  fm.addMember('P3a', 'FR0', 'FR1', postMatId, postSecId).addMember('P3b', 'FR1', 'FR2', postMatId, postSecId);
+  fm.addMember('P4a', 'FL0', 'FL1', postMatId, postSecId).addMember('P4b', 'FL1', 'FL2', postMatId, postSecId);
   fm.addMember('DB', 'BL1', 'BR1', matId, slatSecId).addMember('DF', 'FL1', 'FR1', matId, slatSecId);
   fm.addMember('DL', 'BL1', 'FL1', matId, slatSecId).addMember('DR', 'BR1', 'FR1', matId, slatSecId);
   fm.addMember('TB', 'BL2', 'BR2', matId, topRailSecId).addMember('TF', 'FL2', 'FR2', matId, topRailSecId);
@@ -2141,11 +2310,20 @@ function _bdBuildPlanter(forge, raw) {
     report.warnings.push(`Drainage slats leave ${drainSideVoidMm.toFixed(1)} mm open side strips along each long wall — soil may sag through liner.`);
     report.hints.push('Use a narrower drainSection (e.g. "lumber_1x2" or "lumber_1x4"), adjust planter width, or change postSection so multiple drainage slats cover the floor.');
   }
-  const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, null, endTrim > 0 ? { endTrim } : {});
+  const plCutOpts = {
+    ...(endTrim > 0 ? { endTrim } : {}),
+    ...(endTrimBySection ? { endTrimBySection } : {}),
+  };
+  const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, null, plCutOpts);
   report.cutListsBySection = plCuts.cutListsBySection;
   report.cutList = plCuts.cutList;
-  const woodVolMm3 = report.exportParts.reduce((acc, s) => acc + s.validate().volumeMm3, 0);
-  const woodMassKg = woodVolMm3 * (cedar.rho || 3.7e-7);
+  const woodMassKg = hasSeparatePostMat
+    ? report.exportParts.reduce((acc, s) => {
+        const isPost = typeof s.name === 'string' && s.name.startsWith('post_');
+        const rho = isPost ? (postMat.rho || 0.59e-6) : (cedar.rho || 0.37e-6);
+        return acc + s.validate().volumeMm3 * rho;
+      }, 0)
+    : report.exportParts.reduce((acc, s) => acc + s.validate().volumeMm3, 0) * (cedar.rho || 3.7e-7);
   report.metrics.sticksNeeded = plCuts.cutList.sticksUsed;
   report.metrics.stockLenMm = _bdRound(stockLen, 1);
   report.metrics.cutWastePct = _bdRound(plCuts.cutList.wastePct, 2);
@@ -2159,6 +2337,7 @@ function _bdBuildPlanter(forge, raw) {
   report.metrics.wetSoilWeightKg = _bdRound(soilMassKg, 1);
   report.metrics.woodWeightKg = _bdRound(woodMassKg, 1);
   report.metrics.totalLoadedWeightKg = _bdRound(woodMassKg + soilMassKg, 1);
+  if (hasSeparatePostMat) report.metrics.postMaterial = postMatId;
   if (Math.abs(stockLen - 2438) <= 10) {
     report.metrics.boards8ftNeeded = plCuts.cutList.sticksUsed;
   }
@@ -2173,8 +2352,13 @@ function _bdBuildPlanter(forge, raw) {
     if (secId === slatSecId && slatRipped) ripParts.push(`rip slats from ${slatH.toFixed(1)} to ${sh.toFixed(1)} mm`);
     if (secId === drainSecId && drainRipped) ripParts.push(`rip drain slats from ${drainW.toFixed(1)} to ${actualDrainW.toFixed(1)} mm`);
     const ripNote = ripParts.length ? `; ${ripParts.join('; ')}` : '';
+    const secMatLabel = (hasSeparatePostMat && secId === postSecId)
+      ? (postSecId === slatSecId || postSecId === capSecId || postSecId === drainSecId
+          ? `${postMat.name} (posts) + ${cedar.name}`
+          : postMat.name)
+      : cedar.name;
     return {
-      item: `${cedar.name} — ${secId} (${Math.round(stockLen)} mm stock)`,
+      item: `${secMatLabel} — ${secId} (${Math.round(stockLen)} mm stock)`,
       qty: `${cl.sticksUsed} board(s)`,
       note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf${ripNote}`,
     };
@@ -2195,6 +2379,7 @@ function _bdBuildPlanter(forge, raw) {
     ...(reqSoilH !== null ? { soilDepth: _bdRound(soilH, 1) } : {}),
     legClearance: _bdRound(legClearance, 1),
     material: matId,
+    ...(hasSeparatePostMat ? { postMaterial: postMatId } : {}),
     postSection: postSecId,
     slatSection: slatSecId,
     ...(hasSlatGap ? { slatGap: _bdRound(reveal, 2) } : {}),
@@ -2204,6 +2389,7 @@ function _bdBuildPlanter(forge, raw) {
     stockLen: _bdRound(stockLen, 1),
     kerf: _bdRound(kerf, 3),
     ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
+    ...(endTrimBySection ? { endTrimBySection: _bdClone(endTrimBySection) } : {}),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
     ...(raw.minBucklingSF !== undefined ? { minBucklingSF: raw.minBucklingSF } : {}),
@@ -2219,6 +2405,10 @@ function _bdBuildFountain(forge, raw) {
   const tw = _bdNumLen(raw.wallThick, 28);
   const draftDeg = parseAngleDeg(raw.draftDeg, 6);
   const draftRad = (draftDeg * Math.PI) / 180;
+  const hasPedH = raw.pedestalHeight !== undefined && raw.pedestalHeight !== null && raw.pedestalHeight !== '';
+  const hasPedBotR = raw.pedestalBottomRadius !== undefined && raw.pedestalBottomRadius !== null && raw.pedestalBottomRadius !== '';
+  const hasPedTopR = raw.pedestalTopRadius !== undefined && raw.pedestalTopRadius !== null && raw.pedestalTopRadius !== '';
+  const isElevatedPed = String(raw.pedestalMode || '').toLowerCase() === 'elevated' || hasPedH;
   const includePedestal = raw.includePedestal !== false;
   const includeMold = raw.includeMold !== false;
   const moldMode = String(raw.moldMode || 'revolve').toLowerCase() === 'boolean' ? 'boolean' : 'revolve';
@@ -2234,28 +2424,58 @@ function _bdBuildFountain(forge, raw) {
   const inH = Math.max(10, H - (tw + 12));
   const rInBot = Math.max(24, rTop - tw - Math.tan(effDraftRad) * inH);
 
+  let pedH = 0;
+  let rPedBot = 0;
+  let rPedTop = 0;
+  const asm = forge.assembly(title);
+  let concreteLiters = 0;
+
+  if (isElevatedPed) {
+    pedH = Math.max(40, _bdNumLen(raw.pedestalHeight, Math.max(250, H * 2)));
+    const defaultBotR = Math.max(90, Math.min(rBase * 0.9, R * 0.72));
+    if (hasPedBotR && hasPedTopR) {
+      rPedBot = Math.max(24, _bdNumLen(raw.pedestalBottomRadius, defaultBotR));
+      rPedTop = Math.max(24, _bdNumLen(raw.pedestalTopRadius, Math.max(45, rPedBot - Math.tan(effDraftRad) * pedH)));
+    } else if (hasPedTopR) {
+      rPedTop = Math.max(24, _bdNumLen(raw.pedestalTopRadius, Math.max(45, defaultBotR - Math.tan(effDraftRad) * pedH)));
+      rPedBot = Math.max(rPedTop, rPedTop + Math.tan(effDraftRad) * pedH);
+    } else {
+      rPedBot = Math.max(24, _bdNumLen(raw.pedestalBottomRadius, defaultBotR));
+      rPedTop = Math.max(24, rPedBot - Math.tan(effDraftRad) * pedH);
+    }
+    const elevPedProfile = [
+      [0, 0], [rPedBot, 0], [rPedTop, pedH], [0, pedH],
+    ];
+    const elevPed = CrossSection.from(elevPedProfile).revolve(48, 360).withMeta({
+      name: 'fountain_pedestal_base', color: [0.64, 0.63, 0.59], roughness: 0.88, metalness: 0.0, material: concrete.name,
+    });
+    asm.add(elevPed);
+    concreteLiters += elevPed.validate().volumeLiters;
+  }
+
+  const basinY = isElevatedPed ? pedH : 0;
   const basinProfile = [
     [0, 0], [rBase, 0], [rTop, H], [rTop - tw, H], [rInBot, tw + 12], [0, tw + 12],
   ];
-  const basin = CrossSection.from(basinProfile).revolve(48, 360).withMeta({
+  let basin = CrossSection.from(basinProfile).revolve(48, 360).withMeta({
     name: 'cast_concrete_basin', color: concrete.color, roughness: 0.9, metalness: 0.0, material: concrete.name,
   });
+  if (basinY > 0) basin = basin.translate(0, basinY, 0);
 
-  const asm = forge.assembly(title);
   asm.add(basin);
-  let concreteLiters = basin.validate().volumeLiters;
+  concreteLiters += basin.validate().volumeLiters;
 
-  if (includePedestal) {
+  if (!isElevatedPed && includePedestal) {
     const pedTopY = H * 1.46;
     const pedBotY = tw + 10;
-    const pedH = Math.max(20, pedTopY - pedBotY);
+    const tierPedH = Math.max(20, pedTopY - pedBotY);
     const rPedBase = Math.max(36, Math.min(rInBot - 10, R * 0.38));
-    const rPedTop = Math.max(22, rPedBase - Math.tan(effDraftRad) * pedH);
+    const rTierPedTop = Math.max(22, rPedBase - Math.tan(effDraftRad) * tierPedH);
     const cupBotY = H * 1.24;
     const cupH = Math.max(8, pedTopY - cupBotY);
-    const rCupBot = Math.max(8, (rPedTop - 10) - Math.tan(effDraftRad) * cupH);
+    const rCupBot = Math.max(8, (rTierPedTop - 10) - Math.tan(effDraftRad) * cupH);
     const pedProfile = [
-      [0, pedBotY], [rPedBase, pedBotY], [rPedTop, pedTopY], [rPedTop - 10, pedTopY], [rCupBot, cupBotY], [0, cupBotY],
+      [0, pedBotY], [rPedBase, pedBotY], [rTierPedTop, pedTopY], [rTierPedTop - 10, pedTopY], [rCupBot, cupBotY], [0, cupBotY],
     ];
     const ped = CrossSection.from(pedProfile).revolve(40, 360).withMeta({
       name: 'fountain_pedestal_tier', color: [0.64, 0.63, 0.59], roughness: 0.86, metalness: 0.0, material: concrete.name,
@@ -2268,7 +2488,7 @@ function _bdBuildFountain(forge, raw) {
   const cavityDepthMm = Math.max(0, H - floorTopY);
   const waterR = Math.max(20, rTop - tw - 14);
   if (cavityDepthMm >= 12) {
-    const waterY = Math.max(floorTopY + 1, H - Math.min(22, Math.max(6, cavityDepthMm * 0.3)));
+    const waterY = basinY + Math.max(floorTopY + 1, H - Math.min(22, Math.max(6, cavityDepthMm * 0.3)));
     asm.add(Solid.cylinder(4, waterR, waterR, 40, false, {
       name: 'water_surface', color: [0.16, 0.58, 0.72], roughness: 0.08, metalness: 0.15, material: 'Water',
     }).translate(0, waterY, 0), { exportable: false, dfm: false });
@@ -2278,6 +2498,8 @@ function _bdBuildFountain(forge, raw) {
   if (includeMold) {
     let moldLeft;
     let moldRight;
+    const leftPull = moldMode === 'boolean' ? [-1, 0, 0] : [0, 0, -1];
+    const rightPull = moldMode === 'boolean' ? [1, 0, 0] : [0, 0, 1];
     if (moldMode === 'boolean') {
       const flaskR = rBase + 24;
       const flask = Solid.cylinder(H, flaskR, flaskR, 48, false);
@@ -2294,28 +2516,28 @@ function _bdBuildFountain(forge, raw) {
       const halfDepth = flaskR * 1.3;
       const leftBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(-halfDepth * 0.5 - 0.5, H * 0.5, 0);
       const rightBox = Solid.box(halfDepth, H + 4, halfSpan, true).translate(halfDepth * 0.5 + 0.5, H * 0.5, 0);
-      moldLeft = cavityShell.intersect(leftBox).translate(-moldGap, 0, 0).withMeta({
-        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      moldLeft = cavityShell.intersect(leftBox).translate(-moldGap, basinY, 0).withMeta({
+        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell', pullAxis: leftPull,
       });
-      moldRight = cavityShell.intersect(rightBox).translate(moldGap, 0, 0).withMeta({
-        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      moldRight = cavityShell.intersect(rightBox).translate(moldGap, basinY, 0).withMeta({
+        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell', pullAxis: rightPull,
       });
     } else {
       const moldWall = 18;
       const moldProf = [
         [rBase, 0], [rBase + moldWall + 22, 0], [rTop + moldWall + 24, H], [rTop, H],
       ];
-      moldLeft = CrossSection.from(moldProf).revolve(28, 174).rotateY(3).translate(0, 0, -moldGap).withMeta({
-        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      moldLeft = CrossSection.from(moldProf).revolve(28, 174).rotateY(3).translate(0, basinY, -moldGap).withMeta({
+        name: 'mold_half_left', color: moldMat.color, roughness: 0.45, metalness: 0.04, material: 'Mold Shell', pullAxis: leftPull,
       });
-      moldRight = CrossSection.from(moldProf).revolve(28, 174).rotateY(183).translate(0, 0, moldGap).withMeta({
-        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell',
+      moldRight = CrossSection.from(moldProf).revolve(28, 174).rotateY(183).translate(0, basinY, moldGap).withMeta({
+        name: 'mold_half_right', color: [0.95, 0.56, 0.24], roughness: 0.45, metalness: 0.04, material: 'Mold Shell', pullAxis: rightPull,
       });
     }
     moldHalfLiters = moldLeft.validate().volumeLiters;
     // Lateral split-mold halves release along ±X (boolean) or ±Z (revolve) rather than vertical +Y pull axis.
-    asm.add(moldLeft, { allowFloating: moldGap > 0, dfm: false });
-    asm.add(moldRight, { allowFloating: moldGap > 0, dfm: false });
+    asm.add(moldLeft, { allowFloating: moldGap > 0 || basinY > 0, dfm: false, pullAxis: leftPull });
+    asm.add(moldRight, { allowFloating: moldGap > 0 || basinY > 0, dfm: false, pullAxis: rightPull });
   }
 
   const curedKg = concreteLiters * 2.35;
@@ -2323,7 +2545,7 @@ function _bdBuildFountain(forge, raw) {
   asm.withBom([
     { item: '4000 psi Concrete Mix (60 lb bags)', qty: `${bags60lb}`, note: `${concreteLiters.toFixed(1)} L / ${curedKg.toFixed(1)} kg cured` },
     ...(includeMold ? [{ item: moldMode === 'boolean' ? 'Mold Shell (2 halves, 3D boolean cavity)' : 'Mold Shell (2 halves, 174° each / 6° parting gap)', qty: '1 set', note: `${draftDeg.toFixed(1)}° release draft` }] : []),
-    ...(includePedestal ? [{ item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' }] : []),
+    ...(!isElevatedPed && includePedestal ? [{ item: 'Submersible Fountain Pump (180 GPH)', qty: '1', note: 'Ø24 mm center conduit' }] : []),
     { item: 'Silicone Mold Release Spray', qty: '1 can', note: 'Apply 2 coats before pour' },
   ]);
 
@@ -2344,7 +2566,13 @@ function _bdBuildFountain(forge, raw) {
   report.metrics.wallThickMm = _bdRound(tw, 1);
   report.metrics.cavityDepthMm = _bdRound(cavityDepthMm, 1);
   report.metrics.basinDiameterMm = _bdRound(R * 2, 0);
-  report.metrics.totalHeightMm = _bdRound(includePedestal ? H * 1.46 : H, 0);
+  report.metrics.totalHeightMm = _bdRound(isElevatedPed ? (pedH + H) : (includePedestal ? H * 1.46 : H), 0);
+  if (isElevatedPed) {
+    report.metrics.pedestalMode = 'elevated';
+    report.metrics.pedestalHeightMm = _bdRound(pedH, 1);
+    report.metrics.pedestalBottomRadiusMm = _bdRound(rPedBot, 1);
+    report.metrics.pedestalTopRadiusMm = _bdRound(rPedTop, 1);
+  }
   report.metrics.concreteLiters = _bdRound(concreteLiters, 2);
   report.metrics.curedWeightKg = _bdRound(curedKg, 1);
   report.metrics.moldHalfLiters = _bdRound(moldHalfLiters, 2);
@@ -2361,6 +2589,12 @@ function _bdBuildFountain(forge, raw) {
     draftDeg: _bdRound(draftDeg, 1),
     ...(raw.minDraftDeg !== undefined ? { minDraftDeg: _bdRound(minDraftDeg, 1) } : {}),
     includePedestal,
+    ...(isElevatedPed || raw.pedestalMode !== undefined ? { pedestalMode: isElevatedPed ? 'elevated' : 'base' } : {}),
+    ...(isElevatedPed ? {
+      pedestalHeight: _bdRound(pedH, 1),
+      pedestalBottomRadius: _bdRound(rPedBot, 1),
+      pedestalTopRadius: _bdRound(rPedTop, 1),
+    } : {}),
     includeMold,
     moldMode,
     moldGap: _bdRound(moldGap, 1),
@@ -2377,10 +2611,40 @@ function _bdSupportBools(sup) {
   return [true, true, true, false, false, false];
 }
 
+const _BD_WOOD_MATERIALS = new Set(['douglas_fir', 'cedar_western_red', 'baltic_birch_ply', 'pressure_treated']);
+
+function _bdBuildCustomSection(Catalog, obj, label) {
+  if (!_bdIsPlainObj(obj)) {
+    throw new Error(`Invalid custom section ${label}: expected { b, h, t? }.`);
+  }
+  if (Number.isFinite(obj.a) && obj.a > 0 && Number.isFinite(obj.iy) && Number.isFinite(obj.iz) && Number.isFinite(obj.j)) {
+    return {
+      ...obj,
+      name: obj.name || `Custom ${label}`,
+      b: Number(obj.b ?? 0),
+      h: Number(obj.h ?? 0),
+      t: Number(obj.t ?? 0),
+    };
+  }
+  const b = _bdNumLen(obj.b ?? obj.width ?? obj.w, NaN);
+  const h = _bdNumLen(obj.h ?? obj.height ?? obj.d, NaN);
+  const rawT = obj.t ?? obj.thickness;
+  const t = rawT !== undefined && rawT !== null && rawT !== '' ? _bdNumLen(rawT, 0) : 0;
+  if (!(Number.isFinite(b) && b > 0 && Number.isFinite(h) && h > 0)) {
+    throw new Error(`Invalid custom section ${label}: requires positive "b" and "h" (got b=${obj.b}, h=${obj.h}).`);
+  }
+  if (!(Number.isFinite(t) && t >= 0)) {
+    throw new Error(`Invalid custom section ${label}: wall thickness "t" must be >= 0 (got ${obj.t}).`);
+  }
+  if (t > 0 && (2 * t >= b || 2 * t >= h)) {
+    throw new Error(`Invalid hollow custom section ${label}: 2*t (${2 * t}) must be < min(b, h) (${Math.min(b, h)}).`);
+  }
+  return Catalog.sections.customRect(b, h, t);
+}
+
 function _bdPopulateFrameModel(forge, fm, cfg) {
   const { Catalog } = forge;
   const defMatId = cfg.material || 'steel_a500b';
-  const defSecId = cfg.section || 'rhs_2x3x0120';
   const combo = cfg.combo && typeof cfg.combo === 'object' ? { ...cfg.combo } : { Default: 1.0 };
 
   const nodeCoords = {};
@@ -2399,27 +2663,85 @@ function _bdPopulateFrameModel(forge, fm, cfg) {
     fm.defSupport(id, s[0], s[1], s[2], s[3], s[4], s[5]);
   }
 
+  const resolvedSections = new Map();
+  const addedSecKeys = new Set();
+  const registerSection = (key, secObj) => {
+    resolvedSections.set(key, secObj);
+    if (!addedSecKeys.has(key)) {
+      fm.addSection(key, secObj);
+      addedSecKeys.add(key);
+    }
+  };
+  if (_bdIsPlainObj(cfg.sections)) {
+    for (const [secKey, secDef] of Object.entries(cfg.sections)) {
+      const secObj = typeof secDef === 'string'
+        ? Catalog.sections[secDef]
+        : _bdBuildCustomSection(Catalog, secDef, `"${secKey}"`);
+      if (!secObj || typeof secObj !== 'object') {
+        fm.addSection(secKey, secDef);
+      } else {
+        registerSection(secKey, secObj);
+      }
+    }
+  }
+  const resolveSecKey = (secInput, label) => {
+    if (secInput === undefined || secInput === null || secInput === '') return null;
+    if (_bdIsPlainObj(secInput)) {
+      const secObj = _bdBuildCustomSection(Catalog, secInput, label);
+      const key = secObj.name;
+      registerSection(key, secObj);
+      return key;
+    }
+    const key = String(secInput);
+    if (!resolvedSections.has(key)) {
+      if (key !== 'customRect' && Catalog.sections[key]) {
+        registerSection(key, Catalog.sections[key]);
+      } else if (!addedSecKeys.has(key)) {
+        fm.addSection(key, key);
+        addedSecKeys.add(key);
+      }
+    }
+    return key;
+  };
+
+  const defSecId = resolveSecKey(cfg.section, 'default "section"') || resolveSecKey('rhs_2x3x0120', 'default "section"');
+
   const matIds = new Set([defMatId]);
-  const secIds = new Set([defSecId]);
   const members = Array.isArray(cfg.members) ? cfg.members : [];
   for (const m of members) {
     if (m.material) matIds.add(m.material);
-    if (m.section) secIds.add(m.section);
   }
   for (const id of matIds) fm.addMaterial(id, id);
-  for (const id of secIds) fm.addSection(id, id);
 
+  const memberSecKeys = [];
   let maxMemberLen = 0;
   for (const m of members) {
     const matKey = m.material || defMatId;
-    const secKey = m.section || defSecId;
+    const secKey = resolveSecKey(m.section, `on member "${m.name}"`) || defSecId;
+    memberSecKeys.push(secKey);
     const mat = Catalog.materials[matKey] || Catalog.materials.steel_a500b;
-    const sec = Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
+    const sec = resolvedSections.get(secKey) || Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
     const pA = nodeCoords[m.ni];
     const pB = nodeCoords[m.nj];
     if (!pA || !pB) throw new Error(`Frame member "${m.name}" references unknown node (${m.ni}, ${m.nj}).`);
     const rotDeg = parseAngleDeg(m.rotationDeg, 0);
-    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, m.effectiveLengthK || 0);
+    let effK = 0;
+    let effKy = 0;
+    let effKz = 0;
+    if (_bdIsPlainObj(m.effectiveLengthK)) {
+      effK = Number(m.effectiveLengthK.k ?? 0) || 0;
+      effKy = Number(m.effectiveLengthK.ky ?? 0) || 0;
+      effKz = Number(m.effectiveLengthK.kz ?? 0) || 0;
+    } else {
+      effK = Number(m.effectiveLengthK ?? 0) || 0;
+    }
+    if (m.effectiveLengthKy !== undefined && m.effectiveLengthKy !== null) effKy = Number(m.effectiveLengthKy) || 0;
+    if (m.effectiveLengthKz !== undefined && m.effectiveLengthKz !== null) effKz = Number(m.effectiveLengthKz) || 0;
+    if (effKy > 0 || effKz > 0) {
+      fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, effK, effKy, effKz);
+    } else {
+      fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, effK);
+    }
     const len = Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]);
     if (len > maxMemberLen) maxMemberLen = len;
     if (cfg.addSelfWeight) {
@@ -2449,7 +2771,7 @@ function _bdPopulateFrameModel(forge, fm, cfg) {
     maxMemberLen,
     100,
   );
-  return { nodeCoords, members, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, maxMemberLen, refSpanMm };
+  return { nodeCoords, members, memberSecKeys, resolvedSections, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, maxMemberLen, refSpanMm };
 }
 
 function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
@@ -2469,6 +2791,65 @@ function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
   return { hasExplicitMm, hasExplicitRatio, deflRatio, deflLimitMm };
 }
 
+function _bdOrderMemberChain(groupItems) {
+  const byNode = new Map();
+  for (let i = 0; i < groupItems.length; i++) {
+    const it = groupItems[i];
+    if (!byNode.has(it.ni)) byNode.set(it.ni, []);
+    byNode.get(it.ni).push({ idx: i, end: 'i', other: it.nj });
+    if (!byNode.has(it.nj)) byNode.set(it.nj, []);
+    byNode.get(it.nj).push({ idx: i, end: 'j', other: it.ni });
+  }
+  const deg1 = [];
+  let validChain = true;
+  for (const [nid, edges] of byNode.entries()) {
+    if (edges.length > 2) { validChain = false; break; }
+    if (edges.length === 1) deg1.push(nid);
+  }
+  if (!validChain || deg1.length !== 2) {
+    return {
+      ordered: groupItems,
+      miterStart: groupItems[0].miterStart,
+      miterEnd: groupItems[groupItems.length - 1].miterEnd,
+      connected: false,
+    };
+  }
+  let curNode = deg1.includes(groupItems[0].ni)
+    ? groupItems[0].ni
+    : (deg1.includes(groupItems[0].nj) ? groupItems[0].nj : deg1[0]);
+  const used = new Set();
+  const oriented = [];
+  while (oriented.length < groupItems.length) {
+    const edges = (byNode.get(curNode) || []).filter((e) => !used.has(e.idx));
+    if (edges.length === 0) break;
+    const step = edges[0];
+    used.add(step.idx);
+    const it = groupItems[step.idx];
+    oriented.push({
+      item: it,
+      startEnd: step.end,
+      endEnd: step.end === 'i' ? 'j' : 'i',
+    });
+    curNode = step.other;
+  }
+  if (oriented.length !== groupItems.length) {
+    return {
+      ordered: groupItems,
+      miterStart: groupItems[0].miterStart,
+      miterEnd: groupItems[groupItems.length - 1].miterEnd,
+      connected: false,
+    };
+  }
+  const first = oriented[0];
+  const last = oriented[oriented.length - 1];
+  return {
+    ordered: oriented.map((o) => o.item),
+    miterStart: first.startEnd === 'i' ? first.item.miterStart : first.item.miterEnd,
+    miterEnd: last.endEnd === 'i' ? last.item.miterStart : last.item.miterEnd,
+    connected: true,
+  };
+}
+
 function _bdBuildFrame(forge, raw) {
   const { Solid, FrameModel, Catalog } = forge;
   const title = raw.title || 'Structural Frame';
@@ -2476,14 +2857,18 @@ function _bdBuildFrame(forge, raw) {
   const stockLenBySection = _bdIsPlainObj(raw.stockLenBySection) ? raw.stockLenBySection : null;
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
+  const endTrimBySection = _bdIsPlainObj(raw.endTrimBySection) ? raw.endTrimBySection : null;
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
 
   const fm = new FrameModel();
   const pop = _bdPopulateFrameModel(forge, fm, raw);
-  const { nodeCoords, members, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, refSpanMm } = pop;
+  const { nodeCoords, members, memberSecKeys, resolvedSections, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, refSpanMm } = pop;
+  const allMemberMats = members.length > 0 ? members.map((m) => m.material || defMatId) : [defMatId];
+  const frameDomain = raw.domain || (allMemberMats.every((mk) => _BD_WOOD_MATERIALS.has(mk)) ? 'wood_frame' : 'steel_frame');
 
   const asm = forge.assembly(title);
-  const cuts = [];
+  const memberRecords = [];
+  const mergeWarnings = [];
   let frameMassKg = 0;
 
   const adjByNode = new Map();
@@ -2506,22 +2891,32 @@ function _bdBuildFrame(forge, raw) {
     const maxSelfAxis = Math.max(Math.abs(uSelf[0]), Math.abs(uSelf[1]), Math.abs(uSelf[2]));
     if (maxSelfAxis >= 0.99996) return 0; // axis-aligned (<0.5 deg off X/Y/Z): straight square cut
     const peers = adjByNode.get(nodeId) || [];
-    let bestOrthoDot = -1;
-    let bestAnyDot = -1;
+    const pickBest = (list) => {
+      if (list.length === 0) return null;
+      list.sort((a, b) => b.dotAbs - a.dotAbs);
+      return list[0];
+    };
+    const cands = [];
     for (const peer of peers) {
       const dotAbs = Math.abs(uSelf[0] * peer.u[0] + uSelf[1] * peer.u[1] + uSelf[2] * peer.u[2]);
       if (dotAbs <= 0.05 || dotAbs >= 0.999) continue;
       const isOrtho = Math.max(Math.abs(peer.u[0]), Math.abs(peer.u[1]), Math.abs(peer.u[2])) > 0.99;
-      if (isOrtho) {
-        if (dotAbs > bestOrthoDot) bestOrthoDot = dotAbs;
-      } else if (dotAbs > bestAnyDot) {
-        bestAnyDot = dotAbs;
-      }
+      const crossY = Math.abs(uSelf[2] * peer.u[0] - uSelf[0] * peer.u[2]);
+      const isVertCoplanar = crossY < 0.08;
+      const deg = Math.asin(Math.min(1, dotAbs)) * (180 / Math.PI);
+      cands.push({ dotAbs, isOrtho, isVertCoplanar, deg });
     }
-    const chosenDot = bestOrthoDot >= 0 ? bestOrthoDot : bestAnyDot;
-    if (chosenDot >= 0) {
-      const deg = Math.asin(Math.min(1, chosenDot)) * (180 / Math.PI);
-      return deg >= 0.5 ? _bdRound(deg, 1) : 0;
+    const chosen =
+      pickBest(cands.filter((c) => c.isOrtho && c.isVertCoplanar && c.deg <= 65)) ||
+      pickBest(cands.filter((c) => c.isVertCoplanar && c.deg <= 65)) ||
+      pickBest(cands.filter((c) => c.isOrtho && c.deg <= 65)) ||
+      pickBest(cands.filter((c) => c.deg <= 65)) ||
+      pickBest(cands.filter((c) => c.isOrtho && c.isVertCoplanar)) ||
+      pickBest(cands.filter((c) => c.isVertCoplanar)) ||
+      pickBest(cands.filter((c) => c.isOrtho)) ||
+      pickBest(cands);
+    if (chosen) {
+      return chosen.deg >= 0.5 ? _bdRound(chosen.deg, 1) : 0;
     }
     if (len > 1e-6) {
       const maxAxisComp = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) / len;
@@ -2531,11 +2926,12 @@ function _bdBuildFrame(forge, raw) {
     return 0;
   };
 
-  for (const m of members) {
+  for (let mi = 0; mi < members.length; mi++) {
+    const m = members[mi];
     const matKey = m.material || defMatId;
-    const secKey = m.section || defSecId;
+    const secKey = memberSecKeys[mi] || defSecId;
     const mat = Catalog.materials[matKey] || Catalog.materials.steel_a500b;
-    const sec = Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
+    const sec = resolvedSections.get(secKey) || Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
     const pA = nodeCoords[m.ni];
     const pB = nodeCoords[m.nj];
     const rotDeg = parseAngleDeg(m.rotationDeg, 0);
@@ -2554,7 +2950,125 @@ function _bdBuildFrame(forge, raw) {
     const miterEnd = m.miterEnd !== undefined && m.miterEnd !== null
       ? parseAngleDeg(m.miterEnd, 0)
       : autoMiterAtNode(m.nj, [-uSelf[0], -uSelf[1], -uSelf[2]], dx, dy, dz, len);
-    cuts.push({ label: m.name, length: _bdRound(len, 1), miterStart, miterEnd, section: secKey });
+    memberRecords.push({ name: m.name, ni: m.ni, nj: m.nj, matKey, secKey, len, u: uSelf, miterStart, miterEnd });
+  }
+
+  // Merge explicit continuousGroups and optional collinear degree-2 chains into continuous shop cuts.
+  const cuts = [];
+  const consumedMembers = new Set();
+  const recByName = new Map(memberRecords.map((r) => [r.name, r]));
+  const rawGroups = Array.isArray(raw.continuousGroups) ? raw.continuousGroups : [];
+  for (let gi = 0; gi < rawGroups.length; gi++) {
+    const grp = rawGroups[gi];
+    if (!Array.isArray(grp) || grp.length < 2) continue;
+    const items = [];
+    let validGrp = true;
+    for (const mName of grp) {
+      const rec = recByName.get(String(mName));
+      if (!rec) {
+        mergeWarnings.push(`continuousGroups[${gi}] references unknown member "${mName}" — skipped.`);
+        validGrp = false;
+        break;
+      }
+      if (consumedMembers.has(rec.name)) {
+        mergeWarnings.push(`continuousGroups[${gi}] references member "${mName}" already used in another group — skipped.`);
+        validGrp = false;
+        break;
+      }
+      items.push(rec);
+    }
+    if (!validGrp) continue;
+    const sec0 = items[0].secKey;
+    const mat0 = items[0].matKey;
+    if (!items.every((it) => it.secKey === sec0)) {
+      mergeWarnings.push(`continuousGroups[${gi}] mixes incompatible sections (${[...new Set(items.map((it) => it.secKey))].join(', ')}) — kept separate.`);
+      continue;
+    }
+    if (!items.every((it) => it.matKey === mat0)) {
+      mergeWarnings.push(`continuousGroups[${gi}] mixes incompatible materials (${[...new Set(items.map((it) => it.matKey))].join(', ')}) — kept separate.`);
+      continue;
+    }
+    const chain = _bdOrderMemberChain(items);
+    if (!chain.connected) {
+      mergeWarnings.push(`continuousGroups[${gi}] members [${items.map((it) => it.name).join(', ')}] do not form a simple chain; summed lengths with outer end miters.`);
+    }
+    const joinedLbl = chain.ordered.map((it) => it.name).join('+');
+    const lbl = joinedLbl.length <= 48 ? joinedLbl : `${chain.ordered[0].name}..${chain.ordered[chain.ordered.length - 1].name}`;
+    const totalLen = chain.ordered.reduce((acc, it) => acc + it.len, 0);
+    cuts.push({
+      label: lbl,
+      length: _bdRound(totalLen, 1),
+      miterStart: chain.miterStart,
+      miterEnd: chain.miterEnd,
+      section: sec0,
+      ...(chain.ordered.length > 1 ? { mergedMembers: chain.ordered.map((it) => it.name) } : {}),
+    });
+    for (const it of chain.ordered) consumedMembers.add(it.name);
+  }
+
+  if (raw.mergeCollinearCuts === true) {
+    const remaining = memberRecords.filter((r) => !consumedMembers.has(r.name));
+    const remByNode = new Map();
+    for (const r of remaining) {
+      if (!remByNode.has(r.ni)) remByNode.set(r.ni, []);
+      remByNode.get(r.ni).push(r);
+      if (!remByNode.has(r.nj)) remByNode.set(r.nj, []);
+      remByNode.get(r.nj).push(r);
+    }
+    const globalDeg = (nid) => (adjByNode.get(nid) || []).length;
+    const outwardDir = (rec, nid) => (rec.ni === nid ? rec.u : [-rec.u[0], -rec.u[1], -rec.u[2]]);
+    const canPair = (a, b, nid) => {
+      if (!a || !b || a === b) return false;
+      if (globalDeg(nid) !== 2) return false;
+      if (a.secKey !== b.secKey || a.matKey !== b.matKey) return false;
+      const ua = outwardDir(a, nid);
+      const ub = outwardDir(b, nid);
+      const dot = ua[0] * ub[0] + ua[1] * ub[1] + ua[2] * ub[2];
+      return dot < -0.999;
+    };
+    for (const seed of remaining) {
+      if (consumedMembers.has(seed.name)) continue;
+      // Only start from an unmerged chain end or walk both ways to collect the full maximal chain.
+      const membersInChain = [seed];
+      const visited = new Set([seed.name]);
+      const extendFrom = (startNode, prevRec, pushFront) => {
+        let curNode = startNode;
+        let curRec = prevRec;
+        for (;;) {
+          if (globalDeg(curNode) !== 2) break;
+          const peers = (remByNode.get(curNode) || []).filter((r) => !consumedMembers.has(r.name) && !visited.has(r.name));
+          if (peers.length !== 1 || !canPair(curRec, peers[0], curNode)) break;
+          const nxt = peers[0];
+          visited.add(nxt.name);
+          if (pushFront) membersInChain.unshift(nxt);
+          else membersInChain.push(nxt);
+          curNode = nxt.ni === curNode ? nxt.nj : nxt.ni;
+          curRec = nxt;
+        }
+      };
+      extendFrom(seed.ni, seed, true);
+      extendFrom(seed.nj, seed, false);
+      if (membersInChain.length >= 2) {
+        const chain = _bdOrderMemberChain(membersInChain);
+        const joinedLbl = chain.ordered.map((it) => it.name).join('+');
+        const lbl = joinedLbl.length <= 48 ? joinedLbl : `${chain.ordered[0].name}..${chain.ordered[chain.ordered.length - 1].name}`;
+        const totalLen = chain.ordered.reduce((acc, it) => acc + it.len, 0);
+        cuts.push({
+          label: lbl,
+          length: _bdRound(totalLen, 1),
+          miterStart: chain.miterStart,
+          miterEnd: chain.miterEnd,
+          section: seed.secKey,
+          mergedMembers: chain.ordered.map((it) => it.name),
+        });
+        for (const it of chain.ordered) consumedMembers.add(it.name);
+      }
+    }
+  }
+
+  for (const r of memberRecords) {
+    if (consumedMembers.has(r.name)) continue;
+    cuts.push({ label: r.name, length: _bdRound(r.len, 1), miterStart: r.miterStart, miterEnd: r.miterEnd, section: r.secKey });
   }
 
   const deckSpec = _bdIsPlainObj(raw.deck) ? raw.deck : null;
@@ -2562,57 +3076,209 @@ function _bdBuildFrame(forge, raw) {
   let deckMatName = null;
   let deckThickMm = 0;
   let deckDimsTxt = null;
+  let deckSlopeDegApplied = 0;
   if (deckSpec && Number.isFinite(minNX)) {
     const deckThick = Math.max(1, _bdNumLen(deckSpec.thickness, 19.05));
     const deckMatKey = deckSpec.material || 'baltic_birch_ply';
     const deckMat = Catalog.materials[deckMatKey] || Catalog.materials.baltic_birch_ply;
-    let topHalfH = (Catalog.sections[defSecId]?.h || 0) * 0.5;
-    let maxHorizTopHalf = 0;
-    for (const m of members) {
-      const pA = nodeCoords[m.ni];
-      const pB = nodeCoords[m.nj];
-      if (!pA || !pB) continue;
-      if (Math.abs(pA[1] - maxNY) <= 1 && Math.abs(pB[1] - maxNY) <= 1) {
-        const sec = Catalog.sections[m.section || defSecId] || Catalog.sections.rhs_2x3x0120;
-        const rotDeg = parseAngleDeg(m.rotationDeg, 0);
-        const effH = Math.abs(Math.abs(rotDeg) - 90) < 1 ? sec.b : sec.h;
-        if (effH * 0.5 > maxHorizTopHalf) maxHorizTopHalf = effH * 0.5;
-      }
-    }
-    if (maxHorizTopHalf > 0) topHalfH = maxHorizTopHalf;
     const xMin = deckSpec.xMin !== undefined && deckSpec.xMin !== null ? _bdNumLen(deckSpec.xMin, minNX) : minNX;
     const xMax = deckSpec.xMax !== undefined && deckSpec.xMax !== null ? _bdNumLen(deckSpec.xMax, maxNX) : maxNX;
     const zMin = deckSpec.zMin !== undefined && deckSpec.zMin !== null ? _bdNumLen(deckSpec.zMin, minNZ) : minNZ;
     const zMax = deckSpec.zMax !== undefined && deckSpec.zMax !== null ? _bdNumLen(deckSpec.zMax, maxNZ) : maxNZ;
-    const deckY = deckSpec.y !== undefined && deckSpec.y !== null ? _bdNumLen(deckSpec.y, maxNY + topHalfH) : (maxNY + topHalfH);
     const dx = Math.max(10, xMax - xMin);
     const dz = Math.max(10, zMax - zMin);
-    asm.add(Solid.box(dx, deckThick, dz, true, {
-      name: 'deck_plate', color: deckMat.color, roughness: deckMat.roughness ?? 0.62, metalness: deckMat.metalness ?? 0.0, material: deckMat.name,
-    }).translate((xMin + xMax) * 0.5, deckY + deckThick * 0.5, (zMin + zMax) * 0.5), { allowOverlap: deckSpec.y !== undefined && deckSpec.y !== null });
-    deckMassKg = dx * deckThick * dz * (deckMat.rho || 0.68e-6);
-    deckMatName = deckMat.name;
-    deckThickMm = deckThick;
-    deckDimsTxt = `${Math.round(dx)}×${Math.round(dz)} mm`;
+    const cx = (xMin + xMax) * 0.5;
+    const cz = (zMin + zMax) * 0.5;
+
+    const hasYFB = (deckSpec.yFront !== undefined && deckSpec.yFront !== null) || (deckSpec.yBack !== undefined && deckSpec.yBack !== null);
+    const hasYLR = (deckSpec.yLeft !== undefined && deckSpec.yLeft !== null) || (deckSpec.yRight !== undefined && deckSpec.yRight !== null);
+    const hasSlopeDeg = deckSpec.slopeDeg !== undefined && deckSpec.slopeDeg !== null;
+    const hasPitch = deckSpec.pitch !== undefined && deckSpec.pitch !== null;
+    const parsePitchRatio = (pVal) => {
+      if (typeof pVal === 'number' && Number.isFinite(pVal)) return pVal;
+      if (typeof pVal === 'string') {
+        const m = pVal.trim().match(/^([+-]?\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/);
+        if (m && Number(m[2]) > 0) return Number(m[1]) / Number(m[2]);
+        const n = Number(pVal);
+        if (Number.isFinite(n)) return n;
+      }
+      return 0;
+    };
+
+    let slopeAxis = null;
+    let slopeRad = 0;
+    if (hasYFB) {
+      slopeAxis = 'z';
+      const yBack = _bdNumLen(deckSpec.yBack, maxNY);
+      const yFront = _bdNumLen(deckSpec.yFront, maxNY);
+      const nodeAtBack = Object.values(nodeCoords).some((c) => Math.abs(c[2] - minNZ) <= 5 && Math.abs(c[1] - yBack) <= 5);
+      const nodeAtFront = Object.values(nodeCoords).some((c) => Math.abs(c[2] - maxNZ) <= 5 && Math.abs(c[1] - yFront) <= 5);
+      const useFrameSpan = (deckSpec.zMin !== undefined || deckSpec.zMax !== undefined) && nodeAtBack && nodeAtFront && maxNZ - minNZ > 1;
+      const zRef0 = useFrameSpan ? minNZ : zMin;
+      const zRef1 = useFrameSpan ? maxNZ : zMax;
+      slopeRad = Math.atan2(yFront - yBack, Math.max(1e-3, zRef1 - zRef0));
+    } else if (hasYLR) {
+      slopeAxis = 'x';
+      const yLeft = _bdNumLen(deckSpec.yLeft, maxNY);
+      const yRight = _bdNumLen(deckSpec.yRight, maxNY);
+      const nodeAtLeft = Object.values(nodeCoords).some((c) => Math.abs(c[0] - minNX) <= 5 && Math.abs(c[1] - yLeft) <= 5);
+      const nodeAtRight = Object.values(nodeCoords).some((c) => Math.abs(c[0] - maxNX) <= 5 && Math.abs(c[1] - yRight) <= 5);
+      const useFrameSpan = (deckSpec.xMin !== undefined || deckSpec.xMax !== undefined) && nodeAtLeft && nodeAtRight && maxNX - minNX > 1;
+      const xRef0 = useFrameSpan ? minNX : xMin;
+      const xRef1 = useFrameSpan ? maxNX : xMax;
+      slopeRad = Math.atan2(yRight - yLeft, Math.max(1e-3, xRef1 - xRef0));
+    } else if (hasSlopeDeg || hasPitch) {
+      const rawAxis = String(deckSpec.slopeAxis ?? deckSpec.axis ?? '').toLowerCase();
+      slopeRad = hasSlopeDeg ? (parseAngleDeg(deckSpec.slopeDeg, 0) * Math.PI) / 180 : Math.atan(parsePitchRatio(deckSpec.pitch));
+      if (rawAxis === 'x' || rawAxis === 'z') {
+        slopeAxis = rawAxis;
+      } else {
+        let bestSloped = null;
+        for (const m of members) {
+          const pA = nodeCoords[m.ni];
+          const pB = nodeCoords[m.nj];
+          if (!pA || !pB) continue;
+          const mdx = pB[0] - pA[0];
+          const mdy = pB[1] - pA[1];
+          const mdz = pB[2] - pA[2];
+          if (Math.abs(mdy) <= 1 || Math.hypot(mdx, mdz) <= 1) continue;
+          const topY = Math.max(pA[1], pB[1]);
+          if (!bestSloped || topY > bestSloped.topY) bestSloped = { topY, mdx, mdy, mdz };
+        }
+        if (bestSloped) {
+          slopeAxis = Math.abs(bestSloped.mdx) > Math.abs(bestSloped.mdz) ? 'x' : 'z';
+        } else {
+          slopeAxis = 'z';
+        }
+      }
+    }
+    const isSloped = Boolean(slopeAxis && Math.abs(slopeRad) > 1e-4);
+    const hasExplicitY = deckSpec.y !== undefined && deckSpec.y !== null;
+
+    let topHalfH = ((resolvedSections.get(defSecId) || Catalog.sections[defSecId])?.h || 0) * 0.5;
+    let maxTopHalf = 0;
+    for (let mi = 0; mi < members.length; mi++) {
+      const m = members[mi];
+      const pA = nodeCoords[m.ni];
+      const pB = nodeCoords[m.nj];
+      if (!pA || !pB) continue;
+      const isHorizTop = Math.abs(pA[1] - maxNY) <= 1 && Math.abs(pB[1] - maxNY) <= 1;
+      const isSlopedRafter = isSloped && Math.hypot(pB[0] - pA[0], pB[2] - pA[2]) > 1 && Math.max(pA[1], pB[1]) >= maxNY - 1;
+      if (isHorizTop || isSlopedRafter) {
+        const secKey = memberSecKeys[mi] || defSecId;
+        const sec = resolvedSections.get(secKey) || Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
+        const rotDeg = parseAngleDeg(m.rotationDeg, 0);
+        const effH = Math.abs(Math.abs(rotDeg) - 90) < 1 ? sec.b : sec.h;
+        if (effH * 0.5 > maxTopHalf) maxTopHalf = effH * 0.5;
+      }
+    }
+    if (maxTopHalf > 0) topHalfH = maxTopHalf;
+
+    if (isSloped) {
+      const cosA = Math.max(0.087, Math.cos(slopeRad));
+      const sinA = Math.sin(slopeRad);
+      const tanA = sinA / cosA;
+      deckSlopeDegApplied = _bdRound((slopeRad * 180) / Math.PI, 2);
+      const isZ = slopeAxis === 'z';
+      let yCenterCL;
+      let perpOffset = topHalfH + deckThick * 0.5;
+      if (hasExplicitY) {
+        yCenterCL = _bdNumLen(deckSpec.y, maxNY);
+        perpOffset = deckThick * 0.5;
+      } else if (hasYFB) {
+        const yBack = _bdNumLen(deckSpec.yBack, maxNY);
+        const yFront = _bdNumLen(deckSpec.yFront, maxNY);
+        const nodeAtBack = Object.values(nodeCoords).some((c) => Math.abs(c[2] - minNZ) <= 5 && Math.abs(c[1] - yBack) <= 5);
+        const nodeAtFront = Object.values(nodeCoords).some((c) => Math.abs(c[2] - maxNZ) <= 5 && Math.abs(c[1] - yFront) <= 5);
+        const useFrameSpan = (deckSpec.zMin !== undefined || deckSpec.zMax !== undefined) && nodeAtBack && nodeAtFront && maxNZ - minNZ > 1;
+        const zRef0 = useFrameSpan ? minNZ : zMin;
+        const zRef1 = useFrameSpan ? maxNZ : zMax;
+        yCenterCL = yBack + ((cz - zRef0) / Math.max(1e-3, zRef1 - zRef0)) * (yFront - yBack);
+        const backNodeYs = Object.values(nodeCoords).filter((c) => Math.abs(c[2] - zRef0) <= 5).map((c) => c[1]);
+        const maxBackNodeY = backNodeYs.length > 0 ? Math.max(...backNodeYs) : -Infinity;
+        if (Number.isFinite(maxBackNodeY) && yBack >= maxBackNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
+      } else if (hasYLR) {
+        const yLeft = _bdNumLen(deckSpec.yLeft, maxNY);
+        const yRight = _bdNumLen(deckSpec.yRight, maxNY);
+        const nodeAtLeft = Object.values(nodeCoords).some((c) => Math.abs(c[0] - minNX) <= 5 && Math.abs(c[1] - yLeft) <= 5);
+        const nodeAtRight = Object.values(nodeCoords).some((c) => Math.abs(c[0] - maxNX) <= 5 && Math.abs(c[1] - yRight) <= 5);
+        const useFrameSpan = (deckSpec.xMin !== undefined || deckSpec.xMax !== undefined) && nodeAtLeft && nodeAtRight && maxNX - minNX > 1;
+        const xRef0 = useFrameSpan ? minNX : xMin;
+        const xRef1 = useFrameSpan ? maxNX : xMax;
+        yCenterCL = yLeft + ((cx - xRef0) / Math.max(1e-3, xRef1 - xRef0)) * (yRight - yLeft);
+        const leftNodeYs = Object.values(nodeCoords).filter((c) => Math.abs(c[0] - xRef0) <= 5).map((c) => c[1]);
+        const maxLeftNodeY = leftNodeYs.length > 0 ? Math.max(...leftNodeYs) : -Infinity;
+        if (Number.isFinite(maxLeftNodeY) && yLeft >= maxLeftNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
+      } else {
+        const cRef = isZ ? (minNZ + maxNZ) * 0.5 : (minNX + maxNX) * 0.5;
+        let maxPlane0 = -Infinity;
+        for (const m of members) {
+          const pA = nodeCoords[m.ni];
+          const pB = nodeCoords[m.nj];
+          if (!pA || !pB) continue;
+          if (Math.hypot(pB[0] - pA[0], pB[2] - pA[2]) <= 1) continue;
+          for (const p of [pA, pB]) {
+            const plane0 = p[1] - ((isZ ? p[2] : p[0]) - cRef) * tanA;
+            if (plane0 > maxPlane0) maxPlane0 = plane0;
+          }
+        }
+        if (!Number.isFinite(maxPlane0)) maxPlane0 = maxNY;
+        yCenterCL = maxPlane0 + ((isZ ? cz : cx) - cRef) * tanA;
+      }
+      const slopeDeg = (slopeRad * 180) / Math.PI;
+      const sxBox = isZ ? dx : dx / cosA;
+      const szBox = isZ ? dz / cosA : dz;
+      let solid = Solid.box(sxBox, deckThick, szBox, true, {
+        name: 'deck_plate', color: deckMat.color, roughness: deckMat.roughness ?? 0.62, metalness: deckMat.metalness ?? 0.0, material: deckMat.name,
+      });
+      if (isZ) {
+        // rotateX(-slopeDeg) lifts +Z (front) upward in right-handed Y-up coords; normal = (0, cos, -sin).
+        solid = solid.rotateX(-slopeDeg).translate(cx, yCenterCL + perpOffset * cosA, cz - perpOffset * sinA);
+      } else {
+        // rotateZ(+slopeDeg) lifts +X (right) upward in right-handed Y-up coords; normal = (-sin, cos, 0).
+        solid = solid.rotateZ(slopeDeg).translate(cx - perpOffset * sinA, yCenterCL + perpOffset * cosA, cz);
+      }
+      asm.add(solid, { allowOverlap: true });
+      deckMassKg = sxBox * deckThick * szBox * (deckMat.rho || 0.68e-6);
+      deckMatName = deckMat.name;
+      deckThickMm = deckThick;
+      deckDimsTxt = `${Math.round(sxBox)}×${Math.round(szBox)} mm (${deckSlopeDegApplied}° slope)`;
+    } else {
+      const deckY = hasExplicitY ? _bdNumLen(deckSpec.y, maxNY + topHalfH) : (maxNY + topHalfH);
+      asm.add(Solid.box(dx, deckThick, dz, true, {
+        name: 'deck_plate', color: deckMat.color, roughness: deckMat.roughness ?? 0.62, metalness: deckMat.metalness ?? 0.0, material: deckMat.name,
+      }).translate(cx, deckY + deckThick * 0.5, cz), { allowOverlap: hasExplicitY });
+      deckMassKg = dx * deckThick * dz * (deckMat.rho || 0.68e-6);
+      deckMatName = deckMat.name;
+      deckThickMm = deckThick;
+      deckDimsTxt = `${Math.round(dx)}×${Math.round(dz)} mm`;
+    }
   }
 
   asm.withFrame(fm, raw.combos || combo, 11);
   if (Array.isArray(raw.joints) && raw.joints.length > 0) asm.withJoints(raw.joints);
-  const report = asm.verify('steel_frame', {
+  const report = asm.verify(frameDomain, {
     minSafetyFactor: minSF,
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
   });
+  for (const mw of mergeWarnings) report.warnings.push(mw);
   const { hasExplicitMm, hasExplicitRatio, deflRatio, deflLimitMm } = _bdApplyDeflectionCheck(report, raw, refSpanMm);
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
   if (deckSpec && deckMassKg > 0) {
     report.metrics.deckMassKg = _bdRound(deckMassKg, 2);
     report.metrics.totalDryMassKg = _bdRound(frameMassKg + deckMassKg, 2);
+    if (deckSlopeDegApplied !== 0) report.metrics.deckSlopeDeg = deckSlopeDegApplied;
   }
   if (cuts.length > 0) {
-    const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection, endTrim > 0 ? { endTrim } : {});
+    const frCutOpts = {
+      ...(endTrim > 0 ? { endTrim } : {}),
+      ...(endTrimBySection ? { endTrimBySection } : {}),
+    };
+    const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection, frCutOpts);
     report.cutListsBySection = frCuts.cutListsBySection;
     report.cutList = frCuts.cutList;
+    report.cutList.isCenterline = true;
     report.metrics.sticksNeeded = frCuts.cutList.sticksUsed;
     report.metrics.stockLenMm = _bdRound(stockLen, 1);
     report.metrics.cutWastePct = _bdRound(frCuts.cutList.wastePct, 2);
@@ -2637,6 +3303,7 @@ function _bdBuildFrame(forge, raw) {
     material: defMatId,
     section: defSecId,
     ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
+    ...(endTrimBySection ? { endTrimBySection: _bdClone(endTrimBySection) } : {}),
     ...(stockLenBySection ? { stockLenBySection } : {}),
     ...(hasExplicitRatio ? { maxDeflectionRatio: deflRatio } : {}),
     ...(hasExplicitMm ? { maxDeflectionMm: _bdRound(deflLimitMm, 2) } : {}),
@@ -2644,11 +3311,13 @@ function _bdBuildFrame(forge, raw) {
 }
 
 const _bdAssemblyPartKeys = new Set([
-  'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
+  'name', 'shape', 'sectionGroup', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
   'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
+  'dogbone', 'toolRadius',
   'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'rotDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
   'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'blind', 'af', 'ceilingConeDeg', 'clearanceDia', 'extraTop', 'extraBot', 'od', 'id',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
+  'pullAxis', 'printOrient', 'explodeDir',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'feaMember', 'feaMembers',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
@@ -2662,36 +3331,148 @@ const _bdAssemblyPartAliases = {
   rot: 'rotate',
 };
 
+const _BD_CUT_LIST_ITEM_KEYS = new Set([
+  'label', 'name', 'length', 'len', 'qty', 'count', 'section', 'miterStart', 'miterEnd', 'material', 'note',
+]);
+const _BD_CUT_LIST_ITEM_ALIASES = {
+  l: 'length',
+  size: 'length',
+  quantity: 'qty',
+  profile: 'section',
+  sec: 'section',
+};
+const _BD_SHEET_NEST_ITEM_KEYS = new Set([
+  'label', 'name', 'w', 'width', 'h', 'height', 'qty', 'count', 'allowRotate', 'material', 'note',
+]);
+const _BD_SHEET_NEST_ITEM_ALIASES = {
+  l: 'h',
+  length: 'w',
+  quantity: 'qty',
+  rotate: 'allowRotate',
+};
+const _BD_POLY_NEST_ITEM_KEYS = new Set([
+  'label', 'name', 'rings', 'outer', 'polygon', 'profile', 'holes', 'crossSection', 'xy', 'offsets',
+  'w', 'width', 'h', 'height', 'qty', 'count', 'rotationSteps', 'allowRotate', 'layer', 'material', 'note',
+]);
+const _BD_POLY_NEST_ITEM_ALIASES = {
+  quantity: 'qty',
+  rotate: 'allowRotate',
+  rotSteps: 'rotationSteps',
+  ring: 'rings',
+};
+
+function _bdWarnItemKeys(label, item, allowedKeys, aliases, warnings, hints, schemaPath) {
+  for (const k of Object.keys(item || {})) {
+    if (allowedKeys.has(k)) continue;
+    let sug = aliases[k.toLowerCase()] || null;
+    if (!sug) {
+      let bestD = 99;
+      for (const vk of allowedKeys) {
+        const dist = _bdLevenshtein(k.toLowerCase(), vk.toLowerCase());
+        if (dist <= 3 && dist < bestD) { bestD = dist; sug = vk; }
+      }
+    }
+    if (sug) {
+      warnings.push(`Unknown ${label} parameter "${k}" was ignored (did you mean "${sug}"?).`);
+      hints.push(`Replace "${k}" on ${label} with "${sug}".`);
+    } else {
+      warnings.push(`Unknown ${label} parameter "${k}" was ignored.`);
+      hints.push(`Check valid fields in ${schemaPath}.`);
+    }
+  }
+}
+
+function _bdParsePositiveQty(rawQty, ctxLabel) {
+  if (rawQty === undefined || rawQty === null) return 1;
+  const num = (typeof rawQty === 'number' || (typeof rawQty === 'string' && rawQty.trim() !== ''))
+    ? Number(rawQty)
+    : NaN;
+  if (!Number.isInteger(num) || num < 1) {
+    throw new Error(`${ctxLabel} qty/count must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+  }
+  return num;
+}
+
+function _bdResolveVars(val, vars, depth = 0) {
+  if (!vars || depth > 20) return val;
+  if (typeof val === 'string') {
+    const m = val.match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (m && Object.prototype.hasOwnProperty.call(vars, m[1])) {
+      return _bdResolveVars(_bdClone(vars[m[1]]), vars, depth + 1);
+    }
+    return val;
+  }
+  if (Array.isArray(val)) return val.map((item) => _bdResolveVars(item, vars, depth + 1));
+  if (_bdIsPlainObj(val)) {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) out[k] = _bdResolveVars(v, vars, depth + 1);
+    return out;
+  }
+  return val;
+}
+
 function _bdBuildAssembly(forge, raw) {
   const { CrossSection, Solid, Catalog } = forge;
   const title = raw.title || 'Custom Assembly';
   const domain = raw.domain || 'generic';
+  const varsObj = _bdIsPlainObj(raw.vars) ? raw.vars : null;
+  const secGroups = _bdIsPlainObj(raw.sectionGroups)
+    ? (varsObj ? _bdResolveVars(raw.sectionGroups, varsObj) : _bdClone(raw.sectionGroups))
+    : null;
+  const resolvedParts = Array.isArray(raw.parts)
+    ? (varsObj ? _bdResolveVars(raw.parts, varsObj) : raw.parts.map((pt) => (_bdIsPlainObj(pt) ? { ...pt } : pt)))
+    : [];
+  const resolvedFea = _bdIsPlainObj(raw.fea)
+    ? (varsObj ? _bdResolveVars(raw.fea, varsObj) : _bdClone(raw.fea))
+    : null;
+  const resolvedCutList = _bdIsPlainObj(raw.cutList)
+    ? (varsObj ? _bdResolveVars(raw.cutList, varsObj) : _bdClone(raw.cutList))
+    : null;
+  const resolvedSheetNest = _bdIsPlainObj(raw.sheetNest)
+    ? (varsObj ? _bdResolveVars(raw.sheetNest, varsObj) : _bdClone(raw.sheetNest))
+    : null;
+  const resolvedPolyNest = _bdIsPlainObj(raw.polyNest)
+    ? (varsObj ? _bdResolveVars(raw.polyNest, varsObj) : _bdClone(raw.polyNest))
+    : null;
+  const resolvedPoses = _bdIsPlainObj(raw.poses)
+    ? (varsObj ? _bdResolveVars(raw.poses, varsObj) : _bdClone(raw.poses))
+    : null;
+  const resolvedStability = _bdIsPlainObj(raw.stability)
+    ? (varsObj ? _bdResolveVars(raw.stability, varsObj) : _bdClone(raw.stability))
+    : null;
+  const resolvedTrailerBalance = _bdIsPlainObj(raw.trailerBalance)
+    ? (varsObj ? _bdResolveVars(raw.trailerBalance, varsObj) : _bdClone(raw.trailerBalance))
+    : null;
+
   const asm = forge.assembly(title, { bom: Array.isArray(raw.bom) ? raw.bom : [] });
   const solidMap = new Map();
+  const partMetaMap = new Map();
+  const beamCuts = [];
   const modWarnings = [];
   const partKeyWarnings = [];
   const partKeyHints = [];
-  const isFlatSheetKit = Boolean(raw.polyNest?.items || raw.sheetNest?.items);
+  const isFlatSheetKit = Boolean(resolvedPolyNest?.items || resolvedPolyNest?.fromParts || resolvedSheetNest?.items);
 
-  for (let i = 0; i < (raw.parts || []).length; i++) {
-    const p = raw.parts[i];
+  for (let i = 0; i < resolvedParts.length; i++) {
+    const p = resolvedParts[i];
     const name = p.name || `part_${i + 1}`;
-    for (const pk of Object.keys(p || {})) {
-      if (_bdAssemblyPartKeys.has(pk)) continue;
-      let sug = _bdAssemblyPartAliases[pk.toLowerCase()] || null;
-      if (!sug) {
-        let bestD = 99;
-        for (const vk of _bdAssemblyPartKeys) {
-          const dist = _bdLevenshtein(pk.toLowerCase(), vk.toLowerCase());
-          if (dist <= 3 && dist < bestD) { bestD = dist; sug = vk; }
+    _bdWarnItemKeys(
+      `assembly part "${name}"`,
+      p,
+      _bdAssemblyPartKeys,
+      _bdAssemblyPartAliases,
+      partKeyWarnings,
+      partKeyHints,
+      'BUILDER_SCHEMAS.builders.assembly.params.parts',
+    );
+    if (p.sectionGroup !== undefined && p.sectionGroup !== null && p.sectionGroup !== '') {
+      if (secGroups && Object.prototype.hasOwnProperty.call(secGroups, p.sectionGroup)) {
+        if (p.section === undefined || p.section === null) {
+          p.section = _bdClone(secGroups[p.sectionGroup]);
         }
-      }
-      if (sug) {
-        partKeyWarnings.push(`Unknown assembly part "${name}" parameter "${pk}" was ignored (did you mean "${sug}"?).`);
-        partKeyHints.push(`Replace "${pk}" on assembly part "${name}" with "${sug}".`);
       } else {
-        partKeyWarnings.push(`Unknown assembly part "${name}" parameter "${pk}" was ignored.`);
-        partKeyHints.push(`Check valid part fields in BUILDER_SCHEMAS.builders.assembly.params.parts.`);
+        partKeyWarnings.push(`Assembly part "${name}" references unknown sectionGroup "${p.sectionGroup}".`);
+        partKeyHints.push(`Define "${p.sectionGroup}" in top-level sectionGroups.`);
       }
     }
     const matObj = p.material && Catalog.materials[p.material] ? Catalog.materials[p.material] : null;
@@ -2704,6 +3485,9 @@ function _bdBuildAssembly(forge, raw) {
       ...(p.feaMember !== undefined ? { feaMember: p.feaMember } : {}),
       ...(p.feaMembers !== undefined ? { feaMembers: p.feaMembers } : {}),
       ...(p.role !== undefined ? { role: p.role } : {}),
+      ...(p.pullAxis !== undefined ? { pullAxis: p.pullAxis } : {}),
+      ...(p.printOrient !== undefined ? { printOrient: p.printOrient } : {}),
+      ...(p.explodeDir !== undefined ? { explodeDir: p.explodeDir } : {}),
     };
     let s;
     const sh = p.shape || 'box';
@@ -2742,9 +3526,42 @@ function _bdBuildAssembly(forge, raw) {
       } else {
         throw new Error(`Assembly part "${name}" (shape: "extrude") requires a valid "profile" ("circle" | "teardrop" | "roundedRect" | [[x,y],...] | [[[x,y],...]]) or "rings" ([[x,y],...] | [[[x,y],...]]).`);
       }
+      if (p.dogbone !== undefined && p.dogbone !== false && p.dogbone !== null) {
+        const dbMode = _bdIsPlainObj(p.dogbone)
+          ? String(p.dogbone.mode || 'dogbone')
+          : (p.dogbone === true ? 'dogbone' : String(p.dogbone));
+        const dbRad = _bdIsPlainObj(p.dogbone)
+          ? _bdNumLen(p.dogbone.toolRadius ?? p.dogbone.radius ?? p.toolRadius, 3.175)
+          : _bdNumLen(p.toolRadius, 3.175);
+        if (dbRad > 0) {
+          if (typeof cs.applyDogbones === 'function') {
+            cs = cs.applyDogbones(dbRad, dbMode);
+          } else if (typeof cs.kerfCompensate === 'function') {
+            cs = cs.kerfCompensate(0, { toolRadius: dbRad, dogbone: dbMode });
+          }
+        }
+      }
       s = cs.extrude(_bdNumLen(p.height ?? p.depth, 10)).withMeta(meta);
     } else if (sh === 'revolve') {
-      s = CrossSection.from(p.rings).revolve(p.segs || 36, parseAngleDeg(p.deg, 360)).withMeta(meta);
+      const revSrc = p.rings ?? p.profile;
+      const isRevObj = Boolean(revSrc && typeof revSrc === 'object' && !Array.isArray(revSrc) && revSrc.xy && revSrc.offsets);
+      if (!isRevObj && (!Array.isArray(revSrc) || revSrc.length === 0)) {
+        throw new Error(`Assembly part "${name}" (shape: "revolve") requires "rings" (or "profile") as [[r, y], ...].`);
+      }
+      if (Array.isArray(revSrc)) {
+        const isMultiRev = Array.isArray(revSrc[0]?.[0]);
+        const revRingList = isMultiRev ? revSrc : [revSrc];
+        for (const ring of revRingList) {
+          if (!Array.isArray(ring) || ring.length < 3 || !ring.every((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))) {
+            throw new Error(`Assembly part "${name}" (shape: "revolve") has invalid rings/profile geometry. Each ring must be an array of at least 3 finite [r, y] coordinate pairs.`);
+          }
+        }
+      }
+      const revCs = CrossSection.from(revSrc);
+      if (revCs.isEmpty()) {
+        throw new Error(`Assembly part "${name}" (shape: "revolve") produced an empty CrossSection from rings/profile.`);
+      }
+      s = revCs.revolve(p.segs || 36, parseAngleDeg(p.deg, 360)).withMeta(meta);
     } else if (sh === 'wallWithCutouts') {
       const cuts = (p.cutouts || []).map(_bdParseCutout);
       s = Solid.wallWithCutouts(_bdNumLen(p.w ?? p.width, 80), _bdNumLen(p.h ?? p.height, 30), _bdNumLen(p.t ?? p.thickness, 3), cuts, meta);
@@ -2779,10 +3596,26 @@ function _bdBuildAssembly(forge, raw) {
         ...(p.blind !== undefined ? { blind: Boolean(p.blind) } : {}),
       }, meta);
     } else if (sh === 'beam') {
-      const sec = (p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 };
+      const secObj = _bdIsPlainObj(p.section)
+        ? _bdBuildCustomSection(Catalog, p.section, `on part "${name}"`)
+        : ((p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 });
+      const beamSecKey = typeof p.section === 'string'
+        ? p.section.trim()
+        : (_bdIsPlainObj(p.section) ? (secObj.name || '') : '');
       const p0 = p.p0.map((v) => _bdNumLen(v, 0));
       const p1 = p.p1.map((v) => _bdNumLen(v, 0));
-      s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, sec.b), _bdNumLen(p.h, sec.h), _bdNumLen(p.t, sec.t), 0, 0, meta, parseAngleDeg(p.rotationDeg, 0));
+      s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, secObj.b), _bdNumLen(p.h, secObj.h), _bdNumLen(p.t, secObj.t), 0, 0, meta, parseAngleDeg(p.rotationDeg, 0));
+      const beamLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+      if (beamLen > 1e-6 && p.toolOnly !== true && p.role !== 'keepout') {
+        beamCuts.push({
+          label: name,
+          length: _bdRound(beamLen, 1),
+          miterStart: 0,
+          miterEnd: 0,
+          ...(beamSecKey ? { section: beamSecKey } : {}),
+          ...(p.material !== undefined ? { material: p.material } : {}),
+        });
+      }
     } else if (sh === 'boolean') {
       const op = String(p.op || 'union').toLowerCase();
       const baseName = p.base ?? p.a;
@@ -2814,6 +3647,9 @@ function _bdBuildAssembly(forge, raw) {
       throw new Error(`Unknown assembly part shape "${sh}" on part "${name}".`);
     }
 
+    if (p.rotate !== undefined && !Array.isArray(p.rotate)) {
+      throw new Error(`Assembly part "${name}" rotate must be a [rx, ry, rz] degree array (got ${typeof p.rotate}).`);
+    }
     if (Array.isArray(p.rotate)) {
       if (p.rotate[0]) s = s.rotateX(parseAngleDeg(p.rotate[0], 0));
       if (p.rotate[1]) s = s.rotateY(parseAngleDeg(p.rotate[1], 0));
@@ -2859,6 +3695,9 @@ function _bdBuildAssembly(forge, raw) {
       const spec = {};
       for (const [k, v] of Object.entries(p.align)) spec[k] = _bdNumLen(v, 0);
       s = s.align(spec);
+    }
+    if (p.translate !== undefined && !Array.isArray(p.translate)) {
+      throw new Error(`Assembly part "${name}" translate must be a [x, y, z] array (got ${typeof p.translate}).`);
     }
     if (Array.isArray(p.translate)) {
       s = s.translate(_bdNumLen(p.translate[0], 0), _bdNumLen(p.translate[1], 0), _bdNumLen(p.translate[2], 0));
@@ -2920,10 +3759,16 @@ function _bdBuildAssembly(forge, raw) {
     if (p.infillPct !== undefined) smObj.infillPct = p.infillPct;
     if (p.support !== undefined) smObj.support = p.support;
     if (p.filamentType !== undefined) smObj.filamentType = p.filamentType;
+    if (p.printOrient !== undefined) smObj.printOrient = p.printOrient;
     if (Object.keys(smObj).length > 0 && typeof s.withSlicerMeta === 'function') {
       s = s.withSlicerMeta(smObj);
     }
     solidMap.set(name, s);
+    partMetaMap.set(name, {
+      toolOnly: p.toolOnly === true,
+      role: p.role,
+      exportable: p.exportable,
+    });
     if (p.toolOnly === true) continue;
     const autoSheetFloor = isFlatSheetKit && p.allowFloating === undefined && Math.abs(s.bbox().min[1]) <= 0.5;
     asm.add(s, {
@@ -2932,30 +3777,264 @@ function _bdBuildAssembly(forge, raw) {
       allowOverlap: p.allowOverlap === true,
       ...(p.exportable !== undefined ? { exportable: p.exportable !== false } : {}),
       ...(p.dfm !== undefined ? { dfm: p.dfm !== false } : {}),
+      ...(p.pullAxis !== undefined ? { pullAxis: p.pullAxis } : {}),
+      ...(p.printOrient !== undefined ? { printOrient: p.printOrient } : {}),
+      ...(p.explodeDir !== undefined ? { explodeDir: p.explodeDir } : {}),
     });
   }
 
-  if (raw.cutList?.items) {
-    const clEndTrim = Math.max(0, _bdNumLen(raw.cutList.endTrim, 0));
-    asm.withCutList(
-      raw.cutList.items,
-      _bdNumLen(raw.cutList.stockLen, 2438),
-      _bdNumLen(raw.cutList.kerf, 3.2),
-      clEndTrim > 0 ? { endTrim: clEndTrim } : {},
-    );
+  let asmCutBySec = null;
+  const hasFromBeams = Boolean(resolvedCutList?.fromBeams === true);
+  if (resolvedCutList !== undefined && resolvedCutList !== null && (resolvedCutList.items !== undefined || hasFromBeams)) {
+    const rawCutItems = resolvedCutList.items !== undefined ? resolvedCutList.items : [];
+    if (!Array.isArray(rawCutItems)) {
+      throw new Error('Assembly cutList.items must be an array.');
+    }
+    const normCuts = [];
+    let hasCutSection = false;
+    for (let i = 0; i < rawCutItems.length; i++) {
+      const it = rawCutItems[i];
+      if (typeof it === 'number' || typeof it === 'string') {
+        const len = _bdNumLen(it, NaN);
+        if (!(Number.isFinite(len) && len > 0)) {
+          throw new Error(`Assembly cutList.items[${i}] has invalid length ${JSON.stringify(it)} (must be > 0).`);
+        }
+        normCuts.push({ label: `Part ${i + 1}`, length: len, miterStart: 0, miterEnd: 0 });
+      } else if (_bdIsPlainObj(it)) {
+        const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+        _bdWarnItemKeys(
+          `cutList.items[${i}] ("${lbl}")`,
+          it,
+          _BD_CUT_LIST_ITEM_KEYS,
+          _BD_CUT_LIST_ITEM_ALIASES,
+          partKeyWarnings,
+          partKeyHints,
+          'BUILDER_SCHEMAS.builders.assembly.params.cutList',
+        );
+        const rawLen = it.length !== undefined ? it.length : it.len;
+        if (rawLen === undefined || rawLen === null || rawLen === '') {
+          throw new Error(`Assembly cutList.items[${i}] ("${lbl}") is missing a positive "length" (or "len").`);
+        }
+        const len = _bdNumLen(rawLen, NaN);
+        if (!(Number.isFinite(len) && len > 0)) {
+          throw new Error(`Assembly cutList.items[${i}] ("${lbl}") has invalid length ${JSON.stringify(rawLen)} (must be > 0).`);
+        }
+        const rawQty = it.qty !== undefined ? it.qty : it.count;
+        const qty = _bdParsePositiveQty(rawQty, `Assembly cutList.items[${i}] ("${lbl}")`);
+        const sec = it.section !== undefined && it.section !== null ? String(it.section).trim() : '';
+        if (sec) hasCutSection = true;
+        const miterStart = it.miterStart !== undefined && it.miterStart !== null ? parseAngleDeg(it.miterStart, 0) : 0;
+        const miterEnd = it.miterEnd !== undefined && it.miterEnd !== null ? parseAngleDeg(it.miterEnd, 0) : 0;
+        for (let q = 0; q < qty; q++) {
+          normCuts.push({
+            label: lbl,
+            length: len,
+            miterStart,
+            miterEnd,
+            ...(sec ? { section: sec } : {}),
+            ...(it.material !== undefined ? { material: it.material } : {}),
+            ...(it.note !== undefined ? { note: it.note } : {}),
+          });
+        }
+      } else {
+        throw new Error(`Assembly cutList.items[${i}] must be a number, length string, or object with "length" (or "len").`);
+      }
+    }
+    if (hasFromBeams) {
+      if (beamCuts.length === 0 && normCuts.length === 0) {
+        partKeyWarnings.push('Assembly cutList.fromBeams was enabled, but no non-keepout shape:"beam" parts were found.');
+      }
+      for (const bc of beamCuts) {
+        if (bc.section) hasCutSection = true;
+        normCuts.push(bc);
+      }
+    }
+    const clStockLen = _bdNumLen(resolvedCutList.stockLen, 2438);
+    const clKerf = _bdNumLen(resolvedCutList.kerf, 3.2);
+    const clEndTrim = Math.max(0, _bdNumLen(resolvedCutList.endTrim, 0));
+    const clStockLenBySec = _bdIsPlainObj(resolvedCutList.stockLenBySection) ? resolvedCutList.stockLenBySection : null;
+    const clEndTrimBySec = _bdIsPlainObj(resolvedCutList.endTrimBySection) ? resolvedCutList.endTrimBySection : null;
+    const clCutOpts = {
+      ...(clEndTrim > 0 ? { endTrim: clEndTrim } : {}),
+      ...(clEndTrimBySec ? { endTrimBySection: clEndTrimBySec } : {}),
+    };
+    if (hasFromBeams || hasCutSection || clStockLenBySec || clEndTrimBySec) {
+      if (normCuts.length > 0) {
+        asmCutBySec = {
+          items: normCuts,
+          stockLen: clStockLen,
+          kerf: clKerf,
+          stockLenBySection: clStockLenBySec,
+          cutOpts: clCutOpts,
+        };
+      }
+    } else {
+      asm.withCutList(normCuts, clStockLen, clKerf, clCutOpts);
+    }
   }
-  if (raw.sheetNest?.items) {
-    const snKerf = _bdNumLen(raw.sheetNest.kerf, 3.2);
-    const snGap = Math.max(snKerf, _bdNumLen(raw.sheetNest.sheetGap, 0));
+  if (resolvedSheetNest !== undefined && resolvedSheetNest !== null && resolvedSheetNest.items !== undefined) {
+    if (!Array.isArray(resolvedSheetNest.items)) {
+      throw new Error('Assembly sheetNest.items must be an array.');
+    }
+    const normSheets = [];
+    for (let i = 0; i < resolvedSheetNest.items.length; i++) {
+      const it = resolvedSheetNest.items[i];
+      if (!_bdIsPlainObj(it)) {
+        throw new Error(`Assembly sheetNest.items[${i}] must be an object with "w"/"width" and "h"/"height".`);
+      }
+      const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+      _bdWarnItemKeys(
+        `sheetNest.items[${i}] ("${lbl}")`,
+        it,
+        _BD_SHEET_NEST_ITEM_KEYS,
+        _BD_SHEET_NEST_ITEM_ALIASES,
+        partKeyWarnings,
+        partKeyHints,
+        'BUILDER_SCHEMAS.builders.assembly.params.sheetNest',
+      );
+      const rawW = it.width !== undefined ? it.width : it.w;
+      const rawH = it.height !== undefined ? it.height : it.h;
+      if (rawW === undefined || rawW === null || rawW === '') {
+        throw new Error(`Assembly sheetNest.items[${i}] ("${lbl}") is missing a positive "w" (or "width").`);
+      }
+      if (rawH === undefined || rawH === null || rawH === '') {
+        throw new Error(`Assembly sheetNest.items[${i}] ("${lbl}") is missing a positive "h" (or "height").`);
+      }
+      const w = _bdNumLen(rawW, NaN);
+      const h = _bdNumLen(rawH, NaN);
+      if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) {
+        throw new Error(`Assembly sheetNest.items[${i}] ("${lbl}") requires positive "w"/"width" and "h"/"height" (got ${JSON.stringify(rawW)}, ${JSON.stringify(rawH)}).`);
+      }
+      const rawQty = it.qty !== undefined ? it.qty : it.count;
+      const qty = _bdParsePositiveQty(rawQty, `Assembly sheetNest.items[${i}] ("${lbl}")`);
+      for (let q = 0; q < qty; q++) {
+        normSheets.push({
+          label: qty > 1 ? `${lbl} #${q + 1}` : lbl,
+          w,
+          h,
+          qty: 1,
+          ...(it.allowRotate !== undefined ? { allowRotate: it.allowRotate } : {}),
+          ...(it.material !== undefined ? { material: it.material } : {}),
+          ...(it.note !== undefined ? { note: it.note } : {}),
+        });
+      }
+    }
+    const snKerf = _bdNumLen(resolvedSheetNest.kerf, 3.2);
+    const snGap = Math.max(snKerf, _bdNumLen(resolvedSheetNest.sheetGap, 0));
     asm.withSheetNest(
-      raw.sheetNest.items,
-      _bdNumLen(raw.sheetNest.sheetW, 2440),
-      _bdNumLen(raw.sheetNest.sheetH, 1220),
-      { kerf: snGap, margin: _bdNumLen(raw.sheetNest.margin, 6), allowRotate: raw.sheetNest.allowRotate !== false },
+      normSheets,
+      _bdNumLen(resolvedSheetNest.sheetW, 2440),
+      _bdNumLen(resolvedSheetNest.sheetH, 1220),
+      { kerf: snGap, margin: _bdNumLen(resolvedSheetNest.margin, 6), allowRotate: resolvedSheetNest.allowRotate !== false },
     );
   }
 
-  const feaSpec = _bdIsPlainObj(raw.fea) ? raw.fea : null;
+  let normPolyItems = null;
+  const rawFromParts = resolvedPolyNest?.fromParts;
+  const hasPolyFromParts = rawFromParts === true || Array.isArray(rawFromParts);
+  if (resolvedPolyNest !== undefined && resolvedPolyNest !== null && (resolvedPolyNest.items !== undefined || hasPolyFromParts)) {
+    normPolyItems = [];
+    if (resolvedPolyNest.items !== undefined) {
+      if (!Array.isArray(resolvedPolyNest.items)) {
+        throw new Error('Assembly polyNest.items must be an array.');
+      }
+      if (resolvedPolyNest.items.length === 0 && !hasPolyFromParts) {
+        partKeyWarnings.push('Assembly polyNest.items is empty; no polygons were nested.');
+        partKeyHints.push('Provide at least one polygon item in polyNest.items with rings/outer/polygon/profile, crossSection, or w/h.');
+        normPolyItems = null;
+      } else {
+        for (let i = 0; i < resolvedPolyNest.items.length; i++) {
+          const it = resolvedPolyNest.items[i];
+          if (!it || typeof it !== 'object') {
+            throw new Error(`Assembly polyNest.items[${i}] must be a polygon item object.`);
+          }
+          if (it instanceof CrossSection) {
+            normPolyItems.push(it);
+            continue;
+          }
+          const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
+          _bdWarnItemKeys(
+            `polyNest.items[${i}] ("${lbl}")`,
+            it,
+            _BD_POLY_NEST_ITEM_KEYS,
+            _BD_POLY_NEST_ITEM_ALIASES,
+            partKeyWarnings,
+            partKeyHints,
+            'BUILDER_SCHEMAS.builders.assembly.params.polyNest',
+          );
+          const rawQty = it.qty !== undefined ? it.qty : it.count;
+          const qty = _bdParsePositiveQty(rawQty, `Assembly polyNest.items[${i}] ("${lbl}")`);
+          const hasPolyGeom = Boolean(
+            it.rings !== undefined || it.outer !== undefined || it.polygon !== undefined
+            || it.profile !== undefined || it.crossSection !== undefined || (it.xy && it.offsets),
+          );
+          const hasRectGeom = (it.width !== undefined || it.w !== undefined) && (it.height !== undefined || it.h !== undefined);
+          if (!hasPolyGeom && !hasRectGeom) {
+            throw new Error(`Assembly polyNest.items[${i}] ("${lbl}") is missing polygon geometry (expected rings, outer, polygon, profile, crossSection, xy/offsets, or w/h).`);
+          }
+          const cloned = { ...it };
+          if (it.count !== undefined && it.qty === undefined) cloned.qty = qty;
+          if (!hasPolyGeom && hasRectGeom) {
+            const pw = _bdNumLen(it.width !== undefined ? it.width : it.w, NaN);
+            const ph = _bdNumLen(it.height !== undefined ? it.height : it.h, NaN);
+            if (!(Number.isFinite(pw) && pw > 0 && Number.isFinite(ph) && ph > 0)) {
+              throw new Error(`Assembly polyNest.items[${i}] ("${lbl}") requires positive w/width and h/height.`);
+            }
+            cloned.width = pw;
+            cloned.height = ph;
+          }
+          normPolyItems.push(cloned);
+        }
+      }
+    }
+    if (hasPolyFromParts && normPolyItems !== null) {
+      const qtyByPart = _bdIsPlainObj(resolvedPolyNest.qtyByPart) ? resolvedPolyNest.qtyByPart : {};
+      const defaultQty = resolvedPolyNest.qty !== undefined
+        ? _bdParsePositiveQty(resolvedPolyNest.qty, 'Assembly polyNest.qty')
+        : 1;
+      const partNames = rawFromParts === true
+        ? [...partMetaMap.keys()].filter((pn) => {
+            const pm = partMetaMap.get(pn);
+            return pm && !pm.toolOnly && pm.role !== 'keepout' && pm.role !== 'reference' && pm.exportable !== false;
+          })
+        : rawFromParts.map((pn) => String(pn));
+      for (const pn of partNames) {
+        if (!solidMap.has(pn)) {
+          throw new Error(`Assembly polyNest.fromParts references unknown part "${pn}".`);
+        }
+        const sol = solidMap.get(pn);
+        if (typeof sol.extractProfile2D !== 'function') {
+          throw new Error(`Assembly polyNest.fromParts requires Solid.extractProfile2D() for part "${pn}".`);
+        }
+        const q = Object.prototype.hasOwnProperty.call(qtyByPart, pn)
+          ? _bdParsePositiveQty(qtyByPart[pn], `Assembly polyNest.qtyByPart["${pn}"]`)
+          : defaultQty;
+        const prof = sol.extractProfile2D();
+        normPolyItems.push({ label: pn, crossSection: prof, qty: q });
+      }
+      if (normPolyItems.length === 0) {
+        partKeyWarnings.push('Assembly polyNest.fromParts matched 0 nestable parts.');
+        partKeyHints.push('Ensure target parts are not toolOnly, keepout, reference, or exportable: false.');
+        normPolyItems = null;
+      }
+    }
+  }
+
+  const feaSpec = resolvedFea;
+  if (feaSpec && Array.isArray(feaSpec.members) && secGroups) {
+    for (const fmMem of feaSpec.members) {
+      if (fmMem && fmMem.sectionGroup !== undefined && fmMem.sectionGroup !== null && fmMem.sectionGroup !== '') {
+        if (Object.prototype.hasOwnProperty.call(secGroups, fmMem.sectionGroup)) {
+          if (fmMem.section === undefined || fmMem.section === null) {
+            fmMem.section = _bdClone(secGroups[fmMem.sectionGroup]);
+          }
+        } else {
+          partKeyWarnings.push(`FEA member "${fmMem.name}" references unknown sectionGroup "${fmMem.sectionGroup}".`);
+          partKeyHints.push(`Define "${fmMem.sectionGroup}" in top-level sectionGroups.`);
+        }
+      }
+    }
+  }
   let feaRefSpanMm = 100;
   let hasFea = false;
   if (feaSpec && forge.FrameModel) {
@@ -2967,7 +4046,49 @@ function _bdBuildAssembly(forge, raw) {
     hasFea = true;
   }
 
-  if (_bdIsPlainObj(raw.poses) && Object.keys(raw.poses).length > 0) {
+  if (resolvedTrailerBalance) {
+    const tb = resolvedTrailerBalance;
+    const rawComps = Array.isArray(tb.components) ? tb.components : (Array.isArray(tb.masses) ? tb.masses : []);
+    const comps = rawComps.map((c, idx) => ({
+      name: c.name || c.label || `mass_${idx + 1}`,
+      massKg: parseMassKg(c.massKg ?? c.mass, 0),
+      x: _bdNumLen(c.x, 0),
+    }));
+    const hitchX = _bdNumLen(tb.hitchX, 0);
+    const axleX = _bdNumLen(tb.axleX, 0);
+    if (typeof asm.withTrailerBalance === 'function') {
+      asm.withTrailerBalance(comps, hitchX, axleX);
+    }
+  }
+
+  if (resolvedStability && typeof asm.withStability === 'function') {
+    const st = resolvedStability;
+    const stSpec = {};
+    if (Array.isArray(st.loads)) {
+      stSpec.loads = st.loads.map((ld, idx) => ({
+        name: ld.name || ld.label || `load_${idx + 1}`,
+        massKg: parseMassKg(ld.massKg ?? ld.mass, 0),
+        pos: Array.isArray(ld.pos)
+          ? [_bdNumLen(ld.pos[0], 0), _bdNumLen(ld.pos[1], 0), _bdNumLen(ld.pos[2], 0)]
+          : [0, 0, 0],
+      }));
+    }
+    if (st.tippingForceN !== undefined || st.tippingForce !== undefined) {
+      stSpec.tippingForceN = parseForceN(st.tippingForceN ?? st.tippingForce, 0);
+    }
+    if (st.heightY !== undefined || st.height !== undefined) {
+      stSpec.heightY = _bdNumLen(st.heightY ?? st.height, 0);
+    }
+    if (Array.isArray(st.directions)) {
+      stSpec.directions = st.directions;
+    }
+    if (st.minTippingSF !== undefined && st.minTippingSF !== null) {
+      stSpec.minTippingSF = Number(st.minTippingSF);
+    }
+    asm.withStability(stSpec);
+  }
+
+  if (resolvedPoses && Object.keys(resolvedPoses).length > 0) {
     const normAnchor = (anc) => {
       if (Array.isArray(anc)) {
         return [_bdNumLen(anc[0], 0), _bdNumLen(anc[1], 0), _bdNumLen(anc[2], 0)];
@@ -3010,6 +4131,12 @@ function _bdBuildAssembly(forge, raw) {
           _bdNumLen(cfg.translate[2], 0),
         ];
       }
+      if (Array.isArray(cfg.tRange) && cfg.tRange.length === 2) {
+        entry.tRange = [Number(cfg.tRange[0]), Number(cfg.tRange[1])];
+      }
+      if (cfg.stage !== undefined && cfg.stage !== null) entry.stage = Number(cfg.stage);
+      if (cfg.stages !== undefined && cfg.stages !== null) entry.stages = Number(cfg.stages);
+      if (cfg.parent !== undefined && cfg.parent !== null && cfg.parent !== '') entry.parent = String(cfg.parent);
       if (cfg.visible !== undefined) entry.visible = Boolean(cfg.visible);
       if (cfg.hidden !== undefined) entry.hidden = Boolean(cfg.hidden);
       if (_bdIsPlainObj(cfg.trackBetween)) {
@@ -3025,15 +4152,17 @@ function _bdBuildAssembly(forge, raw) {
         if (tb.maxLen !== undefined && tb.maxLen !== null) normTb.maxLen = _bdNumLen(tb.maxLen, 0);
         if (tb.offsetA !== undefined && tb.offsetA !== null) normTb.offsetA = _bdNumLen(tb.offsetA, 0);
         if (tb.offsetB !== undefined && tb.offsetB !== null) normTb.offsetB = _bdNumLen(tb.offsetB, 0);
+        if (tb.applyToBase !== undefined) normTb.applyToBase = Boolean(tb.applyToBase);
         entry.trackBetween = normTb;
       }
       return entry;
     };
     const normPoses = {};
-    for (const [poseName, overrides] of Object.entries(raw.poses)) {
+    for (const [poseName, overrides] of Object.entries(resolvedPoses)) {
       if (!_bdIsPlainObj(overrides)) continue;
       const normPose = {};
       if (overrides.sweepSteps !== undefined) normPose.sweepSteps = overrides.sweepSteps;
+      if (overrides.stages !== undefined && overrides.stages !== null) normPose.stages = Number(overrides.stages);
       if (_bdIsPlainObj(overrides.transforms)) {
         const normTf = {};
         for (const [partName, cfg] of Object.entries(overrides.transforms)) {
@@ -3043,7 +4172,7 @@ function _bdBuildAssembly(forge, raw) {
         normPose.transforms = normTf;
       } else {
         for (const [partName, cfg] of Object.entries(overrides)) {
-          if (partName === 'sweepSteps' || partName === 'transforms') continue;
+          if (partName === 'sweepSteps' || partName === 'transforms' || partName === 'stages') continue;
           if (!_bdIsPlainObj(cfg)) continue;
           normPose[partName] = normPoseOv(cfg);
         }
@@ -3066,6 +4195,21 @@ function _bdBuildAssembly(forge, raw) {
   }
 
   const report = asm.verify(domain, verifyOpts);
+  if (asmCutBySec) {
+    const asmCuts = _bdOptimizeCutListsBySection(
+      forge,
+      asmCutBySec.items,
+      asmCutBySec.stockLen,
+      asmCutBySec.kerf,
+      asmCutBySec.stockLenBySection,
+      asmCutBySec.cutOpts,
+    );
+    report.cutListsBySection = asmCuts.cutListsBySection;
+    report.cutList = asmCuts.cutList;
+    report.metrics.sticksNeeded = asmCuts.cutList.sticksUsed;
+    report.metrics.stockLenMm = _bdRound(asmCutBySec.stockLen, 1);
+    report.metrics.cutWastePct = _bdRound(asmCuts.cutList.wastePct, 2);
+  }
   if (hasFea) {
     _bdApplyDeflectionCheck(report, feaSpec, feaRefSpanMm);
   }
@@ -3077,18 +4221,18 @@ function _bdBuildAssembly(forge, raw) {
     report.warnings.push(partKeyWarnings[i]);
     if (partKeyHints[i]) report.hints.push(partKeyHints[i]);
   }
-  if (raw.polyNest?.items && typeof forge.nestPolygons === 'function') {
-    const pnKerf = _bdNumLen(raw.polyNest.kerf, 3.2);
-    const pnGap = Math.max(pnKerf, _bdNumLen(raw.polyNest.sheetGap, 0));
+  if (normPolyItems && typeof forge.nestPolygons === 'function') {
+    const pnKerf = _bdNumLen(resolvedPolyNest.kerf, 3.2);
+    const pnGap = Math.max(pnKerf, _bdNumLen(resolvedPolyNest.sheetGap, 0));
     const pn = forge.nestPolygons(
-      raw.polyNest.items,
-      _bdNumLen(raw.polyNest.sheetW, 2440),
-      _bdNumLen(raw.polyNest.sheetH, 1220),
+      normPolyItems,
+      _bdNumLen(resolvedPolyNest.sheetW, 2440),
+      _bdNumLen(resolvedPolyNest.sheetH, 1220),
       {
         kerf: pnGap,
-        margin: _bdNumLen(raw.polyNest.margin, 6),
-        rotationSteps: raw.polyNest.rotationSteps ?? 4,
-        allowHoles: raw.polyNest.allowHoles ?? true,
+        margin: _bdNumLen(resolvedPolyNest.margin, 6),
+        rotationSteps: resolvedPolyNest.rotationSteps ?? 4,
+        allowHoles: resolvedPolyNest.allowHoles ?? true,
       },
     );
     report.sheetNest = pn;

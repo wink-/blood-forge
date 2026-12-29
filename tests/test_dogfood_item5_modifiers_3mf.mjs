@@ -183,9 +183,9 @@ console.log('Running 5 Item #5 (blood_poly v104 + blood_render v102) dogfood tes
     };
     const dBad = await mcp.req('tools/call', { name: 'design', arguments: { spec: badSpec, buildId: 'bad', includeBlueprintPng: false } });
     const badJson = JSON.parse(dBad.content[0].text);
-    const badSlice = await mcp.req('tools/call', { name: 'inspect_build', arguments: { buildId: 'bad', section: 'slice', layerHeightMm: 0.25 } });
+    const badSlice = await mcp.req('tools/call', { name: 'inspect_build', arguments: { buildId: 'bad', section: 'slice', layerHeightMm: 0.25, nozzleWidthMm: 0.8 } });
     const badSliceJson = JSON.parse(badSlice.content[0].text);
-    assert.ok(badSliceJson.thinWallLayers > 0 || (badJson.warnings && badJson.warnings.length > 0) || badSliceJson.warnings?.length > 0, `Expected thin-wall signal for 0.7mm shell, got slice=${JSON.stringify(badSliceJson.warnings)}`);
+    assert.ok(badSliceJson.thinWallLayerCount > 0 || badSliceJson.thinWallLayers?.length > 0 || (badJson.warnings && badJson.warnings.length > 0) || badSliceJson.warnings?.length > 0, `Expected thin-wall signal for 0.7mm shell, got slice=${JSON.stringify(badSliceJson.warnings)}`);
 
     // Cross-section blueprint at 50% height must decode cleanly and show amber cut walls
     const secRes = await mcp.req('tools/call', { name: 'inspect_build', arguments: { buildId: 'bad', section: 'view', sectionPct: 50, view: 'iso' } });

@@ -49,6 +49,148 @@ priv fn push_tri(mut tris: Vec<u32>, a: u32, b: u32, c: u32) {
     tris.push(c)
 }
 
+priv fn dc_inc(mut dc: Map<u64, u32>, u: u32, v: u32) {
+    let k: u64 = edge_key(u, v)
+    dc.insert(k, (dc.lookup(k) ?? 0u32) + 1u32)
+}
+
+priv fn dc_dec(mut dc: Map<u64, u32>, u: u32, v: u32) {
+    let k: u64 = edge_key(u, v)
+    let c: u32 = dc.lookup(k) ?? 0u32
+    if c > 1u32 {
+        dc.insert(k, c - 1u32)
+    } else if c == 1u32 {
+        let _ = dc.remove(k)
+    }
+}
+
+// Splits unmatched (open) cap triangle edges that pass through collinear boundary/hole vertices
+// dropped by earcut's ear_filter_points, preventing T-junction open edges while leaving matched
+// interior diagonals (including near-collinear earcut slivers) untouched.
+priv fn split_cap_tjunctions(coords: [f64], holes: [u32], mut cap_tris: Vec<u32>) {
+    let nv: u64 = coords.len() / 2
+    if nv < 4 || cap_tris.len() < 3 { return }
+
+    let dc: Map<u64, u32> = Map.new()
+    // Register side-wall top boundary edges (b -> a) so matched CCW cap boundary edges (a -> b) have a twin.
+    let nr: u64 = 1 + holes.len()
+    for r in 0..nr {
+        let s: u64 = if r == 0 { 0 } else { holes[r - 1].to_u64() }
+        let e: u64 = if r < holes.len() { holes[r].to_u64() } else { nv }
+        let rlen: u64 = e - s
+        if rlen < 3 { continue }
+        for k in 0..rlen {
+            let a: u32 = (s + k).to_u32()
+            let b: u32 = (s + ((k + 1) % rlen)).to_u32()
+            dc_inc(mut dc, b, a)
+        }
+    }
+
+    // Normalize non-degenerate cap triangles to CCW (+Y top-cap orientation) and count their directed edges.
+    let init_tris: u64 = cap_tris.len() / 3
+    for ti in 0..init_tris {
+        let base: u64 = ti * 3
+        let i0: u32 = cap_tris[base]
+        let i1: u32 = cap_tris[base + 1]
+        let i2: u32 = cap_tris[base + 2]
+        let ax: f64 = coords[i0.to_u64() * 2]
+        let ay: f64 = coords[i0.to_u64() * 2 + 1]
+        let bx: f64 = coords[i1.to_u64() * 2]
+        let by: f64 = coords[i1.to_u64() * 2 + 1]
+        let cx: f64 = coords[i2.to_u64() * 2]
+        let cy: f64 = coords[i2.to_u64() * 2 + 1]
+        let cr: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if cr < 0.0 {
+            cap_tris[base + 1] = i2
+            cap_tris[base + 2] = i1
+            dc_inc(mut dc, i0, i2)
+            dc_inc(mut dc, i2, i1)
+            dc_inc(mut dc, i1, i0)
+        } else if cr > 0.0 {
+            dc_inc(mut dc, i0, i1)
+            dc_inc(mut dc, i1, i2)
+            dc_inc(mut dc, i2, i0)
+        }
+    }
+
+    let pass: u64 = 0
+    while pass < 256 && cap_tris.len() < 100000 {
+        let changed: bool = false
+        let n_tris: u64 = cap_tris.len() / 3
+        let tri_idx: u64 = 0
+        while tri_idx < n_tris && cap_tris.len() < 100000 {
+            let base: u64 = tri_idx * 3
+            let i0: u32 = cap_tris[base]
+            let i1: u32 = cap_tris[base + 1]
+            let i2: u32 = cap_tris[base + 2]
+            let ax0: f64 = coords[i0.to_u64() * 2]
+            let ay0: f64 = coords[i0.to_u64() * 2 + 1]
+            let bx0: f64 = coords[i1.to_u64() * 2]
+            let by0: f64 = coords[i1.to_u64() * 2 + 1]
+            let cx0: f64 = coords[i2.to_u64() * 2]
+            let cy0: f64 = coords[i2.to_u64() * 2 + 1]
+            if (bx0 - ax0) * (cy0 - ay0) - (by0 - ay0) * (cx0 - ax0) <= 0.0 {
+                tri_idx += 1
+                continue
+            }
+            let split_done: bool = false
+            for edge in 0..3 {
+                if split_done { break }
+                let u: u32 = if edge == 0 { i0 } else if edge == 1 { i1 } else { i2 }
+                let v: u32 = if edge == 0 { i1 } else if edge == 1 { i2 } else { i0 }
+                let opp: u32 = if edge == 0 { i2 } else if edge == 1 { i0 } else { i1 }
+                if (dc.lookup(edge_key(v, u)) ?? 0u32) > 0u32 { continue }
+                let ux: f64 = coords[u.to_u64() * 2]
+                let uy: f64 = coords[u.to_u64() * 2 + 1]
+                let vx: f64 = coords[v.to_u64() * 2]
+                let vy: f64 = coords[v.to_u64() * 2 + 1]
+                let ox: f64 = coords[opp.to_u64() * 2]
+                let oy: f64 = coords[opp.to_u64() * 2 + 1]
+                let dx: f64 = vx - ux
+                let dy: f64 = vy - uy
+                let len2: f64 = dx * dx + dy * dy
+                if len2 <= 1e-12 { continue }
+                let tol2: f64 = 1e-10 * std.f64.max(1.0, len2)
+                for w_i in 0..nv {
+                    let w: u32 = w_i.to_u32()
+                    if w == u || w == v || w == opp { continue }
+                    let wx: f64 = coords[w_i * 2]
+                    let wy: f64 = coords[w_i * 2 + 1]
+                    let t: f64 = ((wx - ux) * dx + (wy - uy) * dy) / len2
+                    if t <= 1e-6 || t >= 1.0 - 1e-6 { continue }
+                    let px: f64 = ux + t * dx
+                    let py: f64 = uy + t * dy
+                    let ex: f64 = wx - px
+                    let ey: f64 = wy - py
+                    let d2: f64 = ex * ex + ey * ey
+                    if d2 <= tol2 {
+                        let cr1: f64 = (wx - ux) * (oy - uy) - (wy - uy) * (ox - ux)
+                        let cr2: f64 = (vx - wx) * (oy - wy) - (vy - wy) * (ox - wx)
+                        if cr1 <= 0.0 || cr2 <= 0.0 { continue }
+                        dc_dec(mut dc, u, v)
+                        dc_inc(mut dc, u, w)
+                        dc_inc(mut dc, w, v)
+                        dc_inc(mut dc, w, opp)
+                        dc_inc(mut dc, opp, w)
+                        cap_tris[base] = u
+                        cap_tris[base + 1] = w
+                        cap_tris[base + 2] = opp
+                        cap_tris.push(w)
+                        cap_tris.push(v)
+                        cap_tris.push(opp)
+                        changed = true
+                        split_done = true
+                        break
+                    }
+                }
+            }
+            tri_idx += 1
+        }
+        if !changed { break }
+        pass += 1
+    }
+}
+
 // Extrudes a 2D CrossSection (in XZ plane, or XY mapped to (x, y_height, z=-y2d)) along +Y.
 // Wait: for standard CAD consistency with Y-up:
 // Map 2D (px, py) -> 3D (px, h, -py) so CCW in 2D (looking down -Y) gives outward CCW 3D caps!
@@ -171,6 +313,7 @@ pub fn solid_extrude(
             }
         }
         let cap: Vec<u32> = earcut(coords.view_of(), holes.view_of(), 2u32)
+        split_cap_tjunctions(coords.view_of(), holes.view_of(), mut cap)
         // Note: mapbox/earcut outputs CW triangles in 2D (area < 0), so reverse (a, c, b) for +Y top cap!
         let k: u64 = 0
         while k + 2 < cap.len() {

@@ -667,7 +667,7 @@ pub fn auto_orient_3d(
     let max_ov: f64 = if max_overhang_deg_in <= 0.0 { 45.0 } else { std.f64.clamp(max_overhang_deg_in, 5.0, 85.0) }
     let bed_tol: f64 = if bed_y_tol_in > 1e-6 { bed_y_tol_in } else { 0.35 }
     let deg_to_rad: f64 = std.f64.PI / 180.0
-    let sin_ov: f64 = std.f64.sin(max_ov * deg_to_rad)
+    let sin_ov: f64 = std.f64.sin(std.f64.min(89.9, max_ov + 0.05) * deg_to_rad)
     let sin_sev: f64 = std.f64.sin(std.f64.min(89.0, max_ov + 10.0) * deg_to_rad)
 
     let min_x: f64 = std.f64.INFINITY
@@ -898,8 +898,9 @@ pub fn auto_orient_3d(
         let norm_bed: f64 = std.f64.min(0.35, bed_area / safe_area)
         let norm_h: f64 = (print_h / char_len) * 0.02
         let stab_pen: f64 = if bed_area < 1e-3 * safe_area { 0.25 } else { 0.0 }
+        let card_pen: f64 = if ci >= 6 { if bed_area < 0.08 * safe_area { 0.12 } else { 0.015 } } else { 0.0 }
         let up_bonus: f64 = if ci == 0 { 1e-4 } else { 0.0 }
-        let cost: f64 = 2.0 * norm_sup + 3.0 * norm_ov - 0.6 * norm_bed + norm_h + stab_pen - up_bonus
+        let cost: f64 = 2.0 * norm_sup + 3.0 * norm_ov - 0.6 * norm_bed + norm_h + stab_pen + card_pen - up_bonus
 
         if ci == 0 {
             up_ov = ov_area

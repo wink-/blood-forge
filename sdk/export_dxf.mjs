@@ -124,8 +124,9 @@ function _dxfTextHeight(w, h, text, override) {
   return Math.max(1.5, Math.min(12, byBox, byWidth));
 }
 
-function _dxfCountConcaveCorners(rings) {
+function _dxfCountConcaveCorners(rings, toolRadius = 0) {
   let count = 0;
+  const minEdge = toolRadius > 0 ? toolRadius * 0.6 : 0;
   for (let r = 0; r < rings.length; r++) {
     const pts = rings[r].pts;
     const n = pts.length;
@@ -134,11 +135,20 @@ function _dxfCountConcaveCorners(rings) {
       const prev = pts[(i + n - 1) % n];
       const cur = pts[i];
       const next = pts[(i + 1) % n];
-      const ax = cur[0] - prev[0];
-      const ay = cur[1] - prev[1];
-      const bx = next[0] - cur[0];
-      const by = next[1] - cur[1];
-      if (ax * by - ay * bx < -1e-6) count++;
+      const e1x = cur[0] - prev[0];
+      const e1y = cur[1] - prev[1];
+      const e2x = next[0] - cur[0];
+      const e2y = next[1] - cur[1];
+      const l1 = Math.hypot(e1x, e1y);
+      const l2 = Math.hypot(e2x, e2y);
+      if (l1 <= 1e-9 || l2 <= 1e-9) continue;
+      const u1x = e1x / l1;
+      const u1y = e1y / l1;
+      const u2x = e2x / l2;
+      const u2y = e2y / l2;
+      const crossU = u1x * u2y - u1y * u2x;
+      const dotU = u1x * u2x + u1y * u2y;
+      if (crossU < -0.7 && dotU < 0.26 && l1 >= minEdge && l2 >= minEdge) count++;
     }
   }
   return count;
@@ -172,7 +182,7 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const pushCrossSection = (rawCs, offsetX, offsetY, outerLayer, labelName) => {
     const rawRings = hasDogbone ? _dxfExtractCrossSectionRings(rawCs) : null;
     const rawVertCount = rawRings ? rawRings.reduce((acc, r) => acc + r.pts.length, 0) : 0;
-    const rawConcave = rawRings ? _dxfCountConcaveCorners(rawRings) : 0;
+    const rawConcave = rawRings ? _dxfCountConcaveCorners(rawRings, toolRadius) : 0;
     const cs = maybeCompensate(rawCs);
     const rings = _dxfExtractCrossSectionRings(cs);
     if (rings.length === 0) return null;
@@ -384,6 +394,12 @@ export function checkDxfClearance(sheetNest, dxfOpts = {}) {
 
 export function exportDXF(source, opts = {}, polyApi = null) {
   const api = polyApi || opts.poly || null;
+  const useInches = String(opts?.dxfUnits || 'mm').toLowerCase() === 'in'
+    || (opts?.units === 'in_frac' && opts?.scaleToInches === true);
+  const unitScale = useInches ? (1 / 25.4) : 1;
+  const insunits = useInches ? 1 : 4;
+  const measurement = useInches ? 0 : 1;
+  const unitDesc = useInches ? 'inches' : 'millimeters';
   const scene = _dxfCollectScene(source, opts, api);
   const layers = _dxfCollectLayers(scene);
   const bb = scene.bbox;
@@ -396,8 +412,8 @@ export function exportDXF(source, opts = {}, polyApi = null) {
     }
   }
 
-  // Use Blood-native AC1009 DXF emitter when poly kernel is available and no custom layers require override.
-  const canUseBlood = Boolean(api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
+  // Use Blood-native AC1009 DXF emitter when poly kernel is available, output is mm, and no custom layers require override.
+  const canUseBlood = Boolean(!useInches && api && typeof api.writeDXF2D === 'function' && layers.length === _dxfDefaultLayers.length);
   if (canUseBlood) {
     const nonSheet = scene.polylines.filter((pl) => pl.layer !== 'SHEET' || scene.sheetRects.length === 0);
     let dxf = api.writeDXF2D(nonSheet, scene.sheetRects);
@@ -435,22 +451,22 @@ export function exportDXF(source, opts = {}, polyApi = null) {
 
   if (compComment) push(999, compComment);
   if (clearanceComment) push(999, clearanceComment);
-  push(999, 'blood-forge AutoCAD R12 (AC1009) DXF - $INSUNITS = 4 (millimeters)');
+  push(999, `blood-forge AutoCAD R12 (AC1009) DXF - $INSUNITS = ${insunits} (${unitDesc})`);
   push(0, 'SECTION');
   push(2, 'HEADER');
   push(9, '$ACADVER');
   push(1, 'AC1009');
   push(9, '$INSUNITS');
-  push(70, 4);
+  push(70, insunits);
   push(9, '$MEASUREMENT');
-  push(70, 1);
+  push(70, measurement);
   push(9, '$EXTMIN');
-  push(10, _dxfFmt(bb.minX));
-  push(20, _dxfFmt(bb.minY));
+  push(10, _dxfFmt(bb.minX * unitScale));
+  push(20, _dxfFmt(bb.minY * unitScale));
   push(30, '0');
   push(9, '$EXTMAX');
-  push(10, _dxfFmt(bb.maxX));
-  push(20, _dxfFmt(bb.maxY));
+  push(10, _dxfFmt(bb.maxX * unitScale));
+  push(20, _dxfFmt(bb.maxY * unitScale));
   push(30, '0');
   push(0, 'ENDSEC');
 
@@ -496,8 +512,8 @@ export function exportDXF(source, opts = {}, polyApi = null) {
     for (let j = 0; j < pl.pts.length; j++) {
       push(0, 'VERTEX');
       push(8, pl.layer);
-      push(10, _dxfFmt(pl.pts[j][0]));
-      push(20, _dxfFmt(pl.pts[j][1]));
+      push(10, _dxfFmt(pl.pts[j][0] * unitScale));
+      push(20, _dxfFmt(pl.pts[j][1] * unitScale));
       push(30, '0');
     }
     push(0, 'SEQEND');
@@ -507,14 +523,14 @@ export function exportDXF(source, opts = {}, polyApi = null) {
     const t = scene.texts[i];
     push(0, 'TEXT');
     push(8, t.layer);
-    push(10, _dxfFmt(t.x));
-    push(20, _dxfFmt(t.y));
+    push(10, _dxfFmt(t.x * unitScale));
+    push(20, _dxfFmt(t.y * unitScale));
     push(30, '0');
-    push(40, _dxfFmt(t.height));
+    push(40, _dxfFmt(t.height * unitScale));
     push(1, t.text);
     push(72, 1);
-    push(11, _dxfFmt(t.x));
-    push(21, _dxfFmt(t.y));
+    push(11, _dxfFmt(t.x * unitScale));
+    push(21, _dxfFmt(t.y * unitScale));
     push(31, '0');
     push(73, 2);
   }

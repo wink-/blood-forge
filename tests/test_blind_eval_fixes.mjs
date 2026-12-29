@@ -1168,7 +1168,7 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   assert.equal(cnc.detachedParts.length, 0, `Floor-seated CNC kit must not flag detachedParts: ${JSON.stringify(cnc.detachedParts)}`);
   assert.ok(Math.abs(cnc.sheetNest.wastePct - cnc.sheetNest.sheets[0].wastePct) < 0.05, `wastePct mismatch: overall=${cnc.sheetNest.wastePct} vs sheet0=${cnc.sheetNest.sheets[0].wastePct}`);
   const narrowSvg = cnc.toSheetNestSVG({ width: 560, columns: 1 });
-  assert.ok(narrowSvg.includes('Kerf: 3.175 mm'), `Expected exact 3-decimal kerf in SVG footer`);
+  assert.ok(narrowSvg.includes('Part spacing: 3.175 mm'), `Expected exact 3-decimal part spacing in SVG footer`);
   const hasRot15 = cnc.sheetNest.sheets.some((sh) => sh.placements.some((p) => p.rotated || Math.abs((p.rotDeg || 0) % 360) > 1e-4));
   assert.equal(narrowSvg.includes('>Rotated<'), hasRot15, `Polygon nest SVG Rotated legend must match rotated=${hasRot15}`);
   assert.ok(!narrowSvg.includes('Rotated 90°'), `Polygon nest SVG must not label rotation as Rotated 90°`);
@@ -3691,8 +3691,8 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
         ...pinBracketSpec('shs_1x1x0083'),
         fea: { ...pinBracketSpec('shs_1x1x0083').fea, loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -2500, caseName: 'Lift' }] },
         poses: {
-          deployed: { arm_solid: { pivot: [26, 580, 0], rotate: [0, 0, 0] } },
-          folded: { arm_solid: { pivot: [26, 580, 0], rotate: [0, 0, -90] } },
+          deployed: { arm_solid: { pivot: [26, 560, 0], rotate: [0, 0, 0] } },
+          folded: { arm_solid: { pivot: [26, 560, 0], rotate: [0, 0, -90] } },
         },
       };
       const v2Spec = {
