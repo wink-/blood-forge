@@ -99,6 +99,36 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     }
     return '—';
   };
+  const fmtDisp = (mm) => {
+    if (!_pkIsNum(mm)) return '—';
+    const n = Number(mm);
+    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
+    if (unitMode === 'both') return `${n.toFixed(2)} mm (${(n / 25.4).toFixed(3)}")`;
+    return `${n.toFixed(2)} mm`;
+  };
+  const fmtDispCell = (mm) => {
+    if (!_pkIsNum(mm)) return '—';
+    const n = Number(mm);
+    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
+    if (unitMode === 'both') return `${n.toFixed(2)} (${(n / 25.4).toFixed(3)}")`;
+    return `${n.toFixed(2)}`;
+  };
+  const fmtSmallDim = (mm) => {
+    if (!_pkIsNum(mm)) return '—';
+    const n = Number(mm);
+    const denom = Math.max(fracDenom, 32);
+    if (unitMode === 'in_frac') return formatInchesFrac(n, denom);
+    if (unitMode === 'both') return `${n.toFixed(2).replace(/\.?0+$/, '')}mm (${formatInchesFrac(n, denom)})`;
+    return `${mm}mm`;
+  };
+  const fmtWallDim = (mm) => {
+    if (!_pkIsNum(mm)) return '—';
+    const n = Number(mm);
+    const denom = Math.max(fracDenom, 32);
+    if (unitMode === 'in_frac') return formatInchesFrac(n, denom);
+    if (unitMode === 'both') return `${n.toFixed(2)}mm (${formatInchesFrac(n, denom)})`;
+    return `${n.toFixed(2)}mm`;
+  };
   const title = r.title || spec?.title || 'blood-forge Build';
   const domain = r.domain || spec?.kind || 'generic';
   const ok = Boolean(r.ok);
@@ -128,9 +158,12 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   lines.push(`- **Domain:** \`${domain}\``);
   lines.push(`- **Coordinate System:** Right-handed Y-up (\`+Y\` vertical, millimeters)`);
 
-  // Envelope summary (mm + in), excluding non-exportable reference parts when exportable parts exist.
-  if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0) {
-    const envParts = r.partsSummary.filter((p) => p.exportable !== false);
+  // Envelope summary (mm + in): prefer exact raw float r.envelopeMm over 0.1mm-rounded partsSummary bounds.
+  let baseEnv = null;
+  if (Array.isArray(r.envelopeMm) && r.envelopeMm.length === 3 && r.envelopeMm.every(_pkIsNum)) {
+    baseEnv = r.envelopeMm.map(Number);
+  } else if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0) {
+    const envParts = r.partsSummary.filter((p) => p.exportable !== false && p.role !== 'keepout');
     const boundParts = envParts.length > 0 ? envParts : r.partsSummary;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -142,9 +175,12 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
         maxX = Math.max(maxX, p.max[0]); maxY = Math.max(maxY, p.max[1]); maxZ = Math.max(maxZ, p.max[2]);
       }
     }
-    if (Number.isFinite(minX)) {
-      lines.push(`- **Envelope (X × Y × Z):** ${fmtLen(maxX - minX)} × ${fmtLen(maxY - minY)} × ${fmtLen(maxZ - minZ)}`);
+    if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY) && Number.isFinite(minZ) && Number.isFinite(maxZ)) {
+      baseEnv = [maxX - minX, maxY - minY, maxZ - minZ];
     }
+  }
+  if (baseEnv) {
+    lines.push(`- **Envelope (X × Y × Z):** ${fmtLen(baseEnv[0])} × ${fmtLen(baseEnv[1])} × ${fmtLen(baseEnv[2])}`);
   } else if (metrics.dimensionsMm) {
     if (unitMode === 'in_frac' || unitMode === 'both') {
       lines.push(`- **Dimensions:** ${fmtDimsStr(metrics.dimensionsMm)}`);
@@ -212,7 +248,9 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     lines.push('| ---: | --- | --- | --- | ---: |');
     r.partsSummary.forEach((p, idx) => {
       const sz = fmtSize3(p.size);
-      const refTag = p.exportable === false ? ' *(ref)*' : '';
+      const refTag = p.role === 'keepout'
+        ? ' *(keep-out)*'
+        : (p.exportable === false ? ' *(ref)*' : '');
       lines.push(`| ${idx + 1} | \`${_pkEsc(p.name)}\`${refTag} | ${_pkEsc(p.material || 'generic')} | ${sz} | ${p.volumeCm3 !== undefined ? Number(p.volumeCm3).toFixed(2) : '—'} |`);
     });
     lines.push('');
@@ -234,7 +272,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF.toFixed(2)}${bGov}`);
         }
       }
-      lines.push(`- **Max Deflection:** ${s.maxDisp.toFixed(2)} mm`);
+      lines.push(`- **Max Deflection:** ${fmtDisp(s.maxDisp)}`);
       lines.push(`- **Frame Mass:** ${s.totalMassKg.toFixed(2)} kg`);
       const hotspots = r.feaHotspots || r.fea.hotspots || [];
       if (hotspots.length > 0) {
@@ -247,17 +285,20 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       }
       const env = r.feaEnvelopes || r.fea.envelopes;
       if (env && Array.isArray(env.combos) && env.combos.length > 0) {
+        const dispCol = unitMode === 'in_frac'
+          ? 'Max Disp (in)'
+          : (unitMode === 'both' ? 'Max Disp (mm / in)' : 'Max Disp (mm)');
         lines.push('');
         lines.push('### Load Combination Envelopes');
         lines.push('');
-        lines.push('| Load Combo | Max Disp (mm) | Peak σvM (MPa) | Min Yield SF | Min Buckling SF | Gov. Stress Member |');
+        lines.push(`| Load Combo | ${dispCol} | Peak σvM (MPa) | Min Yield SF | Min Buckling SF | Gov. Stress Member |`);
         lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
         for (const c of env.combos) {
           const star = c.name === env.governingStressCombo ? ' ★' : '';
           const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember)
             ? 'N/A (999)'
             : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`;
-          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${c.maxDisp.toFixed(2)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
+          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDispCell(c.maxDisp)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
         }
       }
       const joints = r.feaJoints || r.fea.joints;
@@ -290,15 +331,15 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           if (hasSpecCol) {
             const specParts = [];
             if (jt.type === 'weld' && jt.legMm !== undefined) {
-              specParts.push(`${jt.legMm}mm ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`);
+              specParts.push(`${fmtSmallDim(jt.legMm)} ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`);
             } else if (jt.type === 'bolt' && jt.diaMm !== undefined) {
-              specParts.push(`${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim());
+              specParts.push(`${jt.count || 1}×Ø${fmtSmallDim(jt.diaMm)} ${jt.grade || ''}`.trim());
             } else if (jt.type === 'pin' && jt.diaMm !== undefined) {
               const spTxt = _pkIsNum(jt.shearPlanes) ? ` (${jt.shearPlanes}-shear)` : '';
-              specParts.push(`${jt.count || 1}×Ø${jt.diaMm}mm pin${spTxt}${jt.grade ? ` ${jt.grade}` : ''}`.trim());
+              specParts.push(`${jt.count || 1}×Ø${fmtSmallDim(jt.diaMm)} pin${spTxt}${jt.grade ? ` ${jt.grade}` : ''}`.trim());
             }
-            if (_pkIsNum(jt.plateThickMm)) specParts.push(`plate ${Number(jt.plateThickMm)}mm`);
-            if (_pkIsNum(jt.minConnectedWallMm)) specParts.push(`min wall ${Number(jt.minConnectedWallMm).toFixed(2)}mm`);
+            if (_pkIsNum(jt.plateThickMm)) specParts.push(`plate ${fmtSmallDim(Number(jt.plateThickMm))}`);
+            if (_pkIsNum(jt.minConnectedWallMm)) specParts.push(`min wall ${fmtWallDim(jt.minConnectedWallMm)}`);
             row.push(_pkEsc(specParts.length > 0 ? specParts.join(', ') : '—'));
           }
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
@@ -333,22 +374,86 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     ? r.poseSummary
     : ((r.poses && typeof r.poses === 'object' && Object.keys(r.poses).length > 0) ? r.poses : null);
   if (poseSource) {
+    const poseEntries = Object.entries(poseSource);
+    const hasLinkages = poseEntries.some(([, pInfo]) => (
+      (Array.isArray(pInfo?.linkages) && pInfo.linkages.length > 0)
+      || (Array.isArray(pInfo?.strokeViolations) && pInfo.strokeViolations.length > 0)
+    ));
     const poseDimCol = unitMode === 'in_frac' ? 'Dimensions (in)' : (unitMode === 'both' ? 'Dimensions' : 'Dimensions (mm)');
     lines.push('## Mechanism Poses');
     lines.push('');
-    lines.push(`| Pose | ${poseDimCol} | Interference Pairs | Status |`);
-    lines.push('| --- | --- | --- | :---: |');
-    for (const [poseName, pInfo] of Object.entries(poseSource)) {
+    const pCols = ['Pose', poseDimCol, 'Interference Pairs'];
+    const pAlign = ['---', '---', '---'];
+    if (hasLinkages) { pCols.push('Linkages / Stroke'); pAlign.push('---'); }
+    pCols.push('Status'); pAlign.push(':---:');
+    lines.push(`| ${pCols.join(' | ')} |`);
+    lines.push(`| ${pAlign.join(' | ')} |`);
+    for (const [poseName, pInfo] of poseEntries) {
       const pObj = pInfo || {};
       const pInters = Array.isArray(pObj.interferences) ? pObj.interferences : [];
       const pInterCount = _pkIsNum(pObj.interferenceCount) ? Number(pObj.interferenceCount) : pInters.length;
-      const pOk = pObj.ok !== undefined ? Boolean(pObj.ok) : pInterCount === 0;
-      const pStatus = pOk && pInterCount === 0 ? 'PASS' : 'CHECK';
-      const pDims = fmtDimsStr(pObj.dimensionsMm);
-      const interLabel = pInterCount === 0
-        ? '0 (Clear)'
-        : `${pInterCount}${pInters.length > 0 ? ` (${pInters.slice(0, 2).map((it) => `${it.partA}×${it.partB}`).join(', ')}${pInters.length > 2 ? ', …' : ''})` : ''}`;
-      lines.push(`| \`${_pkEsc(poseName)}\` | ${_pkEsc(pDims)} | ${_pkEsc(interLabel)} | ${pStatus} |`);
+      const sw = Array.isArray(pObj.sweepInterferences) ? pObj.sweepInterferences : [];
+      const violations = Array.isArray(pObj.strokeViolations) ? pObj.strokeViolations : [];
+      const sweepSteps = _pkIsNum(pObj.sweepSteps) ? Number(pObj.sweepSteps) : 0;
+      const pOk = pObj.ok !== undefined
+        ? Boolean(pObj.ok)
+        : (pInterCount === 0 && sw.length === 0 && violations.length === 0);
+      const pStatus = (pOk && pInterCount === 0 && sw.length === 0 && violations.length === 0) ? 'PASS' : 'CHECK';
+      const pDims = (Array.isArray(pObj.sizeMm) && pObj.sizeMm.length === 3 && pObj.sizeMm.every(_pkIsNum))
+        ? `${fmtLen(pObj.sizeMm[0])} × ${fmtLen(pObj.sizeMm[1])} × ${fmtLen(pObj.sizeMm[2])}`
+        : fmtDimsStr(pObj.dimensionsMm);
+      const fmtPairList = (arr) => {
+        const valid = arr.filter((it) => it && (it.partA || it.partB));
+        return valid.slice(0, 2).map((it) => `${it.partA}×${it.partB}`).join(', ') + (valid.length > 2 ? ', …' : '');
+      };
+      const swNote = (() => {
+        if (sw.length === 0) return '';
+        const firstT = _pkIsNum(sw[0]?.firstT) ? ` @ t=${Number(sw[0].firstT).toFixed(2)}` : '';
+        const swPairs = fmtPairList(sw);
+        return `${sw.length} mid-travel${firstT}${swPairs ? ` (${swPairs})` : ''}`;
+      })();
+      let interLabel;
+      if (pInterCount === 0 && sw.length === 0) {
+        interLabel = sweepSteps >= 2 ? `0 (Clear, ${sweepSteps}-step sweep)` : '0 (Clear)';
+      } else if (pInterCount === 0) {
+        interLabel = `0 end; ${swNote}`;
+      } else {
+        const endPairs = pInters.length > 0 ? fmtPairList(pInters) : '';
+        interLabel = `${pInterCount}${endPairs ? ` (${endPairs})` : ''}${swNote ? `; ${swNote}` : ''}`;
+      }
+      const pRow = [`\`${_pkEsc(poseName)}\``, _pkEsc(pDims), _pkEsc(interLabel)];
+      if (hasLinkages) {
+        const lkList = Array.isArray(pObj.linkages) ? pObj.linkages : [];
+        const fmtViolKind = (k) => (k === 'bottom_out' ? 'BOTTOM-OUT' : (k === 'over_stroke' ? 'OVER-STROKE' : String(k || 'LIMIT').toUpperCase().replace(/_/g, '-')));
+        const lkParts = [];
+        for (const lk of lkList) {
+          const lkName = lk?.part || lk?.name || 'linkage';
+          const lkViols = violations.filter((v) => v && v.part === lkName);
+          const vLabels = Array.from(new Set(lkViols.map((v) => fmtViolKind(v.kind))));
+          let stTxt = 'ok';
+          if (vLabels.length > 0) stTxt = vLabels.join('/');
+          else if (lk?.status === 'bottom_out' || lk?.status === 'over_stroke') stTxt = fmtViolKind(lk.status);
+          else if (lk?.ok === false) stTxt = 'LIMIT';
+          const minObs = _pkIsNum(lk?.minObservedMm) ? Number(lk.minObservedMm) : null;
+          const maxObs = _pkIsNum(lk?.maxObservedMm) ? Number(lk.maxObservedMm) : null;
+          if (minObs !== null && maxObs !== null) {
+            lkParts.push(`${lkName}: ${fmtLen(minObs)}–${fmtLen(maxObs)} (${stTxt})`);
+          } else if (_pkIsNum(lk?.lengthMm)) {
+            lkParts.push(`${lkName}: ${fmtLen(lk.lengthMm)} (${stTxt})`);
+          } else {
+            lkParts.push(`${lkName}: ${stTxt}`);
+          }
+        }
+        if (lkParts.length === 0 && violations.length > 0) {
+          for (const v of violations) {
+            const vName = v?.part || 'linkage';
+            lkParts.push(`${vName}: ${fmtViolKind(v?.kind)}`);
+          }
+        }
+        pRow.push(_pkEsc(lkParts.length > 0 ? lkParts.join('; ') : '—'));
+      }
+      pRow.push(pStatus);
+      lines.push(`| ${pRow.join(' | ')} |`);
     }
     lines.push('');
   }
@@ -470,6 +575,64 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     if (domain === 'steel_frame') {
       lines.push('*Lengths are node-to-node centerlines; deduct half-width or add cope/miter allowance at intersecting joints.*');
     }
+    lines.push('');
+    const cutGroups = new Map();
+    let clHasSection = false;
+    let clHasMiter = false;
+    for (const st of cl.sticks) {
+      const sec = st.section ? String(st.section) : '';
+      if (sec) clHasSection = true;
+      for (const c of (st.cuts || [])) {
+        const len = Number(c.length);
+        if (!Number.isFinite(len)) continue;
+        const ms = Number(c.miterStart || 0) || 0;
+        const me = Number(c.miterEnd || 0) || 0;
+        if (ms !== 0 || me !== 0) clHasMiter = true;
+        const key = `${sec}\0${Math.round(len * 10)}\0${ms}\0${me}`;
+        let g = cutGroups.get(key);
+        if (!g) {
+          g = { section: sec, lengthMm: len, miterStart: ms, miterEnd: me, qty: 0, labelCounts: new Map() };
+          cutGroups.set(key, g);
+        }
+        g.qty += 1;
+        const lbl = String(c.label ?? '').trim() || 'cut';
+        g.labelCounts.set(lbl, (g.labelCounts.get(lbl) || 0) + 1);
+      }
+    }
+    if (cutGroups.size > 0) {
+      const sortedGroups = Array.from(cutGroups.values()).sort((a, b) => (
+        (b.qty - a.qty)
+        || (b.lengthMm - a.lengthMm)
+        || a.section.localeCompare(b.section)
+        || (a.miterStart - b.miterStart)
+        || (a.miterEnd - b.miterEnd)
+      ));
+      const cbCols = ['Qty', 'Length'];
+      const cbAlign = ['---:', '---:'];
+      if (clHasSection) { cbCols.push('Section'); cbAlign.push('---'); }
+      if (clHasMiter) { cbCols.push('Miter'); cbAlign.push('---'); }
+      cbCols.push('Parts'); cbAlign.push('---');
+      lines.push('### Batch Stop-Block Cut Summary');
+      lines.push('');
+      lines.push(`| ${cbCols.join(' | ')} |`);
+      lines.push(`| ${cbAlign.join(' | ')} |`);
+      for (const g of sortedGroups) {
+        const gLenStr = unitMode ? fmtLen(g.lengthMm) : `${Math.round(g.lengthMm)} mm`;
+        const partEntries = Array.from(g.labelCounts.entries());
+        const maxLabels = 6;
+        const shownParts = partEntries.slice(0, maxLabels).map(([lbl, cnt]) => (cnt > 1 ? `${lbl} ×${cnt}` : lbl));
+        if (partEntries.length > maxLabels) {
+          shownParts.push(`+${partEntries.length - maxLabels} more`);
+        }
+        const cbRow = [String(g.qty), _pkEsc(gLenStr)];
+        if (clHasSection) cbRow.push(_pkEsc(g.section || '—'));
+        if (clHasMiter) cbRow.push(_pkEsc((g.miterStart || g.miterEnd) ? `${g.miterStart}°/${g.miterEnd}°` : '0°/0°'));
+        cbRow.push(_pkEsc(shownParts.join(', ')));
+        lines.push(`| ${cbRow.join(' | ')} |`);
+      }
+      lines.push('');
+    }
+    lines.push('### Stick-by-Stick Cut Plan');
     lines.push('');
     for (const st of cl.sticks) {
       const secTag = st.section ? ` [${st.section}]` : '';

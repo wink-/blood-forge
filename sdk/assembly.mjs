@@ -19,17 +19,30 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let sheetSpec = null;
   let balSpec = null;
   let posesSpec = null;
+  let posesOpts = {};
   let bomItems = opts.bom || [];
 
   const api = {
     add(solid, entryOpts = {}) {
       if (!solid) return api;
+      const rawRole = entryOpts.role !== undefined ? entryOpts.role : solid.role;
+      const role = (rawRole ? String(rawRole).trim().toLowerCase() : '') || 'part';
+      const isKeepout = role === 'keepout';
+      const exportable = entryOpts.exportable !== undefined ? entryOpts.exportable !== false : !isKeepout;
+      const dfm = entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (isKeepout ? false : exportable);
+      const metaPatch = {};
+      if (entryOpts.name) metaPatch.name = entryOpts.name;
+      if (isKeepout && solid.role !== 'keepout') metaPatch.role = 'keepout';
+      else if (role !== 'part' && solid.role !== role) metaPatch.role = role;
+      else if (entryOpts.role !== undefined && role === 'part' && solid.role) metaPatch.role = null;
+      const storedSolid = Object.keys(metaPatch).length > 0 ? solid.withMeta(metaPatch) : solid;
       entries.push({
-        solid: entryOpts.name ? solid.withMeta({ name: entryOpts.name }) : solid,
-        exportable: entryOpts.exportable !== false,
-        dfm: entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (entryOpts.exportable !== false),
+        solid: storedSolid,
+        role,
+        exportable,
+        dfm,
         allowFloating: entryOpts.allowFloating === true,
-        allowOverlap: entryOpts.allowOverlap === true,
+        allowOverlap: Boolean(entryOpts.allowOverlap),
       });
       return api;
     },
@@ -59,8 +72,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       balSpec = { components, hitchX, axleX };
       return api;
     },
-    withPoses(spec) {
+    withPoses(spec, poseOpts = {}) {
       posesSpec = spec && typeof spec === 'object' ? spec : null;
+      posesOpts = poseOpts && typeof poseOpts === 'object' ? poseOpts : {};
       return api;
     },
     withBom(items) {
@@ -84,6 +98,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const exportParts = [];
       const overhangByPart = [];
       let totalVolMm3 = 0;
+      let nonKeepoutVolMm3 = 0;
       let exportableVolMm3 = 0;
       let exportableMassG = 0;
       let totalTris = 0;
@@ -92,8 +107,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let allManifold = entries.length > 0;
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let nkMinX = Infinity, nkMinY = Infinity, nkMinZ = Infinity;
+      let nkMaxX = -Infinity, nkMaxY = -Infinity, nkMaxZ = -Infinity;
+      let nkEnvCount = 0;
       let exMinX = Infinity, exMinY = Infinity, exMinZ = Infinity;
       let exMaxX = -Infinity, exMaxY = -Infinity, exMaxZ = -Infinity;
+      let exEnvCount = 0;
 
       let flaggedOverhangTris = 0;
       let severeOverhangTris = 0;
@@ -123,6 +142,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         partReports.push({ name: s.name, ...rep });
         const bmin = rep.bbox.min;
         const bmax = rep.bbox.max;
+        const isKeepout = e.role === 'keepout';
         partsSummary.push({
           name: s.name,
           material: s.material,
@@ -133,6 +153,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           volumeCm3: r2(rep.volumeCm3),
           watertight: rep.isManifold,
           openEdges: rep.openEdges,
+          ...(e.role && e.role !== 'part' ? { role: e.role } : {}),
           ...(e.exportable ? {} : { exportable: false }),
           ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
           ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
@@ -157,6 +178,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         maxX = Math.max(maxX, bmax[0]);
         maxY = Math.max(maxY, bmax[1]);
         maxZ = Math.max(maxZ, bmax[2]);
+        if (!isKeepout) {
+          nonKeepoutVolMm3 += rep.volumeMm3;
+          nkEnvCount++;
+          nkMinX = Math.min(nkMinX, bmin[0]);
+          nkMinY = Math.min(nkMinY, bmin[1]);
+          nkMinZ = Math.min(nkMinZ, bmin[2]);
+          nkMaxX = Math.max(nkMaxX, bmax[0]);
+          nkMaxY = Math.max(nkMaxY, bmax[1]);
+          nkMaxZ = Math.max(nkMaxZ, bmax[2]);
+        }
 
         const needOverhang = e.dfm && (domain === '3d_print' || thresholds.checkOverhang);
         const needDraft = e.dfm && (domain === 'cast_cement' || thresholds.checkDraft);
@@ -195,23 +226,27 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
         partsWithDfm.push({
           solid: s,
+          ...(e.role && e.role !== 'part' ? { role: e.role } : {}),
           overhangRisk: ov ? ov.vertRisk : new Float32Array(s.verts.length / 3),
           draftRisk: dr ? dr.vertRisk : new Float32Array(s.verts.length / 3),
         });
         if (e.exportable) {
           exportParts.push(s);
-          exportableVolMm3 += rep.volumeMm3;
-          exMinX = Math.min(exMinX, bmin[0]);
-          exMinY = Math.min(exMinY, bmin[1]);
-          exMinZ = Math.min(exMinZ, bmin[2]);
-          exMaxX = Math.max(exMaxX, bmax[0]);
-          exMaxY = Math.max(exMaxY, bmax[1]);
-          exMaxZ = Math.max(exMaxZ, bmax[2]);
-          const mKey = String(s.material || '').toLowerCase();
-          const ftKey = String(s.slicerMeta?.filamentType || '').toLowerCase();
-          const rho = matByName.get(mKey) ?? matByName.get(ftKey)
-            ?? (mKey.includes('petg') ? 1.27e-6 : (mKey.includes('tpu') ? 1.21e-6 : (mKey.includes('abs') ? 1.04e-6 : defaultPrintRho)));
-          exportableMassG += rep.volumeMm3 * rho * 1000;
+          if (!isKeepout) {
+            exportableVolMm3 += rep.volumeMm3;
+            exEnvCount++;
+            exMinX = Math.min(exMinX, bmin[0]);
+            exMinY = Math.min(exMinY, bmin[1]);
+            exMinZ = Math.min(exMinZ, bmin[2]);
+            exMaxX = Math.max(exMaxX, bmax[0]);
+            exMaxY = Math.max(exMaxY, bmax[1]);
+            exMaxZ = Math.max(exMaxZ, bmax[2]);
+            const mKey = String(s.material || '').toLowerCase();
+            const ftKey = String(s.slicerMeta?.filamentType || '').toLowerCase();
+            const rho = matByName.get(mKey) ?? matByName.get(ftKey)
+              ?? (mKey.includes('petg') ? 1.27e-6 : (mKey.includes('tpu') ? 1.21e-6 : (mKey.includes('abs') ? 1.04e-6 : defaultPrintRho)));
+            exportableMassG += rep.volumeMm3 * rho * 1000;
+          }
         }
       }
 
@@ -220,7 +255,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const detachedParts = [];
       if (entries.length > 1 && !thresholds.allowFloatingParts) {
         for (let i = 0; i < entries.length; i++) {
-          if (entries[i].allowFloating) continue;
+          if (entries[i].allowFloating || entries[i].role === 'keepout') continue;
           const bi = partReports[i].bbox;
           const plateI = entries[i].solid.slicerMeta?.plate;
           const hasExplicitPlate = plateI !== undefined && plateI !== null;
@@ -230,6 +265,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           let checkedPeers = 0;
           for (let j = 0; j < entries.length; j++) {
             if (i === j) continue;
+            if (entries[j].role === 'keepout') continue;
             // Non-exportable visual/load proxies (e.g. wet_soil_bed, water_surface) must not hold up real structural parts.
             if (entries[i].exportable && !entries[j].exportable) continue;
             checkedPeers++;
@@ -566,8 +602,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           if (entries[i].allowOverlap) continue;
           for (let j = i + 1; j < entries.length; j++) {
             if (entries[j].allowOverlap) continue;
+            if (entries[i].role === 'keepout' && entries[j].role === 'keepout') continue;
             const hit = entries[i].solid.intersects(entries[j].solid, interferenceTolMm);
             if (hit.collides) {
+              const keepoutTag = (entries[i].role === 'keepout' || entries[j].role === 'keepout') ? ' [keepout]' : '';
               interferences.push({
                 partA: entries[i].solid.name,
                 partB: entries[j].solid.name,
@@ -576,7 +614,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 samplePoint: hit.samplePoint,
                 maxPenetration: hit.maxPenetration,
               });
-              warnings.push(`Parts "${entries[i].solid.name}" and "${entries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`}).`);
+              warnings.push(`Parts "${entries[i].solid.name}" and "${entries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`);
               hints.push(`Separate "${entries[i].solid.name}" and "${entries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`);
             }
           }
@@ -591,56 +629,394 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         return Math.abs(d1 - Math.round(d1)) < 1e-9 ? String(Math.round(d1)) : d1.toFixed(1);
       };
 
+      const pairKey = (a, b) => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
+      const mulMat3 = (A, B) => [
+        A[0] * B[0] + A[1] * B[3] + A[2] * B[6], A[0] * B[1] + A[1] * B[4] + A[2] * B[7], A[0] * B[2] + A[1] * B[5] + A[2] * B[8],
+        A[3] * B[0] + A[4] * B[3] + A[5] * B[6], A[3] * B[1] + A[4] * B[4] + A[5] * B[7], A[3] * B[2] + A[4] * B[5] + A[5] * B[8],
+        A[6] * B[0] + A[7] * B[3] + A[8] * B[6], A[6] * B[1] + A[7] * B[4] + A[8] * B[7], A[6] * B[2] + A[7] * B[5] + A[8] * B[8],
+      ];
+      const rodriguesMat = (u0, u1) => {
+        const dot = Math.max(-1, Math.min(1, u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2]));
+        if (dot > 1 - 1e-10) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        if (dot < -1 + 1e-10) {
+          const ref = Math.abs(u0[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+          let ax = u0[1] * ref[2] - u0[2] * ref[1];
+          let ay = u0[2] * ref[0] - u0[0] * ref[2];
+          let az = u0[0] * ref[1] - u0[1] * ref[0];
+          const al = Math.hypot(ax, ay, az) || 1;
+          ax /= al; ay /= al; az /= al;
+          return [
+            2 * ax * ax - 1, 2 * ax * ay, 2 * ax * az,
+            2 * ay * ax, 2 * ay * ay - 1, 2 * ay * az,
+            2 * az * ax, 2 * az * ay, 2 * az * az - 1,
+          ];
+        }
+        const vx = u0[1] * u1[2] - u0[2] * u1[1];
+        const vy = u0[2] * u1[0] - u0[0] * u1[2];
+        const vz = u0[0] * u1[1] - u0[1] * u1[0];
+        const k = 1 / (1 + dot);
+        const vxx = vx * vx, vyy = vy * vy, vzz = vz * vz;
+        const vxy = vx * vy, vxz = vx * vz, vyz = vy * vz;
+        return [
+          1 + k * (-vyy - vzz), -vz + k * vxy, vy + k * vxz,
+          vz + k * vxy, 1 + k * (-vxx - vzz), -vx + k * vyz,
+          -vy + k * vxz, vx + k * vyz, 1 + k * (-vxx - vyy),
+        ];
+      };
+      const makeRigidXform = (ov, baseCenter, t) => {
+        const rot = Array.isArray(ov?.rotate) ? ov.rotate : null;
+        const rx = (Number(rot?.[0] ?? 0) || 0) * t;
+        const ry = (Number(rot?.[1] ?? 0) || 0) * t;
+        const rz = (Number(rot?.[2] ?? 0) || 0) * t;
+        const tr = Array.isArray(ov?.translate) ? ov.translate : null;
+        const tx = (Number(tr?.[0] ?? 0) || 0) * t;
+        const ty = (Number(tr?.[1] ?? 0) || 0) * t;
+        const tz = (Number(tr?.[2] ?? 0) || 0) * t;
+        const hasRot = Math.abs(rx) > 1e-12 || Math.abs(ry) > 1e-12 || Math.abs(rz) > 1e-12;
+        const hasTr = Math.abs(tx) > 1e-12 || Math.abs(ty) > 1e-12 || Math.abs(tz) > 1e-12;
+        let px = 0, py = 0, pz = 0;
+        if (hasRot) {
+          if (ov.pivot === 'center') {
+            px = baseCenter[0]; py = baseCenter[1]; pz = baseCenter[2];
+          } else if (Array.isArray(ov.pivot)) {
+            px = Number(ov.pivot[0] ?? 0) || 0;
+            py = Number(ov.pivot[1] ?? 0) || 0;
+            pz = Number(ov.pivot[2] ?? 0) || 0;
+          }
+        }
+        const hasPivot = hasRot && (Math.abs(px) > 1e-12 || Math.abs(py) > 1e-12 || Math.abs(pz) > 1e-12);
+        const moved = Math.abs(rx) > 1e-9 || Math.abs(ry) > 1e-9 || Math.abs(rz) > 1e-9
+          || Math.abs(tx) > 1e-9 || Math.abs(ty) > 1e-9 || Math.abs(tz) > 1e-9;
+        const cx = Math.cos((rx * Math.PI) / 180), sx = Math.sin((rx * Math.PI) / 180);
+        const cy = Math.cos((ry * Math.PI) / 180), sy = Math.sin((ry * Math.PI) / 180);
+        const cz = Math.cos((rz * Math.PI) / 180), sz = Math.sin((rz * Math.PI) / 180);
+        const xformPt = (pt) => {
+          let x = Number(pt[0] ?? 0) || 0;
+          let y = Number(pt[1] ?? 0) || 0;
+          let z = Number(pt[2] ?? 0) || 0;
+          if (hasRot) {
+            if (hasPivot) { x -= px; y -= py; z -= pz; }
+            if (Math.abs(rx) > 1e-12) { const ny = y * cx - z * sx; const nz = y * sx + z * cx; y = ny; z = nz; }
+            if (Math.abs(ry) > 1e-12) { const nx = x * cy + z * sy; const nz = -x * sy + z * cy; x = nx; z = nz; }
+            if (Math.abs(rz) > 1e-12) { const nx = x * cz - y * sz; const ny = x * sz + y * cz; x = nx; y = ny; }
+            if (hasPivot) { x += px; y += py; z += pz; }
+          }
+          if (hasTr) { x += tx; y += ty; z += tz; }
+          return [x, y, z];
+        };
+        const applyToSolid = (solid) => {
+          let ps = solid;
+          if (hasRot) {
+            if (hasPivot) ps = ps.translate(-px, -py, -pz);
+            if (Math.abs(rx) > 1e-12) ps = ps.rotateX(rx);
+            if (Math.abs(ry) > 1e-12) ps = ps.rotateY(ry);
+            if (Math.abs(rz) > 1e-12) ps = ps.rotateZ(rz);
+            if (hasPivot) ps = ps.translate(px, py, pz);
+          }
+          if (hasTr) ps = ps.translate(tx, ty, tz);
+          return ps;
+        };
+        return { xformPt, applyToSolid, moved };
+      };
+      const baseCenterByPart = new Map();
+      const entryIndexByName = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        const b = partReports[i].bbox;
+        const bc = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, (b.min[2] + b.max[2]) * 0.5];
+        baseCenterByPart.set(entries[i].solid.name, bc);
+        entryIndexByName.set(entries[i].solid.name, i);
+      }
+      const identityPt = (pt) => [Number(pt[0] ?? 0) || 0, Number(pt[1] ?? 0) || 0, Number(pt[2] ?? 0) || 0];
+      const resolveAnchor = (anc, xformPtByPart) => {
+        if (Array.isArray(anc)) {
+          const p = [Number(anc[0] ?? 0) || 0, Number(anc[1] ?? 0) || 0, Number(anc[2] ?? 0) || 0];
+          return { p0: p, pt: p };
+        }
+        if (anc && typeof anc === 'object') {
+          const partName = anc.part;
+          const xf = (partName && xformPtByPart.get(partName)) || identityPt;
+          let p0;
+          if (Array.isArray(anc.point)) {
+            p0 = [Number(anc.point[0] ?? 0) || 0, Number(anc.point[1] ?? 0) || 0, Number(anc.point[2] ?? 0) || 0];
+          } else {
+            const bc = (partName && baseCenterByPart.get(partName)) || [0, 0, 0];
+            const loc = Array.isArray(anc.local) ? anc.local : [0, 0, 0];
+            p0 = [bc[0] + (Number(loc[0] ?? 0) || 0), bc[1] + (Number(loc[1] ?? 0) || 0), bc[2] + (Number(loc[2] ?? 0) || 0)];
+          }
+          return { p0, pt: xf(p0) };
+        }
+        return { p0: [0, 0, 0], pt: [0, 0, 0] };
+      };
+      const applyLinkageXform = (solid, A0, B0, A1, B1, mat9, u1, endMode, offsetA, offsetB) => {
+        let pivot0, pivot1;
+        if (endMode === 'b') {
+          pivot0 = B0;
+          pivot1 = [B1[0] - offsetB * u1[0], B1[1] - offsetB * u1[1], B1[2] - offsetB * u1[2]];
+        } else if (endMode === 'mid') {
+          pivot0 = [(A0[0] + B0[0]) * 0.5, (A0[1] + B0[1]) * 0.5, (A0[2] + B0[2]) * 0.5];
+          pivot1 = [(A1[0] + B1[0]) * 0.5, (A1[1] + B1[1]) * 0.5, (A1[2] + B1[2]) * 0.5];
+        } else {
+          pivot0 = A0;
+          pivot1 = [A1[0] + offsetA * u1[0], A1[1] + offsetA * u1[1], A1[2] + offsetA * u1[2]];
+        }
+        return solid
+          .translate(-pivot0[0], -pivot0[1], -pivot0[2])
+          .transform3x3(mat9)
+          .translate(pivot1[0], pivot1[1], pivot1[2]);
+      };
+      const evalPoseAt = (partOverrides, t) => {
+        const rodPartNames = new Set();
+        for (const e of entries) {
+          const ov = partOverrides[e.solid.name];
+          if (!ov || typeof ov !== 'object') continue;
+          if (ov.visible === false || ov.hidden === true) continue;
+          const tb = ov.trackBetween;
+          if (tb && typeof tb === 'object' && typeof tb.rodPart === 'string' && tb.rodPart) {
+            rodPartNames.add(tb.rodPart);
+          }
+        }
+        const slots = new Array(entries.length).fill(null);
+        const xformPtByPart = new Map();
+        const sleevePairs = new Set();
+        const linkSamples = [];
+
+        // Pass 1: rigid transforms (skip trackBetween bodies and targeted rodParts).
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const name = e.solid.name;
+          const ov = partOverrides[name];
+          if (ov && typeof ov === 'object' && (ov.visible === false || ov.hidden === true)) {
+            xformPtByPart.set(name, identityPt);
+            continue;
+          }
+          const hasTrack = Boolean(ov && typeof ov === 'object' && ov.trackBetween && typeof ov.trackBetween === 'object');
+          if (hasTrack || rodPartNames.has(name)) {
+            xformPtByPart.set(name, identityPt);
+            continue;
+          }
+          const bc = baseCenterByPart.get(name) || [0, 0, 0];
+          if (ov && typeof ov === 'object') {
+            const xf = makeRigidXform(ov, bc, t);
+            xformPtByPart.set(name, xf.xformPt);
+            slots[i] = { solid: xf.applyToSolid(e.solid), role: e.role, allowOverlap: e.allowOverlap, moved: xf.moved };
+          } else {
+            xformPtByPart.set(name, identityPt);
+            slots[i] = { solid: e.solid, role: e.role, allowOverlap: e.allowOverlap, moved: false };
+          }
+        }
+
+        // Pass 2: trackBetween linkages and their telescoping rodPart companions.
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const name = e.solid.name;
+          const ov = partOverrides[name];
+          if (!ov || typeof ov !== 'object') continue;
+          if (ov.visible === false || ov.hidden === true) continue;
+          const tb = ov.trackBetween;
+          if (!tb || typeof tb !== 'object') continue;
+
+          const { p0: A0, pt: A1 } = resolveAnchor(tb.a, xformPtByPart);
+          const { p0: B0, pt: B1 } = resolveAnchor(tb.b, xformPtByPart);
+          const v0x = B0[0] - A0[0], v0y = B0[1] - A0[1], v0z = B0[2] - A0[2];
+          const v1x = B1[0] - A1[0], v1y = B1[1] - A1[1], v1z = B1[2] - A1[2];
+          const L0 = Math.hypot(v0x, v0y, v0z);
+          const L1 = Math.hypot(v1x, v1y, v1z);
+          const u0 = L0 > 1e-9 ? [v0x / L0, v0y / L0, v0z / L0] : [1, 0, 0];
+          const u1 = L1 > 1e-9 ? [v1x / L1, v1y / L1, v1z / L1] : u0;
+          const R = (L0 > 1e-9 && L1 > 1e-9) ? rodriguesMat(u0, u1) : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+          const mode = tb.mode === 'stretch' ? 'stretch' : 'rigid';
+          const anchorEnd = tb.anchorEnd === 'b' ? 'b' : (tb.anchorEnd === 'mid' ? 'mid' : 'a');
+          const offsetA = Number(tb.offsetA ?? 0) || 0;
+          const offsetB = Number(tb.offsetB ?? 0) || 0;
+          let mat9 = R;
+          if (mode === 'stretch' && L0 > 1e-9 && L1 > 1e-9) {
+            const s = L1 / L0;
+            const k = s - 1;
+            const S = [
+              1 + k * u1[0] * u1[0], k * u1[0] * u1[1], k * u1[0] * u1[2],
+              k * u1[1] * u1[0], 1 + k * u1[1] * u1[1], k * u1[1] * u1[2],
+              k * u1[2] * u1[0], k * u1[2] * u1[1], 1 + k * u1[2] * u1[2],
+            ];
+            mat9 = mulMat3(S, R);
+          }
+          const linkMoved = Math.hypot(A1[0] - A0[0], A1[1] - A0[1], A1[2] - A0[2]) > 1e-6
+            || Math.hypot(B1[0] - B0[0], B1[1] - B0[1], B1[2] - B0[2]) > 1e-6;
+          slots[i] = {
+            solid: applyLinkageXform(e.solid, A0, B0, A1, B1, mat9, u1, anchorEnd, offsetA, offsetB),
+            role: e.role,
+            allowOverlap: e.allowOverlap,
+            moved: linkMoved,
+          };
+
+          const rodName = (typeof tb.rodPart === 'string' && tb.rodPart) ? tb.rodPart : null;
+          if (rodName && entryIndexByName.has(rodName)) {
+            const rodIdx = entryIndexByName.get(rodName);
+            const rodEntry = entries[rodIdx];
+            const rodOv = partOverrides[rodName];
+            const rodHidden = rodOv && typeof rodOv === 'object' && (rodOv.visible === false || rodOv.hidden === true);
+            if (!rodHidden) {
+              const rodMat9 = mode === 'stretch' ? R : mat9;
+              slots[rodIdx] = {
+                solid: applyLinkageXform(rodEntry.solid, A0, B0, A1, B1, rodMat9, u1, 'b', offsetA, offsetB),
+                role: rodEntry.role,
+                allowOverlap: rodEntry.allowOverlap,
+                moved: linkMoved,
+              };
+              sleevePairs.add(pairKey(name, rodName));
+            }
+          }
+
+          linkSamples.push({
+            part: name,
+            rodPart: rodName,
+            mode,
+            anchorEnd,
+            L0,
+            L1,
+            minLen: tb.minLen !== undefined && tb.minLen !== null && Number.isFinite(Number(tb.minLen)) ? Number(tb.minLen) : null,
+            maxLen: tb.maxLen !== undefined && tb.maxLen !== null && Number.isFinite(Number(tb.maxLen)) ? Number(tb.maxLen) : null,
+            t,
+          });
+        }
+
+        const posedEntries = [];
+        const posedSolids = [];
+        for (let i = 0; i < slots.length; i++) {
+          if (!slots[i]) continue;
+          posedEntries.push(slots[i]);
+          posedSolids.push(slots[i].solid);
+        }
+        return { posedEntries, posedSolids, sleevePairs, linkSamples };
+      };
+
       const poses = {};
       const poseSummary = {};
       let poseInterferences = 0;
+      let totalStrokeViolations = 0;
+      let anyStrokeViolation = false;
       if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
-        for (const [poseName, overrides] of Object.entries(posesSpec)) {
-          if (!overrides || typeof overrides !== 'object') continue;
-          const posedEntries = [];
-          const posedSolids = [];
-          for (const e of entries) {
-            const ov = overrides[e.solid.name];
-            if (ov && (ov.visible === false || ov.hidden === true)) continue;
-            let ps = e.solid;
-            if (ov && typeof ov === 'object') {
-              const rot = Array.isArray(ov.rotate) ? ov.rotate : null;
-              const rx = Number(rot?.[0] ?? 0) || 0;
-              const ry = Number(rot?.[1] ?? 0) || 0;
-              const rz = Number(rot?.[2] ?? 0) || 0;
-              if (Math.abs(rx) > 1e-12 || Math.abs(ry) > 1e-12 || Math.abs(rz) > 1e-12) {
-                let px = 0, py = 0, pz = 0;
-                if (ov.pivot === 'center') {
-                  const bc = ps.bbox().center;
-                  px = bc[0]; py = bc[1]; pz = bc[2];
-                } else if (Array.isArray(ov.pivot)) {
-                  px = Number(ov.pivot[0] ?? 0) || 0;
-                  py = Number(ov.pivot[1] ?? 0) || 0;
-                  pz = Number(ov.pivot[2] ?? 0) || 0;
-                }
-                const hasPivot = Math.abs(px) > 1e-12 || Math.abs(py) > 1e-12 || Math.abs(pz) > 1e-12;
-                if (hasPivot) ps = ps.translate(-px, -py, -pz);
-                if (Math.abs(rx) > 1e-12) ps = ps.rotateX(rx);
-                if (Math.abs(ry) > 1e-12) ps = ps.rotateY(ry);
-                if (Math.abs(rz) > 1e-12) ps = ps.rotateZ(rz);
-                if (hasPivot) ps = ps.translate(px, py, pz);
+        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
+          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
+          const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : posesOpts.sweepSteps;
+          const stepsNum = Number(rawSteps);
+          const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
+          const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
+            ? rawPoseCfg.transforms
+            : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms'));
+
+          const sweepMap = new Map();
+          const linkStatsMap = new Map();
+          const strokeViolMap = new Map();
+          const recordLinkSamples = (samples, isEnd) => {
+            for (const ls of samples) {
+              let rec = linkStatsMap.get(ls.part);
+              if (!rec) {
+                rec = {
+                  part: ls.part,
+                  ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                  mode: ls.mode,
+                  anchorEnd: ls.anchorEnd,
+                  baseLenMm: Number(ls.L0.toFixed(2)),
+                  endLenMm: Number(ls.L1.toFixed(2)),
+                  minObservedMm: ls.L1,
+                  maxObservedMm: ls.L1,
+                  ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
+                  ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
+                };
+                linkStatsMap.set(ls.part, rec);
+              } else {
+                if (ls.L1 < rec.minObservedMm) rec.minObservedMm = ls.L1;
+                if (ls.L1 > rec.maxObservedMm) rec.maxObservedMm = ls.L1;
+                if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
               }
-              const tr = Array.isArray(ov.translate) ? ov.translate : null;
-              const tx = Number(tr?.[0] ?? 0) || 0;
-              const ty = Number(tr?.[1] ?? 0) || 0;
-              const tz = Number(tr?.[2] ?? 0) || 0;
-              if (Math.abs(tx) > 1e-12 || Math.abs(ty) > 1e-12 || Math.abs(tz) > 1e-12) {
-                ps = ps.translate(tx, ty, tz);
+              if (ls.minLen !== null && ls.L1 < ls.minLen - 1e-6) {
+                const vk = `${ls.part}\0bottom_out`;
+                const prev = strokeViolMap.get(vk);
+                if (!prev || ls.L1 < prev.rawLen) {
+                  strokeViolMap.set(vk, {
+                    part: ls.part,
+                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                    kind: 'bottom_out',
+                    actualLen: Number(ls.L1.toFixed(2)),
+                    limitLen: ls.minLen,
+                    atT: Number(ls.t.toFixed(3)),
+                    rawLen: ls.L1,
+                  });
+                }
+              }
+              if (ls.maxLen !== null && ls.L1 > ls.maxLen + 1e-6) {
+                const vk = `${ls.part}\0over_stroke`;
+                const prev = strokeViolMap.get(vk);
+                if (!prev || ls.L1 > prev.rawLen) {
+                  strokeViolMap.set(vk, {
+                    part: ls.part,
+                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                    kind: 'over_stroke',
+                    actualLen: Number(ls.L1.toFixed(2)),
+                    limitLen: ls.maxLen,
+                    atT: Number(ls.t.toFixed(3)),
+                    rawLen: ls.L1,
+                  });
+                }
               }
             }
-            posedEntries.push({ solid: ps, allowOverlap: e.allowOverlap });
-            posedSolids.push(ps);
+          };
+
+          if (steps >= 2) {
+            for (let k = 1; k < steps; k++) {
+              const t = k / steps;
+              const stepRes = evalPoseAt(partOverrides, t);
+              recordLinkSamples(stepRes.linkSamples, false);
+              const se = stepRes.posedEntries;
+              for (let i = 0; i < se.length; i++) {
+                if (se[i].allowOverlap) continue;
+                for (let j = i + 1; j < se.length; j++) {
+                  if (se[j].allowOverlap) continue;
+                  if (!se[i].moved && !se[j].moved) continue;
+                  if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
+                  const pk = pairKey(se[i].solid.name, se[j].solid.name);
+                  if (stepRes.sleevePairs.has(pk)) continue;
+                  const hit = se[i].solid.intersects(se[j].solid, interferenceTolMm);
+                  if (hit.collides) {
+                    const pen = Number(hit.maxPenetration ?? 0) || 0;
+                    const rec = sweepMap.get(pk);
+                    if (!rec) {
+                      sweepMap.set(pk, {
+                        partA: se[i].solid.name,
+                        partB: se[j].solid.name,
+                        firstT: Number(t.toFixed(3)),
+                        worstT: Number(t.toFixed(3)),
+                        maxPenetration: pen,
+                        hitSteps: 1,
+                        samplePoint: hit.samplePoint,
+                      });
+                    } else {
+                      rec.hitSteps += 1;
+                      if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
+                        rec.maxPenetration = pen;
+                        rec.worstT = Number(t.toFixed(3));
+                        rec.samplePoint = hit.samplePoint;
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
+
+          const endRes = evalPoseAt(partOverrides, 1);
+          recordLinkSamples(endRes.linkSamples, true);
+          const posedEntries = endRes.posedEntries;
+          const posedSolids = endRes.posedSolids;
+
           const pInts = [];
           for (let i = 0; i < posedEntries.length; i++) {
             if (posedEntries[i].allowOverlap) continue;
             for (let j = i + 1; j < posedEntries.length; j++) {
               if (posedEntries[j].allowOverlap) continue;
+              if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
+              const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
+              if (endRes.sleevePairs.has(pk)) continue;
               const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
               if (hit.collides) {
                 pInts.push({
@@ -654,26 +1030,79 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               }
             }
           }
+
           let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
           let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
-          for (const ps of posedSolids) {
-            const b = ps.bbox();
+          let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
+          let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
+          let nkPCount = 0;
+          for (const pe of posedEntries) {
+            const b = pe.solid.bbox();
             if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
             if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
             if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
+            if (pe.role !== 'keepout') {
+              nkPCount++;
+              if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
+              if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
+              if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
+            }
           }
-          const poseDims = posedSolids.length > 0 && Number.isFinite(pMinX)
-            ? `${fmtDim(pMaxX - pMinX)} × ${fmtDim(pMaxY - pMinY)} × ${fmtDim(pMaxZ - pMinZ)}`
+          const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
+            ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
+            : (posedSolids.length > 0 && Number.isFinite(pMinX)
+              ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
+              : [0, 0, 0]);
+          const poseDims = posedSolids.length > 0
+            ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
             : '0 × 0 × 0';
-          const poseOk = pInts.length === 0;
-          poses[poseName] = { ok: poseOk, interferenceCount: pInts.length, interferences: pInts, dimensionsMm: poseDims, parts: posedSolids };
-          poseSummary[poseName] = { ok: poseOk, interferenceCount: pInts.length, interferences: pInts, dimensionsMm: poseDims };
-          poseInterferences += pInts.length;
+
+          const sweepPairs = [...sweepMap.values()];
+          const linkages = [...linkStatsMap.values()].map((rec) => ({
+            ...rec,
+            minObservedMm: Number(rec.minObservedMm.toFixed(2)),
+            maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
+          }));
+          const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
+
+          const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
+          const basePoseMeta = {
+            ok: poseOk,
+            interferenceCount: pInts.length,
+            interferences: pInts,
+            dimensionsMm: poseDims,
+            sizeMm,
+            ...(steps >= 2 ? {
+              sweepSteps: steps,
+              sweepInterferenceCount: sweepPairs.length,
+              sweepInterferences: sweepPairs,
+            } : {}),
+            ...(linkages.length > 0 ? { linkages } : {}),
+            ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+          };
+          poses[poseName] = { ...basePoseMeta, parts: posedSolids };
+          poseSummary[poseName] = basePoseMeta;
+          poseInterferences += pInts.length + sweepPairs.length;
+          totalStrokeViolations += strokeViolations.length;
+          if (strokeViolations.length > 0) anyStrokeViolation = true;
+
           if (pInts.length > 0) {
             for (const pi of pInts) {
               warnings.push(`Pose "${poseName}": parts "${pi.partA}" and "${pi.partB}" interfere (${pi.contained ? 'contained' : `${pi.intersectingTris} crossing tri pairs`}).`);
             }
             hints.push(`Adjust pivot, rotate, translate, or part clearance in pose "${poseName}" (or set allowOverlap: true for intentional contact).`);
+          }
+          if (sweepPairs.length > 0) {
+            for (const sw of sweepPairs) {
+              warnings.push(`Pose "${poseName}": swept collision between "${sw.partA}" and "${sw.partB}" (firstT=${sw.firstT}, worstT=${sw.worstT}, maxPen=${Number(sw.maxPenetration).toFixed(2)} mm, ${sw.hitSteps} step(s)).`);
+            }
+            hints.push(`Clear mid-travel interference in pose "${poseName}" by adjusting pivot, path, clearance, or staging motion.`);
+          }
+          if (strokeViolations.length > 0) {
+            for (const sv of strokeViolations) {
+              warnings.push(`Pose "${poseName}": linkage "${sv.part}"${sv.rodPart ? ` (rod "${sv.rodPart}")` : ''} ${sv.kind} at t=${sv.atT} (len=${sv.actualLen} mm vs limit=${sv.limitLen} mm).`);
+            }
+            hints.push(`Adjust anchor locations, travel angle, or minLen/maxLen stroke limits in pose "${poseName}".`);
           }
         }
       }
@@ -720,15 +1149,17 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
           : null;
 
-      const useExBounds = exportParts.length > 0 && Number.isFinite(exMinX);
-      const msx = useExBounds ? (exMaxX - exMinX) : sx;
-      const msy = useExBounds ? (exMaxY - exMinY) : sy;
-      const msz = useExBounds ? (exMaxZ - exMinZ) : sz;
+      const useExBounds = exEnvCount > 0 && Number.isFinite(exMinX);
+      const useNkBounds = !useExBounds && nkEnvCount > 0 && Number.isFinite(nkMinX);
+      const msx = useExBounds ? (exMaxX - exMinX) : (useNkBounds ? (nkMaxX - nkMinX) : sx);
+      const msy = useExBounds ? (exMaxY - exMinY) : (useNkBounds ? (nkMaxY - nkMinY) : sy);
+      const msz = useExBounds ? (exMaxZ - exMinZ) : (useNkBounds ? (nkMaxZ - nkMinZ) : sz);
+      const envelopeMm = entries.length === 0 ? [0, 0, 0] : [msx, msy, msz];
       const metrics = {
         dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${fmtDim(msx)} × ${fmtDim(msy)} × ${fmtDim(msz)}`,
         partCount: entries.length,
         totalTris,
-        volumeCm3: Number(((exportParts.length > 0 ? exportableVolMm3 : totalVolMm3) / 1000).toFixed(2)),
+        volumeCm3: Number(((exEnvCount > 0 ? exportableVolMm3 : (nkEnvCount > 0 ? nonKeepoutVolMm3 : 0)) / 1000).toFixed(2)),
         watertight: allManifold,
         openEdges,
         nonManifoldEdges,
@@ -763,11 +1194,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       if (poseCount > 0) {
         metrics.poseCount = poseCount;
         metrics.poseInterferences = poseInterferences;
+        if (anyStrokeViolation) metrics.strokeViolationCount = totalStrokeViolations;
       }
 
       const ok = allManifold
         && detachedParts.length === 0
-        && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0))
+        && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0 && !anyStrokeViolation))
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
         && (!feaJoints || feaJoints.summary.minJointSF >= minJointSF)
         && (!balance || balance.inSafeBand);
@@ -784,6 +1216,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         detachedParts,
         interferences,
         ...(poseCount > 0 ? { poses, poseSummary } : {}),
+        envelopeMm,
         metrics,
         dfm,
         fea,
@@ -805,6 +1238,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             ok: report.ok,
             domain: report.domain,
             title: report.title,
+            envelopeMm: report.envelopeMm,
             metrics: report.metrics,
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
@@ -892,6 +1326,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         },
         toBlueprintPNG(pngOpts = {}) {
           return renderBlueprintPNG(report, pngOpts, forge.render);
+        },
+        toPoseComparePNG(pcOpts = {}) {
+          return forge.renderPoseComparePNG(report, pcOpts);
         },
         toSheetNestSVG(snOpts = {}) {
           return sheetNest ? renderSheetNestSVG(sheetNest, snOpts) : '';

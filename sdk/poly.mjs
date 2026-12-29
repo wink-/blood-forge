@@ -336,11 +336,32 @@ export function createPolyApi(ex, Catalog = null) {
     return out;
   }
 
+  function normalizeSolidRole(value) {
+    if (value === null || value === undefined || value === '') return undefined;
+    const r = String(value).trim().toLowerCase();
+    if (!r || r === 'part') return undefined;
+    return r;
+  }
+
+  function inferSharedRole(list) {
+    if (!list || list.length === 0) return undefined;
+    const first = normalizeSolidRole(list[0]?.role);
+    for (let i = 1; i < list.length; i++) {
+      if (normalizeSolidRole(list[i]?.role) !== first) return undefined;
+    }
+    return first;
+  }
+
   function mergeSolidMeta(base, override) {
     if (!override) return base;
     const merged = { ...base, ...override };
     if (override.feaMember !== undefined && override.feaMembers === undefined) {
       delete merged.feaMembers;
+    }
+    if (override.role !== undefined) {
+      const normRole = normalizeSolidRole(override.role);
+      if (normRole) merged.role = normRole;
+      else delete merged.role;
     }
     return merged;
   }
@@ -361,6 +382,8 @@ export function createPolyApi(ex, Catalog = null) {
       }
       const feaList = normalizeFeaMembers(meta.feaMembers !== undefined ? meta.feaMembers : meta.feaMember);
       if (feaList.length > 0) this.feaMembers = feaList;
+      const role = normalizeSolidRole(meta.role);
+      if (role) this.role = role;
     }
     withMeta(meta = {}) {
       const m = meta || {};
@@ -373,6 +396,9 @@ export function createPolyApi(ex, Catalog = null) {
       const mergedFea = hasFeaOverride
         ? normalizeFeaMembers(m.feaMembers !== undefined ? m.feaMembers : m.feaMember)
         : normalizeFeaMembers(this.feaMembers);
+      const mergedRole = m.role !== undefined
+        ? normalizeSolidRole(m.role)
+        : normalizeSolidRole(this.role);
       return new Solid(this.verts, this.tris, {
         name: m.name ?? this.name,
         color: m.color ?? this.color,
@@ -383,6 +409,7 @@ export function createPolyApi(ex, Catalog = null) {
         ...(mergedModifier ? { modifierInfo: mergedModifier } : {}),
         ...(Array.isArray(mergedHistory) && mergedHistory.length > 0 ? { modifierHistory: mergedHistory } : {}),
         ...(mergedFea.length > 0 ? { feaMembers: mergedFea } : {}),
+        ...(mergedRole ? { role: mergedRole } : {}),
       });
     }
     withSlicerMeta(slicerMeta) {
@@ -568,7 +595,12 @@ export function createPolyApi(ex, Catalog = null) {
       const mergedFea = (m.feaMembers === undefined && m.feaMember === undefined)
         ? normalizeFeaMembers(list.flatMap((s) => s.feaMembers || []))
         : [];
-      const outMeta = mergedFea.length > 0 ? { ...m, feaMembers: mergedFea } : m;
+      const mergedRole = m.role === undefined ? inferSharedRole(list) : undefined;
+      const outMeta = {
+        ...m,
+        ...(mergedFea.length > 0 ? { feaMembers: mergedFea } : {}),
+        ...(mergedRole ? { role: mergedRole } : {}),
+      };
       return new Solid(verts, tris, outMeta);
     }
     static unionAll(solids, meta = {}) {
@@ -577,7 +609,11 @@ export function createPolyApi(ex, Catalog = null) {
       const mergedFea = (m.feaMembers === undefined && m.feaMember === undefined)
         ? normalizeFeaMembers(layer.flatMap((s) => s.feaMembers || []))
         : [];
-      const outMeta = mergedFea.length > 0 ? { ...m, feaMembers: mergedFea } : m;
+      const outMeta = {
+        ...m,
+        ...(mergedFea.length > 0 ? { feaMembers: mergedFea } : {}),
+        ...(m.role === undefined ? { role: inferSharedRole(layer) ?? null } : {}),
+      };
       if (layer.length === 0) return new Solid(new Float64Array(0), new Uint32Array(0), outMeta);
       if (layer.length === 1) return layer[0].withMeta(outMeta);
       const isDisjoint = (a, b, tol = 1e-4) => (
@@ -608,8 +644,11 @@ export function createPolyApi(ex, Catalog = null) {
       }
       let cur = base;
       const list = (cutters || []).filter((c) => c && c.tris && c.tris.length > 0);
+      const nextMeta = meta
+        ? ((meta.role === undefined && base.role) ? { ...meta, role: base.role } : meta)
+        : base;
       if (list.length === 0 || cur.isEmpty()) {
-        return meta ? cur.withMeta(meta) : cur.withMeta(base);
+        return cur.withMeta(nextMeta);
       }
       const isDisjoint = (a, b, tol = 1e-4) => (
         a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol ||
@@ -642,7 +681,7 @@ export function createPolyApi(ex, Catalog = null) {
         const tool = batch.length === 1 ? batch[0].solid : Solid.merge(batch.map((b) => b.solid));
         cur = cur.subtract(tool);
       }
-      return meta ? cur.withMeta(meta) : cur.withMeta(base);
+      return cur.withMeta(nextMeta);
     }
     static beamBetween(p0, p1, w, h, wallT = 0, startDeg = 0, endDeg = 0, meta = {}, rotationDeg = 0) {
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
@@ -850,9 +889,11 @@ export function createPolyApi(ex, Catalog = null) {
         );
       }, initV, initT);
       const nextMeta = meta
-        ? ((meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers)
-          ? { ...meta, feaMembers: this.feaMembers }
-          : meta)
+        ? {
+            ...meta,
+            ...(meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers ? { feaMembers: this.feaMembers } : {}),
+            ...(meta.role === undefined && this.role ? { role: this.role } : {}),
+          }
         : this;
       return out.withMeta(nextMeta);
     }
@@ -1124,9 +1165,11 @@ export function createPolyApi(ex, Catalog = null) {
     }
     convexHull(meta = null) {
       const nextMeta = meta
-        ? ((meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers)
-          ? { ...meta, feaMembers: this.feaMembers }
-          : meta)
+        ? {
+            ...meta,
+            ...(meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers ? { feaMembers: this.feaMembers } : {}),
+            ...(meta.role === undefined && this.role ? { role: this.role } : {}),
+          }
         : null;
       if (this.verts.length < 12) {
         return new Solid(new Float64Array(0), new Uint32Array(0), nextMeta || this);
@@ -1140,6 +1183,7 @@ export function createPolyApi(ex, Catalog = null) {
         color: this.color,
         material: this.material,
         ...(this.feaMembers ? { feaMembers: this.feaMembers } : {}),
+        ...(this.role ? { role: this.role } : {}),
       });
     }
     autoOrient(opts = {}) {

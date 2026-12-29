@@ -136,6 +136,18 @@ Tell the user setup is complete and offer this copy-paste starter prompt:
 
 > Using blood-forge, design a 5 ft × 24 in × 34 in garage workbench out of 2×4 lumber and 3/4 in birch plywood rated for 400 lb vertical and 100 lb racking load. Fit the plywood on **1** 4×8 sheet with safety factor ≥ 2.0 and zero warnings. Inspect the blueprint and FEA views, iterate until `readyToShip` is true, then export the full shop packet (with light-theme cut-list and sheet-nest SVGs) to `./out`.
 
+## Updating to the Latest Version
+
+`npx` and running MCP hosts can keep an older `blood-forge` build cached. Check what `npx` resolves with:
+
+```bash
+npx -y blood-forge@latest --version
+```
+
+After upgrading, restart your MCP host (or run `/mcp` in `agy` CLI) so cached stdio child processes respawn on the latest build.
+
+---
+
 - **Interactive 3D WebGPU Studio:** https://wink-.github.io/blood-forge/
 - **Agent Reference (`llms.txt`):** https://wink-.github.io/blood-forge/llms.txt
 - **Builder Schemas (`builders.json`):** https://wink-.github.io/blood-forge/builders.json

@@ -3832,5 +3832,565 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log('  PASS  25. v0.14.0 (in_frac units, endTrim, feaMembers survival/red FEA/unmapped hint, pin/clevis compression joints, MCP build_and_verify/export_artifacts/check_interference, declarative assembly fea & poses, CLI run --units/--packet, install.md curl.exe)');
 }
 
-console.log('\nALL 25 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 26. v0.15.0 — pose material default, raw float in_frac parity, FEA/joint units & batch stop-block cut summary,
+//     mid-travel sweepSteps collision, trackBetween telescoping + stroke limits, role:'keepout' wireframe/collisions,
+//     renderPoseComparePNG + packet auto-exports (-exploded.png, -poses-compare.png) + MCP/Worker pose_compare, install.md update.
+{
+  const isPngMagic = (buf) => buf && buf.length >= 8
+    && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  const pngDims = (buf) => {
+    const b = Buffer.from(buf);
+    return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+  };
+  const countGeoRedPx = (img, yMin = 65, yMax = 560, xMin = 0, xMax = img.w) => {
+    let cnt = 0;
+    const ye = Math.min(img.h, yMax);
+    const xe = Math.min(img.w, xMax);
+    for (let y = yMin; y < ye; y++) {
+      for (let x = xMin; x < xe; x++) {
+        const i = (y * img.w + x) * 3;
+        if (img.rgb[i] > 180 && img.rgb[i + 1] < 95 && img.rgb[i + 2] < 95) cnt++;
+      }
+    }
+    return cnt;
+  };
+  const countCyanPx = (img, yMin = 65, yMax = 560, xMin = 0, xMax = img.w) => {
+    let cnt = 0;
+    const ye = Math.min(img.h, yMax);
+    const xe = Math.min(img.w, xMax);
+    for (let y = yMin; y < ye; y++) {
+      for (let x = xMin; x < xe; x++) {
+        const i = (y * img.w + x) * 3;
+        if (img.rgb[i] < 110 && img.rgb[i + 1] > 150 && img.rgb[i + 2] > 210) cnt++;
+      }
+    }
+    return cnt;
+  };
+
+  // 26a. Posed blueprint SVG/PNG defaults to material mode on a high-stress FEA assembly; explicit colorBy:'fea' still shows (FEA) + red pixels
+  const poseFeaSpec26 = {
+    kind: 'assembly',
+    domain: 'steel_frame',
+    title: 'High-Stress Posed Arm',
+    parts: [
+      { name: 'post', shape: 'box', sx: 60, sy: 400, sz: 60, translate: [0, 200, 0], feaMember: 'post', material: 'steel_a500b', color: [0.42, 0.47, 0.54] },
+      { name: 'arm', shape: 'box', sx: 760, sy: 60, sz: 60, translate: [412, 370, 0], feaMember: 'arm', material: 'al_6061_t6', color: [0.58, 0.63, 0.7] },
+      { name: 'cap', shape: 'box', sx: 80, sy: 24, sz: 80, translate: [0, 414, 0], material: 'steel_a500b', color: [0.35, 0.4, 0.48] },
+    ],
+    fea: {
+      material: 'steel_a500b',
+      section: 'shs_1x1x0083',
+      minSafetyFactor: 1.0,
+      nodes: { A: [0, 0, 0], B: [0, 370, 0], C: [760, 370, 0] },
+      supports: { A: 'fixed' },
+      members: [
+        { name: 'post', ni: 'A', nj: 'B', section: 'shs_1x1x0083' },
+        { name: 'arm', ni: 'B', nj: 'C', section: 'shs_1x1x0083' },
+      ],
+      loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -3000, caseName: 'Lift' }],
+    },
+    poses: {
+      raised: { arm: { pivot: [32, 370, 0], rotate: [0, 0, 35] } },
+      stowed: { arm: { pivot: [32, 370, 0], rotate: [0, 0, -45] } },
+    },
+  };
+  const poseFeaAsm26 = forge.design(poseFeaSpec26);
+  assert.ok(poseFeaAsm26.fea?.ok, `26a FEA should solve: ${JSON.stringify(poseFeaAsm26.fea?.diagnostic || poseFeaAsm26.warnings)}`);
+  const poseDefSvg26 = poseFeaAsm26.toBlueprintSVG({ pose: 'raised', detail: 'fast' });
+  const poseFeaSvg26 = poseFeaAsm26.toBlueprintSVG({ pose: 'raised', colorBy: 'fea', detail: 'fast' });
+  assert.ok(poseDefSvg26.includes('POSE: RAISED'), '26a default posed SVG missing POSE: RAISED');
+  assert.ok(!poseDefSvg26.includes('(FEA)'), '26a default posed SVG must NOT include (FEA) label');
+  assert.ok(poseFeaSvg26.includes('POSE: RAISED') && poseFeaSvg26.includes('(FEA)'), '26a explicit colorBy:fea posed SVG must include (FEA)');
+
+  const poseDefPngBuf26 = Buffer.from(poseFeaAsm26.toBlueprintPNG({ view: 'iso', pose: 'raised', detail: 'fast' }));
+  const poseMatPngBuf26 = Buffer.from(poseFeaAsm26.toBlueprintPNG({ view: 'iso', pose: 'raised', colorBy: 'material', detail: 'fast' }));
+  const poseFeaPngBuf26 = Buffer.from(poseFeaAsm26.toBlueprintPNG({ view: 'iso', pose: 'raised', colorBy: 'fea', detail: 'fast' }));
+  assert.ok(isPngMagic(poseDefPngBuf26) && isPngMagic(poseFeaPngBuf26), '26a posed PNGs must have valid PNG magic');
+  assert.ok(poseDefPngBuf26.equals(poseMatPngBuf26), '26a default posed PNG must match colorBy:material byte-for-byte');
+  const redDef26 = countGeoRedPx(decodePngRgb(poseDefPngBuf26));
+  const redFea26 = countGeoRedPx(decodePngRgb(poseFeaPngBuf26));
+  assert.ok(redDef26 < 10 && redFea26 > 200, `26a posed PNG crimson check failed (default=${redDef26}, fea=${redFea26})`);
+
+  // 26b. Raw float in_frac envelope parity between README_SHOP.md and SVG/PNG blueprint footer (920.75 mm -> 36-1/4", NOT 36-5/16")
+  const envAsm26 = forge.design({
+    kind: 'assembly',
+    title: 'Raw Float Envelope',
+    parts: [
+      { name: 'beam', shape: 'box', sx: 920.75, sy: 100.3, sz: 200.4, restOnFloor: 0, material: 'steel_a500b' },
+    ],
+    poses: {
+      shifted: { beam: { translate: [0, 25.4, 0] } },
+    },
+  });
+  assert.ok(Array.isArray(envAsm26.envelopeMm) && Math.abs(envAsm26.envelopeMm[0] - 920.75) < 1e-6,
+    `26b expected raw float envelopeMm[0]=920.75, got ${JSON.stringify(envAsm26.envelopeMm)}`);
+  assert.ok(Math.abs(envAsm26.toJSON().envelopeMm[0] - 920.75) < 1e-6, '26b toJSON().envelopeMm must preserve raw float');
+  assert.ok(Array.isArray(envAsm26.poses.shifted.sizeMm) && Math.abs(envAsm26.poses.shifted.sizeMm[0] - 920.75) < 1e-6,
+    `26b expected raw float pose.sizeMm[0]=920.75, got ${JSON.stringify(envAsm26.poses.shifted.sizeMm)}`);
+  assert.ok(Math.abs(envAsm26.poseSummary.shifted.sizeMm[0] - 920.75) < 1e-6, '26b poseSummary.sizeMm must preserve raw float');
+  const envMd26 = envAsm26.toShopMarkdown({ units: 'in_frac', fractionDenom: 16 });
+  const envSvg26 = envAsm26.toBlueprintSVG({ units: 'in_frac', fractionDenom: 16, detail: 'fast' });
+  assert.ok(envMd26.includes('36-1/4"') && !envMd26.includes('36-5/16"'), `26b README_SHOP.md expected 36-1/4" not 36-5/16": ${envMd26.slice(0, 400)}`);
+  assert.ok((envSvg26.includes('36-1/4&quot;') || envSvg26.includes('36-1/4"')) && !envSvg26.includes('36-5/16'),
+    '26b blueprint SVG footer expected 36-1/4" not 36-5/16"');
+  const envPng26 = Buffer.from(envAsm26.toBlueprintPNG({ view: 'iso', units: 'in_frac', fractionDenom: 16, detail: 'fast' }));
+  const envPng922 = Buffer.from(forge.design({
+    kind: 'assembly',
+    title: 'Raw Float Envelope',
+    parts: [{ name: 'beam', shape: 'box', sx: 922, sy: 100.3, sz: 200.4, restOnFloor: 0, material: 'steel_a500b' }],
+  }).toBlueprintPNG({ view: 'iso', units: 'in_frac', fractionDenom: 16, detail: 'fast' }));
+  assert.ok(isPngMagic(envPng26) && !envPng26.equals(envPng922), '26b PNG footer for 920.75 mm (36-1/4") must differ from 922 mm (36-5/16")');
+
+  // 26c. README_SHOP.md units: 'in_frac' & 'both' for FEA Max Deflection, Load Combo Envelopes, Joint Checks, and Batch Stop-Block Cut Summary
+  const frame26 = forge.design({
+    kind: 'frame',
+    title: 'Unit & Batch Cut Frame',
+    nodes: { BL: [0, 0, 0], BR: [2400, 0, 0], TL: [0, 1800, 0], TR: [2400, 1800, 0] },
+    supports: { BL: 'fixed', BR: 'fixed' },
+    section: 'rhs_2x3x0120',
+    members: [
+      { name: 'col_L', ni: 'BL', nj: 'TL' },
+      { name: 'col_R', ni: 'BR', nj: 'TR' },
+      { name: 'beam', ni: 'TL', nj: 'TR' },
+    ],
+    loads: [
+      { kind: 'memberPoint', target: 'beam', dir: 'FY', mag: -9000, x: 1200, caseName: 'Lift' },
+      { kind: 'nodal', target: 'TL', dir: 'FX', mag: 2500, caseName: 'Sway' },
+    ],
+    combos: [
+      { name: 'LC1_Lift', factors: { Lift: 1.0, Sway: 0.0 } },
+      { name: 'LC2_Sway', factors: { Lift: 0.8, Sway: 1.0 } },
+    ],
+    joints: [
+      { label: 'base_bolt', type: 'bolt', member: 'col_L', end: 'i', diaMm: 9.525, count: 2, shearPlanes: 1, grade: 'a325' },
+      { label: 'clevis_pin', type: 'pin', member: 'col_R', end: 'i', diaMm: 9.525, grade: 'grade_5', plateThickMm: 6.35 },
+    ],
+  });
+  const expectedDeflIn26 = `${(frame26.fea.summary.maxDisp / 25.4).toFixed(3)}"`;
+  const frMdIn26 = frame26.toShopMarkdown({ units: 'in_frac', fractionDenom: 16 });
+  const frMdBoth26 = frame26.toShopMarkdown({ units: 'both', fractionDenom: 16 });
+  assert.ok(frMdIn26.includes(`**Max Deflection:** ${expectedDeflIn26}`),
+    `26c in_frac Max Deflection expected ${expectedDeflIn26}, got: ${frMdIn26.match(/\*\*Max Deflection:\*\* [^\n]+/)?.[0]}`);
+  assert.ok(frMdIn26.includes('| Max Disp (in) |'), '26c in_frac missing Max Disp (in) header in Load Combination Envelopes');
+  assert.ok(frMdIn26.includes('Ø3/8"') && frMdIn26.includes('plate 1/4"'),
+    `26c in_frac Joint Checks expected Ø3/8" and plate 1/4": ${frMdIn26.slice(frMdIn26.indexOf('### Joint Checks'), frMdIn26.indexOf('### Joint Checks') + 600)}`);
+  assert.ok(frMdBoth26.includes(`**Max Deflection:** ${frame26.fea.summary.maxDisp.toFixed(2)} mm (${expectedDeflIn26})`),
+    '26c both Max Deflection missing dual mm/in');
+  assert.ok(frMdBoth26.includes('| Max Disp (mm / in) |'), '26c both missing Max Disp (mm / in) header');
+  assert.ok(/Ø9\.5[23]mm \(3\/8"\)/.test(frMdBoth26) && /plate 6\.35mm \(1\/4"\)/.test(frMdBoth26),
+    '26c both Joint Checks missing dual Ø3/8" / plate 1/4"');
+
+  // Batch Stop-Block Cut Summary grouping (round(len*10), section, miterStart, miterEnd) & sort (qty desc, len desc) above Stick-by-Stick Cut Plan
+  const batchReport26 = {
+    ok: true,
+    domain: 'woodworking',
+    title: 'Batch Cut Test',
+    metrics: {},
+    warnings: [],
+    hints: [],
+    cutList: {
+      stockLen: 2438.4,
+      kerf: 3.2,
+      sticksUsed: 2,
+      wastePct: 10,
+      sticks: [
+        {
+          stick: 1,
+          section: 'lumber_2x4',
+          stockLen: 2438.4,
+          used: 1800,
+          kerfLoss: 9.6,
+          rem: 628.8,
+          cuts: [
+            { label: 'brace_a', length: 500.02, miterStart: 0, miterEnd: 0 },
+            { label: 'brace_b', length: 500.04, miterStart: 0, miterEnd: 0 },
+            { label: 'brace_a', length: 500.01, miterStart: 0, miterEnd: 0 },
+            { label: 'miter_rail', length: 500.0, miterStart: 45, miterEnd: 45 },
+          ],
+        },
+        {
+          stick: 2,
+          section: 'lumber_2x6',
+          stockLen: 2438.4,
+          used: 1500,
+          kerfLoss: 3.2,
+          rem: 935.2,
+          cuts: [
+            { label: 'long_beam', length: 900.0, miterStart: 0, miterEnd: 0 },
+            { label: 'other_sec', length: 500.0, miterStart: 0, miterEnd: 0 },
+          ],
+        },
+      ],
+    },
+  };
+  const batchMd26 = forge.renderShopMarkdown(batchReport26, null, { units: 'mm' });
+  const idxBatch = batchMd26.indexOf('### Batch Stop-Block Cut Summary');
+  const idxStick = batchMd26.indexOf('### Stick-by-Stick Cut Plan');
+  assert.ok(idxBatch > -1 && idxStick > idxBatch, '26c ### Batch Stop-Block Cut Summary must appear before ### Stick-by-Stick Cut Plan');
+  const batchSection = batchMd26.slice(idxBatch, idxStick);
+  const batchRows = batchSection.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Qty ') && !l.startsWith('| ---:'));
+  assert.equal(batchRows.length, 4, `26c expected 4 distinct stop-block groups (3x500 2x4, 900 2x6, 500 miter 2x4, 500 2x6), got ${batchRows.length}: ${JSON.stringify(batchRows)}`);
+  assert.ok(batchRows[0].startsWith('| 3 | 500 mm | lumber_2x4 | 0°/0° | brace_a ×2, brace_b |'), `26c row 0 mismatch: ${batchRows[0]}`);
+  assert.ok(batchRows[1].startsWith('| 1 | 900 mm | lumber_2x6 |'), `26c row 1 (qty tie -> len desc) mismatch: ${batchRows[1]}`);
+  assert.ok(batchRows[2].includes('500 mm') && batchRows[2].includes('45°/45°'), `26c row 2 (miter group) mismatch: ${batchRows[2]}`);
+  assert.ok(batchRows[3].includes('500 mm') && batchRows[3].includes('lumber_2x6'), `26c row 3 (section group) mismatch: ${batchRows[3]}`);
+
+  // 26d (SDK half). sweepSteps: 8 mid-travel collision (clear at t=0 & t=1, hits obstacle at t=0.5)
+  const sweepSpec26 = {
+    kind: 'assembly',
+    domain: 'steel_frame',
+    title: 'Swept Collision Arm',
+    parts: [
+      { name: 'base', shape: 'box', sx: 30, sy: 20, sz: 30, translate: [0, 10, 0], material: 'steel_a500b' },
+      // Arm starts at x=22 (radius > base corner dist ~18.03 from pivot [0,10,0]) so it never grazes base.
+      { name: 'arm', shape: 'box', sx: 110, sy: 10, sz: 14, translate: [77, 10, 0], material: 'al_6061_t6' },
+      { name: 'obstacle', shape: 'box', sx: 25, sy: 25, sz: 25, translate: [0, 85, 0], material: 'steel_a500b' },
+    ],
+    poses: {
+      swing: { sweepSteps: 8, arm: { pivot: [0, 10, 0], rotate: [0, 0, 180] } },
+      clear_tf: { sweepSteps: 6, transforms: { arm: { pivot: [0, 10, 0], rotate: [0, 0, -90] } } },
+      clamped_pose: { sweepSteps: 40, arm: { pivot: [0, 10, 0], rotate: [0, 0, -30] } },
+    },
+  };
+  const sweepAsm26 = forge.design(sweepSpec26);
+  const swPose = sweepAsm26.poses.swing;
+  assert.equal(swPose.interferenceCount, 0, `26d expected 0 end-of-travel interference, got ${swPose.interferenceCount}`);
+  assert.equal(swPose.sweepSteps, 8);
+  assert.ok(swPose.sweepInterferenceCount >= 1, `26d expected sweepInterferenceCount >= 1, got ${JSON.stringify(swPose)}`);
+  assert.equal(swPose.ok, false, '26d swept collision must mark pose ok=false');
+  const swHit = swPose.sweepInterferences[0];
+  assert.ok(swHit && ((swHit.partA === 'arm' && swHit.partB === 'obstacle') || (swHit.partA === 'obstacle' && swHit.partB === 'arm')),
+    `26d unexpected sweep pair: ${JSON.stringify(swHit)}`);
+  assert.ok(swHit.firstT >= 0.375 && swHit.firstT <= 0.625, `26d expected firstT near 0.5, got ${swHit.firstT}`);
+  assert.ok(swHit.maxPenetration > 0 && swHit.hitSteps >= 1 && Array.isArray(swHit.samplePoint),
+    `26d incomplete sweep hit record: ${JSON.stringify(swHit)}`);
+  assert.equal(sweepAsm26.poses.clear_tf.ok, true, '26d clear transforms-wrapper pose must pass');
+  assert.equal(sweepAsm26.poses.clear_tf.sweepSteps, 6);
+  assert.equal(sweepAsm26.poses.clamped_pose.sweepSteps, 24, '26d sweepSteps must clamp to 24');
+  const sweepMd26 = sweepAsm26.toShopMarkdown();
+  assert.ok(sweepMd26.includes('mid-travel @ t=') && sweepMd26.includes('6-step sweep'),
+    `26d README_SHOP.md missing mid-travel or 6-step sweep wording: ${sweepMd26.slice(sweepMd26.indexOf('## Mechanism Poses'), sweepMd26.indexOf('## Mechanism Poses') + 700)}`);
+
+  // 26e. trackBetween 2-point linkage + rodPart telescoping + minLen/maxLen bottom-out & over-stroke (with 0 false sleeve interference)
+  const A_PT = [80, 110, 18];
+  const B_PT = [100, 10, 18];
+  const midA = [A_PT[0] + (B_PT[0] - A_PT[0]) * 0.48, A_PT[1] + (B_PT[1] - A_PT[1]) * 0.48, 18];
+  const midB = [A_PT[0] + (B_PT[0] - A_PT[0]) * 0.52, A_PT[1] + (B_PT[1] - A_PT[1]) * 0.52, 18];
+  const linkSpec26 = {
+    kind: 'assembly',
+    domain: 'steel_frame',
+    title: 'Telescoping Linkage Check',
+    parts: [
+      { name: 'base', shape: 'box', sx: 140, sy: 120, sz: 12, translate: [40, 60, -25], material: 'steel_a500b' },
+      { name: 'arm', shape: 'box', sx: 120, sy: 12, sz: 12, translate: [60, 10, 0], material: 'al_6061_t6' },
+      { name: 'cyl_body', shape: 'beam', p0: A_PT, p1: midA, b: 16, h: 16, material: 'steel_a500b' },
+      { name: 'cyl_rod', shape: 'beam', p0: midB, p1: B_PT, b: 8, h: 8, material: 'al_6061_t6' },
+    ],
+    poses: {
+      pass_stroke: {
+        sweepSteps: 8,
+        transforms: {
+          arm: { pivot: [0, 10, 0], rotate: [0, 0, 180] },
+          cyl_body: {
+            trackBetween: { a: A_PT, b: { part: 'arm', point: [100, 10, 18] }, rodPart: 'cyl_rod', minLen: 25, maxLen: 220 },
+          },
+        },
+      },
+      fail_stroke: {
+        sweepSteps: 8,
+        transforms: {
+          arm: { pivot: [0, 10, 0], rotate: [0, 0, 180] },
+          cyl_body: {
+            trackBetween: { a: A_PT, b: { part: 'arm', point: [100, 10, 18] }, rodPart: 'cyl_rod', minLen: 60, maxLen: 180 },
+          },
+        },
+      },
+      stretch_ok: {
+        sweepSteps: 4,
+        transforms: {
+          arm: { pivot: [0, 10, 0], rotate: [0, 0, 90] },
+          cyl_body: {
+            trackBetween: { a: A_PT, b: { part: 'arm', point: [100, 10, 18] }, mode: 'stretch', rodPart: 'cyl_rod', minLen: '1 in', maxLen: '9 in' },
+          },
+        },
+      },
+    },
+  };
+  const linkAsm26 = forge.design(linkSpec26);
+  const passPose26 = linkAsm26.poses.pass_stroke;
+  assert.equal(passPose26.ok, true, `26e pass_stroke failed (sleeve pair should be exempt): ${JSON.stringify(passPose26)}`);
+  assert.equal(passPose26.interferenceCount, 0, '26e pass_stroke must have 0 end interference');
+  assert.equal(passPose26.sweepInterferenceCount, 0, '26e pass_stroke must have 0 false body<->rod sweep interference');
+  assert.ok(!passPose26.strokeViolations?.length, '26e pass_stroke must have no strokeViolations');
+  assert.equal(passPose26.linkages?.length, 1);
+  assert.ok(passPose26.linkages[0].minObservedMm < 35 && passPose26.linkages[0].maxObservedMm > 200,
+    `26e unexpected observed stroke range: ${JSON.stringify(passPose26.linkages[0])}`);
+
+  const failPose26 = linkAsm26.poses.fail_stroke;
+  assert.equal(failPose26.ok, false, '26e fail_stroke must mark ok=false');
+  assert.equal(failPose26.sweepInterferenceCount, 0, '26e fail_stroke must still exempt body<->rod sleeve pair');
+  const boViol = failPose26.strokeViolations?.find((v) => v.kind === 'bottom_out');
+  const osViol = failPose26.strokeViolations?.find((v) => v.kind === 'over_stroke');
+  assert.ok(boViol && boViol.rodPart === 'cyl_rod' && boViol.actualLen < 60 && boViol.limitLen === 60 && boViol.atT === 0.25,
+    `26e missing/bad bottom_out violation: ${JSON.stringify(failPose26.strokeViolations)}`);
+  assert.ok(osViol && osViol.rodPart === 'cyl_rod' && osViol.actualLen > 180 && osViol.limitLen === 180 && osViol.atT === 1,
+    `26e missing/bad over_stroke violation: ${JSON.stringify(failPose26.strokeViolations)}`);
+  assert.equal(linkAsm26.poses.stretch_ok.ok, true, '26e stretch_ok with string LengthInput must pass');
+  assert.equal(linkAsm26.poses.stretch_ok.linkages?.[0]?.mode, 'stretch');
+
+  const linkMd26 = linkAsm26.toShopMarkdown();
+  assert.ok(linkMd26.includes('Linkages / Stroke') && linkMd26.includes('ok') && linkMd26.includes('BOTTOM-OUT') && linkMd26.includes('OVER-STROKE'),
+    `26e README_SHOP.md missing linkage stroke summary: ${linkMd26.slice(linkMd26.indexOf('## Mechanism Poses'), linkMd26.indexOf('## Mechanism Poses') + 800)}`);
+
+  // 26f. role: 'keepout' meta preservation, exclusions, active collisions, SVG/PNG wireframe, packStudioScene zeroCopy, README_SHOP *(keep-out)*
+  const sPart = forge.Solid.box(10, 10, 10, true, { role: 'part' });
+  assert.equal(sPart.role, undefined, '26f role:"part" must omit Solid.role');
+  const sKo = forge.Solid.box(10, 10, 10, true, { role: 'keepout' }).translate(5, 0, 0).rotateY(15).chamfer(0.5);
+  assert.equal(sKo.role, 'keepout', '26f Solid.role must survive translate/rotateY/chamfer');
+  const sKoSub = sKo.subtract(forge.Solid.box(4, 20, 4, true));
+  assert.equal(sKoSub.role, 'keepout', '26f Solid.role must survive subtract');
+  assert.equal(forge.Solid.merge([sKo, sKo.translate(20, 0, 0)]).role, 'keepout', '26f Solid.merge must preserve shared role');
+  assert.equal(forge.Solid.unionAll([sKo, sKo.translate(20, 0, 0)]).role, 'keepout', '26f Solid.unionAll must preserve shared role');
+
+  const realOnly26 = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    title: 'Real Parts Baseline',
+    parts: [
+      { name: 'chassis', shape: 'box', sx: 40, sy: 20, sz: 40, restOnFloor: 0, material: 'petg' },
+      { name: 'label_ref', shape: 'box', sx: 10, sy: 4, sz: 10, translate: [0, 22, 0], exportable: false, dfm: false, material: 'pla' },
+    ],
+  });
+  const withKo26 = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    title: 'Keepout Envelope Test',
+    parts: [
+      { name: 'chassis', shape: 'box', sx: 40, sy: 20, sz: 40, restOnFloor: 0, material: 'petg' },
+      { name: 'label_ref', shape: 'box', sx: 10, sy: 4, sz: 10, translate: [0, 22, 0], exportable: false, dfm: false, material: 'pla' },
+      // Floating keepout + overhanging geometry that must NOT affect DFM/floating/envelope/mass/export
+      { name: 'ko_clear', shape: 'cylinder', h: 120, rBot: 60, rTop: 10, translate: [160, 80, 0], rotate: [180, 0, 0], role: 'keepout' },
+      // Two overlapping keep-outs must NOT collide with each other
+      { name: 'ko_overlap_a', shape: 'box', sx: 40, sy: 40, sz: 40, translate: [260, 80, 0], role: 'keepout' },
+      { name: 'ko_overlap_b', shape: 'box', sx: 40, sy: 40, sz: 40, translate: [270, 80, 0], role: 'keepout' },
+    ],
+  });
+  assert.equal(withKo26.interferences.length, 0, `26f overlapping keep-outs must NOT collide: ${JSON.stringify(withKo26.interferences)}`);
+  assert.equal(withKo26.detachedParts.length, 0, `26f floating keep-out must NOT trigger detachedParts: ${JSON.stringify(withKo26.detachedParts)}`);
+  assert.equal(withKo26.exportParts.length, realOnly26.exportParts.length, '26f keep-outs must be excluded from exportParts');
+  assert.equal(Buffer.from(withKo26.toSTL()).byteLength, Buffer.from(realOnly26.toSTL()).byteLength, '26f keep-outs must be excluded from STL');
+  assert.ok(withKo26.to3MF().byteLength > 0, '26f to3MF must succeed excluding keep-outs');
+  assert.deepEqual(withKo26.envelopeMm, realOnly26.envelopeMm, '26f keep-outs must be excluded from envelopeMm');
+  assert.equal(withKo26.metrics.volumeCm3, realOnly26.metrics.volumeCm3, '26f keep-outs must be excluded from volumeCm3');
+  assert.equal(withKo26.metrics.estimatedMassG, realOnly26.metrics.estimatedMassG, '26f keep-outs must be excluded from estimatedMassG');
+  assert.equal(withKo26.dfm.severeTris, 0, '26f keep-out defaults dfm=false (inverted cone must not flag severeTris)');
+  const koMd26 = withKo26.toShopMarkdown();
+  assert.ok(koMd26.includes('`ko_clear` *(keep-out)*') && koMd26.includes('`label_ref` *(ref)*'),
+    '26f README_SHOP.md must distinguish *(keep-out)* from *(ref)*');
+
+  const koSvg26 = withKo26.toBlueprintSVG({ view: 'iso', callouts: true, detail: 'fast' });
+  assert.ok(koSvg26.includes('stroke-dasharray="5,3"') && koSvg26.includes('fill-opacity="0.06"') && koSvg26.includes('KEEPOUT'),
+    '26f SVG missing dashed cyan keep-out ghost or KEEPOUT legend');
+  assert.ok(!koSvg26.includes('>3</text>') || !koSvg26.includes('ko_clear'),
+    '26f keep-out must be excluded from numbered SVG callout index');
+  const koPngImg26 = decodePngRgb(withKo26.toBlueprintPNG({ view: 'iso', detail: 'fast' }));
+  const koCyanRight = countCyanPx(koPngImg26, 70, 560, 420, 940);
+  assert.ok(koCyanRight > 20 && koCyanRight < 15000,
+    `26f PNG expected cyan dashed wireframe lines with no opaque fill in keep-out region, got ${koCyanRight} cyan px`);
+
+  const baseScene26 = forge.render.packStudioScene(realOnly26);
+  const koScene26 = forge.render.packStudioScene(withKo26);
+  assert.equal(baseScene26.zeroCopy, true, '26f packStudioScene without keep-outs must stay zeroCopy:true');
+  assert.equal(koScene26.zeroCopy, false, '26f packStudioScene with keep-outs returns combined lines (zeroCopy:false)');
+  assert.equal(koScene26.vertCount, baseScene26.vertCount, '26f keep-outs must add 0 opaque mesh verts to packStudioScene');
+  assert.ok(koScene26.lineVertCount > baseScene26.lineVertCount, '26f keep-outs must append wireframe line verts in packStudioScene');
+
+  // Active collision: base & pose keep-out vs real part
+  const koHitBase26 = forge.design({
+    kind: 'assembly',
+    domain: 'steel_frame',
+    parts: [
+      { name: 'chassis', shape: 'box', sx: 40, sy: 20, sz: 40, restOnFloor: 0, material: 'steel_a500b' },
+      { name: 'ko_hit', shape: 'box', sx: 30, sy: 30, sz: 30, translate: [15, 10, 0], role: 'keepout' },
+    ],
+  });
+  assert.equal(koHitBase26.interferences.length, 1, '26f real part intersecting keep-out must trigger base interference');
+  assert.ok(koHitBase26.warnings.some((w) => w.includes('[keepout]')), `26f expected [keepout] warning tag: ${JSON.stringify(koHitBase26.warnings)}`);
+  const koHitPose26 = forge.design({
+    kind: 'assembly',
+    domain: 'steel_frame',
+    parts: [
+      { name: 'arm', shape: 'box', sx: 80, sy: 10, sz: 10, translate: [40, 10, 0], material: 'al_6061_t6' },
+      { name: 'ko_zone', shape: 'box', sx: 30, sy: 30, sz: 30, translate: [-40, 10, 0], role: 'keepout' },
+    ],
+    poses: {
+      hit: { arm: { pivot: [0, 10, 0], rotate: [0, 0, 180] } },
+    },
+  });
+  assert.equal(koHitPose26.interferences.length, 0, '26f pose keep-out should be clear at base');
+  assert.equal(koHitPose26.poses.hit.ok, false, '26f arm entering keep-out in pose must fail pose ok');
+  assert.equal(koHitPose26.poses.hit.interferenceCount, 1);
+
+  // 26g (SDK half). renderPoseComparePNG 2-up PNG dimensions & error checks
+  const cmpFast26 = poseFeaAsm26.toPoseComparePNG({ poseA: 'raised', poseB: 'stowed', units: 'in_frac', fractionDenom: 16, detail: 'fast' });
+  const cmpDef26 = forge.renderPoseComparePNG(poseFeaAsm26, { poseA: 'raised', poseB: 'stowed' });
+  assert.ok(isPngMagic(cmpFast26) && isPngMagic(cmpDef26), '26g renderPoseComparePNG must emit valid PNGs');
+  assert.deepEqual(pngDims(cmpFast26), { w: 960, h: 520 }, '26g fast pose compare PNG must be 960x520');
+  assert.deepEqual(pngDims(cmpDef26), { w: 1200, h: 640 }, '26g default pose compare PNG must be 1200x640');
+  assert.throws(() => forge.renderPoseComparePNG(realOnly26), /poses/i, '26g missing poses must throw');
+  assert.throws(() => forge.renderPoseComparePNG(poseFeaAsm26, { poseA: 'bogus' }), /Unknown poseA/i, '26g unknown poseA must throw');
+  assert.throws(() => forge.renderPoseComparePNG(poseFeaAsm26, { poseB: 'bogus' }), /Unknown poseB/i, '26g unknown poseB must throw');
+
+  // 26d/26g (MCP + CLI + Worker halves)
+  const tmp26 = mkdtempSync(join(tmpdir(), 'bf-v0150-'));
+  try {
+    const mcpBin26 = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+    const proc26 = spawn(process.execPath, [mcpBin26], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl26 = createInterface({ input: proc26.stdout });
+    let nextId26 = 1;
+    const pending26 = new Map();
+    rl26.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.id !== undefined && pending26.has(m.id)) {
+        pending26.get(m.id)(m);
+        pending26.delete(m.id);
+      }
+    });
+    const rpc26 = (method, params = {}) => new Promise((res, rej) => {
+      const id = nextId26++;
+      const t = setTimeout(() => rej(new Error(`26 MCP timeout on ${method}`)), 30000);
+      pending26.set(id, (msg) => {
+        clearTimeout(t);
+        if (msg.error) rej(new Error(msg.error.message));
+        else res(msg.result);
+      });
+      proc26.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await rpc26('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'v0150-test', version: '1.0' } });
+
+      // MCP 26d: check_interference returns sweepSteps, sweepInterferenceCount, sweepInterferences
+      await rpc26('tools/call', {
+        name: 'design',
+        arguments: { buildId: 'sw26', spec: sweepSpec26, includeBlueprintPng: false },
+      });
+      const ciSw = JSON.parse((await rpc26('tools/call', {
+        name: 'check_interference',
+        arguments: { buildId: 'sw26', pose: 'swing' },
+      })).content[0].text);
+      assert.equal(ciSw.interferenceCount, 0);
+      assert.equal(ciSw.sweepSteps, 8);
+      assert.ok(ciSw.sweepInterferenceCount >= 1 && Array.isArray(ciSw.sweepInterferences) && ciSw.sweepInterferences.length >= 1,
+        `26d MCP check_interference missing sweep data: ${JSON.stringify(ciSw)}`);
+      const ciSwAll = JSON.parse((await rpc26('tools/call', {
+        name: 'check_interference',
+        arguments: { buildId: 'sw26' },
+      })).content[0].text);
+      assert.ok((ciSwAll.poses?.swing?.sweepInterferenceCount ?? ciSwAll.poseSummary?.swing?.sweepInterferenceCount) >= 1,
+        `26d MCP check_interference (all poses) missing swing sweepInterferenceCount: ${JSON.stringify(ciSwAll)}`);
+
+      // MCP 26g: export_artifacts({ packet: true }) auto-emits -pose-<name>.png (material), -poses-compare.png, -exploded.png
+      await rpc26('tools/call', {
+        name: 'design',
+        arguments: { buildId: 'pf26', spec: poseFeaSpec26, includeBlueprintPng: false },
+      });
+      const mcpExpDir = join(tmp26, 'mcp_pkt');
+      const expRes26 = JSON.parse((await rpc26('tools/call', {
+        name: 'export_artifacts',
+        arguments: { buildId: 'pf26', outDir: mcpExpDir, name: 'pf26', packet: true, detail: 'fast' },
+      })).content[0].text);
+      for (const reqFile of ['pf26-pose-raised.png', 'pf26-poses-compare.png', 'pf26-exploded.png']) {
+        const fullP = join(mcpExpDir, reqFile);
+        assert.ok(expRes26.filesWritten?.some((f) => String(f).endsWith(reqFile)),
+          `26g MCP filesWritten missing ${reqFile}: ${JSON.stringify(expRes26.filesWritten)}`);
+        assert.ok(existsSync(fullP) && isPngMagic(readFileSync(fullP)), `26g MCP ${reqFile} missing or invalid PNG`);
+      }
+      const mcpPoseRed = countGeoRedPx(decodePngRgb(readFileSync(join(mcpExpDir, 'pf26-pose-raised.png'))));
+      assert.ok(mcpPoseRed < 10, `26g MCP pf26-pose-raised.png must default to material mode (red=${mcpPoseRed})`);
+      assert.deepEqual(pngDims(readFileSync(join(mcpExpDir, 'pf26-poses-compare.png'))), { w: 960, h: 520 });
+
+      // MCP 26g: inspect_build({ view: 'pose_compare', poseA, poseB, outPngPath })
+      const inspCmpPath = join(tmp26, 'insp_cmp.png');
+      const inspRes26 = await rpc26('tools/call', {
+        name: 'inspect_build',
+        arguments: { buildId: 'pf26', section: 'view', view: 'pose_compare', poseA: 'raised', poseB: 'stowed', outPngPath: inspCmpPath, detail: 'fast' },
+      });
+      assert.ok(existsSync(inspCmpPath) && isPngMagic(readFileSync(inspCmpPath)), '26g MCP inspect_build pose_compare PNG missing');
+      assert.deepEqual(pngDims(readFileSync(inspCmpPath)), { w: 960, h: 520 });
+      assert.ok(!inspRes26.content.some((c) => c.type === 'image'), '26g MCP inspect_build outPngPath must suppress inline image');
+    } finally {
+      rl26.close();
+      proc26.stdin.end();
+      proc26.kill();
+    }
+
+    // CLI 26g: run <script> --packet emits -pose-<name>.png (material), -poses-compare.png, -exploded.png
+    const cliDir26 = join(tmp26, 'cli_pkt');
+    const cliScript26 = join(tmp26, 'pf26.codemode.mjs');
+    writeFileSync(cliScript26, `export async function build(f) { return f.design(${JSON.stringify(poseFeaSpec26)}); }\n`, 'utf8');
+    try {
+      execFileSync(process.execPath, [
+        CLI, 'run', cliScript26, '--packet', '--detail', 'fast', '--out-dir', cliDir26, '--out-name', 'pf26',
+      ], { encoding: 'utf8' });
+    } catch (err) {
+      if (err?.status !== 1) throw err;
+    }
+    for (const reqFile of ['pf26-pose-raised.png', 'pf26-poses-compare.png', 'pf26-exploded.png']) {
+      const fullP = join(cliDir26, reqFile);
+      assert.ok(existsSync(fullP) && isPngMagic(readFileSync(fullP)), `26g CLI missing or invalid ${reqFile}`);
+    }
+    const cliPoseRed = countGeoRedPx(decodePngRgb(readFileSync(join(cliDir26, 'pf26-pose-raised.png'))));
+    assert.ok(cliPoseRed < 10, `26g CLI pf26-pose-raised.png must default to material mode (red=${cliPoseRed})`);
+    assert.deepEqual(pngDims(readFileSync(join(cliDir26, 'pf26-poses-compare.png'))), { w: 960, h: 520 });
+
+    // Worker 26g: export_inline({ spec, poseComparePng: true, explodedPng: true })
+    const sdkMod = await import('../sdk/index.mjs');
+    const { createMcpWorkerHandler } = await import('../workers/mcp/handler.mjs');
+    const workerHandler = createMcpWorkerHandler({
+      sdk: sdkMod,
+      polyWasm: new WebAssembly.Module(readFileSync(resolve(ROOT, 'dist/blood_poly.wasm'))),
+      stiffWasm: new WebAssembly.Module(readFileSync(resolve(ROOT, 'dist/blood_stiff.wasm'))),
+      renderWasm: new WebAssembly.Module(readFileSync(resolve(ROOT, 'dist/blood_render.wasm'))),
+      version: VERSION,
+      defaultIncludeBlueprintPng: false,
+      defaultDetail: 'fast',
+      workerFreeTier: true,
+    });
+    const wRes = await workerHandler.fetch(new Request('https://blood-forge-mcp.example/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'export_inline',
+          arguments: { spec: poseFeaSpec26, poseComparePng: true, explodedPng: true, poseA: 'raised', poseB: 'stowed' },
+        },
+      }),
+    }));
+    const wJson = await wRes.json();
+    const wPayload = JSON.parse(wJson.result.content[0].text);
+    const wPoseBuf = Buffer.from(wPayload.artifacts?.poseComparePngBase64 || '', 'base64');
+    const wExpBuf = Buffer.from(wPayload.artifacts?.explodedPngBase64 || '', 'base64');
+    assert.ok(isPngMagic(wPoseBuf), '26g Worker export_inline poseComparePngBase64 invalid PNG');
+    assert.deepEqual(pngDims(wPoseBuf), { w: 960, h: 520 });
+    assert.ok(isPngMagic(wExpBuf), '26g Worker export_inline explodedPngBase64 invalid PNG');
+  } finally {
+    rmSync(tmp26, { recursive: true, force: true });
+  }
+
+  // 26h. install.md contains npx -y blood-forge@latest --version and MCP restart guidance
+  const installMd26 = readFileSync(resolve(ROOT, 'install.md'), 'utf8');
+  assert.ok(installMd26.includes('npx -y blood-forge@latest --version'),
+    '26h install.md must include "npx -y blood-forge@latest --version"');
+  assert.ok(/restart.*mcp|\/mcp/i.test(installMd26),
+    '26h install.md must include MCP restart guidance');
+
+  console.log('  PASS  26. v0.15.0 (pose material default, raw float in_frac parity, FEA/joint units + batch stop-block cuts, sweepSteps, trackBetween telescoping/strokes, keep-out wireframe/collisions, pose compare & packet auto-exports, install.md update)');
+}
+
+console.log('\nALL 26 BLIND-EVAL REGRESSION TESTS PASSED!');
+
 

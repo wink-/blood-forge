@@ -1,5 +1,5 @@
 {
-  "version": "0.14.0",
+  "version": "0.15.0",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -754,19 +754,24 @@
           "default": "generic"
         },
         "parts": {
-          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
+          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y (profile: \"circle\"|\"teardrop\"|\"roundedRect\"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. feaMember/feaMembers map solids to fea members."
+          "note": "shape:\"extrude\" extrudes along +Y (profile: \"circle\"|\"teardrop\"|\"roundedRect\"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. role:\"keepout\"|\"reference\" (keepout defaults exportable/dfm:false, collides w/ parts). feaMember/feaMembers map solids to fea members."
         },
         "fea": {
           "type": "{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}",
           "default": null,
           "note": "Optional 3D FEA solved with assembly; joints accept type:\"weld\"|\"bolt\"|\"pin\" and axialInShear."
         },
+        "poseSweepSteps": {
+          "type": "number",
+          "default": 0,
+          "note": "Default pose sweep steps (0..24)."
+        },
         "poses": {
-          "type": "Record<string, Record<string, {pivot?, rotate?, translate?, visible?, hidden?}>>",
+          "type": "Record<string, PoseCfg>",
           "default": null,
-          "note": "Named rigid-body pose checks (pivot: [x,y,z]|\"center\")."
+          "note": "Flat part map or {sweepSteps?, transforms:{part:{pivot?, rotate?, translate?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?}}}}."
         },
         "cutList": {
           "type": "{items, stockLen, kerf?, endTrim?}",

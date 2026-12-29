@@ -274,6 +274,7 @@ function serializeReport(res) {
     ok: res.ok,
     domain: res.domain,
     title: res.title,
+    ...(res.envelopeMm ? { envelopeMm: res.envelopeMm } : {}),
     metrics: res.metrics,
     partsSummary: res.partsSummary || null,
     detachedParts: res.detachedParts || [],
@@ -480,11 +481,44 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       writeFileSync(p, isoPng);
       filesWritten.push(p);
     }
-    if (res.poses && typeof res.poses === 'object') {
+    const exportableRealParts = Array.isArray(res.partsSummary) && res.partsSummary.length > 0
+      ? res.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
+      : (Array.isArray(res.exportParts)
+        ? res.exportParts.filter((s) => s?.role !== 'keepout')
+        : (Array.isArray(res.parts) ? res.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
+    if (exportableRealParts.length >= 3) {
+      const expOpts = { ...renderOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
+      delete expOpts.sectionPct;
+      delete expOpts.sectionY;
+      delete expOpts.pose;
+      delete expOpts.explode;
+      const expPng = forge.renderBlueprintPNG(res, expOpts);
+      if (expPng && expPng.byteLength > 0) {
+        const p = resolve(outDir, `${slug}-exploded.png`);
+        writeFileSync(p, expPng);
+        filesWritten.push(p);
+      }
+    }
+    if (res.poses && typeof res.poses === 'object' && Object.keys(res.poses).length > 0) {
+      try {
+        const pcPng = forge.renderPoseComparePNG(res, {
+          units: renderOpts.units,
+          fractionDenom: renderOpts.fractionDenom,
+          detail: renderOpts.detail,
+          colorBy: renderOpts.colorBy || 'material',
+        });
+        if (pcPng && pcPng.byteLength > 0) {
+          const p = resolve(outDir, `${slug}-poses-compare.png`);
+          writeFileSync(p, pcPng);
+          filesWritten.push(p);
+        }
+      } catch (err) {
+        artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
+      }
       for (const poseName of Object.keys(res.poses).slice(0, 4)) {
         try {
           const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
-          const poseOpts = { ...renderOpts, view: 'iso', pose: poseName };
+          const poseOpts = { ...renderOpts, view: 'iso', pose: poseName, colorBy: renderOpts.colorBy || 'material' };
           delete poseOpts.explodePct;
           delete poseOpts.explode;
           const posePng = forge.renderBlueprintPNG(res, poseOpts);

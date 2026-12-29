@@ -24,6 +24,7 @@ export {
   renderCutListSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,
+  renderPoseComparePNG,
   packForPrintBed,
   createAssembly,
   normalizeCodemodeScript,

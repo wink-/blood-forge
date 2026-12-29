@@ -46,6 +46,7 @@ function _wmSerializeReport(res) {
     ok: res.ok,
     domain: res.domain,
     title: res.title,
+    ...(res.envelopeMm ? { envelopeMm: res.envelopeMm } : {}),
     metrics: res.metrics,
     partsSummary: res.partsSummary || null,
     detachedParts: res.detachedParts || [],
@@ -264,7 +265,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           section: { type: 'string', enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'], default: 'summary' },
           goals: { type: 'object', additionalProperties: true },
           partName: { type: 'string' },
-          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back', 'pose_compare'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           yawDeg: { type: 'number' },
           pitchDeg: { type: 'number' },
@@ -275,6 +276,8 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
           fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
           pose: { type: 'string' },
+          poseA: { type: 'string' },
+          poseB: { type: 'string' },
           edges: { type: 'boolean', default: true },
           detail: { type: 'string', enum: ['fast', 'high'], default: defaultDetail },
           width: { type: 'number' },
@@ -306,7 +309,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
     },
     {
       name: 'export_inline',
-      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, isoPng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
+      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, isoPng, explodedPng, poseComparePng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -316,6 +319,8 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           blueprintPng: { type: 'boolean' },
           feaPng: { type: 'boolean' },
           isoPng: { type: 'boolean' },
+          explodedPng: { type: 'boolean' },
+          poseComparePng: { type: 'boolean' },
           cutListSvg: { type: 'boolean' },
           sheetNestSvg: { type: 'boolean' },
           dxf: { type: 'boolean' },
@@ -335,6 +340,8 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
           fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
           pose: { type: 'string' },
+          poseA: { type: 'string' },
+          poseB: { type: 'string' },
           detail: { type: 'string', enum: ['fast', 'high'] },
           width: { type: 'number' },
           height: { type: 'number' },
@@ -352,7 +359,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.14.0',
+  version = '0.15.0',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,
@@ -589,6 +596,14 @@ export function createMcpWorkerHandler({
         return _wmTextResult(typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(mdOpts) : renderShopMarkdown(report, report.spec, mdOpts));
       }
       if (sec === 'view') {
+        if (String(args.view || '').toLowerCase() === 'pose_compare') {
+          const pcOpts = _wmBuildPngOpts(args, 'iso', defaultDetail);
+          delete pcOpts.view;
+          if (args.poseA !== undefined) pcOpts.poseA = args.poseA;
+          if (args.poseB !== undefined) pcOpts.poseB = args.poseB;
+          const png = forge.renderPoseComparePNG(report, pcOpts);
+          return { content: [{ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' }] };
+        }
         const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, 'iso', defaultDetail));
         return { content: [{ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' }] };
       }
@@ -678,6 +693,35 @@ export function createMcpWorkerHandler({
         delete isoOpts.callouts;
         delete isoOpts.pose;
         out.artifacts.isoPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, isoOpts));
+      }
+      if (args.explodedPng) {
+        const expOpts = {
+          ...pngOpts,
+          view: 'iso',
+          explodePct: args.explodePct !== undefined ? args.explodePct : 35,
+          callouts: args.callouts !== undefined ? Boolean(args.callouts) : true,
+          colorBy: 'material',
+          detail: args.detail || (workerFreeTier ? 'fast' : defaultDetail),
+          ...(workerFreeTier && args.width === undefined && args.height === undefined ? { width: 960, height: 640 } : {}),
+        };
+        delete expOpts.sectionPct;
+        delete expOpts.sectionY;
+        delete expOpts.pose;
+        delete expOpts.explode;
+        out.artifacts.explodedPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, expOpts));
+      }
+      if (args.poseComparePng && report.poses && typeof report.poses === 'object' && Object.keys(report.poses).length > 0) {
+        const pcOpts = {
+          units: args.units,
+          fractionDenom: args.fractionDenom,
+          detail: args.detail || (workerFreeTier ? 'fast' : defaultDetail),
+          colorBy: args.colorBy || 'material',
+          ...(args.poseA !== undefined ? { poseA: args.poseA } : {}),
+          ...(args.poseB !== undefined ? { poseB: args.poseB } : {}),
+          ...(args.width !== undefined ? { width: args.width } : {}),
+          ...(args.height !== undefined ? { height: args.height } : {}),
+        };
+        out.artifacts.poseComparePngBase64 = _wmBytesToBase64(forge.renderPoseComparePNG(report, pcOpts));
       }
       if (args.cutListSvg && report.cutList?.sticks?.length > 0) out.artifacts.cutListSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG(themeOpts) : renderCutListSVG(report, themeOpts);
       if (args.sheetNestSvg && report.sheetNest) out.artifacts.sheetNestSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(themeOpts) : forge.renderSheetNestSVG(report.sheetNest, themeOpts);

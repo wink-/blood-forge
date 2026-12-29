@@ -156,12 +156,15 @@ export type WallCutout =
   | { type: 'teardrop'; x: number; y: number; r: number; overhangDeg?: number; rotDeg?: number; segs?: number }
   | { type: 'slot'; x: number; y: number; len: number; width: number; rotDeg?: number; segs?: number };
 
+export type SolidRole = 'part' | 'keepout' | 'reference';
+
 export interface SolidMeta {
   name?: string;
   color?: [number, number, number];
   roughness?: number;
   metalness?: number;
   material?: string;
+  role?: SolidRole;
   feaMember?: string | string[];
   feaMembers?: string[];
 }
@@ -624,6 +627,7 @@ export interface Solid {
   readonly roughness: number;
   readonly metalness: number;
   readonly material: string;
+  readonly role?: SolidRole;
   readonly slicerMeta?: SlicerPartMeta;
   readonly feaMembers?: string[];
   readonly modifierInfo?: ModifierInfo;
@@ -985,12 +989,69 @@ export interface CutListResult {
   }>;
 }
 
+export type PoseAnchor =
+  | [LengthInput, LengthInput, LengthInput]
+  | { part?: string; point?: [LengthInput, LengthInput, LengthInput]; local?: [LengthInput, LengthInput, LengthInput] };
+
+export interface TrackBetweenSpec {
+  a: PoseAnchor;
+  b: PoseAnchor;
+  anchorEnd?: 'a' | 'b' | 'both' | string;
+  mode?: 'rigid' | 'telescope' | 'stretch' | string;
+  rodPart?: string;
+  minLen?: LengthInput;
+  maxLen?: LengthInput;
+  offsetA?: LengthInput;
+  offsetB?: LengthInput;
+}
+
 export interface AssemblyPosePartOverride {
   pivot?: [number, number, number] | 'center';
   rotate?: [AngleInput, AngleInput, AngleInput];
   translate?: [LengthInput, LengthInput, LengthInput];
   visible?: boolean;
   hidden?: boolean;
+  trackBetween?: TrackBetweenSpec;
+}
+
+export interface AssemblyPoseSpecObject {
+  sweepSteps?: number;
+  transforms?: Record<string, AssemblyPosePartOverride>;
+  [partName: string]: AssemblyPosePartOverride | number | Record<string, AssemblyPosePartOverride> | undefined;
+}
+
+export type AssemblyPoseConfig = Record<string, AssemblyPosePartOverride> | AssemblyPoseSpecObject;
+
+export interface SweepInterferenceEntry {
+  partA: string;
+  partB: string;
+  firstT: number;
+  worstT: number;
+  maxPenetration: number;
+  hitSteps: number;
+  samplePoint: [number, number, number];
+}
+
+export interface PoseLinkageResult {
+  part: string;
+  rodPart?: string;
+  mode: string;
+  anchorEnd: string;
+  baseLenMm: number;
+  endLenMm: number;
+  minObservedMm: number;
+  maxObservedMm: number;
+  minLenMm?: number;
+  maxLenMm?: number;
+}
+
+export interface StrokeViolationEntry {
+  part: string;
+  rodPart?: string;
+  kind: 'bottom_out' | 'over_stroke' | string;
+  actualLen: number;
+  limitLen: number;
+  atT: number;
 }
 
 export interface AssemblyPoseSummary {
@@ -998,6 +1059,12 @@ export interface AssemblyPoseSummary {
   interferenceCount: number;
   interferences: AssemblyInterference[];
   dimensionsMm: string;
+  sizeMm?: [number, number, number];
+  sweepSteps?: number;
+  sweepInterferenceCount?: number;
+  sweepInterferences?: SweepInterferenceEntry[];
+  linkages?: PoseLinkageResult[];
+  strokeViolations?: StrokeViolationEntry[];
 }
 
 export interface AssemblyPoseEntry extends AssemblyPoseSummary {
@@ -1031,6 +1098,8 @@ export interface PartSummary {
   volumeCm3: number;
   watertight: boolean;
   openEdges: number;
+  role?: SolidRole;
+  exportable?: boolean;
 }
 
 export interface DetachedPart {
@@ -1207,6 +1276,7 @@ export interface AssemblyReport {
   bom: BomItem[];
   poses?: Record<string, AssemblyPoseEntry>;
   poseSummary?: Record<string, AssemblyPoseSummary>;
+  envelopeMm?: [number, number, number];
   warnings: string[];
   hints: string[];
   camera: { yaw: number; pitch: number; dist: number; target: [number, number, number] };
@@ -1217,6 +1287,8 @@ export interface AssemblyReport {
   toBlueprintSVG(opts?: BlueprintSvgOptions): string;
   /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
   toBlueprintPNG(opts?: BlueprintPngOptions): Uint8Array;
+  /** Blood-rasterized side-by-side pose comparison PNG (defaults to Base vs first fold/retract/stow pose). */
+  toPoseComparePNG?(opts?: PoseCompareOptions): Uint8Array;
   /** Dimensioned SVG cutting map for sheetNest (empty string if none). */
   toSheetNestSVG(opts?: SheetNestSvgOptions): string;
   toCutListSVG(opts?: CutListSvgOptions): string;
@@ -1505,6 +1577,7 @@ export interface AssemblyPartSpec {
   align?: Record<string, LengthInput>;
   rotate?: [AngleInput, AngleInput, AngleInput];
   translate?: [LengthInput, LengthInput, LengthInput];
+  role?: SolidRole;
   allowFloating?: boolean;
   allowOverlap?: boolean;
   exportable?: boolean;
@@ -1535,7 +1608,8 @@ export interface AssemblySpec {
   domain?: DomainKind;
   parts?: AssemblyPartSpec[];
   fea?: AssemblyFeaSpec | null;
-  poses?: Record<string, Record<string, AssemblyPosePartOverride>> | null;
+  poseSweepSteps?: number;
+  poses?: Record<string, AssemblyPoseConfig> | null;
   cutList?: { items: Array<number | CutItem>; stockLen: LengthInput; kerf?: LengthInput; endTrim?: LengthInput } | null;
   sheetNest?: { items: SheetNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; allowRotate?: boolean } | null;
   polyNest?: { items: PolygonNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; rotationSteps?: number; allowHoles?: boolean } | null;
@@ -1621,11 +1695,11 @@ export interface OptimizeResult {
 }
 
 export interface AssemblyBuilder {
-  add(solid: Solid, opts?: { name?: string; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
-  addMany(solids: Solid[], opts?: { exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
+  add(solid: Solid, opts?: { name?: string; role?: SolidRole; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
+  addMany(solids: Solid[], opts?: { role?: SolidRole; exportable?: boolean; dfm?: boolean; allowFloating?: boolean; allowOverlap?: boolean }): this;
   withFrame(fm: FrameModel, comboFactors?: Record<string, number> | Record<string, Record<string, number>> | LoadComboDef[], nStations?: number): this;
   withJoints(jointSpecs: JointSpec[]): this;
-  withPoses(posesSpec: Record<string, Record<string, AssemblyPosePartOverride>>): this;
+  withPoses(posesSpec: Record<string, AssemblyPoseConfig>, poseOpts?: { sweepSteps?: number }): this;
   withCutList(items: Array<number | CutItem>, stockLen: number, kerf?: number, opts?: CutListOptions): this;
   withSheetNest(items: SheetNestItem[], sheetW: number, sheetH: number, opts?: { kerf?: number; margin?: number; allowRotate?: boolean }): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
@@ -1657,6 +1731,25 @@ export interface BlueprintSvgOptions {
 
 export interface BlueprintPngOptions extends BlueprintSvgOptions {
   view?: BlueprintView;
+}
+
+export interface PoseCompareOptions {
+  poseA?: string;
+  poseB?: string;
+  view?: BlueprintView;
+  units?: UnitDisplayMode;
+  fractionDenom?: 8 | 16 | 32 | 64 | number;
+  detail?: 'fast' | 'high';
+  colorBy?: BlueprintColorBy;
+  edges?: boolean;
+  width?: number;
+  height?: number;
+  title?: string;
+  domain?: string;
+  yawDeg?: number;
+  pitchDeg?: number;
+  sectionY?: number;
+  sectionPct?: number;
 }
 
 export interface RenderApi {
@@ -1768,6 +1861,7 @@ export interface Forge {
   renderCutListSVG(input: AssemblyReport | CutListResult | { cutList?: CutListResult; cutListsBySection?: Record<string, CutListResult>; title?: string }, opts?: CutListSvgOptions): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
   renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintPngOptions): Uint8Array;
+  renderPoseComparePNG(input: AssemblyReport | { poses?: Record<string, AssemblyPoseEntry>; title?: string; domain?: string }, opts?: PoseCompareOptions): Uint8Array;
   renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null, opts?: ShopMarkdownOptions): string;
   slice(target: Solid | Solid[] | AssemblyReport | PrintBedResult, opts?: SliceOptions): SliceReport;
   renderSliceLayerSVG(layerData: SliceLayerResult, opts?: SliceLayerOptions): string;
@@ -1847,6 +1941,13 @@ export function renderBlueprintSVG(
 export function renderBlueprintPNG(
   input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean },
   opts?: BlueprintPngOptions,
+): Uint8Array;
+
+export function renderPoseComparePNG(
+  input: AssemblyReport | { poses?: Record<string, AssemblyPoseEntry>; title?: string; domain?: string },
+  opts?: PoseCompareOptions,
+  renderApi?: RenderApi | null,
+  polyApi?: Forge['poly'] | null,
 ): Uint8Array;
 
 export function packForPrintBed(

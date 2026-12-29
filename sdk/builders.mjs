@@ -209,12 +209,13 @@ export const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y (profile: "circle"|"teardrop"|"roundedRect"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. feaMember/feaMembers map solids to fea members.',
+          note: 'shape:"extrude" extrudes along +Y (profile: "circle"|"teardrop"|"roundedRect"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. role:"keepout"|"reference" (keepout defaults exportable/dfm:false, collides w/ parts). feaMember/feaMembers map solids to fea members.',
         },
         fea: { type: '{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}', default: null, note: 'Optional 3D FEA solved with assembly; joints accept type:"weld"|"bolt"|"pin" and axialInShear.' },
-        poses: { type: 'Record<string, Record<string, {pivot?, rotate?, translate?, visible?, hidden?}>>', default: null, note: 'Named rigid-body pose checks (pivot: [x,y,z]|"center").' },
+        poseSweepSteps: { type: 'number', default: 0, note: 'Default pose sweep steps (0..24).' },
+        poses: { type: 'Record<string, PoseCfg>', default: null, note: 'Flat part map or {sweepSteps?, transforms:{part:{pivot?, rotate?, translate?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?}}}}.' },
         cutList: { type: '{items, stockLen, kerf?, endTrim?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
         polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
@@ -461,10 +462,11 @@ function _bdWarnUnknownKeys(kind, rawSpec, report) {
   }
 }
 
-function _bdAttachHelpers(report, normSpec) {
+function _bdAttachHelpers(report, normSpec, forge = null) {
   report.spec = _bdClone(normSpec);
   report.toCodemode = () => specToCodemode(normSpec);
   report.toShopMarkdown = (mdOpts = {}) => renderShopMarkdown(report, normSpec, mdOpts);
+  if (forge) report.toPoseComparePNG = (o = {}) => forge.renderPoseComparePNG(report, o);
   return report;
 }
 
@@ -2650,7 +2652,7 @@ const _bdAssemblyPartKeys = new Set([
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'feaMember', 'feaMembers',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
-  'color', 'material', 'roughness', 'metalness', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
+  'color', 'material', 'roughness', 'metalness', 'role', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
 ]);
 const _bdAssemblyPartAliases = {
   size: 'sx/sy/sz',
@@ -2701,6 +2703,7 @@ function _bdBuildAssembly(forge, raw) {
       material: matObj?.name || p.material || 'generic',
       ...(p.feaMember !== undefined ? { feaMember: p.feaMember } : {}),
       ...(p.feaMembers !== undefined ? { feaMembers: p.feaMembers } : {}),
+      ...(p.role !== undefined ? { role: p.role } : {}),
     };
     let s;
     const sh = p.shape || 'box';
@@ -2924,9 +2927,10 @@ function _bdBuildAssembly(forge, raw) {
     if (p.toolOnly === true) continue;
     const autoSheetFloor = isFlatSheetKit && p.allowFloating === undefined && Math.abs(s.bbox().min[1]) <= 0.5;
     asm.add(s, {
+      ...(p.role !== undefined ? { role: p.role } : {}),
       allowFloating: p.allowFloating === true || autoSheetFloor,
       allowOverlap: p.allowOverlap === true,
-      exportable: p.exportable !== false,
+      ...(p.exportable !== undefined ? { exportable: p.exportable !== false } : {}),
       ...(p.dfm !== undefined ? { dfm: p.dfm !== false } : {}),
     });
   }
@@ -2964,43 +2968,90 @@ function _bdBuildAssembly(forge, raw) {
   }
 
   if (_bdIsPlainObj(raw.poses) && Object.keys(raw.poses).length > 0) {
+    const normAnchor = (anc) => {
+      if (Array.isArray(anc)) {
+        return [_bdNumLen(anc[0], 0), _bdNumLen(anc[1], 0), _bdNumLen(anc[2], 0)];
+      }
+      if (_bdIsPlainObj(anc)) {
+        const out = {};
+        if (anc.part !== undefined) out.part = String(anc.part);
+        if (Array.isArray(anc.point)) {
+          out.point = [_bdNumLen(anc.point[0], 0), _bdNumLen(anc.point[1], 0), _bdNumLen(anc.point[2], 0)];
+        }
+        if (Array.isArray(anc.local)) {
+          out.local = [_bdNumLen(anc.local[0], 0), _bdNumLen(anc.local[1], 0), _bdNumLen(anc.local[2], 0)];
+        }
+        return out;
+      }
+      return anc;
+    };
+    const normPoseOv = (cfg) => {
+      const entry = {};
+      if (cfg.pivot === 'center') {
+        entry.pivot = 'center';
+      } else if (Array.isArray(cfg.pivot)) {
+        entry.pivot = [
+          _bdNumLen(cfg.pivot[0], 0),
+          _bdNumLen(cfg.pivot[1], 0),
+          _bdNumLen(cfg.pivot[2], 0),
+        ];
+      }
+      if (Array.isArray(cfg.rotate)) {
+        entry.rotate = [
+          parseAngleDeg(cfg.rotate[0], 0),
+          parseAngleDeg(cfg.rotate[1], 0),
+          parseAngleDeg(cfg.rotate[2], 0),
+        ];
+      }
+      if (Array.isArray(cfg.translate)) {
+        entry.translate = [
+          _bdNumLen(cfg.translate[0], 0),
+          _bdNumLen(cfg.translate[1], 0),
+          _bdNumLen(cfg.translate[2], 0),
+        ];
+      }
+      if (cfg.visible !== undefined) entry.visible = Boolean(cfg.visible);
+      if (cfg.hidden !== undefined) entry.hidden = Boolean(cfg.hidden);
+      if (_bdIsPlainObj(cfg.trackBetween)) {
+        const tb = cfg.trackBetween;
+        const normTb = {
+          a: normAnchor(tb.a),
+          b: normAnchor(tb.b),
+        };
+        if (tb.anchorEnd !== undefined) normTb.anchorEnd = String(tb.anchorEnd);
+        if (tb.mode !== undefined) normTb.mode = String(tb.mode);
+        if (tb.rodPart !== undefined && tb.rodPart !== null && tb.rodPart !== '') normTb.rodPart = String(tb.rodPart);
+        if (tb.minLen !== undefined && tb.minLen !== null) normTb.minLen = _bdNumLen(tb.minLen, 0);
+        if (tb.maxLen !== undefined && tb.maxLen !== null) normTb.maxLen = _bdNumLen(tb.maxLen, 0);
+        if (tb.offsetA !== undefined && tb.offsetA !== null) normTb.offsetA = _bdNumLen(tb.offsetA, 0);
+        if (tb.offsetB !== undefined && tb.offsetB !== null) normTb.offsetB = _bdNumLen(tb.offsetB, 0);
+        entry.trackBetween = normTb;
+      }
+      return entry;
+    };
     const normPoses = {};
     for (const [poseName, overrides] of Object.entries(raw.poses)) {
       if (!_bdIsPlainObj(overrides)) continue;
-      const normOv = {};
-      for (const [partName, cfg] of Object.entries(overrides)) {
-        if (!_bdIsPlainObj(cfg)) continue;
-        const entry = {};
-        if (cfg.pivot === 'center') {
-          entry.pivot = 'center';
-        } else if (Array.isArray(cfg.pivot)) {
-          entry.pivot = [
-            _bdNumLen(cfg.pivot[0], 0),
-            _bdNumLen(cfg.pivot[1], 0),
-            _bdNumLen(cfg.pivot[2], 0),
-          ];
+      const normPose = {};
+      if (overrides.sweepSteps !== undefined) normPose.sweepSteps = overrides.sweepSteps;
+      if (_bdIsPlainObj(overrides.transforms)) {
+        const normTf = {};
+        for (const [partName, cfg] of Object.entries(overrides.transforms)) {
+          if (!_bdIsPlainObj(cfg)) continue;
+          normTf[partName] = normPoseOv(cfg);
         }
-        if (Array.isArray(cfg.rotate)) {
-          entry.rotate = [
-            parseAngleDeg(cfg.rotate[0], 0),
-            parseAngleDeg(cfg.rotate[1], 0),
-            parseAngleDeg(cfg.rotate[2], 0),
-          ];
+        normPose.transforms = normTf;
+      } else {
+        for (const [partName, cfg] of Object.entries(overrides)) {
+          if (partName === 'sweepSteps' || partName === 'transforms') continue;
+          if (!_bdIsPlainObj(cfg)) continue;
+          normPose[partName] = normPoseOv(cfg);
         }
-        if (Array.isArray(cfg.translate)) {
-          entry.translate = [
-            _bdNumLen(cfg.translate[0], 0),
-            _bdNumLen(cfg.translate[1], 0),
-            _bdNumLen(cfg.translate[2], 0),
-          ];
-        }
-        if (cfg.visible !== undefined) entry.visible = Boolean(cfg.visible);
-        if (cfg.hidden !== undefined) entry.hidden = Boolean(cfg.hidden);
-        normOv[partName] = entry;
       }
-      normPoses[poseName] = normOv;
+      normPoses[poseName] = normPose;
     }
-    if (Object.keys(normPoses).length > 0) asm.withPoses(normPoses);
+    const poseOpts = raw.poseSweepSteps !== undefined ? { sweepSteps: raw.poseSweepSteps } : {};
+    if (Object.keys(normPoses).length > 0) asm.withPoses(normPoses, poseOpts);
   }
 
   const verifyOpts = {
@@ -3046,7 +3097,7 @@ function _bdBuildAssembly(forge, raw) {
     report.toSheetNestSVG = (snOpts = {}) => pn.toSVG(snOpts);
     report.toDXF = (dxfOpts = {}) => pn.toDXF(dxfOpts);
   }
-  return _bdAttachHelpers(report, { ...raw, kind: 'assembly', title, domain });
+  return _bdAttachHelpers(report, { ...raw, kind: 'assembly', title, domain }, forge);
 }
 
 export function buildDesign(forge, rawSpec) {

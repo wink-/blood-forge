@@ -393,7 +393,7 @@ function _bpSegCross2D(ax1, ay1, bx1, by1, ax2, ay2, bx2, by2) {
 }
 
 function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCallouts = 48) {
-  const realParts = parts.filter((s) => s && !String(s.name || '').endsWith('__cutcap') && s.verts?.length >= 3);
+  const realParts = parts.filter((s) => s && s.role !== 'keepout' && !String(s.name || '').endsWith('__cutcap') && s.verts?.length >= 3);
   const limited = realParts.slice(0, Math.max(1, Math.round(maxCallouts || 48)));
   if (limited.length === 0) return [];
   const [m00, m01, m02, m10, m11, m12] = box.mat;
@@ -745,6 +745,7 @@ function _bpBuildFeaMap(input, parts, opts) {
     }
     const explicitSolidNames = new Set();
     for (const s of parts) {
+      if (s?.role === 'keepout') continue;
       const linked = _bpNormalizeFeaMembers(s);
       if (linked.length > 0) {
         let found = false;
@@ -772,6 +773,7 @@ function _bpBuildFeaMap(input, parts, opts) {
       const membersWithPos = input.fea.members.filter((m) => Array.isArray(m.stations) && m.stations.length > 0);
       if (membersWithPos.length > 0) {
         for (const s of parts) {
+          if (s?.role === 'keepout') continue;
           const nm = String(s.name || '');
           if (
             nm === 'wet_soil_bed' ||
@@ -815,7 +817,7 @@ function _bpBuildFeaMap(input, parts, opts) {
   }
   const colorByFea = opts.colorBy === 'fea'
     ? matchedFeaCount > 0
-    : (opts.colorBy === undefined && matchedExactCount > 0);
+    : (opts.colorBy === undefined && !opts.pose && matchedExactCount > 0);
   return { feaByName, colorByFea, feaLegendRight };
 }
 
@@ -934,6 +936,7 @@ function _bpBuildSectionCaps(parts, section, polyApi = null) {
   const caps = [];
   const yCap = section.y - 0.02;
   for (const s of parts) {
+    if (s?.role === 'keepout') continue;
     const v = s.verts;
     if (!v || v.length < 9 || typeof s.sliceLayer !== 'function') continue;
     let minY = Infinity, maxY = -Infinity;
@@ -1011,14 +1014,300 @@ function _bpBuildSectionCaps(parts, section, polyApi = null) {
   return caps;
 }
 
+function _bpAabbEdges(v) {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < v.length; i += 3) {
+    const x = v[i], y = v[i + 1], z = v[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return [];
+  const c = [
+    [minX, minY, minZ], [maxX, minY, minZ], [maxX, maxY, minZ], [minX, maxY, minZ],
+    [minX, minY, maxZ], [maxX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ],
+  ];
+  const pairs = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  return pairs.map(([a, b]) => [c[a][0], c[a][1], c[a][2], c[b][0], c[b][1], c[b][2]]);
+}
+
+function _bpExtractWireEdges(solid, creaseDeg = 20) {
+  const v = solid?.verts;
+  const t = solid?.tris;
+  if (!v || v.length < 3) return [];
+  if (!t || t.length < 3) return _bpAabbEdges(v);
+  const cosThresh = Math.cos((creaseDeg * Math.PI) / 180);
+  const edgeMap = new Map();
+  const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+  const nVerts = Math.floor(v.length / 3);
+  for (let i = 0; i + 2 < t.length; i += 3) {
+    const ia = t[i], ib = t[i + 1], ic = t[i + 2];
+    if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
+    const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
+    const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
+    const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const wx = cx - ax, wy = cy - ay, wz = cz - az;
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-10) continue;
+    const unx = nx / nLen, uny = ny / nLen, unz = nz / nLen;
+    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
+    const keys = [keyOf(ax, ay, az), keyOf(bx, by, bz), keyOf(cx, cy, cz)];
+    for (let e = 0; e < 3; e++) {
+      const p0 = pts[e];
+      const p1 = pts[(e + 1) % 3];
+      const k0 = keys[e];
+      const k1 = keys[(e + 1) % 3];
+      if (k0 === k1) continue;
+      const eKey = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+      let rec = edgeMap.get(eKey);
+      if (!rec) {
+        rec = { ax: p0[0], ay: p0[1], az: p0[2], bx: p1[0], by: p1[1], bz: p1[2], n0x: unx, n0y: uny, n0z: unz, count: 1, sharp: false };
+        edgeMap.set(eKey, rec);
+      } else {
+        rec.count++;
+        if (!rec.sharp) {
+          const dot = rec.n0x * unx + rec.n0y * uny + rec.n0z * unz;
+          if (dot < cosThresh || rec.count >= 3) rec.sharp = true;
+        }
+      }
+    }
+  }
+  const out = [];
+  for (const rec of edgeMap.values()) {
+    if (rec.count === 1 || rec.sharp) {
+      out.push([rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]);
+    }
+  }
+  if (out.length === 0) return _bpAabbEdges(v);
+  if (out.length > 600) {
+    out.sort((e1, e2) => {
+      const d1 = (e1[3] - e1[0]) ** 2 + (e1[4] - e1[1]) ** 2 + (e1[5] - e1[2]) ** 2;
+      const d2 = (e2[3] - e2[0]) ** 2 + (e2[4] - e2[1]) ** 2 + (e2[5] - e2[2]) ** 2;
+      return d2 - d1;
+    });
+    return out.slice(0, 600);
+  }
+  return out;
+}
+
+function _bpPanelProjector(allParts, box, pad = 42) {
+  const [m00, m01, m02, m10, m11, m12] = box.mat;
+  let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+  for (const s of allParts) {
+    const v = s?.verts;
+    if (!v) continue;
+    for (let i = 0; i < v.length; i += 3) {
+      const x = v[i], y = v[i + 1], z = v[i + 2];
+      const px = m00 * x + m01 * y + m02 * z;
+      const py = m10 * x + m11 * y + m12 * z;
+      if (px < pMinX) pMinX = px; if (px > pMaxX) pMaxX = px;
+      if (py < pMinY) pMinY = py; if (py > pMaxY) pMaxY = py;
+    }
+  }
+  if (!Number.isFinite(pMinX)) {
+    pMinX = -50; pMaxX = 50; pMinY = -50; pMaxY = 50;
+  }
+  const pw = Math.max(20, Math.round(box.w - 2));
+  const ph = Math.max(20, Math.round(box.h - 2));
+  const boxW = pw + 2;
+  const boxH = ph + 2;
+  const iw = Math.max(20, boxW - pad * 2);
+  const ih = Math.max(20, boxH - pad * 2);
+  const spanX = Math.max(1e-3, pMaxX - pMinX);
+  const spanY = Math.max(1e-3, pMaxY - pMinY);
+  const scale = Math.min(iw / spanX, ih / spanY);
+  const lx = boxW * 0.5 - ((pMinX + pMaxX) * 0.5) * scale;
+  const ly = boxH * 0.5 + ((pMinY + pMaxY) * 0.5) * scale;
+  const projectPt = (x, y, z) => {
+    const px = m00 * x + m01 * y + m02 * z;
+    const py = m10 * x + m11 * y + m12 * z;
+    return [box.x + lx + px * scale, box.y + ly - py * scale];
+  };
+  return { projectPt, scale, lx, ly, boxW, boxH, pw, ph };
+}
+
+function _bpProjectPartsRect(targetParts, proj) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const s of targetParts) {
+    const v = s?.verts;
+    if (!v) continue;
+    for (let i = 0; i < v.length; i += 3) {
+      const [sx, sy] = proj.projectPt(v[i], v[i + 1], v[i + 2]);
+      if (sx < x0) x0 = sx; if (sx > x1) x1 = sx;
+      if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+    }
+  }
+  if (!Number.isFinite(x0)) return null;
+  return { x0, y0, x1, y1 };
+}
+
+function _bpClipSegment2D(x0, y0, x1, y1, xmin, ymin, xmax, ymax) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+  const checks = [
+    [-dx, x0 - xmin],
+    [dx, xmax - x0],
+    [-dy, y0 - ymin],
+    [dy, ymax - y0],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return null;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+}
+
+function _bpDrawDashedLine(drawLine, x0, y0, x1, y1, clip, rgb, dashLen = 6, gapLen = 4) {
+  const seg = _bpClipSegment2D(x0, y0, x1, y1, clip[0], clip[1], clip[2], clip[3]);
+  if (!seg) return;
+  const [sx0, sy0, sx1, sy1] = seg;
+  const dx = sx1 - sx0;
+  const dy = sy1 - sy0;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.75) return;
+  const step = dashLen + gapLen;
+  const ux = dx / len;
+  const uy = dy / len;
+  let d = 0;
+  while (d < len) {
+    const dEnd = Math.min(len, d + dashLen);
+    drawLine(sx0 + ux * d, sy0 + uy * d, sx0 + ux * dEnd, sy0 + uy * dEnd, rgb);
+    d += step;
+  }
+}
+
+function _bpRenderKeepoutWireOps(keepoutParts, allParts, box, drawLine, pad = 42, rgb = [56, 189, 248], edgeCache = null) {
+  if (!keepoutParts || keepoutParts.length === 0) return;
+  const proj = _bpPanelProjector(allParts, box, pad);
+  const clip = [box.x + 2, box.y + 2, box.x + box.w - 2, box.y + box.h - 2];
+  for (const s of keepoutParts) {
+    let edges = edgeCache ? edgeCache.get(s) : null;
+    if (!edges) {
+      edges = _bpExtractWireEdges(s, 20);
+      if (edgeCache) edgeCache.set(s, edges);
+    }
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
+      const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
+      _bpDrawDashedLine(drawLine, px0, py0, px1, py1, clip, rgb, 6, 4);
+    }
+  }
+}
+
+function _bpConvexHull2D(pts) {
+  if (pts.length <= 3) return pts;
+  const sorted = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [];
+  for (const p of sorted) {
+    while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop();
+    lo.push(p);
+  }
+  const hi = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop();
+    hi.push(p);
+  }
+  lo.pop();
+  hi.pop();
+  return lo.concat(hi);
+}
+
+function _bpRenderKeepoutSvg(keepoutParts, allParts, box, pad = 42, edgeCache = null) {
+  if (!keepoutParts || keepoutParts.length === 0) return '';
+  const proj = _bpPanelProjector(allParts, box, pad);
+  const [vx, vy, vz] = box.dir || [0, 0, 1];
+  const chunks = [];
+  for (const s of keepoutParts) {
+    const v = s?.verts;
+    const t = s?.tris;
+    if (v && t && t.length >= 3) {
+      const nTris = Math.floor(t.length / 3);
+      if (nTris <= 300) {
+        const nVerts = Math.floor(v.length / 3);
+        for (let i = 0; i + 2 < t.length; i += 3) {
+          const ia = t[i], ib = t[i + 1], ic = t[i + 2];
+          if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
+          const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
+          const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
+          const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
+          const ux = bx - ax, uy = by - ay, uz = bz - az;
+          const wx = cx - ax, wy = cy - ay, wz = cz - az;
+          const nx = uy * wz - uz * wy;
+          const ny = uz * wx - ux * wz;
+          const nz = ux * wy - uy * wx;
+          if (nx * vx + ny * vy + nz * vz <= 0) continue;
+          const [p0x, p0y] = proj.projectPt(ax, ay, az);
+          const [p1x, p1y] = proj.projectPt(bx, by, bz);
+          const [p2x, p2y] = proj.projectPt(cx, cy, cz);
+          chunks.push(`<polygon points="${_bpFmt(p0x)},${_bpFmt(p0y)} ${_bpFmt(p1x)},${_bpFmt(p1y)} ${_bpFmt(p2x)},${_bpFmt(p2y)}" fill="#38bdf8" fill-opacity="0.06"/>`);
+        }
+      } else {
+        const pts = [];
+        const step = Math.max(1, Math.floor(v.length / 3 / 400)) * 3;
+        for (let i = 0; i + 2 < v.length; i += step) {
+          pts.push(proj.projectPt(v[i], v[i + 1], v[i + 2]));
+        }
+        const hull = _bpConvexHull2D(pts);
+        if (hull.length >= 3) {
+          const ptsAttr = hull.map(([hx, hy]) => `${_bpFmt(hx)},${_bpFmt(hy)}`).join(' ');
+          chunks.push(`<polygon points="${ptsAttr}" fill="#38bdf8" fill-opacity="0.06"/>`);
+        }
+      }
+    }
+    let edges = edgeCache ? edgeCache.get(s) : null;
+    if (!edges) {
+      edges = _bpExtractWireEdges(s, 20);
+      if (edgeCache) edgeCache.set(s, edges);
+    }
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
+      const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
+      chunks.push(`<line x1="${_bpFmt(px0)}" y1="${_bpFmt(py0)}" x2="${_bpFmt(px1)}" y2="${_bpFmt(py1)}" stroke="#38bdf8" stroke-dasharray="5,3" stroke-width="1" stroke-opacity="0.82"/>`);
+    }
+  }
+  return chunks.join('');
+}
+
 export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
   const rawEntries = _bpExtractPartEntries(input, opts);
   const rawParts = rawEntries.map((e) => e.solid);
-  const b = _bpComputeBounds(rawParts);
+  const realRawParts = rawParts.filter((s) => s?.role !== 'keepout');
+  const keepoutRawParts = rawParts.filter((s) => s?.role === 'keepout');
+  const hasKeepouts = keepoutRawParts.length > 0;
+  const b = realRawParts.length > 0 ? _bpComputeBounds(realRawParts) : _bpComputeBounds(rawParts);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
+  const realParts = parts.filter((s) => s?.role !== 'keepout');
+  const keepoutParts = parts.filter((s) => s?.role === 'keepout');
   const { units, denom } = _bpResolveUnits(opts);
   const activePose = (opts?.pose && (input?.poses?.[opts.pose]?.parts || Array.isArray(input?.poses?.[opts.pose])))
     ? String(opts.pose)
@@ -1043,7 +1332,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const colorMode = colorBy === 'overhang' ? 3 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
-  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
+  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(realParts.length > 0 ? realParts : parts) : b, opts);
   const cutTag = section ? ` · CUT Y=${Math.round(section.y)}` : '';
   const totalTris = rawParts.reduce((acc, s) => acc + Math.floor(s.tris.length / 3), 0);
   const capParts = section ? _bpBuildSectionCaps(parts, section, polyApi || opts.polyApi || null) : [];
@@ -1072,12 +1361,18 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     ? r.rasterPanelsPng(renderParts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays: renderRisks })
     : boxes.map((box) => r.rasterPanelPng(renderParts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays: renderRisks }));
 
+  const edgeCache = hasKeepouts ? new Map() : null;
+  const realRenderParts = hasKeepouts ? renderParts.filter((s) => s?.role !== 'keepout') : renderParts;
   const panels = panelRes.map((p, idx) => {
     const box = boxes[idx];
     const b64 = _bpBytesToBase64(p.png);
+    const keepoutSvg = hasKeepouts ? _bpRenderKeepoutSvg(keepoutParts, renderParts, box, 42, edgeCache) : '';
+    const dimRect = (hasKeepouts && realRenderParts.length > 0)
+      ? (_bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || p.rect)
+      : p.rect;
     return {
-      svg: `<image x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${p.pw}" height="${p.ph}" href="data:image/png;base64,${b64}" />`,
-      rect: p.rect,
+      svg: `<image x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${p.pw}" height="${p.ph}" href="data:image/png;base64,${b64}" />${keepoutSvg}`,
+      rect: dimRect,
     };
   });
 
@@ -1089,16 +1384,25 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, _bpFmtDim(b.sy, units, denom, false)));
   const isoCallouts = opts.callouts ? _bpComputeCalloutLayout(renderParts, boxes[1], 42, false) : [];
   let isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(isoCallouts) : '';
+  let isoBottomLift = 0;
   if (opts.callouts && isoCallouts.length > 0) {
     const legRows = _bpCalloutLegendRows(isoCallouts, Math.max(28, Math.floor((boxes[1].w - 24) / 5.4)));
     if (legRows.length > 0) {
       const stripH = legRows.length * 11 + 6;
       const sy = boxes[1].y + boxes[1].h - stripH - 4;
+      isoBottomLift = stripH + 4;
       isoCalloutsSvg += `<rect x="${_bpFmt(boxes[1].x + 6)}" y="${_bpFmt(sy)}" width="${_bpFmt(boxes[1].w - 12)}" height="${stripH}" rx="2" fill="#0b0e14" fill-opacity="0.92" stroke="#253145" stroke-width="0.8"/>`;
       legRows.forEach((rowTxt, ri) => {
         isoCalloutsSvg += `<text x="${_bpFmt(boxes[1].x + 12)}" y="${_bpFmt(sy + 11 + ri * 11)}" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.5">${_bpEscXml(rowTxt)}</text>`;
       });
     }
+  }
+  if (hasKeepouts) {
+    const kx = boxes[1].x + 6;
+    const ky = boxes[1].y + boxes[1].h - 22 - isoBottomLift;
+    isoCalloutsSvg += `<rect x="${_bpFmt(kx)}" y="${_bpFmt(ky)}" width="74" height="16" rx="2" fill="#0b0e14" fill-opacity="0.92" stroke="#253145" stroke-width="0.8"/>`
+      + `<line x1="${_bpFmt(kx + 6)}" y1="${_bpFmt(ky + 8)}" x2="${_bpFmt(kx + 22)}" y2="${_bpFmt(ky + 8)}" stroke="#38bdf8" stroke-dasharray="4,2" stroke-width="1.2"/>`
+      + `<text x="${_bpFmt(kx + 27)}" y="${_bpFmt(ky + 11)}" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">KEEPOUT</text>`;
   }
 
   const viewSvg = (box, content, dims = '') => `
@@ -1227,10 +1531,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
   const rawEntries = _bpExtractPartEntries(input, opts);
   const rawParts = rawEntries.map((e) => e.solid);
-  const b = _bpComputeBounds(rawParts);
+  const realRawParts = rawParts.filter((s) => s?.role !== 'keepout');
+  const keepoutRawParts = rawParts.filter((s) => s?.role === 'keepout');
+  const hasKeepouts = keepoutRawParts.length > 0;
+  const b = realRawParts.length > 0 ? _bpComputeBounds(realRawParts) : _bpComputeBounds(rawParts);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
+  const realParts = parts.filter((s) => s?.role !== 'keepout');
+  const keepoutParts = parts.filter((s) => s?.role === 'keepout');
   const { units, denom } = _bpResolveUnits(opts);
   const activePose = (opts?.pose && (input?.poses?.[opts.pose]?.parts || Array.isArray(input?.poses?.[opts.pose])))
     ? String(opts.pose)
@@ -1248,7 +1557,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const colorMode = colorBy === 'overhang' ? 3 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
-  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
+  const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(realParts.length > 0 ? realParts : parts) : b, opts);
   const cutTag = section ? ` - CUT Y=${Math.round(section.y)}` : '';
   const hasOrbit = opts.yawDeg !== undefined || opts.pitchDeg !== undefined;
   const viewMode = (opts.view || (hasOrbit ? 'orbit' : 'all')).toLowerCase();
@@ -1330,16 +1639,25 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - ${_bpFmtHeaderUnits(units, denom)}${poseTag}`, okCol, 1, 2);
 
     const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
+    const edgeCache = hasKeepouts ? new Map() : null;
+    const realRenderParts = hasKeepouts ? renderParts.filter((s) => s?.role !== 'keepout') : renderParts;
     let multiCallouts = null;
     for (let i = 0; i < layout.length; i++) {
       const box = layout[i];
       const rect = panelRects[i];
+      let dimRect = rect;
+      if (hasKeepouts) {
+        _bpRenderKeepoutWireOps(keepoutParts, renderParts, box, drawLine, 42, [56, 189, 248], edgeCache);
+        if (realRenderParts.length > 0) {
+          dimRect = _bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || rect;
+        }
+      }
       strokeRect(box.x, box.y, box.w, box.h, borderCol);
       if (box.dims) {
         const [offH, lenH] = pushStr(box.dims[0]);
-        ops.push(7, Math.round(rect.x0), Math.round(rect.x1), Math.round(rect.y0 - 16), box.x, box.y, box.w, box.h, offH, lenH);
+        ops.push(7, Math.round(dimRect.x0), Math.round(dimRect.x1), Math.round(dimRect.y0 - 16), box.x, box.y, box.w, box.h, offH, lenH);
         const [offV, lenV] = pushStr(box.dims[1]);
-        ops.push(8, Math.round(rect.x1 + 24), Math.round(rect.y0), Math.round(rect.y1), box.x, box.y, box.w, box.h, offV, lenV);
+        ops.push(8, Math.round(dimRect.x1 + 24), Math.round(dimRect.y0), Math.round(dimRect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
       if (i === calloutPanelIdx) {
         const items = _bpComputeCalloutLayout(renderParts, box, 42, layout.length === 1);
@@ -1351,6 +1669,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
           strokeRect(c.bx, c.by, c.bw, c.bh, [56, 189, 248]);
           drawText(c.bx + c.bw * 0.5, c.by + 3, c.label, [226, 232, 240], 1, 1);
         }
+      }
+      if (box.legend && hasKeepouts) {
+        const kx = box.x + 6;
+        const ky = box.y + box.h - 22;
+        fillRect(kx, ky, 68, 16, [11, 14, 20]);
+        strokeRect(kx, ky, 68, 16, borderCol);
+        drawLine(kx + 5, ky + 8, kx + 10, ky + 8, [56, 189, 248]);
+        drawLine(kx + 13, ky + 8, kx + 18, ky + 8, [56, 189, 248]);
+        drawText(kx + 22, ky + 5, 'KEEPOUT', [125, 211, 252], 1, 0);
       }
       if (box.legend && colorMode === 0 && box.fea) {
         const rightW = _bpTextWidth(feaLegendRight, 1);
@@ -1418,4 +1745,320 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     partColoring,
     riskArrays: renderRisks,
   });
+}
+
+function _bpPoseStatusInfo(input, poseKey, isBase) {
+  if (isBase) {
+    const nInter = Array.isArray(input?.interferences) ? input.interferences.length : 0;
+    if (nInter > 0) {
+      return {
+        label: `${nInter} OVERLAP${nInter === 1 ? '' : 'S'}`,
+        color: [248, 113, 113],
+        ok: false,
+        nInter,
+        nSweep: 0,
+        nStroke: 0,
+        sweepSteps: 0,
+        sweepFirstT: null,
+        linkages: [],
+      };
+    }
+    return {
+      label: 'CLEAR',
+      color: [74, 222, 128],
+      ok: true,
+      nInter: 0,
+      nSweep: 0,
+      nStroke: 0,
+      sweepSteps: 0,
+      sweepFirstT: null,
+      linkages: [],
+    };
+  }
+  const pObj = input?.poses?.[poseKey] || {};
+  const pSum = input?.poseSummary?.[poseKey] || {};
+  const nInter = Array.isArray(pObj.interferences)
+    ? pObj.interferences.length
+    : Number(pObj.interferenceCount ?? pSum.interferenceCount ?? 0);
+  const sweepArr = Array.isArray(pObj.sweepInterferences)
+    ? pObj.sweepInterferences
+    : (Array.isArray(pSum.sweepInterferences) ? pSum.sweepInterferences : []);
+  const nSweep = sweepArr.length > 0
+    ? sweepArr.length
+    : Number(pObj.sweepInterferenceCount ?? pSum.sweepInterferenceCount ?? 0);
+  const strokeArr = Array.isArray(pObj.strokeViolations)
+    ? pObj.strokeViolations
+    : (Array.isArray(pSum.strokeViolations) ? pSum.strokeViolations : []);
+  const nStroke = strokeArr.length;
+  const sweepSteps = Number(pObj.sweepSteps ?? pSum.sweepSteps ?? 0);
+  const sweepFirstT = sweepArr.length > 0 && Number.isFinite(Number(sweepArr[0].firstT))
+    ? Number(sweepArr[0].firstT)
+    : null;
+  const linkages = Array.isArray(pObj.linkages)
+    ? pObj.linkages
+    : (Array.isArray(pSum.linkages) ? pSum.linkages : []);
+
+  let label = 'CLEAR';
+  let ok = true;
+  if (nInter > 0) {
+    label = `${nInter} OVERLAP${nInter === 1 ? '' : 'S'}`;
+    ok = false;
+  } else if (nStroke > 0) {
+    label = 'STROKE LIMIT';
+    ok = false;
+  } else if (nSweep > 0) {
+    label = 'SWEEP HIT';
+    ok = false;
+  } else if (pObj.ok === false || pSum.ok === false) {
+    label = 'CHECK';
+    ok = false;
+  }
+  return {
+    label,
+    color: ok ? [74, 222, 128] : [248, 113, 113],
+    ok,
+    nInter,
+    nSweep,
+    nStroke,
+    sweepSteps,
+    sweepFirstT,
+    linkages,
+  };
+}
+
+function _bpPoseSweepLinkSummary(infoA, infoB, units, denom) {
+  const parts = [];
+  const collect = (tag, info) => {
+    if (info.nSweep > 0) {
+      const tTxt = info.sweepFirstT !== null ? ` @ T=${info.sweepFirstT.toFixed(2)}` : '';
+      parts.push(`${tag}: ${info.nSweep} SWEEP HIT${info.nSweep === 1 ? '' : 'S'}${tTxt}`);
+    } else if (info.nStroke > 0) {
+      parts.push(`${tag}: ${info.nStroke} STROKE LIMIT`);
+    } else if (info.sweepSteps >= 2) {
+      parts.push(`${tag}: ${info.sweepSteps}-STEP SWEEP CLR`);
+    }
+    if (info.linkages.length > 0) {
+      const lk = info.linkages[0];
+      const lo = Number(lk.minObservedMm ?? lk.minLenMm);
+      const hi = Number(lk.maxObservedMm ?? lk.maxLenMm);
+      const lkOk = lk.ok !== false && info.nStroke === 0;
+      if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        parts.push(`${_bpFmtDim(lo, units, denom, true)}-${_bpFmtDim(hi, units, denom, true)} ${lkOk ? 'OK' : 'LIM'}`);
+      } else {
+        parts.push(`LINK ${lkOk ? 'OK' : 'LIM'}`);
+      }
+    }
+  };
+  collect('A', infoA);
+  collect('B', infoB);
+  if (parts.length > 0) return parts.join(' | ');
+  if (infoA.ok && infoB.ok) return 'CLEAR (STATIC)';
+  return `CHECK (${infoA.nInter + infoB.nInter} OVERLAP${infoA.nInter + infoB.nInter === 1 ? '' : 'S'})`;
+}
+
+export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi = null) {
+  const r = renderApi || opts.renderApi || getDefaultRenderApi();
+  const posesObj = input?.poses;
+  const poseKeys = posesObj && typeof posesObj === 'object' ? Object.keys(posesObj) : [];
+  if (poseKeys.length === 0) {
+    throw new Error('renderPoseComparePNG requires an assembly report with non-empty poses.');
+  }
+
+  let poseAKey = null;
+  let poseAIsBase = true;
+  if (opts.poseA !== undefined && opts.poseA !== null && String(opts.poseA).trim() !== '') {
+    const reqA = String(opts.poseA);
+    if (Object.prototype.hasOwnProperty.call(posesObj, reqA)) {
+      poseAKey = reqA;
+      poseAIsBase = false;
+    } else if (reqA.toLowerCase() === 'base') {
+      poseAKey = 'base';
+      poseAIsBase = true;
+    } else {
+      throw new Error(`Unknown poseA "${reqA}". Available: base, ${poseKeys.join(', ')}`);
+    }
+  } else {
+    poseAKey = 'base';
+    poseAIsBase = true;
+  }
+
+  let poseBKey = null;
+  let poseBIsBase = false;
+  if (opts.poseB !== undefined && opts.poseB !== null && String(opts.poseB).trim() !== '') {
+    const reqB = String(opts.poseB);
+    if (Object.prototype.hasOwnProperty.call(posesObj, reqB)) {
+      poseBKey = reqB;
+      poseBIsBase = false;
+    } else if (reqB.toLowerCase() === 'base') {
+      poseBKey = 'base';
+      poseBIsBase = true;
+    } else {
+      throw new Error(`Unknown poseB "${reqB}". Available: base, ${poseKeys.join(', ')}`);
+    }
+  } else {
+    poseBKey = poseKeys.find((k) => /fold|retract|clos|stow/i.test(k)) || poseKeys[0];
+    poseBIsBase = false;
+  }
+
+  const isFast = opts.detail === 'fast';
+  const W = Math.max(320, Math.round(opts.width || (isFast ? 960 : 1200)));
+  const H = Math.max(240, Math.round(opts.height || (isFast ? 520 : 640)));
+  const { units, denom } = _bpResolveUnits(opts);
+  const edges = opts.edges !== false;
+  const colorBy = opts.colorBy || 'material';
+  const colorMode = colorBy === 'overhang' ? 3 : (colorBy === 'mold_draft' ? 2 : 0);
+  const partColoring = colorBy === 'part';
+  const projs = _bpProjMatrices(opts);
+  const viewKey = (opts.view && projs[String(opts.view).toLowerCase()]) ? String(opts.view).toLowerCase() : 'iso';
+  const proj = projs[viewKey];
+  const domain = opts.domain || input?.domain || 'generic';
+  const title = opts.title || input?.title || 'BLOOD-FORGE POSE COMPARE';
+
+  const prepSide = (poseKey, isBase, boxKey) => {
+    const rawEntries = _bpExtractPartEntries(input, isBase ? { ...opts, pose: undefined } : { ...opts, pose: poseKey });
+    const rawParts = rawEntries.map((e) => e.solid);
+    const realParts = rawParts.filter((s) => s?.role !== 'keepout');
+    const keepoutParts = rawParts.filter((s) => s?.role === 'keepout');
+    const bounds = realParts.length > 0 ? _bpComputeBounds(realParts) : _bpComputeBounds(rawParts);
+    const riskArrays = _bpResolveRiskArrays(rawEntries, colorBy, domain);
+    const section = _bpResolveSection(bounds, opts);
+    const capParts = section ? _bpBuildSectionCaps(rawParts, section, polyApi || opts.polyApi || null) : [];
+    const renderParts = capParts.length > 0 ? [...rawParts, ...capParts] : rawParts;
+    const renderRisks = (riskArrays && capParts.length > 0)
+      ? [...riskArrays, ...capParts.map((c) => new Float32Array(Math.floor(c.verts.length / 3)))]
+      : riskArrays;
+    const { feaByName, colorByFea } = _bpBuildFeaMap(input, rawParts, { ...opts, colorBy });
+    const status = _bpPoseStatusInfo(input, poseKey, isBase);
+    const shortName = isBase ? 'BASE' : String(poseKey).toUpperCase();
+    const headerTitle = isBase ? 'BASE' : `POSE: ${shortName}`;
+    return {
+      key: boxKey,
+      shortName,
+      headerTitle,
+      status,
+      bounds,
+      parts: renderParts,
+      keepoutParts,
+      feaByName,
+      useFea: colorBy === 'fea' && colorByFea && colorMode === 0 && !partColoring,
+      riskArrays: renderRisks,
+      section,
+    };
+  };
+
+  const sideA = prepSide(poseAKey, poseAIsBase, 'POSE_A');
+  const sideB = prepSide(poseBKey, poseBIsBase, 'POSE_B');
+
+  const headerH = 38;
+  const footerH = 74;
+  const gap = 8;
+  const pw = Math.floor((W - 24) / 2);
+  const ph = H - headerH - footerH - 16;
+  const boxA = { key: 'POSE_A', x: 8, y: headerH + 8, w: pw, h: ph, ...proj, fea: sideA.useFea };
+  const boxB = { key: 'POSE_B', x: 8 + pw + gap, y: headerH + 8, w: W - 16 - pw - gap, h: ph, ...proj, fea: sideB.useFea };
+
+  const panels = [
+    {
+      parts: sideA.parts,
+      box: boxA,
+      feaByName: sideA.feaByName,
+      colorMode,
+      partColoring,
+      riskArrays: sideA.riskArrays,
+      section: sideA.section,
+    },
+    {
+      parts: sideB.parts,
+      box: boxB,
+      feaByName: sideB.feaByName,
+      colorMode,
+      partColoring,
+      riskArrays: sideB.riskArrays,
+      section: sideB.section,
+    },
+  ];
+
+  const sides = [sideA, sideB];
+  const boxes = [boxA, boxB];
+
+  const buildHudOps = () => {
+    const ops = [];
+    let text = '';
+    const pushStr = (raw) => {
+      const s = _bpNormFontText(raw);
+      const off = text.length;
+      text += s;
+      return [off, s.length];
+    };
+    const fillRect = (x, y, w, h, rgb) => ops.push(2, Math.round(x), Math.round(y), Math.round(w), Math.round(h), rgb[0], rgb[1], rgb[2]);
+    const strokeRect = (x, y, w, h, rgb) => ops.push(3, Math.round(x), Math.round(y), Math.round(w), Math.round(h), rgb[0], rgb[1], rgb[2]);
+    const drawLine = (x0, y0, x1, y1, rgb) => ops.push(4, Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), rgb[0], rgb[1], rgb[2]);
+    const drawText = (x, y, str, rgb, scale = 1, align = 0) => {
+      const [off, len] = pushStr(str);
+      ops.push(5, Math.round(x), Math.round(y), scale, align, rgb[0], rgb[1], rgb[2], off, len);
+    };
+
+    const borderCol = [37, 49, 69];
+    const allOk = sideA.status.ok && sideB.status.ok;
+    const topCol = allOk ? [74, 222, 128] : [248, 113, 113];
+    const topStatus = allOk ? 'CLEAR' : 'CHECK';
+    fillRect(0, 0, W, 3, topCol);
+    strokeRect(0, 0, W, H, borderCol);
+    drawText(14, 14, title, [241, 245, 249], 2, 0);
+    drawText(W - 16, 17, `POSE COMPARE - ${topStatus} - ${_bpFmtHeaderUnits(units, denom)}`, topCol, 1, 2);
+
+    const edgeCache = new Map();
+    for (let i = 0; i < 2; i++) {
+      const side = sides[i];
+      const box = boxes[i];
+      if (side.keepoutParts.length > 0) {
+        _bpRenderKeepoutWireOps(side.keepoutParts, side.parts, box, drawLine, 42, [56, 189, 248], edgeCache);
+      }
+      strokeRect(box.x, box.y, box.w, box.h, borderCol);
+
+      const badgeText = `${side.headerTitle} - ${side.status.label}`;
+      const badgeW = _bpTextWidth(badgeText, 1) + 10;
+      fillRect(box.x + 6, box.y + 5, badgeW, 14, [11, 14, 20]);
+      strokeRect(box.x + 6, box.y + 5, badgeW, 14, borderCol);
+      drawText(box.x + 11, box.y + 9, badgeText, side.status.color, 1, 0);
+
+      if (side.keepoutParts.length > 0) {
+        const kx = box.x + 6;
+        const ky = box.y + box.h - 22;
+        fillRect(kx, ky, 68, 16, [11, 14, 20]);
+        strokeRect(kx, ky, 68, 16, borderCol);
+        drawLine(kx + 5, ky + 8, kx + 10, ky + 8, [56, 189, 248]);
+        drawLine(kx + 13, ky + 8, kx + 18, ky + 8, [56, 189, 248]);
+        drawText(kx + 22, ky + 5, 'KEEPOUT', [125, 211, 252], 1, 0);
+      }
+    }
+
+    const [envKeyA, envValA] = _bpFmtEnvelope(sideA.bounds, units, denom, true);
+    const [, envValB] = _bpFmtEnvelope(sideB.bounds, units, denom, true);
+    const envUnitMatch = envKeyA.match(/\(([^)]+)\)/);
+    const envUnitTag = envUnitMatch ? ` (${envUnitMatch[1]})` : '';
+    const sweepSummary = _bpPoseSweepLinkSummary(sideA.status, sideB.status, units, denom);
+
+    const cols = [
+      [`${sideA.shortName} ENV${envUnitTag}`, envValA],
+      [`${sideB.shortName} ENV${envUnitTag}`, envValB],
+      ['SWEEP / LINKAGES', sweepSummary],
+    ];
+    fillRect(8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
+    strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
+    const colW = (W - 24) / cols.length;
+    const maxW = colW - 20;
+    const valScale = cols.every(([, v]) => _bpTextWidth(v, 2) <= maxW) ? 2 : 1;
+    const vy = valScale === 2 ? H - footerH + 34 : H - footerH + 38;
+    for (let i = 0; i < cols.length; i++) {
+      const [k, v] = cols[i];
+      const cx = Math.round(14 + i * colW);
+      if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, [35, 47, 66]);
+      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), [127, 145, 170], 1, 0);
+      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), [226, 232, 240], valScale, 0);
+    }
+    return { ops, text };
+  };
+
+  return r.renderMultiSceneCompositePng(W, H, panels, buildHudOps, edges, 42);
 }

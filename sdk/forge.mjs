@@ -4,7 +4,7 @@ import { createPolyApi } from './poly.mjs';
 import { createStiffApi, Catalog } from './stiff.mjs';
 import { createRenderApi } from './render.mjs';
 import { export3MF } from './export_3mf.mjs';
-import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
+import { renderBlueprintSVG, renderBlueprintPNG, renderPoseComparePNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
 import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
@@ -57,6 +57,7 @@ export async function createForge(opts = {}) {
     renderCutListSVG,
     renderBlueprintSVG: (input, bpOpts) => renderBlueprintSVG(input, bpOpts, render, poly),
     renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render, poly),
+    renderPoseComparePNG: (input, bpOpts) => renderPoseComparePNG(input, bpOpts, render, poly),
     renderShopMarkdown,
     slice: (target, sOpts) => sliceSolid(forge, target, sOpts),
     renderSliceLayerSVG,
@@ -105,6 +106,7 @@ export {
   renderCutListSVG,
   renderBlueprintSVG,
   renderBlueprintPNG,
+  renderPoseComparePNG,
   packForPrintBed,
   createAssembly,
   normalizeCodemodeScript,

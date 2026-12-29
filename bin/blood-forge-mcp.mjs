@@ -211,7 +211,7 @@ const TOOLS = [
         },
         goals: { type: 'object', description: 'Optional goals override when section is "review".', additionalProperties: true },
         partName: { type: 'string' },
-        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back', 'pose_compare'] },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         yawDeg: { type: 'number', description: 'Custom camera yaw in degrees.' },
         pitchDeg: { type: 'number', description: 'Custom camera pitch in degrees (-89..89).' },
@@ -222,6 +222,8 @@ const TOOLS = [
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
+        poseA: { type: 'string' },
+        poseB: { type: 'string' },
         outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
@@ -343,7 +345,7 @@ const TOOLS = [
         layerY: { type: 'number' },
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
-        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -iso.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
+        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -iso.png, -exploded.png, -poses-compare.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -405,6 +407,7 @@ function serializeReport(res) {
     ok: res.ok,
     domain: res.domain,
     title: res.title,
+    ...(res.envelopeMm ? { envelopeMm: res.envelopeMm } : {}),
     metrics: res.metrics,
     partsSummary: res.partsSummary || null,
     detachedParts: res.detachedParts || [],
@@ -452,6 +455,7 @@ function findSolidInterferences(solids, tolMm) {
   const hits = [];
   for (let i = 0; i < solids.length; i++) {
     for (let j = i + 1; j < solids.length; j++) {
+      if (solids[i]?.role === 'keepout' && solids[j]?.role === 'keepout') continue;
       const res = solids[i].intersects(solids[j], tolMm);
       if (res && res.collides) {
         hits.push({ partA: solids[i].name || `part_${i}`, partB: solids[j].name || `part_${j}`, ...res });
@@ -783,7 +787,16 @@ async function callTool(name, rawArgs) {
     }
     if (sec === 'view') {
       const forge = await getForge();
-      const png = forge.renderBlueprintPNG(entry.report, buildPngOpts(args, 'iso'));
+      let png;
+      if (String(args.view || '').toLowerCase() === 'pose_compare') {
+        const pcOpts = { ...buildPngOpts(args, 'iso') };
+        delete pcOpts.view;
+        if (args.poseA !== undefined) pcOpts.poseA = args.poseA;
+        if (args.poseB !== undefined) pcOpts.poseB = args.poseB;
+        png = forge.renderPoseComparePNG(entry.report, pcOpts);
+      } else {
+        png = forge.renderBlueprintPNG(entry.report, buildPngOpts(args, 'iso'));
+      }
       if (hasOutPng) {
         return jsonResult({ ok: true, ...writePngFile(args.outPngPath, png) });
       }
@@ -883,6 +896,23 @@ async function callTool(name, rawArgs) {
     const forge = (hasCode || hasPath) ? await getForge() : null;
     const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
     const tolMm = args.tolMm ?? 0.15;
+    const hasCustomTol = args.tolMm !== undefined;
+    const extractPoseExtras = (posed) => {
+      const sweepCount = posed?.sweepInterferenceCount ?? (Array.isArray(posed?.sweepInterferences) ? posed.sweepInterferences.length : 0);
+      const out = {};
+      if (posed?.sweepSteps !== undefined) {
+        out.sweepSteps = posed.sweepSteps;
+        out.sweepInterferenceCount = sweepCount;
+        out.sweepInterferences = posed.sweepInterferences || [];
+      }
+      if (Array.isArray(posed?.linkages) && posed.linkages.length > 0) {
+        out.linkages = posed.linkages;
+      }
+      if (Array.isArray(posed?.strokeViolations) && posed.strokeViolations.length > 0) {
+        out.strokeViolations = posed.strokeViolations;
+      }
+      return out;
+    };
     if (args.pose !== undefined && args.pose !== '') {
       const poseName = String(args.pose);
       if (!entry.report.poses || !entry.report.poses[poseName]) {
@@ -891,25 +921,51 @@ async function callTool(name, rawArgs) {
       }
       const posed = entry.report.poses[poseName];
       const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
-      const interferences = findSolidInterferences(pSolids, tolMm);
-      return jsonResult({ ok: interferences.length === 0, pose: poseName, interferenceCount: interferences.length, interferences });
+      const interferences = (!hasCustomTol && Array.isArray(posed?.interferences))
+        ? posed.interferences
+        : findSolidInterferences(pSolids, tolMm);
+      const extras = extractPoseExtras(posed);
+      const sweepCount = extras.sweepInterferenceCount || 0;
+      const strokeCount = extras.strokeViolations?.length || 0;
+      return jsonResult({
+        ok: interferences.length === 0 && sweepCount === 0 && strokeCount === 0,
+        pose: poseName,
+        interferenceCount: interferences.length,
+        interferences,
+        ...extras,
+      });
     }
     const solids = extractSolids(entry.report);
-    const interferences = findSolidInterferences(solids, tolMm);
+    const interferences = (!hasCustomTol && Array.isArray(entry.report?.interferences) && entry.report.interferences.some((it) => it?.partA || it?.partB))
+      ? entry.report.interferences
+      : findSolidInterferences(solids, tolMm);
     if (entry.report.poses && typeof entry.report.poses === 'object' && Object.keys(entry.report.poses).length > 0) {
       const poses = {};
       let poseInterferenceCount = 0;
+      let totalStrokeViolations = 0;
       for (const [poseName, posed] of Object.entries(entry.report.poses)) {
         const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
-        const pHits = findSolidInterferences(pSolids, tolMm);
-        poses[poseName] = { ok: pHits.length === 0, interferenceCount: pHits.length, interferences: pHits };
-        poseInterferenceCount += pHits.length;
+        const pHits = (!hasCustomTol && Array.isArray(posed?.interferences))
+          ? posed.interferences
+          : findSolidInterferences(pSolids, tolMm);
+        const extras = extractPoseExtras(posed);
+        const sweepCount = extras.sweepInterferenceCount || 0;
+        const strokeCount = extras.strokeViolations?.length || 0;
+        poses[poseName] = {
+          ok: pHits.length === 0 && sweepCount === 0 && strokeCount === 0,
+          interferenceCount: pHits.length,
+          interferences: pHits,
+          ...extras,
+        };
+        poseInterferenceCount += pHits.length + sweepCount;
+        totalStrokeViolations += strokeCount;
       }
       return jsonResult({
-        ok: interferences.length === 0 && poseInterferenceCount === 0,
+        ok: interferences.length === 0 && poseInterferenceCount === 0 && totalStrokeViolations === 0,
         interferenceCount: interferences.length,
         interferences,
         poseInterferenceCount,
+        ...(totalStrokeViolations > 0 ? { strokeViolationCount: totalStrokeViolations } : {}),
         poses,
       });
     }
@@ -1038,11 +1094,44 @@ async function callTool(name, rawArgs) {
         writeFileSync(p, isoPng);
         filesWritten.push(p);
       }
-      if (report.poses && typeof report.poses === 'object') {
+      const exportableRealParts = Array.isArray(report.partsSummary) && report.partsSummary.length > 0
+        ? report.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
+        : (Array.isArray(report.exportParts)
+          ? report.exportParts.filter((s) => s?.role !== 'keepout')
+          : (Array.isArray(report.parts) ? report.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
+      if (exportableRealParts.length >= 3) {
+        const expOpts = { ...expPngOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
+        delete expOpts.sectionPct;
+        delete expOpts.sectionY;
+        delete expOpts.pose;
+        delete expOpts.explode;
+        const expPng = forge.renderBlueprintPNG(report, expOpts);
+        if (expPng && expPng.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}-exploded.png`);
+          writeFileSync(p, expPng);
+          filesWritten.push(p);
+        }
+      }
+      if (report.poses && typeof report.poses === 'object' && Object.keys(report.poses).length > 0) {
+        try {
+          const pcPng = forge.renderPoseComparePNG(report, {
+            units: expPngOpts.units,
+            fractionDenom: expPngOpts.fractionDenom,
+            detail: expPngOpts.detail,
+            colorBy: args.colorBy || 'material',
+          });
+          if (pcPng && pcPng.byteLength > 0) {
+            const p = resolve(absOutDir, `${slug}-poses-compare.png`);
+            writeFileSync(p, pcPng);
+            filesWritten.push(p);
+          }
+        } catch (err) {
+          artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
+        }
         for (const poseName of Object.keys(report.poses).slice(0, 4)) {
           try {
             const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
-            const poseOpts = { ...expPngOpts, view: 'iso', pose: poseName };
+            const poseOpts = { ...expPngOpts, view: 'iso', pose: poseName, colorBy: args.colorBy || 'material' };
             delete poseOpts.explodePct;
             delete poseOpts.explode;
             const posePng = forge.renderBlueprintPNG(report, poseOpts);

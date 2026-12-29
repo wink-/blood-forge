@@ -73,6 +73,94 @@ function _rnSolidHasFeaMember(s, feaNameSet) {
   return false;
 }
 
+function _rnKeepoutAabbEdges(v) {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < v.length; i += 3) {
+    const x = v[i], y = v[i + 1], z = v[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return [];
+  const corners = [
+    [minX, minY, minZ], [maxX, minY, minZ], [maxX, maxY, minZ], [minX, maxY, minZ],
+    [minX, minY, maxZ], [maxX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ],
+  ];
+  const pairs = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  return pairs.map(([a, b]) => [
+    corners[a][0], corners[a][1], corners[a][2],
+    corners[b][0], corners[b][1], corners[b][2],
+  ]);
+}
+
+function _rnExtractKeepoutEdges(solid, creaseDeg = 20) {
+  const v = solid?.verts;
+  const t = solid?.tris;
+  if (!v || v.length < 3) return [];
+  if (!t || t.length < 3) return _rnKeepoutAabbEdges(v);
+  const cosThresh = Math.cos((creaseDeg * Math.PI) / 180);
+  const edgeMap = new Map();
+  const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+  const nVerts = Math.floor(v.length / 3);
+  for (let i = 0; i + 2 < t.length; i += 3) {
+    const ia = t[i], ib = t[i + 1], ic = t[i + 2];
+    if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
+    const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
+    const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
+    const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const wx = cx - ax, wy = cy - ay, wz = cz - az;
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-10) continue;
+    const unx = nx / nLen, uny = ny / nLen, unz = nz / nLen;
+    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
+    const keys = [keyOf(ax, ay, az), keyOf(bx, by, bz), keyOf(cx, cy, cz)];
+    for (let e = 0; e < 3; e++) {
+      const p0 = pts[e];
+      const p1 = pts[(e + 1) % 3];
+      const k0 = keys[e];
+      const k1 = keys[(e + 1) % 3];
+      if (k0 === k1) continue;
+      const eKey = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+      let rec = edgeMap.get(eKey);
+      if (!rec) {
+        rec = { ax: p0[0], ay: p0[1], az: p0[2], bx: p1[0], by: p1[1], bz: p1[2], n0x: unx, n0y: uny, n0z: unz, count: 1, sharp: false };
+        edgeMap.set(eKey, rec);
+      } else {
+        rec.count++;
+        if (!rec.sharp) {
+          const dot = rec.n0x * unx + rec.n0y * uny + rec.n0z * unz;
+          if (dot < cosThresh || rec.count >= 3) rec.sharp = true;
+        }
+      }
+    }
+  }
+  const out = [];
+  for (const rec of edgeMap.values()) {
+    if (rec.count === 1 || rec.sharp) {
+      out.push([rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]);
+    }
+  }
+  if (out.length === 0) return _rnKeepoutAabbEdges(v);
+  if (out.length > 600) {
+    out.sort((e1, e2) => {
+      const d1 = (e1[3] - e1[0]) ** 2 + (e1[4] - e1[1]) ** 2 + (e1[5] - e1[2]) ** 2;
+      const d2 = (e2[3] - e2[0]) ** 2 + (e2[4] - e2[1]) ** 2 + (e2[5] - e2[2]) ** 2;
+      return d2 - d1;
+    });
+    return out.slice(0, 600);
+  }
+  return out;
+}
+
 export function createRenderApi(ex) {
   const version = ex.render_version() >>> 0;
 
@@ -196,8 +284,9 @@ export function createRenderApi(ex) {
     let totalTI = 0;
     let totalVerts = 0;
     for (const s of parts) {
+      const isKeepout = s?.role === 'keepout';
       totalVF += s.verts.length;
-      totalTI += s.tris.length;
+      if (!isKeepout) totalTI += s.tris.length;
       totalVerts += Math.floor(s.verts.length / 3);
     }
     const flatVerts = new Float64Array(totalVF);
@@ -209,11 +298,15 @@ export function createRenderApi(ex) {
     let tBase = 0;
     for (let i = 0; i < parts.length; i++) {
       const s = parts[i];
+      const isKeepout = s?.role === 'keepout';
       flatVerts.set(s.verts, vBase * 3);
-      flatTris.set(s.tris, tBase * 3);
       const vCnt = Math.floor(s.verts.length / 3);
-      const tCnt = Math.floor(s.tris.length / 3);
-      if (needRisks && riskArrays && riskArrays[i] && riskArrays[i].length > 0) {
+      let tCnt = 0;
+      if (!isKeepout) {
+        flatTris.set(s.tris, tBase * 3);
+        tCnt = Math.floor(s.tris.length / 3);
+      }
+      if (!isKeepout && needRisks && riskArrays && riskArrays[i] && riskArrays[i].length > 0) {
         const src = riskArrays[i];
         flatRisks.set(src.length > vCnt ? src.subarray(0, vCnt) : src, vBase);
       }
@@ -431,6 +524,70 @@ export function createRenderApi(ex) {
     return pngOut.read(written);
   });
 
+  // Single-arena compositor for side-by-side panels with distinct part sets (e.g. pose compare).
+  const renderMultiSceneCompositePng = (W, H, panels, buildHudOps, edges = true, pad = 42) => withArena(ex, (a) => {
+    const canvasOut = a.u8Out(W * H * 3);
+    const enc = new TextEncoder();
+
+    const runOps = (opsArr, textStr) => {
+      const txtBytes = enc.encode(textStr);
+      const oIn = a.i32In(opsArr);
+      const sIn = a.u8In(txtBytes);
+      const ok = ex.render_canvas_draw(W >>> 0, H >>> 0, oIn.ptr, oIn.len, sIn.ptr, sIn.len, canvasOut.ptr, canvasOut.len) >>> 0;
+      if (!ok) throw new Error('render_canvas_draw failed');
+    };
+
+    runOps([1, 11, 14, 20], '');
+
+    const rectOut = a.f64Out(4);
+    const panelRects = [];
+    for (let i = 0; i < panels.length; i++) {
+      const p = panels[i];
+      const box = p.box;
+      const pParts = p.parts || [];
+      const pFea = p.feaByName || null;
+      const pColorMode = p.colorMode || 0;
+      const pPartColoring = Boolean(p.partColoring);
+      const pRisks = p.riskArrays || null;
+      const pSection = p.section || null;
+      const pEdges = p.edges !== undefined ? p.edges : edges;
+      const pPad = p.pad !== undefined ? p.pad : pad;
+
+      const scene = _rnPackRasterScene(pParts, { feaByName: pFea, colorMode: pColorMode, partColoring: pPartColoring, riskArrays: pRisks });
+      _rnUpdateMetaForPanel(scene.partMeta, scene.partColors, Boolean(box.fea) && pColorMode === 0 && !pPartColoring, Boolean(pFea));
+      const vIn = a.f64In(scene.flatVerts);
+      const tIn = a.u32In(scene.flatTris);
+      const rIn = a.f32In(scene.flatRisks);
+      const mIn = a.f64In(scene.partMeta);
+      const pw = Math.max(20, Math.round(box.w - 2));
+      const ph = Math.max(20, Math.round(box.h - 2));
+      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pPad, pEdges, pSection, pColorMode);
+      const cIn = a.f64In(cfg);
+      const ok = ex.render_raster_panel(
+        vIn.ptr, vIn.len,
+        tIn.ptr, tIn.len,
+        rIn.ptr, rIn.len,
+        mIn.ptr, mIn.len,
+        cIn.ptr, cIn.len,
+        canvasOut.ptr, canvasOut.len,
+        rectOut.ptr, rectOut.len,
+      ) >>> 0;
+      if (!ok) throw new Error(`render_raster_panel failed on ${box.key || i}`);
+      const r = rectOut.read(4);
+      panelRects.push({ x0: r[0], y0: r[1], x1: r[2], y1: r[3] });
+    }
+
+    const { ops, text } = buildHudOps(panelRects);
+    runOps(ops, text);
+
+    const rawLen = H * (W * 3 + 1);
+    const maxPng = rawLen + Math.ceil(rawLen / 65535 + 1) * 5 + 128;
+    const pngOut = a.u8Out(maxPng);
+    const written = ex.render_encode_png_rgb(canvasOut.ptr, canvasOut.len, W >>> 0, H >>> 0, pngOut.ptr, pngOut.len) >>> 0;
+    if (!written) throw new Error('render_encode_png_rgb failed on multi-scene composite canvas');
+    return pngOut.read(written);
+  });
+
   // Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid packer.
   // Returns Float32Array views directly into ex.memory.buffer (valid until next packStudioScene call),
   // unless opts.copy === true is passed, which returns independent copied TypedArrays.
@@ -446,8 +603,13 @@ export function createRenderApi(ex) {
     let totalTI = 0;
     let totalRF = 0;
     let activeParts = 0;
+    const keepoutSolids = [];
     for (const p of parts) {
       const s = p.solid;
+      if (s?.role === 'keepout') {
+        keepoutSolids.push(s);
+        continue;
+      }
       if (feaMode && _rnSolidHasFeaMember(s, feaNameSet)) continue;
       totalVF += s.verts.length;
       totalTI += s.tris.length;
@@ -467,6 +629,7 @@ export function createRenderApi(ex) {
     let pIdx = 0;
     for (const p of parts) {
       const s = p.solid;
+      if (s?.role === 'keepout') continue;
       if (feaMode && _rnSolidHasFeaMember(s, feaNameSet)) continue;
       flatVerts.set(s.verts, vBase * 3);
       flatTris.set(s.tris, tBase * 3);
@@ -584,21 +747,79 @@ export function createRenderApi(ex) {
     const vertsView = new Float32Array(ex.memory.buffer, sPtr, solidVertCount * 13);
     const linesView = new Float32Array(ex.memory.buffer, lPtr, lineVertCount * 6);
     const doCopy = Boolean(opts && opts.copy);
+    if (keepoutSolids.length === 0) {
+      return {
+        verts: doCopy ? vertsView.slice() : vertsView,
+        vertCount: solidVertCount,
+        lines: doCopy ? linesView.slice() : linesView,
+        lineVertCount,
+        zeroCopy: !doCopy,
+        bounds: {
+          minX: boundsArr[0],
+          maxX: boundsArr[1],
+          minY: boundsArr[2],
+          maxY: boundsArr[3],
+          minZ: boundsArr[4],
+          maxZ: boundsArr[5],
+          span: boundsArr[6],
+        },
+      };
+    }
+
+    const koEdges = [];
+    for (const ks of keepoutSolids) {
+      const kEdges = _rnExtractKeepoutEdges(ks);
+      for (let i = 0; i < kEdges.length; i++) koEdges.push(kEdges[i]);
+    }
+    const extraVerts = koEdges.length * 2;
+    const combinedLines = new Float32Array((lineVertCount + extraVerts) * 6);
+    combinedLines.set(linesView, 0);
+    let lo = lineVertCount * 6;
+    for (let i = 0; i < koEdges.length; i++) {
+      const e = koEdges[i];
+      combinedLines[lo] = e[0];
+      combinedLines[lo + 1] = e[1];
+      combinedLines[lo + 2] = e[2];
+      combinedLines[lo + 3] = 0.22;
+      combinedLines[lo + 4] = 0.74;
+      combinedLines[lo + 5] = 0.97;
+      combinedLines[lo + 6] = e[3];
+      combinedLines[lo + 7] = e[4];
+      combinedLines[lo + 8] = e[5];
+      combinedLines[lo + 9] = 0.22;
+      combinedLines[lo + 10] = 0.74;
+      combinedLines[lo + 11] = 0.97;
+      lo += 12;
+    }
+    let minX = boundsArr[0], maxX = boundsArr[1];
+    let minY = boundsArr[2], maxY = boundsArr[3];
+    let minZ = boundsArr[4], maxZ = boundsArr[5];
+    let span = boundsArr[6];
+    if (activeParts === 0 || !Number.isFinite(minX)) {
+      minX = Infinity; minY = Infinity; minZ = Infinity;
+      maxX = -Infinity; maxY = -Infinity; maxZ = -Infinity;
+      for (const ks of keepoutSolids) {
+        const kv = ks?.verts;
+        if (!kv) continue;
+        for (let i = 0; i < kv.length; i += 3) {
+          const x = kv[i], y = kv[i + 1], z = kv[i + 2];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+      }
+      if (!Number.isFinite(minX)) {
+        minX = -50; maxX = 50; minY = 0; maxY = 50; minZ = -50; maxZ = 50;
+      }
+      span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1);
+    }
     return {
       verts: doCopy ? vertsView.slice() : vertsView,
       vertCount: solidVertCount,
-      lines: doCopy ? linesView.slice() : linesView,
-      lineVertCount,
-      zeroCopy: !doCopy,
-      bounds: {
-        minX: boundsArr[0],
-        maxX: boundsArr[1],
-        minY: boundsArr[2],
-        maxY: boundsArr[3],
-        minZ: boundsArr[4],
-        maxZ: boundsArr[5],
-        span: boundsArr[6],
-      },
+      lines: combinedLines,
+      lineVertCount: lineVertCount + extraVerts,
+      zeroCopy: false,
+      bounds: { minX, maxX, minY, maxY, minZ, maxZ, span },
     };
   };
 
@@ -687,6 +908,7 @@ export function createRenderApi(ex) {
     rasterPanelsPng,
     rasterPanelPng,
     renderBlueprintCompositePng,
+    renderMultiSceneCompositePng,
     renderCanvasPng,
     packStudioScene,
   };
