@@ -678,12 +678,14 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
   const cands = [];
   if (kind === 'trailer') {
     const rails = ['shs_1_5x1_5x0120', 'shs_2x2x0120', 'rhs_2x3x0120', 'rhs_2x4x0120'];
-    const crosses = ['shs_1_5x1_5x0120', 'shs_2x2x0120', 'rhs_2x3x0120'];
+    const crosses = ['shs_1x1x0083', 'shs_1_5x1_5x0083', 'shs_1_5x1_5x0120', 'shs_2x2x0120', 'rhs_2x3x0120'];
     const twRange = Array.isArray(constraints.tongueWeightRange) ? constraints.tongueWeightRange : [10, 15];
-    const axCoarse = [56, 59, 61, 63, 64, 65, 67, 69];
+    const axCoarse = [56, 59, 62, 65, 68];
+    const railRank = { shs_1_5x1_5x0120: 1, shs_2x2x0120: 2, rhs_2x3x0120: 3, rhs_2x4x0120: 4 };
+    const crossRank = { shs_1x1x0083: 0, shs_1_5x1_5x0083: 1, shs_1_5x1_5x0120: 1, shs_2x2x0120: 2, rhs_2x3x0120: 3 };
     for (const r of rails) {
       for (const cr of crosses) {
-        if (cr === 'rhs_2x3x0120' && r === 'shs_1_5x1_5x0120') continue;
+        if ((crossRank[cr] ?? 0) > (railRank[r] ?? 0)) continue;
         for (const ax of axCoarse) {
           cands.push({
             railSection: r,

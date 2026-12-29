@@ -3128,5 +3128,263 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log('  PASS  23. v0.13.2 (workbench notched shelf & bracing/K, trailer 13"/clearance/hollow tires/mounts/flush crossmembers/frontPayload/brakeG, frame auto-miters/stockLenBySection/deck, enclosure pcbBosses/gussets/33.4mm/45° teardrop, extrude profile, Z-up STL & +Y 3MF, light cut-list & README_SHOP truncation)');
 }
 
-console.log('\nALL 23 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 24. v0.13.3 — 5-case live torture P1 fixes (per-end frame auto-miters, non-truncated miter cut-list + light theme,
+//     trailer Brake+Sway default/buckling summary/peak-scaled red FEA legend/0083 optimize, analytic enclosure R=2/bossGussets/teardrop minY,
+//     exploded top-deck lift, hexNutPocket rotDeg/blind, CLI --print-bed README_SHOP ordering, workbench 3-1/2" bolts & shelf notch note)
+{
+  // 24a. Frame 3-4-5 diagonal knee brace (450x600) auto-computes 36.9° (col end) and 53.1° (beam end) independently
+  const fr24 = forge.design({
+    kind: 'frame',
+    title: 'Knee Brace 3-4-5',
+    nodes: {
+      B0: [0, 0, 0],
+      K0: [0, 400, 0],
+      T0: [0, 1000, 0],
+      K1: [450, 1000, 0],
+      T1: [1200, 1000, 0],
+    },
+    supports: { B0: 'fixed' },
+    section: 'shs_2x2x0120',
+    members: [
+      { name: 'col_lo', ni: 'B0', nj: 'K0' },
+      { name: 'col_hi', ni: 'K0', nj: 'T0' },
+      { name: 'beam_lo', ni: 'T0', nj: 'K1' },
+      { name: 'beam_hi', ni: 'K1', nj: 'T1' },
+      { name: 'diag_knee', ni: 'K0', nj: 'K1', section: 'shs_1_5x1_5x0120' },
+    ],
+    deck: { thickness: 6 },
+    loads: [{ kind: 'nodal', target: 'T1', dir: 'FY', mag: '-1200 N' }],
+  });
+  const cuts24 = fr24.cutList.sticks.flatMap((s) => s.cuts);
+  const diag24 = cuts24.find((c) => c.label === 'diag_knee');
+  assert.ok(diag24, '24a missing diag_knee cut');
+  assert.ok(Math.abs(diag24.miterStart - 53.1) < 0.3 && Math.abs(diag24.miterEnd - 36.9) < 0.3,
+    `24a expected independent 53.1° (col end K0) / 36.9° (beam end K1) miters, got ${diag24.miterStart}°/${diag24.miterEnd}°`);
+  for (const orthoName of ['col_lo', 'col_hi', 'beam_lo', 'beam_hi']) {
+    const oc = cuts24.find((c) => c.label === orthoName);
+    assert.ok(oc && oc.miterStart === 0 && oc.miterEnd === 0,
+      `24a orthogonal member ${orthoName} must have 0°/0° square cuts, got ${JSON.stringify(oc)}`);
+  }
+
+  // 24b. Non-truncated miter labels in cut-list SVG + light theme for sheet-nest & CLI --theme light
+  const cl24 = forge.renderCutListSVG({
+    title: 'Miter Stick Test',
+    cutList: {
+      stockLen: 6096,
+      kerf: 3.175,
+      sticksNeeded: 1,
+      wastePct: 1.2,
+      sticks: [{
+        index: 0,
+        waste: 72,
+        cuts: Array.from({ length: 8 }, (_, idx) => ({
+          label: `brace_${idx + 1}`,
+          length: 750,
+          miterStart: 36.9,
+          miterEnd: -53.1,
+        })),
+      }],
+    },
+  });
+  assert.ok(!/∠37\/-…|∠37°\/-…/.test(cl24), `24b miter angle truncated in cut-list SVG`);
+  assert.ok(cl24.includes('∠37/-53') || cl24.includes('∠37°/-53°'), '24b expected full 37/-53 miter angle in block or footnote');
+
+  const wb24 = forge.design({
+    kind: 'workbench',
+    title: '2x4 Light Theme Bench',
+    length: '5 ft',
+    depth: '24 in',
+    height: '34 in',
+    topPlies: 1,
+    legSection: 'lumber_2x4',
+    apronSection: 'lumber_2x4',
+    bracing: 'knee',
+  });
+  const snLight24 = wb24.toSheetNestSVG({ theme: 'light' });
+  assert.ok(snLight24.includes('#ffffff'), '24b sheet-nest light theme must emit #ffffff background');
+
+  const tmp24 = mkdtempSync(resolve(tmpdir(), 'bf-v0133-'));
+  try {
+    const cli = resolve(ROOT, 'bin/blood-forge.mjs');
+    const wbSpec = resolve(tmp24, 'wb.json');
+    const wbOut = resolve(tmp24, 'wb_out');
+    writeFileSync(wbSpec, JSON.stringify({
+      kind: 'workbench',
+      title: 'CLI Light Bench',
+      length: '5 ft',
+      depth: '24 in',
+      height: '34 in',
+      topPlies: 1,
+      legSection: 'lumber_2x4',
+      apronSection: 'lumber_2x4',
+    }));
+    execFileSync(process.execPath, [cli, 'design', '--spec', wbSpec, '--theme', 'light', '--cut-list-svg', '--sheet-nest-svg', '--out-dir', wbOut, '--out-name', 'bench'], { encoding: 'utf8' });
+    assert.ok(readFileSync(resolve(wbOut, 'bench.cut-list.svg'), 'utf8').includes('#ffffff'), '24b CLI --theme light cut-list.svg missing #ffffff');
+    assert.ok(readFileSync(resolve(wbOut, 'bench.sheet-nest.svg'), 'utf8').includes('#ffffff'), '24b CLI --theme light sheet-nest.svg missing #ffffff');
+
+    // 24f (CLI half): --packet --print-bed --bed-w 180 --bed-d 180 writes ## Print Bed Layout into README_SHOP.md
+    const nutSpec = resolve(tmp24, 'nut.json');
+    const nutOut = resolve(tmp24, 'nut_out');
+    writeFileSync(nutSpec, JSON.stringify({
+      kind: 'assembly',
+      domain: '3d_print',
+      title: 'Blind Nut Block',
+      parts: [
+        { name: 'nut_blind', shape: 'hexNutPocket', fastener: 'm3', depth: 3.1, rotDeg: 30, blind: true, ceilingConeDeg: 40, translate: [0, -0.5, 0], toolOnly: true },
+        { name: 'holder', shape: 'box', sx: 24, sy: 12, sz: 24, restOnFloor: 0, subtract: ['nut_blind'] },
+      ],
+    }));
+    execFileSync(process.execPath, [cli, 'design', '--spec', nutSpec, '--packet', '--print-bed', '--bed-w', '180', '--bed-d', '180', '--out-dir', nutOut, '--out-name', 'nut'], { encoding: 'utf8' });
+    const nutMd = readFileSync(resolve(nutOut, 'README_SHOP.md'), 'utf8');
+    assert.ok(nutMd.includes('## Print Bed Layout'), '24f README_SHOP.md must include ## Print Bed Layout when --print-bed is passed');
+  } finally {
+    rmSync(tmp24, { recursive: true, force: true });
+  }
+
+  // 24c. Trailer default Brake+Sway 1.0/1.0, buckling summary, peak-scaled red FEA legend, frontPayloadX warning & 0083 optimizer
+  const tr24 = forge.design({
+    kind: 'trailer',
+    title: 'UTV Trailer v0133',
+    deckLength: '6 ft',
+    deckWidth: '4 ft',
+    tongueLength: '48 in',
+    payload: 680,
+    frontPayload: 45,
+    brakeG: 0.8,
+    swayG: 0.4,
+    railSection: 'shs_1_5x1_5x0120',
+    crossSection: 'shs_1_5x1_5x0083',
+  });
+  const tr24Explicit = forge.design({
+    kind: 'trailer',
+    title: 'UTV Trailer Explicit BS',
+    deckLength: '6 ft',
+    deckWidth: '4 ft',
+    tongueLength: '48 in',
+    payload: 680,
+    frontPayload: 45,
+    brakeG: 0.8,
+    swayG: 0.4,
+    railSection: 'shs_1_5x1_5x0120',
+    crossSection: 'shs_1_5x1_5x0083',
+    combos: [{ name: 'ExactBS', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0, Sway: 1.0 } }],
+  });
+  const bsCombo = tr24.feaEnvelopes?.combos?.find((c) => c.name === 'Brake+Sway');
+  const exactBsCombo = tr24Explicit.feaEnvelopes?.combos?.find((c) => c.name === 'ExactBS');
+  assert.ok(bsCombo && exactBsCombo && Math.abs(bsCombo.maxVmStress - exactBsCombo.maxVmStress) < 0.05,
+    `24c expected default Brake+Sway stress to match 1.0/1.0 (${exactBsCombo?.maxVmStress}), got ${JSON.stringify(bsCombo)}`);
+  assert.ok(tr24.feaBuckling.summary.compressedMembers > 0, `24c expected compressedMembers > 0, got ${tr24.feaBuckling.summary.compressedMembers}`);
+  assert.ok(Boolean(tr24.feaBuckling.summary.governingMember), '24c expected governingMember to be populated');
+  const trPeakU = tr24.feaEnvelopes?.summary?.minSafetyFactor > 0 ? 1 / tr24.feaEnvelopes.summary.minSafetyFactor : 0;
+  assert.ok(trPeakU >= 0.25 && trPeakU < 0.75, `24c test fixture expected peakU in [0.25, 0.75), got ${trPeakU.toFixed(3)}`);
+  if (trPeakU >= 0.25 && trPeakU < 0.75) {
+    const trFeaPng = tr24.toBlueprintPNG({ colorBy: 'fea', detail: 'fast' });
+    const trBuf = Buffer.from(trFeaPng);
+    const trIdat = [];
+    for (let off = 8; off + 8 <= trBuf.length; ) {
+      const len = trBuf.readUInt32BE(off);
+      const type = trBuf.toString('ascii', off + 4, off + 8);
+      if (type === 'IDAT') trIdat.push(trBuf.subarray(off + 8, off + 8 + len));
+      if (type === 'IEND') break;
+      off += 12 + len;
+    }
+    const trRaw = inflateSync(Buffer.concat(trIdat));
+    const stride = 960 * 3;
+    const prev = Buffer.alloc(stride);
+    const cur = Buffer.alloc(stride);
+    let redPeakPx = 0;
+    for (let y = 0; y < 640; y++) {
+      const f = trRaw[y * (stride + 1)];
+      const src = trRaw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+      for (let x = 0; x < stride; x++) {
+        const a = x >= 3 ? cur[x - 3] : 0;
+        const b = prev[x];
+        const c = x >= 3 ? prev[x - 3] : 0;
+        const pr = f === 1 ? a : f === 2 ? b : f === 3 ? ((a + b) >> 1) : f === 4 ? (() => { const p = a + b - c; const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; })() : 0;
+        cur[x] = (src[x] + pr) & 255;
+      }
+      if (y >= 54 && y < 600) {
+        for (let i = 0; i < stride; i += 3) {
+          if (cur[i] > 180 && cur[i + 1] < 95 && cur[i + 2] < 95) redPeakPx++;
+        }
+      }
+      cur.copy(prev);
+    }
+    assert.ok(redPeakPx > 40, `24c expected red peak pixels (>40) in scaled FEA PNG geometry region, got ${redPeakPx}`);
+  }
+  const trOob = forge.design({
+    kind: 'trailer',
+    deckLength: '6 ft',
+    deckWidth: '4 ft',
+    tongueLength: '48 in',
+    payload: 680,
+    frontPayload: 45,
+    frontPayloadX: -1300,
+  });
+  assert.ok(trOob.warnings.some((w) => w.includes('frontPayloadX') && w.includes('outside trailer bounds')),
+    `24c expected frontPayloadX out-of-bounds warning, got ${JSON.stringify(trOob.warnings)}`);
+
+  const trOpt24 = await forge.optimize(
+    { kind: 'trailer', deckLength: '6 ft', deckWidth: '4 ft', tongueLength: '48 in', payload: 400 },
+    { goals: { minSafetyFactor: 2.0, tongueWeightRange: [10, 15], maxWeightKg: 65 }, objective: 'mass', direction: 'min' },
+  );
+  assert.equal(trOpt24.metAllConstraints, true, `24c trailer optimize failed: ${trOpt24.explanation}`);
+  assert.ok(trOpt24.bestReport.metrics.frameMassKg <= 65, `24c expected <= 65 kg frame, got ${trOpt24.bestReport.metrics.frameMassKg}`);
+  assert.ok(['shs_1x1x0083', 'shs_1_5x1_5x0083'].includes(trOpt24.bestSpec.crossSection),
+    `24c expected lightweight 0083 crossmember option in search, got ${trOpt24.bestSpec.crossSection}`);
+
+  // 24d. Enclosure analytic R=2/R=6 corner offset, bossGussets matching segs & 0 interferences, teardrop minY > 30
+  const enc24a = forge.design({
+    kind: 'enclosure',
+    length: 128, width: 92, height: 38, wall: 2.4, floor: 2.4, cornerR: 6,
+    lidType: 'recessed', bossInsert: true, bossGussets: true,
+  });
+  assert.equal(enc24a.interferences.length, 0, `24d R=6 bossGussets interferences: ${JSON.stringify(enc24a.interferences)}`);
+  const enc24b = forge.design({
+    kind: 'enclosure',
+    length: 128, width: 84, height: 48, wall: 2.4, floor: 2.4, cornerR: 2,
+    lidType: 'recessed', bossInsert: true, bossGussets: true,
+    cutouts: [
+      { face: 'front', type: 'teardrop', x: -16, y: 13, r: 5.5, overhangDeg: 45 },
+      { face: 'front', type: 'circle', x: 18, y: 34, r: 6 },
+    ],
+  });
+  assert.equal(enc24b.interferences.length, 0, `24d R=2 recessed bossGussets interferences: ${JSON.stringify(enc24b.interferences)}`);
+  const bodyDfm24 = enc24b.dfm?.byPart?.[0];
+  assert.ok(bodyDfm24 && bodyDfm24.minY > 30, `24d expected non-flagged 45° teardrop so body minY > 30 (from SMA circle), got ${JSON.stringify(bodyDfm24)}`);
+
+  // 24e. Exploded view (explodePct: 25) lifts flat deck_plate clearly above joists
+  const fr0Svg = fr24.toBlueprintSVG({ view: 'iso', explodePct: 0, callouts: true, detail: 'fast' });
+  const fr25Svg = fr24.toBlueprintSVG({ view: 'iso', explodePct: 25, callouts: true, detail: 'fast' });
+  const deckMatch0 = fr0Svg.match(/deck_plate/);
+  const deckMatch25 = fr25Svg.match(/deck_plate/);
+  assert.ok(deckMatch0 && deckMatch25, '24e expected deck_plate callout in exploded blueprint SVGs');
+  assert.notEqual(fr0Svg, fr25Svg, '24e exploded SVG must differ from assembled SVG');
+  assert.ok(fr24.toBlueprintPNG({ view: 'iso', explodePct: 25, callouts: true, detail: 'fast' }).byteLength > 2000,
+    '24e exploded blueprint PNG must render cleanly');
+
+  // 24f. Assembly hexNutPocket accepts rotDeg: 30 and blind: true with 0 unknown-key warnings & 0 severe overhangs
+  const nut24 = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    title: 'Blind Rotated Hex Nut',
+    parts: [
+      { name: 'nut_rb', shape: 'hexNutPocket', fastener: 'm3', depth: 3.1, rotDeg: 30, blind: true, ceilingConeDeg: 40, translate: [0, -0.5, 0], toolOnly: true },
+      { name: 'blk_rb', shape: 'box', sx: 24, sy: 12, sz: 24, restOnFloor: 0, subtract: ['nut_rb'] },
+    ],
+  });
+  assert.equal(nut24.ok, true, `24f blind hexNutPocket failed: ${JSON.stringify(nut24.warnings)}`);
+  assert.equal(nut24.warnings.filter((w) => w.includes('Unknown')).length, 0, `24f unexpected unknown-key warning: ${JSON.stringify(nut24.warnings)}`);
+  assert.equal(nut24.dfm.severeTris, 0, `24f blind hexNutPocket must have 0 severe overhangs: ${JSON.stringify(nut24.dfm)}`);
+
+  // 24g. Workbench 2x4 legs + aprons uses 3-1/2" carriage bolts and shelf corner-notch note in BOM
+  assert.ok(wb24.bom.some((b) => b.item.includes('3-1/2"') && b.item.includes('Carriage Bolts')),
+    `24g expected 3-1/2" carriage bolts for 2x4 stack, got ${JSON.stringify(wb24.bom)}`);
+  assert.ok(wb24.bom.some((b) => b.note && b.note.includes('notched')),
+    `24g expected corner-notch note in plywood BOM, got ${JSON.stringify(wb24.bom)}`);
+
+  console.log('  PASS  24. v0.13.3 (frame 3-4-5 per-end auto-miters, non-truncated cut-list + light theme, trailer Brake+Sway/buckling/red FEA peak/0083 opt, analytic enclosure R=2/gussets/teardrop minY, exploded deck_plate lift, hexNutPocket rotDeg/blind, CLI --print-bed README_SHOP, workbench 3-1/2" bolts & shelf notch)');
+}
+
+console.log('\nALL 24 BLIND-EVAL REGRESSION TESTS PASSED!');
 

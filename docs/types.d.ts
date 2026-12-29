@@ -73,6 +73,7 @@ export interface CutListSvgOptions {
   width?: number;
   showInches?: boolean;
   groupBySection?: boolean;
+  theme?: 'dark' | 'light';
 }
 
 export type NodalLoadDir = 'FX' | 'FY' | 'FZ' | 'MX' | 'MY' | 'MZ';
@@ -1156,7 +1157,7 @@ export interface AssemblyReport {
   /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
   toBlueprintPNG(opts?: BlueprintPngOptions): Uint8Array;
   /** Dimensioned dark-theme SVG cutting map for sheetNest (empty string if none). */
-  toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  toSheetNestSVG(opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number; theme?: 'dark' | 'light' }): string;
   toCutListSVG(opts?: CutListSvgOptions): string;
   /** AutoCAD R12 DXF for sheetNest (empty string if none). */
   toDXF(opts?: DxfExportOptions): string;
@@ -1414,6 +1415,8 @@ export interface AssemblyPartSpec {
   wallThick?: LengthInput;
   boreDepth?: LengthInput;
   through?: boolean;
+  blind?: boolean;
+  rotDeg?: AngleInput;
   af?: LengthInput;
   extraTop?: LengthInput;
   extraBot?: LengthInput;
@@ -1617,7 +1620,7 @@ export interface Forge {
     counterboreHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; headDia?: number; headDepth?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     countersinkHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; cskDia?: number; cskAngleDeg?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     heatSetBoss(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, height: number, opts?: { od?: number; id?: number; wallThick?: number; boreDepth?: number; through?: boolean; segs?: number }, meta?: SolidMeta): Solid;
-    hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number; ceilingConeDeg?: number; clearanceDia?: number }, meta?: SolidMeta): Solid;
+    hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number; blind?: boolean; ceilingConeDeg?: number; clearanceDia?: number }, meta?: SolidMeta): Solid;
     beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta, rotationDeg?: number): Solid;
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
     wallWithCutouts(width: number, height: number, thickness: number, cutouts?: WallCutout[], meta?: SolidMeta): Solid;
@@ -1667,7 +1670,7 @@ export interface Forge {
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   checkDxfClearance(sheetNest: SheetNestResult, opts?: DxfExportOptions): DxfClearanceResult;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
-  renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number }): string;
+  renderSheetNestSVG(nest: SheetNestResult, opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number; theme?: 'dark' | 'light' }): string;
   renderCutListSVG(input: AssemblyReport | CutListResult | { cutList?: CutListResult; cutListsBySection?: Record<string, CutListResult>; title?: string }, opts?: CutListSvgOptions): string;
   renderBlueprintSVG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintSvgOptions): string;
   renderBlueprintPNG(input: AssemblyReport | { parts?: Array<{ solid: Solid } | Solid>; title?: string; domain?: string; ok?: boolean }, opts?: BlueprintPngOptions): Uint8Array;
@@ -1731,7 +1734,7 @@ export function exportCutSVG(
 
 export function renderSheetNestSVG(
   nest: SheetNestResult,
-  opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number },
+  opts?: { title?: string; width?: number; columns?: number; maxSheetHeight?: number; theme?: 'dark' | 'light' },
 ): string;
 
 export function renderCutListSVG(

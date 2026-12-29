@@ -226,6 +226,7 @@ const TOOLS = [
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
         format: { type: 'string', enum: ['png', 'svg', 'json'] },
+        theme: { type: 'string', enum: ['dark', 'light'] },
       },
       additionalProperties: false,
     },
@@ -300,6 +301,7 @@ const TOOLS = [
         blueprintPng: { type: 'boolean' },
         sheetNestSvg: { type: 'boolean' },
         cutListSvg: { type: 'boolean' },
+        theme: { type: 'string', enum: ['dark', 'light'] },
         dxf: { type: 'boolean' },
         kerf: { type: 'number', description: 'Optional CNC/laser kerf compensation width in mm for DXF export.' },
         toolRadius: { type: 'number', description: 'Optional CNC cutter radius in mm for internal corner relief.' },
@@ -692,7 +694,8 @@ async function callTool(name, rawArgs) {
     if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, feaOk: entry.json.feaOk, buildOk: entry.json.ok, buildWarnings: entry.json.warnings || [], summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
     if (sec === 'cutlist') {
       if (args.format === 'svg') {
-        return textResult(typeof entry.report.toCutListSVG === 'function' ? entry.report.toCutListSVG() : renderCutListSVG(entry.report));
+        const clOpts = args.theme ? { theme: args.theme } : {};
+        return textResult(typeof entry.report.toCutListSVG === 'function' ? entry.report.toCutListSVG(clOpts) : renderCutListSVG(entry.report, clOpts));
       }
       return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
     }
@@ -887,8 +890,9 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
+    const svgThemeOpts = args.theme ? { theme: args.theme } : {};
     if (wantSheetSvg && report.sheetNest) {
-      const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG() : forge.renderSheetNestSVG(report.sheetNest);
+      const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(report.sheetNest, svgThemeOpts);
       if (snSvg) {
         const p = resolve(absOutDir, `${slug}.sheet-nest.svg`);
         writeFileSync(p, snSvg, 'utf8');
@@ -897,7 +901,7 @@ async function callTool(name, rawArgs) {
     }
     if (wantCutListSvg) {
       if (report.cutList?.sticks?.length > 0) {
-        const clSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report);
+        const clSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG(svgThemeOpts) : renderCutListSVG(report, svgThemeOpts);
         if (clSvg) {
           const p = resolve(absOutDir, `${slug}.cut-list.svg`);
           writeFileSync(p, clSvg, 'utf8');
@@ -962,15 +966,6 @@ async function callTool(name, rawArgs) {
         }
       }
     }
-    if (wantShopMd) {
-      if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
-        report.slice({ autoOrient: true, ...sOpts });
-      }
-      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
-      const p = resolve(absOutDir, 'README_SHOP.md');
-      writeFileSync(p, md, 'utf8');
-      filesWritten.push(p);
-    }
 
     let printBedSummary;
     const explicitPrintBed = Boolean(wantPrintBed);
@@ -998,13 +993,24 @@ async function callTool(name, rawArgs) {
           filesWritten.push(p);
         }
         printBedSummary = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, partCount: bed.parts?.length ?? solids.length, placements: bed.placements || [] };
+        report.printBed = printBedSummary;
       } catch (err) {
         const msg = String(err?.message || err);
         if (!wantPacket) throw err;
         printBedSummary = { ok: false, skipped: true, error: msg };
+        report.printBed = printBedSummary;
         artifactNotes.push(`Print bed packing skipped: ${msg}`);
         if (explicitPrintBed) printBedFailed = true;
       }
+    }
+    if (wantShopMd) {
+      if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
+        report.slice({ autoOrient: true, ...sOpts });
+      }
+      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
+      const p = resolve(absOutDir, 'README_SHOP.md');
+      writeFileSync(p, md, 'utf8');
+      filesWritten.push(p);
     }
 
     const out = { ok: !printBedFailed, filesWritten };

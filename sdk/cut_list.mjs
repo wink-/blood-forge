@@ -385,6 +385,13 @@ export function renderCutListSVG(input, opts = {}) {
         const stroke = pal.strokes[colIdx];
         const hasMiter = Math.abs(c.miterStart) > 0.1 || Math.abs(c.miterEnd) > 0.1;
         const miterTag = hasMiter ? ` ∠${_clFmt(c.miterStart, 0)}°/${_clFmt(c.miterEnd, 0)}°` : '';
+        const bevel = hasMiter ? Math.min((barH - 4) * 0.42, vw * 0.24, 14) : 0;
+        const usableW = Math.max(
+          12,
+          vw - 8
+          - (Math.abs(c.miterStart) > 0.1 ? bevel * 0.75 : 0)
+          - (Math.abs(c.miterEnd) > 0.1 ? bevel * 0.75 : 0),
+        );
         const shape = _clCutShape(vx, by + 2, vw, barH - 4, c.miterStart, c.miterEnd);
 
         bodyParts.push(`  <g>`);
@@ -392,16 +399,41 @@ export function renderCutListSVG(input, opts = {}) {
         bodyParts.push(`    <${shape.tag} ${shape.geom} fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
 
         if (cw >= 52) {
-          const maxChars = Math.max(4, Math.floor((vw - 8) / 5.4));
+          const maxChars = Math.max(4, Math.floor(usableW / 5.4));
           const midX = vx + vw * 0.5;
           bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 16}" fill="${pal.cutText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">${_clEscXml(_clTruncate(c.label, maxChars))}</text>`);
-          const baseLen = (showInches && cw >= 72)
-            ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")`
-            : `${Math.round(c.length)}mm`;
-          const lenLine = `${baseLen}${hasMiter ? ` ∠${_clFmt(c.miterStart, 0)}/${_clFmt(c.miterEnd, 0)}` : ''}`;
-          const lenFs = (showInches && cw >= 72 && vw < 92) ? 8 : 9;
-          const lenMaxChars = lenFs === 8 ? Math.max(lenLine.length, Math.floor((vw - 4) / 4.8)) : (maxChars + 4);
-          bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(_clTruncate(lenLine, lenMaxChars))}</text>`);
+          if (hasMiter) {
+            const miterStr = ` ∠${_clFmt(c.miterStart, 0)}/${_clFmt(c.miterEnd, 0)}`;
+            const fullLen = showInches ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")${miterStr}` : `${Math.round(c.length)}mm${miterStr}`;
+            const mmMiter = `${Math.round(c.length)}mm${miterStr}`;
+            let lenLine = '';
+            let lenFs = 9;
+            if (showInches && fullLen.length * 5.4 <= usableW) {
+              lenLine = fullLen;
+              lenFs = 9;
+            } else if (showInches && fullLen.length * 4.8 <= usableW) {
+              lenLine = fullLen;
+              lenFs = 8;
+            } else if (mmMiter.length * 5.4 <= usableW) {
+              lenLine = mmMiter;
+              lenFs = 9;
+            } else if (mmMiter.length * 4.55 <= usableW) {
+              lenLine = mmMiter;
+              lenFs = 7.6;
+            } else {
+              registerNarrow(c, miterTag);
+              lenLine = `${Math.round(c.length)}mm`;
+              lenFs = 8.5;
+            }
+            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(lenLine)}</text>`);
+          } else {
+            const baseLen = (showInches && cw >= 72)
+              ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")`
+              : `${Math.round(c.length)}mm`;
+            const lenFs = (showInches && cw >= 72 && usableW < 84) ? 8 : 9;
+            const lenMaxChars = lenFs === 8 ? Math.max(baseLen.length, Math.floor(usableW / 4.8)) : (maxChars + 4);
+            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(_clTruncate(baseLen, lenMaxChars))}</text>`);
+          }
         } else {
           const refIdx = registerNarrow(c, miterTag);
           if (cw >= 36) {
@@ -512,8 +544,8 @@ export function renderCutListSVG(input, opts = {}) {
   items.push({ x: legX, label: 'CUT PIECE', swatch: `<rect x="${legX}" y="${ly}" width="16" height="10" rx="2" fill="${pal.legendCutFill}" stroke="${pal.legendCutStroke}"/>`, textOff: 22 });
   legX += 96;
   if (hasAnyMiter) {
-    items.push({ x: legX, label: 'MITER CUT', swatch: `<polygon points="${legX + 4},${ly} ${legX + 16},${ly} ${legX + 20},${ly + 10} ${legX},${ly + 10}" fill="${pal.legendMiterFill}" stroke="${pal.legendMiterStroke}"/>`, textOff: 22 });
-    legX += 98;
+    items.push({ x: legX, label: 'MITER CUT', swatch: `<polygon points="${legX + 4},${ly} ${legX + 16},${ly} ${legX + 20},${ly + 10} ${legX},${ly + 10}" fill="${pal.legendMiterFill}" stroke="${pal.legendMiterStroke}"/>`, textOff: 26 });
+    legX += 104;
   }
   items.push({ x: legX, label: `KERF (${kerfTxt} MM)`, swatch: `<rect x="${legX}" y="${ly}" width="6" height="10" fill="${pal.kerfFill}"/>`, textOff: 12 });
   legX += 110 + kerfTxt.length * 6;

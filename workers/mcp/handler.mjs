@@ -258,6 +258,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           layerPct: { type: 'number' },
           layerY: { type: 'number' },
           format: { type: 'string', enum: ['png', 'svg', 'json'] },
+          theme: { type: 'string', enum: ['dark', 'light'] },
         },
         required: ['spec'],
         additionalProperties: false,
@@ -299,6 +300,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           toolRadius: { type: 'number' },
           dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          theme: { type: 'string', enum: ['dark', 'light'] },
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
@@ -316,7 +318,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.13.2',
+  version = '0.13.3',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,
@@ -534,7 +536,8 @@ export function createMcpWorkerHandler({
       if (sec === 'fea') return _wmJsonResult({ ok: json.feaOk, summary: json.feaSummary, hotspots: json.feaHotspots, buckling: json.feaBuckling, joints: json.feaJoints, envelopes: json.feaEnvelopes, warnings: json.feaWarnings });
       if (sec === 'cutlist') {
         if (args.format === 'svg') {
-          return _wmTextResult(typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report));
+          const clOpts = args.theme ? { theme: args.theme } : {};
+          return _wmTextResult(typeof report.toCutListSVG === 'function' ? report.toCutListSVG(clOpts) : renderCutListSVG(report, clOpts));
         }
         return _wmJsonResult({ summary: json.cutListSummary, sticks: json.cutListSticks, ...(json.cutListsBySection ? { bySection: json.cutListsBySection } : {}) });
       }
@@ -590,6 +593,7 @@ export function createMcpWorkerHandler({
       const pngOpts = _wmBuildPngOpts(args, undefined, defaultDetail);
       const svgOpts = { ...pngOpts };
       delete svgOpts.view;
+      const themeOpts = args.theme ? { theme: args.theme } : {};
       const dxfOpts = {};
       if (args.kerf !== undefined) dxfOpts.kerf = args.kerf;
       if (args.toolRadius !== undefined) dxfOpts.toolRadius = args.toolRadius;
@@ -603,8 +607,8 @@ export function createMcpWorkerHandler({
       if (args.codemode && typeof report.toCodemode === 'function') out.artifacts.codemode = report.toCodemode();
       if (args.blueprintSvg) out.artifacts.blueprintSvg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG(svgOpts) : renderBlueprintSVG(report, svgOpts);
       if (args.blueprintPng) out.artifacts.blueprintPngBase64 = _wmBytesToBase64(forge.renderBlueprintPNG(report, pngOpts));
-      if (args.cutListSvg && report.cutList?.sticks?.length > 0) out.artifacts.cutListSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG() : renderCutListSVG(report);
-      if (args.sheetNestSvg && report.sheetNest) out.artifacts.sheetNestSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG() : forge.renderSheetNestSVG(report.sheetNest);
+      if (args.cutListSvg && report.cutList?.sticks?.length > 0) out.artifacts.cutListSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG(themeOpts) : renderCutListSVG(report, themeOpts);
+      if (args.sheetNestSvg && report.sheetNest) out.artifacts.sheetNestSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(themeOpts) : forge.renderSheetNestSVG(report.sheetNest, themeOpts);
       if (args.dxf && typeof report.toDXF === 'function') out.artifacts.dxf = report.toDXF(dxfOpts);
       if (args.stl && typeof report.toSTL === 'function') out.artifacts.stlBase64 = _wmBytesToBase64(report.toSTL());
       if (args.threeMf) {

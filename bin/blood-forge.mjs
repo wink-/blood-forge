@@ -42,13 +42,14 @@ const CLI_BOOL_FLAGS = new Set([
 ]);
 const CLI_VALUE_FLAGS = new Set([
   '--spec', '--patch', '--write-spec', '--goals', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
-  '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by',
+  '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by', '--theme',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--explode', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height', '--print-speed',
   '--bed-w', '--bed-d', '--eval', '--params',
 ]);
 const CLI_ENUMS = {
   '--color-by': ['material', 'fea', 'overhang', 'mold_draft', 'part'],
+  '--theme': ['dark', 'light'],
   '--slicer': ['all', 'bambu', 'prusa', 'orca', 'core'],
   '--dogbone': ['none', 'dogbone', 'tbone_x', 'tbone_y'],
   '--detail': ['fast', 'high'],
@@ -105,7 +106,7 @@ function printUsage(subcmd = 'help') {
     '                   zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance',
   ].join('\n');
   const commonFlags = [
-    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
+    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high',
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
@@ -140,7 +141,7 @@ ${commonFlags}`);
   }
 }
 
-function usageFail(message, hint = 'Run `node bin/blood-forge.mjs --help` for valid flags.') {
+function usageFail(message, hint = 'Run `blood-forge --help` for valid flags.') {
   console.log(JSON.stringify({ ok: false, error: { name: 'UsageError', message, hint } }, null, 2));
   process.exit(2);
 }
@@ -436,9 +437,11 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, png);
     filesWritten.push(p);
   }
+  const svgTheme = flagVal('--theme');
+  const svgThemeOpts = svgTheme ? { theme: svgTheme } : {};
   if (wantPacket || wantSheetNestSvg) {
     if (res.sheetNest) {
-      const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG() : forge.renderSheetNestSVG(res.sheetNest);
+      const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(res.sheetNest, svgThemeOpts);
       if (snSvg) {
         const p = resolve(outDir, `${slug}.sheet-nest.svg`);
         writeFileSync(p, snSvg, 'utf8');
@@ -450,7 +453,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   }
   if (wantPacket || wantCutListSvg) {
     if (res.cutList?.sticks?.length > 0) {
-      const clSvg = typeof res.toCutListSVG === 'function' ? res.toCutListSVG() : renderCutListSVG(res);
+      const clSvg = typeof res.toCutListSVG === 'function' ? res.toCutListSVG(svgThemeOpts) : renderCutListSVG(res, svgThemeOpts);
       if (clSvg) {
         const p = resolve(outDir, `${slug}.cut-list.svg`);
         writeFileSync(p, clSvg, 'utf8');
@@ -526,15 +529,6 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, opts.sourceCode, 'utf8');
     filesWritten.push(p);
   }
-  if (wantPacket) {
-    if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
-      res.slice({ autoOrient: true, ...sliceOpts });
-    }
-    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
-    const p = resolve(outDir, 'README_SHOP.md');
-    writeFileSync(p, md, 'utf8');
-    filesWritten.push(p);
-  }
 
   const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
   const explicitPrintBed = Boolean(wantPrintBed);
@@ -559,10 +553,12 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
         filesWritten.push(p);
       }
       summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, packingMode: bed.packingMode, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
+      res.printBed = summary.printBed;
     } catch (err) {
       const msg = String(err?.message || err);
       if (!wantPacket) throw err;
       summary.printBed = { ok: false, skipped: true, error: msg };
+      res.printBed = summary.printBed;
       summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
       const warnMsg = `Print bed packing skipped: ${msg}`;
       if (!summary.warnings.includes(warnMsg)) summary.warnings.push(warnMsg);
@@ -572,6 +568,15 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
         summary.ok = false;
       }
     }
+  }
+  if (wantPacket) {
+    if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
+      res.slice({ autoOrient: true, ...sliceOpts });
+    }
+    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
+    const p = resolve(outDir, 'README_SHOP.md');
+    writeFileSync(p, md, 'utf8');
+    filesWritten.push(p);
   }
   if (doJson && (wantPacket || opts.hasOutDir)) {
     const p = resolve(outDir, `${slug}.report.json`);

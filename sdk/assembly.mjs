@@ -167,7 +167,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             const vr = ov.vertRisk;
             const sv = s.verts;
             for (let vi = 0; vi < vr.length; vi++) {
-              if (vr[vi] > 0) {
+              if (vr[vi] >= 0.5) {
                 const vy = sv[vi * 3 + 1];
                 if (vy < ovMinY) ovMinY = vy;
                 if (vy > ovMaxY) ovMaxY = vy;
@@ -327,10 +327,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   .map((x) => x.entry);
                 if (fea.buckling) {
                   const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
+                  const envCompressed = feaEnvelopes.members.filter((em) => em.maxCompAxial > 1e-6);
+                  const envSorted = [...envCompressed].sort((a, b) => a.minBucklingSF - b.minBucklingSF);
                   fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
-                  fea.buckling.hotspots = [...feaEnvelopes.members]
-                    .filter((em) => em.maxCompAxial > 1e-6)
-                    .sort((a, b) => a.minBucklingSF - b.minBucklingSF)
+                  fea.buckling.summary.compressedMembers = Math.max(fea.buckling.summary.compressedMembers || 0, envCompressed.length);
+                  if (envSorted.length > 0 && !fea.buckling.summary.governingMember) {
+                    fea.buckling.summary.governingMember = envSorted[0].name;
+                  }
+                  fea.buckling.hotspots = envSorted
                     .slice(0, 3)
                     .map((em) => {
                       const bb = bkByName.get(em.name);

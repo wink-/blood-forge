@@ -111,21 +111,40 @@ function _bpApplyExplode(entries, opts = {}) {
   const origParts = entries.map((e) => e.solid);
   const b = _bpComputeBounds(origParts);
   const maxSpan = Math.max(b.sx, b.sy, b.sz, 50);
-  const centroids = origParts.map((s) => {
-    const bb = _bpSolidAabb(s);
+  const aabbs = origParts.map((s) => _bpSolidAabb(s));
+  const centroids = aabbs.map((bb) => {
     if (!bb) return [b.cx, b.cy, b.cz];
     return [(bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5];
   });
   const seenKeyCounts = new Map();
   const outEntries = entries.map((e, i) => {
     const s = e.solid;
+    const bb = aabbs[i];
+    const nm = String(s.name || '').toLowerCase();
     const [px, py, pz] = centroids[i];
     const key = `${Math.round(px * 1000)}|${Math.round(py * 1000)}|${Math.round(pz * 1000)}`;
     const rank = seenKeyCounts.get(key) || 0;
     seenKeyCounts.set(key, rank + 1);
     const dx = (px - b.cx) * factor * 0.65;
-    const dy = (py - b.cy) * factor * 0.65 + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
-    const dz = (pz - b.cz) * factor * 0.65;
+    let dy = (py - b.cy) * factor * 0.65 + (rank > 0 ? 0.12 * maxSpan * factor * rank : 0);
+    let dz = (pz - b.cz) * factor * 0.65;
+    if (bb) {
+      const psx = bb[3] - bb[0];
+      const psy = bb[4] - bb[1];
+      const psz = bb[5] - bb[2];
+      const isTopPlate = (psy < Math.max(psx, psz) * 0.15 && (psx * psz) > (b.sx * b.sz * 0.22) && bb[4] >= b.maxY - b.sy * 0.18)
+        || nm === 'deck_plate'
+        || nm === 'birch_benchtop'
+        || nm === 'enclosure_lid'
+        || nm === 'lid_seal_lip';
+      if (isTopPlate) {
+        const extraDy = Math.max(b.sy * 0.22, Math.max(b.sx, b.sz) * 0.16) * factor;
+        dy += nm === 'lid_seal_lip' ? extraDy * 0.85 : extraDy;
+      }
+    }
+    if (nm.includes('tire') || nm.includes('rim')) {
+      dz *= 1.4;
+    }
     const srcV = s.verts;
     if (typeof s.translate === 'function') {
       return {
@@ -241,7 +260,9 @@ function _bpPickVisibleSurfaceAnchor(s, bb, dir, otherParts = null) {
   let fallbackScore = Infinity;
   let fallbackPt = null;
   const facingCands = [];
-  const stride = Math.max(1, Math.floor((t.length / 3) / 180)) * 3;
+  const nTris = t.length / 3;
+  const isLowPoly = nTris <= 64;
+  const stride = Math.max(1, Math.floor(nTris / 180)) * 3;
   for (let i = 0; i + 2 < t.length; i += stride) {
     const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
     const x0 = v[i0], y0 = v[i0 + 1], z0 = v[i0 + 2];
@@ -267,6 +288,21 @@ function _bpPickVisibleSurfaceAnchor(s, bb, dir, otherParts = null) {
     const facing = (nx * dx + ny * dy + nz * dz) / nLen;
     if (facing > 0.08) {
       facingCands.push({ pt: [mx, my, mz], sc });
+      if (isLowPoly) {
+        const vs = [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2]];
+        for (let k = 0; k < 3; k++) {
+          const vk = vs[k];
+          for (const wv of [0.2, 0.65]) {
+            const wc = 1 - wv;
+            const px = wv * vk[0] + wc * mx;
+            const py = wv * vk[1] + wc * my;
+            const pz = wv * vk[2] + wc * mz;
+            const pd2 = ((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2) / diag2;
+            const pdb = -((px - cx) * dx + (py - cy) * dy + (pz - cz) * dz) / diag;
+            facingCands.push({ pt: [px, py, pz], sc: pd2 + 0.35 * pdb });
+          }
+        }
+      }
     }
   }
   if (facingCands.length === 0) return fallbackPt || [cx, cy, cz];
@@ -494,7 +530,7 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCal
     }
     return c;
   };
-  for (let pass = 0; pass < 6; pass++) {
+  for (let pass = 0; pass < 12; pass++) {
     let improved = false;
     for (const col of railColumns) {
       const arr = col.arr;
@@ -505,7 +541,7 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCal
           const a = arr[i];
           const b = arr[j];
           const before = countCross(a) + countCross(b) - (_bpSegCross2D(a.ax, a.ay, a.tx, a.ty, b.ax, b.ay, b.tx, b.ty) ? 1 : 0);
-          if (before === 0) continue;
+          const distBefore = Math.abs(a.ay - a.ty) + Math.abs(b.ay - b.ty);
           const aBy = a.by, bBy = b.by;
           a.by = bBy;
           b.by = aBy;
@@ -516,7 +552,8 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCal
           a.ay = a.by + Math.round(badgeH * 0.5);
           b.ay = b.by + Math.round(badgeH * 0.5);
           const after = countCross(a) + countCross(b) - (_bpSegCross2D(a.ax, a.ay, a.tx, a.ty, b.ax, b.ay, b.tx, b.ty) ? 1 : 0);
-          if (after < before) {
+          const distAfter = Math.abs(a.ay - a.ty) + Math.abs(b.ay - b.ty);
+          if (after < before || (after === before && distAfter + 0.5 < distBefore)) {
             improved = true;
           } else {
             a.by = aBy;
@@ -653,12 +690,16 @@ function _bpBuildFeaMap(input, parts, opts) {
         peakMpa = em.peakVmStress;
       }
     }
-    const scaleU = maxU < 0.25 ? 1.0 / maxU : 1.0;
+    const scaleU = maxU < 0.75 ? 1.0 / maxU : 1.0;
     const envTag = envByName ? ' ENV' : '';
     if (scaleU > 1.0) {
-      feaLegendRight = `${(maxU * 100).toFixed(maxU < 0.1 ? 1 : 0)}% FY${envTag}`;
-    } else if (envByName && peakMpa > 0) {
-      feaLegendRight = `${Math.round(peakMpa)}MPA ENV`;
+      if (maxU < 0.25) {
+        feaLegendRight = `${(maxU * 100).toFixed(maxU < 0.1 ? 1 : 0)}% FY${envTag}`;
+      } else if (peakMpa > 0) {
+        feaLegendRight = `${Math.round(peakMpa)}MPA${envTag}`;
+      } else {
+        feaLegendRight = `${Math.round(maxU * 100)}% FY${envTag}`;
+      }
     } else {
       feaLegendRight = `YIELD${envTag}`;
     }

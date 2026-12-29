@@ -205,9 +205,9 @@ export const BUILDER_SCHEMAS = {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y. Accepts profile: "circle" | "teardrop" | "roundedRect" | [[x,y],...] | [[[x,y],...]] (or rings: [[x,y],...] | [[[x,y],...]]). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating).',
+          note: 'shape:"extrude" extrudes along +Y. Accepts profile: "circle" | "teardrop" | "roundedRect" | [[x,y],...] | [[[x,y],...]] (or rings: [[x,y],...] | [[[x,y],...]]). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0 or blind:true for blind tapered apex with 0 flat cap overhang). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating).',
         },
         cutList: { type: '{items, stockLen, kerf?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
@@ -768,10 +768,13 @@ function _bdBuildEnclosure(forge, raw) {
 
   const wallH = Math.max(4, H - floorT);
   const useFourWalls = hasSideCutouts && R <= 1e-4;
-  const outerCS = R > 1e-4
-    ? CrossSection.roundedRect(L, W, R, 6, true)
-    : CrossSection.rect(L, W, true);
-  const innerCS = outerCS.offset(-t, 'miter', 2.5, 6);
+  const mkEncRect = (w, h, r) => (r > 1e-4
+    ? CrossSection.roundedRect(w, h, Math.min(r, Math.min(w, h) * 0.45), 6, true)
+    : CrossSection.rect(w, h, true));
+  const outerCS = mkEncRect(L, W, R);
+  const innerCS = (L - 2 * t > 2 && W - 2 * t > 2)
+    ? mkEncRect(L - 2 * t, W - 2 * t, Math.max(0, R - t))
+    : new CrossSection([], []);
   if (innerCS.isEmpty()) {
     throw new Error(`Enclosure wall thickness (${t} mm) collapses interior of ${L}×${W} mm shell.`);
   }
@@ -911,7 +914,9 @@ function _bdBuildEnclosure(forge, raw) {
         const ribH = Math.max(2, Math.min(bh, maxRibH));
         const sx = x >= 0 ? 1 : -1;
         const sz = z >= 0 ? 1 : -1;
-        const bossOuterCS = CrossSection.circle(bossDims.od * 0.5, 20).translate(x, -z);
+        const bossSegs = useInsert ? 28 : 20;
+        const bossOuterCS = CrossSection.circle(bossDims.od * 0.5 + 0.05, bossSegs).translate(x, -z);
+        const printInnerCS = mkEncRect(L - 0.4, W - 0.4, Math.max(0, R - 0.2));
         const gapX = xInner - Math.abs(x);
         const gapZ = zInner - Math.abs(z);
         if (gapX > bossDims.od * 0.3 && gapX <= bossDims.od * 2.5) {
@@ -925,7 +930,17 @@ function _bdBuildEnclosure(forge, raw) {
               name: `boss_gusset_${idx + 1}_x`, color: [0.16, 0.49, 0.76], roughness: 0.34, metalness: 0.04, material: mat.name,
             });
             asm.add(ribX);
-            bodySolids.push(ribX);
+            const prLenX = gapX + 0.8;
+            const ribXPrintCS = CrossSection.rect(prLenX, ribT, true)
+              .translate(sx * (Math.abs(x) + prLenX * 0.5 - 0.3), -z)
+              .intersect(printInnerCS);
+            if (!ribXPrintCS.isEmpty()) {
+              bodySolids.push(ribXPrintCS.extrude(ribH).translate(0, floorT, 0).withMeta({
+                name: `boss_gusset_${idx + 1}_x`, color: [0.16, 0.49, 0.76], roughness: 0.34, metalness: 0.04, material: mat.name,
+              }));
+            } else {
+              bodySolids.push(ribX);
+            }
           }
         }
         if (gapZ > bossDims.od * 0.3 && gapZ <= bossDims.od * 2.5) {
@@ -939,7 +954,17 @@ function _bdBuildEnclosure(forge, raw) {
               name: `boss_gusset_${idx + 1}_z`, color: [0.16, 0.49, 0.76], roughness: 0.34, metalness: 0.04, material: mat.name,
             });
             asm.add(ribZ);
-            bodySolids.push(ribZ);
+            const prLenZ = gapZ + 0.8;
+            const ribZPrintCS = CrossSection.rect(ribT, prLenZ, true)
+              .translate(x, -sz * (Math.abs(z) + prLenZ * 0.5 - 0.3))
+              .intersect(printInnerCS);
+            if (!ribZPrintCS.isEmpty()) {
+              bodySolids.push(ribZPrintCS.extrude(ribH).translate(0, floorT, 0).withMeta({
+                name: `boss_gusset_${idx + 1}_z`, color: [0.16, 0.49, 0.76], roughness: 0.34, metalness: 0.04, material: mat.name,
+              }));
+            } else {
+              bodySolids.push(ribZ);
+            }
           }
         }
       }
@@ -979,7 +1004,7 @@ function _bdBuildEnclosure(forge, raw) {
     const earR = Math.min(4, earD * 0.25);
     const earShape = CrossSection.roundedRect(earW, earD, earR, 4, true)
       .subtract(CrossSection.circle(earHoleDia * 0.5, 16));
-    const earThick = Math.max(2.6, Math.min(4.0, floorT));
+    const earThick = Math.max(2.4, Math.min(4.0, floorT));
     const earColor = Array.isArray(bodyCol)
       ? bodyCol.map((c) => Math.max(0.05, _bdRound(c * 0.85, 3)))
       : [0.20, 0.50, 0.74];
@@ -1044,8 +1069,16 @@ function _bdBuildEnclosure(forge, raw) {
     asm.add(lidTop, { allowFloating: lidGap > 0 });
     lidSolids.push(lidTop);
     if (lidType === 'recessed') {
-      const lipOuter = innerCS.offset(-lidClear, 'miter', 2.0, 4);
-      const lipInner = lipOuter.offset(-lipThick, 'miter', 2.0, 4);
+      const lipOutW = L - 2 * (t + lidClear);
+      const lipOutD = W - 2 * (t + lidClear);
+      const lipInW = lipOutW - 2 * lipThick;
+      const lipInD = lipOutD - 2 * lipThick;
+      const lipOuter = (lipOutW > 2 && lipOutD > 2)
+        ? mkEncRect(lipOutW, lipOutD, Math.max(0, R - t - lidClear))
+        : new CrossSection([], []);
+      const lipInner = (lipInW > 2 && lipInD > 2)
+        ? mkEncRect(lipInW, lipInD, Math.max(0, R - t - lidClear - lipThick))
+        : new CrossSection([], []);
       if (!lipOuter.isEmpty() && !lipInner.isEmpty()) {
         const lidLip = lipOuter.subtract(lipInner).extrude(lipDrop).translate(0, H + lidGap - lipDrop, 0).withMeta({
           name: 'lid_seal_lip', color: [0.12, 0.58, 0.48], roughness: 0.36, metalness: 0.04, material: lidMat.name,
@@ -1480,10 +1513,12 @@ function _bdBuildWorkbench(forge, raw) {
     note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
   }));
   const screwQty = (lowerShelf ? 40 : 28) + (bracing === 'knee' ? 16 : 0);
+  const boltLenIn = (legD + apronT) <= 85 ? '3-1/2"' : '5"';
+  const shelfNotchNote = lowerShelf ? ` (shelf corners notched ${_bdRound(legW + 1, 1)}×${_bdRound(legD + 1, 1)} mm)` : '';
   report.bom = [
     ...wbLumberBom,
-    { item: `Baltic Birch Plywood (${plyT.toFixed(0)} mm ${Math.round(sheetW)}×${Math.round(sheetH)})`, qty: `${report.sheetNest.sheetsUsed} sheet(s)`, note: `${topPlies}-ply top${lowerShelf ? ' + shelf' : ''} (${report.sheetNest.wastePct.toFixed(1)}% waste)` },
-    { item: '3/8" × 5" Carriage Bolts + Nuts + Washers', qty: '16', note: 'Leg-to-apron racking joints' },
+    { item: `Baltic Birch Plywood (${plyT.toFixed(0)} mm ${Math.round(sheetW)}×${Math.round(sheetH)})`, qty: `${report.sheetNest.sheetsUsed} sheet(s)`, note: `${topPlies}-ply top${lowerShelf ? ' + shelf' : ''} (${report.sheetNest.wastePct.toFixed(1)}% waste)${shelfNotchNote}` },
+    { item: `3/8" × ${boltLenIn} Carriage Bolts + Nuts + Washers`, qty: '16', note: 'Leg-to-apron racking joints' },
     { item: '#9 × 2-1/2" Structural Wood Screws', qty: `${screwQty}`, note: `Top, ${lowerShelf ? 'lower shelf, ' : ''}cross-bearers${bracing === 'knee' ? ' & knee braces' : ''}` },
     { item: 'Wood Glue (Titebond III)', qty: '16 oz', note: topPlies === 1 ? 'Joinery' : 'Top lamination + joinery' },
   ];
@@ -1705,7 +1740,7 @@ function _bdBuildTrailer(forge, raw) {
         { name: 'Gravity', factors: { Dead: 1.0, Payload: dynFactor } },
         ...(brakeG > 0 ? [{ name: 'Brake', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0 } }] : []),
         ...(swayG > 0 ? [{ name: 'Sway', factors: { Dead: 1.0, Payload: 1.0, Sway: 1.0 } }] : []),
-        ...(brakeG > 0 && swayG > 0 ? [{ name: 'Brake+Sway', factors: { Dead: 1.0, Payload: 1.0, Brake: 0.7, Sway: 0.7 } }] : []),
+        ...(brakeG > 0 && swayG > 0 ? [{ name: 'Brake+Sway', factors: { Dead: 1.0, Payload: 1.0, Brake: 1.0, Sway: 1.0 } }] : []),
       ]
     : { Dead: 1.0, Payload: dynFactor });
   asm.withFrame(fm, trCombos, 11);
@@ -1723,6 +1758,9 @@ function _bdBuildTrailer(forge, raw) {
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
   });
+  if (frontPayloadKg > 0 && raw.frontPayloadX !== undefined && (frontPayloadX < hitchX || frontPayloadX > L)) {
+    report.warnings.push(`frontPayloadX (${_bdRound(frontPayloadX, 1)} mm) is outside trailer bounds [${_bdRound(hitchX, 1)}, ${_bdRound(L, 1)}] mm.`);
+  }
 
   // Optimize 1D tube cut-lists strictly per HSS section so distinct profiles never share a stock stick.
   const cutListsBySection = {};
@@ -2357,6 +2395,51 @@ function _bdBuildFrame(forge, raw) {
   const cuts = [];
   let frameMassKg = 0;
 
+  const adjByNode = new Map();
+  for (const m of members) {
+    const pA = nodeCoords[m.ni];
+    const pB = nodeCoords[m.nj];
+    if (!pA || !pB) continue;
+    const dx = pB[0] - pA[0];
+    const dy = pB[1] - pA[1];
+    const dz = pB[2] - pA[2];
+    const len = Math.hypot(dx, dy, dz);
+    if (len <= 1e-6) continue;
+    const u = [dx / len, dy / len, dz / len];
+    if (!adjByNode.has(m.ni)) adjByNode.set(m.ni, []);
+    adjByNode.get(m.ni).push({ name: m.name, u });
+    if (!adjByNode.has(m.nj)) adjByNode.set(m.nj, []);
+    adjByNode.get(m.nj).push({ name: m.name, u: [-u[0], -u[1], -u[2]] });
+  }
+  const autoMiterAtNode = (nodeId, uSelf, dx, dy, dz, len) => {
+    const maxSelfAxis = Math.max(Math.abs(uSelf[0]), Math.abs(uSelf[1]), Math.abs(uSelf[2]));
+    if (maxSelfAxis >= 0.99996) return 0; // axis-aligned (<0.5 deg off X/Y/Z): straight square cut
+    const peers = adjByNode.get(nodeId) || [];
+    let bestOrthoDot = -1;
+    let bestAnyDot = -1;
+    for (const peer of peers) {
+      const dotAbs = Math.abs(uSelf[0] * peer.u[0] + uSelf[1] * peer.u[1] + uSelf[2] * peer.u[2]);
+      if (dotAbs <= 0.05 || dotAbs >= 0.999) continue;
+      const isOrtho = Math.max(Math.abs(peer.u[0]), Math.abs(peer.u[1]), Math.abs(peer.u[2])) > 0.99;
+      if (isOrtho) {
+        if (dotAbs > bestOrthoDot) bestOrthoDot = dotAbs;
+      } else if (dotAbs > bestAnyDot) {
+        bestAnyDot = dotAbs;
+      }
+    }
+    const chosenDot = bestOrthoDot >= 0 ? bestOrthoDot : bestAnyDot;
+    if (chosenDot >= 0) {
+      const deg = Math.asin(Math.min(1, chosenDot)) * (180 / Math.PI);
+      return deg >= 0.5 ? _bdRound(deg, 1) : 0;
+    }
+    if (len > 1e-6) {
+      const maxAxisComp = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) / len;
+      const deg = Math.acos(Math.min(1, Math.max(0, maxAxisComp))) * (180 / Math.PI);
+      return deg >= 0.5 ? _bdRound(deg, 1) : 0;
+    }
+    return 0;
+  };
+
   for (const m of members) {
     const matKey = m.material || defMatId;
     const secKey = m.section || defSecId;
@@ -2375,14 +2458,13 @@ function _bdBuildFrame(forge, raw) {
     const dz = pB[2] - pA[2];
     const len = Math.hypot(dx, dy, dz);
     frameMassKg += sec.a * len * mat.rho;
-    let autoMiter = 0;
-    if (len > 1e-6) {
-      const maxAxisComp = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) / len;
-      const deg = Math.acos(Math.min(1, Math.max(0, maxAxisComp))) * (180 / Math.PI);
-      if (deg >= 0.5) autoMiter = _bdRound(deg, 1);
-    }
-    const miterStart = m.miterStart !== undefined && m.miterStart !== null ? parseAngleDeg(m.miterStart, 0) : autoMiter;
-    const miterEnd = m.miterEnd !== undefined && m.miterEnd !== null ? parseAngleDeg(m.miterEnd, 0) : autoMiter;
+    const uSelf = len > 1e-6 ? [dx / len, dy / len, dz / len] : [1, 0, 0];
+    const miterStart = m.miterStart !== undefined && m.miterStart !== null
+      ? parseAngleDeg(m.miterStart, 0)
+      : autoMiterAtNode(m.ni, uSelf, dx, dy, dz, len);
+    const miterEnd = m.miterEnd !== undefined && m.miterEnd !== null
+      ? parseAngleDeg(m.miterEnd, 0)
+      : autoMiterAtNode(m.nj, [-uSelf[0], -uSelf[1], -uSelf[2]], dx, dy, dz, len);
     cuts.push({ label: m.name, length: _bdRound(len, 1), miterStart, miterEnd, section: secKey });
     if (raw.addSelfWeight) {
       const selfCase = m.caseName || 'Dead';
@@ -2523,8 +2605,8 @@ function _bdBuildFrame(forge, raw) {
 const _bdAssemblyPartKeys = new Set([
   'name', 'shape', 'sx', 'sy', 'sz', 'w', 'h', 'd', 'r', 'rBot', 'rTop', 'radius',
   'segs', 'stacks', 'profile', 'rings', 'height', 'depth', 'width', 'deg', 't', 'thickness',
-  'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
-  'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'af', 'ceilingConeDeg', 'clearanceDia', 'extraTop', 'extraBot', 'od', 'id',
+  'cutouts', 'section', 'p0', 'p1', 'b', 'rotationDeg', 'rotDeg', 'centered', 'toolOnly', 'op', 'base', 'tools', 'a',
+  'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'blind', 'af', 'ceilingConeDeg', 'clearanceDia', 'extraTop', 'extraBot', 'od', 'id',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
@@ -2646,9 +2728,10 @@ function _bdBuildAssembly(forge, raw) {
     } else if (sh === 'hexNutPocket') {
       s = Solid.hexNutPocket(p.fastener || 'm3', p.depth !== undefined || p.height !== undefined || p.h !== undefined ? _bdNumLen(p.depth ?? p.height ?? p.h, 2.6) : undefined, {
         ...(p.af !== undefined ? { af: _bdNumLen(p.af, 5.7) } : {}),
-        ...(p.rotationDeg !== undefined ? { rotDeg: parseAngleDeg(p.rotationDeg, 0) } : {}),
+        ...(p.rotDeg !== undefined || p.rotationDeg !== undefined ? { rotDeg: parseAngleDeg(p.rotDeg ?? p.rotationDeg, 0) } : {}),
         ...(p.ceilingConeDeg !== undefined ? { ceilingConeDeg: parseAngleDeg(p.ceilingConeDeg, 45) } : {}),
         ...(p.clearanceDia !== undefined ? { clearanceDia: _bdNumLen(p.clearanceDia, 3.4) } : {}),
+        ...(p.blind !== undefined ? { blind: Boolean(p.blind) } : {}),
       }, meta);
     } else if (sh === 'beam') {
       const sec = (p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 };

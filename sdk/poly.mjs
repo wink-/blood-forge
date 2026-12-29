@@ -450,7 +450,9 @@ export function createPolyApi(ex, Catalog = null) {
       const coneDegRaw = Number(opts.ceilingConeDeg ?? 0);
       if (Number.isFinite(coneDegRaw) && coneDegRaw > 0) {
         const angleDeg = Math.max(15, Math.min(65, coneDegRaw));
-        const clearanceDiaRaw = opts.clearanceDia !== undefined ? Number(opts.clearanceDia) : Number(f.clearanceMm ?? 3.4);
+        const clearanceDiaRaw = opts.blind === true
+          ? 0
+          : (opts.clearanceDia !== undefined ? Number(opts.clearanceDia) : Number(f.clearanceMm ?? 3.4));
         if (!(Number.isFinite(clearanceDiaRaw) && clearanceDiaRaw > 0)) {
           // Blind tapered pocket to apex (all faces outward-wound for positive volume)
           const coneH = Math.max(0.2, (af * 0.5) / Math.tan((angleDeg * Math.PI) / 180));

@@ -6,12 +6,12 @@
     "url": "https://github.com/wink-/blood-forge",
     "source": "github"
   },
-  "version": "0.13.2",
+  "version": "0.13.3",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "blood-forge",
-      "version": "0.13.2",
+      "version": "0.13.3",
       "transport": {
         "type": "stdio"
       },
@@ -24,6 +24,10 @@
     }
   ],
   "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://blood-forge-mcp.cloud.run/mcp"
+    },
     {
       "type": "streamable-http",
       "url": "https://blood-forge-mcp.winkky.workers.dev/mcp"
