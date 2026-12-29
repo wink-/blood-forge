@@ -1,5 +1,5 @@
 {
-  "version": "0.13.1",
+  "version": "0.13.2",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -92,6 +92,16 @@
           "default": "corners",
           "note": "Default \"corners\" builds full-height corner standoffs; pass [{x,z,h?,insert?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5)."
         },
+        "pcbBosses": {
+          "type": "Array<{x,z,h?,screw?,insert?}>",
+          "default": [],
+          "note": "Optional internal PCB standoff bosses rendered separately from lid-screw bosses so both corner lid fasteners and PCB standoffs coexist in one enclosure."
+        },
+        "bossGussets": {
+          "type": "boolean",
+          "default": false,
+          "note": "When true, ties corner bosses to the nearest inner walls with thin vertical gusset ribs trimmed cleanly against inner walls and below recessed lid lips."
+        },
         "bossScrew": {
           "type": "'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6'",
           "default": "M3"
@@ -175,7 +185,7 @@
       }
     },
     "workbench": {
-      "description": "Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & shelf, 3D FEA (L/360 deflection + racking), per-section 1D lumber cut-lists, and real 2D sheet-goods nesting.",
+      "description": "Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & corner-notched shelf, 3D FEA (L/360 deflection + racking), optional knee bracing, per-section 1D lumber cut-lists, and real 2D sheet-goods nesting.",
       "params": {
         "title": {
           "type": "string",
@@ -224,6 +234,16 @@
         "shelfHeight": {
           "type": "length",
           "default": 200
+        },
+        "effectiveLengthK": {
+          "type": "number",
+          "default": null,
+          "note": "Optional explicit buckling effective length factor K (> 0) applied to upper leg segments L1b..L4b."
+        },
+        "bracing": {
+          "type": "'none' | 'knee'",
+          "default": "none",
+          "note": "When 'knee', adds 4 diagonal front/back knee braces (FEA + flush mitered solids + cut-list) to clear sway-column warnings."
         },
         "lumberStockLen": {
           "type": "length",
@@ -289,7 +309,7 @@
       }
     },
     "trailer": {
-      "description": "Welded HSS steel utility trailer frame with mitered A-frame tongue, 3D FEA under dynamic road factor, real CG & tongue-weight % solver, and per-section 20 ft tube cut-lists.",
+      "description": "Welded HSS steel utility trailer frame with mitered A-frame tongue, payload-scaled running gear, 3D FEA under dynamic road + optional braking/sway loads, real CG & tongue-weight % solver, and per-section 20 ft tube cut-lists.",
       "params": {
         "title": {
           "type": "string",
@@ -314,6 +334,26 @@
         "payload": {
           "type": "mass",
           "default": 1134
+        },
+        "frontPayload": {
+          "type": "mass",
+          "default": 0,
+          "note": "Optional tongue-mounted cargo mass (e.g. toolbox/propane) included in both FEA and CG/tongue-weight balance."
+        },
+        "frontPayloadX": {
+          "type": "length",
+          "default": "-tongueLength * 0.45",
+          "note": "Optional X coordinate of frontPayload (mm; hitch is at -tongueLength, deck front at 0)."
+        },
+        "brakeG": {
+          "type": "number",
+          "default": 0,
+          "note": "Optional longitudinal braking deceleration in g (adds horizontal FX \"Brake\" load case/combo to exercise tongue compression buckling)."
+        },
+        "swayG": {
+          "type": "number",
+          "default": 0,
+          "note": "Optional lateral cornering/sway acceleration in g (adds horizontal FZ \"Sway\" load case/combo)."
         },
         "dynFactor": {
           "type": "number",
@@ -533,7 +573,7 @@
       }
     },
     "frame": {
-      "description": "General declarative 3D structural frame with auto-generated watertight beam solids, FEA solver, and per-section 1D stock cut-lists.",
+      "description": "General declarative 3D structural frame with auto-generated watertight beam solids, optional deck plate, FEA solver, and per-section 1D stock cut-lists with diagonal miter angles.",
       "params": {
         "title": {
           "type": "string",
@@ -556,9 +596,9 @@
           "default": "rhs_2x3x0120"
         },
         "members": {
-          "type": "Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?}>",
+          "type": "Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, miterStart?, miterEnd?}>",
           "default": [],
-          "note": "rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines."
+          "note": "rotationDeg=0 puts section height h vertical in the XY bending plane; cut-lists use node-to-node centerlines and auto-compute acute diagonal miter angles to the nearest orthogonal frame axis when omitted."
         },
         "loads": {
           "type": "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>",
@@ -587,6 +627,16 @@
         "stockLen": {
           "type": "length",
           "default": 6096
+        },
+        "stockLenBySection": {
+          "type": "Record<string, length>",
+          "default": null,
+          "note": "Optional per-section stock length overrides (e.g. { shs_2x2x0188: \"4 ft\" })."
+        },
+        "deck": {
+          "type": "{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?}",
+          "default": null,
+          "note": "Optional solid deck plate resting on top of the frame (adds deck_plate solid, BOM line, metrics.deckMassKg, and metrics.totalDryMassKg)."
         },
         "kerf": {
           "type": "length",
@@ -686,7 +736,7 @@
         "parts": {
           "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating)."
+          "note": "shape:\"extrude\" extrudes along +Y. Accepts profile: \"circle\" | \"teardrop\" | \"roundedRect\" | [[x,y],...] | [[[x,y],...]] (or rings: [[x,y],...] | [[[x,y],...]]). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating)."
         },
         "cutList": {
           "type": "{items, stockLen, kerf?}",

@@ -247,20 +247,33 @@ export function packForPrintBed(forge, parts, opts = {}) {
     toDXF(dxfOpts = {}) {
       return typeof nest.toDXF === 'function' ? nest.toDXF(dxfOpts) : '';
     },
-    toSTL(plateIdx) {
-      const list = _pbSelectPlate(placedSolids, placements, plateIdx);
-      if (list.length === 0) return new Uint8Array(0);
+    toSTL(plateIdx, opts = {}) {
+      const pIdx = typeof plateIdx === 'number' ? plateIdx : undefined;
+      const stlOpts = (plateIdx && typeof plateIdx === 'object') ? plateIdx : (opts || {});
+      const zUp = stlOpts.zUp !== false;
+      const indices = [];
+      for (let i = 0; i < placements.length; i++) {
+        if (pIdx === undefined || placements[i].plate === pIdx) indices.push(i);
+      }
+      if (indices.length === 0) return new Uint8Array(0);
+      const list = indices.map((i) => {
+        const s = placedSolids[i];
+        const pl = placements[i];
+        return s.translate(-pl.plate * (bedW + _pbPlateGapMm), 0, zUp ? -bedD : 0);
+      });
       const merged = list.length === 1 ? list[0] : forge.Solid.merge(list);
-      return merged.toBinarySTL();
+      return merged.toBinarySTL({ zUp });
     },
     to3MF(plateIdxOrOpts) {
       if (typeof plateIdxOrOpts === 'number') {
         const list = _pbSelectPlate(placedSolids, placements, plateIdxOrOpts);
         const exportTitle = `${title} - Plate ${plateIdxOrOpts + 1}`;
-        const plateDescs = list.map((s) => s.translate(-plateIdxOrOpts * (bedW + _pbPlateGapMm), 0, 0));
+        // Shift Z by -bedD so threemf.blood's (x, y, z) -> (x, -z, y) places vertices directly
+        // inside positive [margin, bedW - margin] x [margin, bedD - margin] x [0, +H].
+        const plateDescs = list.map((s) => s.translate(-plateIdxOrOpts * (bedW + _pbPlateGapMm), 0, -bedD));
         return forge.export3MF(
-          plateDescs.map((s) => ({ solid: s, plate: 1, transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, bedD, 0] })),
-          { title: exportTitle, plates: [{ id: 1, name: `Plate ${plateIdxOrOpts + 1}`, bedW, bedD }] },
+          plateDescs.map((s) => ({ solid: s, plate: 1, transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] })),
+          { title: exportTitle, bedW, bedD, plates: [{ id: 1, name: `Plate ${plateIdxOrOpts + 1}`, bedW, bedD }] },
         );
       }
       const userOpts = plateIdxOrOpts && typeof plateIdxOrOpts === 'object' ? plateIdxOrOpts : {};
@@ -276,13 +289,13 @@ export function packForPrintBed(forge, parts, opts = {}) {
         const s = placedSolids[i];
         const pl = placements[i];
         if (!s || !pl) continue;
-        // Undo display gap along +X so each part sits in plate-local [0, bedW] x [0, bedD],
-        // and shift Y_3mf = bedD - Z into [0, bedD] (keeping right-handed CCW winding).
-        const localSolid = s.translate(-pl.plate * (bedW + _pbPlateGapMm), 0, 0);
+        // Undo display gap along +X and shift Z by -bedD so threemf.blood's (x, y, z) -> (x, -z, y)
+        // places vertices directly in plate-local [0, bedW] x [0, bedD] x [0, +H] (keeping CCW winding).
+        const localSolid = s.translate(-pl.plate * (bedW + _pbPlateGapMm), 0, -bedD);
         descriptors.push({
           solid: localSolid,
           plate: pl.plate + 1,
-          transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, bedD, 0],
+          transform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
         });
       }
       return forge.export3MF(descriptors, { title, bedW, bedD, plates: plateDefs, ...userOpts });

@@ -1359,16 +1359,37 @@ export function createPolyApi(ex, Catalog = null) {
       };
       return layerObj;
     }
-    toBinarySTL() {
+    toBinarySTL(opts = {}) {
+      const zUp = opts?.zUp === true;
+      const bedD = Number(opts?.bedD ?? 0);
+      let verts = this.verts;
+      if (zUp) {
+        const shiftY = Number.isFinite(bedD) ? bedD : 0;
+        verts = new Float64Array(this.verts.length);
+        for (let i = 0; i < verts.length; i += 3) {
+          const x = this.verts[i];
+          const y = this.verts[i + 1];
+          const z = this.verts[i + 2];
+          verts[i] = x;
+          verts[i + 1] = shiftY - z;
+          verts[i + 2] = y;
+        }
+      }
       const nt = Math.floor(this.tris.length / 3);
       const byteLen = 84 + nt * 50;
       return withArena(ex, (a) => {
-        const vIn = a.f64In(this.verts);
+        const vIn = a.f64In(verts);
         const tIn = a.u32In(this.tris);
         const out = a.u8Out(byteLen);
         const written = ex.poly_write_stl(vIn.ptr, vIn.len, tIn.ptr, tIn.len, out.ptr, out.len) >>> 0;
         if (written !== byteLen) throw new Error(`poly_write_stl returned ${written}, expected ${byteLen}`);
-        return out.read(written);
+        const bytes = out.read(written);
+        if (zUp && bytes.byteLength >= 80) {
+          bytes.fill(0, 0, 80);
+          const hdr = 'blood-forge binary STL (Z-up mm)';
+          for (let i = 0; i < hdr.length; i++) bytes[i] = hdr.charCodeAt(i);
+        }
+        return bytes;
       });
     }
     footprint2D(gridRes = 64) {

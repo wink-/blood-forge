@@ -155,19 +155,92 @@ function _bpApplyExplode(entries, opts = {}) {
   return { entries: outEntries, exploded: true, factor };
 }
 
-function _bpPickVisibleSurfaceAnchor(s, bb, dir) {
+function _bpRayHitsAabb(ox, oy, oz, dx, dy, dz, bb, tMin = 0.05) {
+  let lo = tMin;
+  let hi = Infinity;
+  if (Math.abs(dx) < 1e-12) {
+    if (ox < bb[0] || ox > bb[3]) return false;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (bb[0] - ox) * inv;
+    let t2 = (bb[3] - ox) * inv;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    if (t1 > lo) lo = t1;
+    if (t2 < hi) hi = t2;
+    if (lo > hi) return false;
+  }
+  if (Math.abs(dy) < 1e-12) {
+    if (oy < bb[1] || oy > bb[4]) return false;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (bb[1] - oy) * inv;
+    let t2 = (bb[4] - oy) * inv;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    if (t1 > lo) lo = t1;
+    if (t2 < hi) hi = t2;
+    if (lo > hi) return false;
+  }
+  if (Math.abs(dz) < 1e-12) {
+    if (oz < bb[2] || oz > bb[5]) return false;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (bb[2] - oz) * inv;
+    let t2 = (bb[5] - oz) * inv;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    if (t1 > lo) lo = t1;
+    if (t2 < hi) hi = t2;
+    if (lo > hi) return false;
+  }
+  return hi >= lo;
+}
+
+function _bpRayHitsSolid(ox, oy, oz, dx, dy, dz, solid, bb, tMin = 0.05) {
+  if (!bb || !_bpRayHitsAabb(ox, oy, oz, dx, dy, dz, bb, tMin)) return false;
+  const v = solid?.verts;
+  const t = solid?.tris;
+  if (!v || !t || t.length < 3) return false;
+  const nTris = Math.floor(t.length / 3);
+  const idxStep = (nTris > 600 ? Math.max(1, Math.floor(nTris / 600)) : 1) * 3;
+  for (let i = 0; i + 2 < t.length; i += idxStep) {
+    const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
+    const v0x = v[i0], v0y = v[i0 + 1], v0z = v[i0 + 2];
+    const e1x = v[i1] - v0x, e1y = v[i1 + 1] - v0y, e1z = v[i1 + 2] - v0z;
+    const e2x = v[i2] - v0x, e2y = v[i2 + 1] - v0y, e2z = v[i2 + 2] - v0z;
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (det > -1e-8 && det < 1e-8) continue;
+    const invDet = 1 / det;
+    const tx = ox - v0x, ty = oy - v0y, tz = oz - v0z;
+    const u = (tx * px + ty * py + tz * pz) * invDet;
+    if (u < -1e-6 || u > 1 + 1e-6) continue;
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const w = (dx * qx + dy * qy + dz * qz) * invDet;
+    if (w < -1e-6 || u + w > 1 + 1e-6) continue;
+    const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+    if (dist > tMin) return true;
+  }
+  return false;
+}
+
+function _bpPickVisibleSurfaceAnchor(s, bb, dir, otherParts = null) {
   const cx = (bb[0] + bb[3]) * 0.5;
   const cy = (bb[1] + bb[4]) * 0.5;
   const cz = (bb[2] + bb[5]) * 0.5;
   const v = s?.verts;
   const t = s?.tris;
   if (!v || !t || t.length < 3 || !dir) return [cx, cy, cz];
-  const dx = dir[0], dy = dir[1], dz = dir[2];
+  const dLen = Math.hypot(dir[0], dir[1], dir[2]);
+  if (dLen < 1e-9) return [cx, cy, cz];
+  const dx = dir[0] / dLen, dy = dir[1] / dLen, dz = dir[2] / dLen;
   const diag2 = Math.max(1e-3, (bb[3] - bb[0]) ** 2 + (bb[4] - bb[1]) ** 2 + (bb[5] - bb[2]) ** 2);
-  let bestScore = Infinity;
-  let bestPt = null;
+  const diag = Math.sqrt(diag2);
   let fallbackScore = Infinity;
   let fallbackPt = null;
+  const facingCands = [];
   const stride = Math.max(1, Math.floor((t.length / 3) / 180)) * 3;
   for (let i = 0; i + 2 < t.length; i += stride) {
     const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
@@ -185,19 +258,56 @@ function _bpPickVisibleSurfaceAnchor(s, bb, dir) {
     const my = (y0 + y1 + y2) / 3;
     const mz = (z0 + z1 + z2) / 3;
     const dist2 = ((mx - cx) ** 2 + (my - cy) ** 2 + (mz - cz) ** 2) / diag2;
-    const depthBias = -((mx - cx) * dx + (my - cy) * dy + (mz - cz) * dz) / Math.sqrt(diag2);
+    const depthBias = -((mx - cx) * dx + (my - cy) * dy + (mz - cz) * dz) / diag;
     const sc = dist2 + 0.35 * depthBias;
     if (sc < fallbackScore) {
       fallbackScore = sc;
       fallbackPt = [mx, my, mz];
     }
     const facing = (nx * dx + ny * dy + nz * dz) / nLen;
-    if (facing > 0.08 && sc < bestScore) {
-      bestScore = sc;
-      bestPt = [mx, my, mz];
+    if (facing > 0.08) {
+      facingCands.push({ pt: [mx, my, mz], sc });
     }
   }
-  return bestPt || fallbackPt || [cx, cy, cz];
+  if (facingCands.length === 0) return fallbackPt || [cx, cy, cz];
+  facingCands.sort((a, b) => a.sc - b.sc);
+  if (!Array.isArray(otherParts) || otherParts.length === 0) {
+    return facingCands[0].pt;
+  }
+  const occluders = [];
+  for (const op of otherParts) {
+    const oSolid = op && op.solid ? op.solid : op;
+    if (!oSolid || oSolid === s) continue;
+    const oBb = op && op.bb ? op.bb : _bpSolidAabb(oSolid);
+    if (oBb) occluders.push({ solid: oSolid, bb: oBb });
+  }
+  if (occluders.length === 0) return facingCands[0].pt;
+
+  // Test best-first with last-occluder coherence so unoccluded parts finish in 1 ray.
+  let lastHitIdx = 0;
+  for (let ci = 0; ci < facingCands.length; ci++) {
+    const pt = facingCands[ci].pt;
+    const ox = pt[0] + dx * 0.05;
+    const oy = pt[1] + dy * 0.05;
+    const oz = pt[2] + dz * 0.05;
+    let occluded = false;
+    const first = occluders[lastHitIdx];
+    if (first && _bpRayHitsSolid(ox, oy, oz, dx, dy, dz, first.solid, first.bb, 0.05)) {
+      occluded = true;
+    } else {
+      for (let oi = 0; oi < occluders.length; oi++) {
+        if (oi === lastHitIdx) continue;
+        const o = occluders[oi];
+        if (_bpRayHitsSolid(ox, oy, oz, dx, dy, dz, o.solid, o.bb, 0.05)) {
+          lastHitIdx = oi;
+          occluded = true;
+          break;
+        }
+      }
+    }
+    if (!occluded) return pt;
+  }
+  return facingCands[0].pt;
 }
 
 function _bpCalloutLegendRows(callouts, maxCharsPerRow) {
@@ -217,6 +327,16 @@ function _bpCalloutLegendRows(callouts, maxCharsPerRow) {
   }
   if (cur && rows.length < 2) rows.push(cur);
   return rows;
+}
+
+function _bpSegCross2D(ax1, ay1, bx1, by1, ax2, ay2, bx2, by2) {
+  const ccw = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  const d1 = ccw(ax1, ay1, bx1, by1, ax2, ay2);
+  const d2 = ccw(ax1, ay1, bx1, by1, bx2, by2);
+  const d3 = ccw(ax2, ay2, bx2, by2, ax1, ay1);
+  const d4 = ccw(ax2, ay2, bx2, by2, bx1, by1);
+  return ((d1 > 1e-4 && d2 < -1e-4) || (d1 < -1e-4 && d2 > 1e-4)) &&
+    ((d3 > 1e-4 && d4 < -1e-4) || (d3 < -1e-4 && d4 > 1e-4));
 }
 
 function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCallouts = 48) {
@@ -255,60 +375,165 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCal
     return [box.x + lx + px * scale, box.y + ly - py * scale];
   };
 
+  // Precompute AABBs across all real parts once for occlusion ray-casting.
+  const allEntries = [];
+  for (const s of realParts) {
+    const bb = _bpSolidAabb(s);
+    if (bb) allEntries.push({ solid: s, bb });
+  }
+  const bbBySolid = new Map(allEntries.map((e) => [e.solid, e.bb]));
+
   const midX = box.x + box.w * 0.5;
   const left = [];
   const right = [];
   const maxNameChars = showNames ? Math.max(8, Math.min(20, Math.floor(box.w * 0.22 / 6))) : 0;
 
   limited.forEach((s, idx) => {
-    const bb = _bpSolidAabb(s);
+    const bb = bbBySolid.get(s);
     if (!bb) return;
-    const [ax, ay, az] = _bpPickVisibleSurfaceAnchor(s, bb, box.dir);
+    const [ax, ay, az] = _bpPickVisibleSurfaceAnchor(s, bb, box.dir, allEntries);
     const [sx, sy] = projectPt(ax, ay, az);
     const num = idx + 1;
     const rawName = String(s.name || `part_${num}`);
     const label = showNames
       ? `${num}:${rawName.length > maxNameChars ? rawName.slice(0, maxNameChars - 1) + '.' : rawName}`
       : `${num}`;
-    const item = { num, name: rawName, label, tx: sx, ty: sy, side: sx < midX ? 'left' : 'right' };
+    const badgeW = Math.max(20, _bpTextWidth(label, 1) + 8);
+    const item = { num, name: rawName, label, tx: sx, ty: sy, bw: badgeW, bh: 13, side: sx < midX ? 'left' : 'right' };
     if (item.side === 'left') left.push(item);
     else right.push(item);
   });
 
-  const placeRail = (arr, side) => {
-    if (arr.length === 0) return;
-    arr.sort((a, b) => a.ty - b.ty);
-    const yMin = box.y + 26;
-    const yMax = box.y + box.h - 28;
-    const availH = Math.max(15, yMax - yMin);
-    const minStep = arr.length > 1 ? Math.min(16, Math.max(11, availH / (arr.length - 1))) : 16;
-    const ys = arr.map((it) => Math.max(yMin, Math.min(yMax, it.ty)));
+  const badgeH = 13;
+  const yMin = box.y + 26;
+  const yMax = Math.max(yMin + badgeH, box.y + box.h - 36);
+  const availH = Math.max(0, yMax - yMin);
+  const minStepAbs = badgeH + 1;
+  const colCap = Math.max(1, Math.floor(availH / minStepAbs) + 1);
+
+  // Balance overcrowded or heavily skewed sides by migrating anchors closest to midX.
+  const balanceSides = (src, dst, dstSide) => {
+    while (src.length > dst.length + 2 || (src.length > colCap && dst.length < colCap)) {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < src.length; i++) {
+        const d = Math.abs(src[i].tx - midX);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      if (src.length <= colCap && bestDist > box.w * 0.22) break;
+      const moved = src.splice(bestIdx, 1)[0];
+      moved.side = dstSide;
+      dst.push(moved);
+    }
+  };
+  if (left.length > right.length) balanceSides(left, right, 'right');
+  else if (right.length > left.length) balanceSides(right, left, 'left');
+
+  const railColumns = [];
+  const placeColumn = (arr, side, edgeX) => {
+    if (arr.length === 0) return 0;
+    arr.sort((a, b) => a.ty - b.ty || a.tx - b.tx);
+    const idealStep = arr.length > 1 ? Math.min(18, availH / (arr.length - 1)) : 18;
+    const minStep = Math.max(minStepAbs, Math.floor(idealStep));
+    const ys = arr.map((it) => Math.round(Math.max(yMin, Math.min(yMax, it.ty))));
     for (let i = 1; i < ys.length; i++) {
       if (ys[i] < ys[i - 1] + minStep) ys[i] = ys[i - 1] + minStep;
     }
     if (ys[ys.length - 1] > yMax) {
-      ys[ys.length - 1] = yMax;
+      ys[ys.length - 1] = Math.round(yMax);
       for (let i = ys.length - 2; i >= 0; i--) {
-        if (ys[i] > ys[i + 1] - minStep) ys[i] = Math.max(yMin, ys[i + 1] - minStep);
+        if (ys[i] > ys[i + 1] - minStep) ys[i] = Math.max(Math.round(yMin), ys[i + 1] - minStep);
       }
     }
+    let maxW = 0;
     for (let i = 0; i < arr.length; i++) {
       const it = arr[i];
-      const badgeW = Math.max(20, _bpTextWidth(it.label, 1) + 8);
-      const badgeH = 13;
+      if (it.bw > maxW) maxW = it.bw;
       const by = Math.round(ys[i] - badgeH * 0.5);
-      const bx = side === 'left' ? Math.round(box.x + 8) : Math.round(box.x + box.w - badgeW - 8);
+      const bx = side === 'left' ? Math.round(edgeX) : Math.round(edgeX - it.bw);
       it.bx = bx;
       it.by = by;
-      it.bw = badgeW;
-      it.bh = badgeH;
-      it.ax = side === 'left' ? bx + badgeW : bx;
+      it.ax = side === 'left' ? bx + it.bw : bx;
       it.ay = by + Math.round(badgeH * 0.5);
+    }
+    railColumns.push({ arr, side, edgeX });
+    return maxW;
+  };
+
+  const placeRail = (arr, side) => {
+    if (arr.length === 0) return;
+    const baseEdge = side === 'left' ? box.x + 8 : box.x + box.w - 8;
+    if (arr.length <= colCap) {
+      placeColumn(arr, side, baseEdge);
+      return;
+    }
+    // Split dense rail into outer/inner columns so badges never overlap vertically.
+    const byX = [...arr].sort((a, b) => (side === 'left' ? a.tx - b.tx : b.tx - a.tx));
+    let curEdge = baseEdge;
+    for (let start = 0; start < byX.length; start += colCap) {
+      const chunk = byX.slice(start, start + colCap);
+      const usedW = placeColumn(chunk, side, curEdge);
+      curEdge = side === 'left' ? curEdge + usedW + 4 : curEdge - usedW - 4;
     }
   };
   placeRail(left, 'left');
   placeRail(right, 'right');
-  return [...left, ...right].sort((a, b) => a.num - b.num);
+
+  // 2-opt slot-swap pass within each column to eliminate leader crossings.
+  const all = [...left, ...right];
+  const countCross = (item) => {
+    let c = 0;
+    for (let k = 0; k < all.length; k++) {
+      const o = all[k];
+      if (o === item) continue;
+      if (_bpSegCross2D(item.ax, item.ay, item.tx, item.ty, o.ax, o.ay, o.tx, o.ty)) c++;
+    }
+    return c;
+  };
+  for (let pass = 0; pass < 6; pass++) {
+    let improved = false;
+    for (const col of railColumns) {
+      const arr = col.arr;
+      const side = col.side;
+      const edgeX = col.edgeX;
+      for (let i = 0; i < arr.length; i++) {
+        for (let j = i + 1; j < arr.length; j++) {
+          const a = arr[i];
+          const b = arr[j];
+          const before = countCross(a) + countCross(b) - (_bpSegCross2D(a.ax, a.ay, a.tx, a.ty, b.ax, b.ay, b.tx, b.ty) ? 1 : 0);
+          if (before === 0) continue;
+          const aBy = a.by, bBy = b.by;
+          a.by = bBy;
+          b.by = aBy;
+          a.bx = side === 'left' ? Math.round(edgeX) : Math.round(edgeX - a.bw);
+          b.bx = side === 'left' ? Math.round(edgeX) : Math.round(edgeX - b.bw);
+          a.ax = side === 'left' ? a.bx + a.bw : a.bx;
+          b.ax = side === 'left' ? b.bx + b.bw : b.bx;
+          a.ay = a.by + Math.round(badgeH * 0.5);
+          b.ay = b.by + Math.round(badgeH * 0.5);
+          const after = countCross(a) + countCross(b) - (_bpSegCross2D(a.ax, a.ay, a.tx, a.ty, b.ax, b.ay, b.tx, b.ty) ? 1 : 0);
+          if (after < before) {
+            improved = true;
+          } else {
+            a.by = aBy;
+            b.by = bBy;
+            a.bx = side === 'left' ? Math.round(edgeX) : Math.round(edgeX - a.bw);
+            b.bx = side === 'left' ? Math.round(edgeX) : Math.round(edgeX - b.bw);
+            a.ax = side === 'left' ? a.bx + a.bw : a.bx;
+            b.ax = side === 'left' ? b.bx + b.bw : b.bx;
+            a.ay = a.by + Math.round(badgeH * 0.5);
+            b.ay = b.by + Math.round(badgeH * 0.5);
+          }
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return all.sort((a, b) => a.num - b.num);
 }
 
 function _bpRenderCalloutsSvg(callouts) {
@@ -419,9 +644,24 @@ function _bpBuildFeaMap(input, parts, opts) {
       return u;
     };
     const maxU = Math.max(0.01, ...input.fea.members.map(memberUtil));
-    const scaleU = maxU < 0.25 ? 0.85 / maxU : 1.0;
+    let peakMpa = 0;
+    for (const m of input.fea.members) {
+      const vm = Number(m.peakVmStress || 0);
+      if (vm > peakMpa) peakMpa = vm;
+      const em = envByName?.get(m.name);
+      if (em && Number.isFinite(em.peakVmStress) && em.peakVmStress > peakMpa) {
+        peakMpa = em.peakVmStress;
+      }
+    }
+    const scaleU = maxU < 0.25 ? 1.0 / maxU : 1.0;
     const envTag = envByName ? ' ENV' : '';
-    feaLegendRight = (scaleU > 1.0 ? `${Math.round((1 / scaleU) * 100)}% FY` : 'YIELD') + envTag;
+    if (scaleU > 1.0) {
+      feaLegendRight = `${(maxU * 100).toFixed(maxU < 0.1 ? 1 : 0)}% FY${envTag}`;
+    } else if (envByName && peakMpa > 0) {
+      feaLegendRight = `${Math.round(peakMpa)}MPA ENV`;
+    } else {
+      feaLegendRight = `YIELD${envTag}`;
+    }
     feaByName = new Map();
     for (const m of input.fea.members) {
       feaByName.set(m.name, { util: Math.min(1, memberUtil(m) * scaleU) });
@@ -434,7 +674,17 @@ function _bpBuildFeaMap(input, parts, opts) {
       const membersWithPos = input.fea.members.filter((m) => Array.isArray(m.stations) && m.stations.length > 0);
       if (membersWithPos.length > 0) {
         for (const s of parts) {
-          if (s.name === 'wet_soil_bed' || s.name === 'water_surface' || s.material === 'Wet Soil' || s.material === 'Water') {
+          const nm = String(s.name || '');
+          if (
+            nm === 'wet_soil_bed' ||
+            nm === 'water_surface' ||
+            nm === 'birch_benchtop' ||
+            nm === 'birch_lower_shelf' ||
+            nm.startsWith('deck_') ||
+            s.material === 'Wet Soil' ||
+            s.material === 'Water' ||
+            s.material === 'Baltic Birch Ply'
+          ) {
             continue;
           }
           const bb = _bpSolidAabb(s);
@@ -504,7 +754,12 @@ function _bpDimV(x, y0, y1, label) {
 }
 
 function _bpRoundMm(n) {
-  return Math.round(Number(n) + 1e-9);
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  if (Math.abs(v) < 100 && Math.abs(v - Math.round(v)) >= 0.05) {
+    return Number(v.toFixed(1));
+  }
+  return Math.round(v + 1e-9);
 }
 
 function _bpRingArea2D(pts) {
@@ -632,7 +887,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (reviewNotReady ? 'NEEDS CHANGES' : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS')));
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
-  const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
+  const colorMode = colorBy === 'overhang' ? 3 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
   const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
@@ -829,7 +1084,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const hasOverlapWarn = ok && nInter > 0;
   const edges = opts.edges !== false;
   const colorBy = opts.colorBy;
-  const colorMode = colorBy === 'overhang' ? 1 : (colorBy === 'mold_draft' ? 2 : 0);
+  const colorMode = colorBy === 'overhang' ? 3 : (colorBy === 'mold_draft' ? 2 : 0);
   const partColoring = colorBy === 'part';
   const riskArrays = _bpResolveRiskArrays(entries, colorBy, domain);
   const section = _bpResolveSection(exp.exploded ? _bpComputeBounds(parts) : b, opts);
@@ -946,7 +1201,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         drawText(lx, ly + 1, '0%', [148, 163, 184], 1, 0);
         ops.push(6, Math.round(lx + 18), Math.round(ly + 1), 90, 7);
         drawText(lx + 114, ly + 1, feaLegendRight, [248, 113, 113], 1, 0);
-      } else if (box.legend && (colorMode === 1 || colorMode === 2)) {
+      } else if (box.legend && (colorMode === 1 || colorMode === 2 || colorMode === 3)) {
         const isDraft = colorMode === 2;
         const leftLbl = isDraft ? 'DRAFT' : 'SAFE';
         const rightLbl = isDraft ? 'UNDERCUT' : '>55DEG';

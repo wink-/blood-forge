@@ -25,10 +25,15 @@ function _snFmt(n, digits = 1) {
   return Number(v.toFixed(digits)).toString();
 }
 
-function _snDimLabel(w, h) {
+function _snFmtIn(mm, digits = 1) {
+  return `${(Number(mm) / 25.4).toFixed(digits)}"`;
+}
+
+function _snDimLabel(w, h, showInches = false) {
   const rw = Math.abs(w - Math.round(w)) < 0.05 ? String(Math.round(w)) : _snFmt(w, 1);
   const rh = Math.abs(h - Math.round(h)) < 0.05 ? String(Math.round(h)) : _snFmt(h, 1);
-  return `${rw} × ${rh} mm`;
+  if (!showInches) return `${rw} × ${rh} mm`;
+  return `${rw} × ${rh} mm (${_snFmt(w / 25.4, 1)}×${_snFmt(h / 25.4, 1)}")`;
 }
 
 function _snNormalize(nestResult) {
@@ -316,14 +321,16 @@ function _snPickLabelPos(part, labelWmm = 0, labelHmm = 0) {
   return best;
 }
 
-function _snRenderPart(part, ox, oy, scale, clipId) {
+function _snRenderPart(part, ox, oy, scale, clipId, showInches = true) {
   const px = ox + part.x * scale;
   const py = oy + part.y * scale;
   const pw = Math.max(0.5, part.width * scale);
   const ph = Math.max(0.5, part.height * scale);
   const fill = _snFills[part.colorIdx % _snFills.length];
   const stroke = _snStrokes[part.colorIdx % _snStrokes.length];
-  const dimText = _snDimLabel(part.width, part.height);
+  const dimTextMm = _snDimLabel(part.width, part.height, false);
+  const dimText = _snDimLabel(part.width, part.height, showInches);
+  const inText = `${_snFmt(part.width / 25.4, 1)}×${_snFmt(part.height / 25.4, 1)}"`;
   const rotTag = part.rotDeg && Math.abs(part.rotDeg % 360) > 1e-4 ? `, rotated ${Math.round(part.rotDeg)}°` : (part.rotated ? ', rotated 90°' : '');
   const tooltip = `${part.label} (${dimText}${rotTag})`;
 
@@ -357,20 +364,43 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
     const maxLabelChars = Math.floor((pw - 10) / (labelFs * 0.62));
     const maxDimChars = Math.floor((pw - 8) / (dimFs * 0.58));
     const showLabel = _snTruncate(part.label, maxLabelChars);
-    const showDim = dimText.length <= maxDimChars ? dimText : `${Math.round(part.width)}×${Math.round(part.height)}`;
-    const labelWmm = Math.max(showLabel.length * labelFs * 0.62, showDim.length * dimFs * 0.58) / Math.max(1e-6, scale);
-    const labelHmm = (labelFs + dimFs + 4) / Math.max(1e-6, scale);
+    let showDim;
+    let showInchLine = false;
+    if (showInches && dimText.length <= maxDimChars) {
+      showDim = dimText;
+    } else if (showInches && ph >= 48 && dimTextMm.length <= maxDimChars && inText.length <= maxDimChars) {
+      showDim = dimTextMm;
+      showInchLine = true;
+    } else if (dimTextMm.length <= maxDimChars) {
+      showDim = dimTextMm;
+    } else {
+      showDim = `${Math.round(part.width)}×${Math.round(part.height)}`;
+    }
+    const labelWmm = Math.max(
+      showLabel.length * labelFs * 0.62,
+      showDim.length * dimFs * 0.58,
+      showInchLine ? inText.length * dimFs * 0.58 : 0,
+    ) / Math.max(1e-6, scale);
+    const labelHmm = (labelFs + dimFs * (showInchLine ? 2.1 : 1) + 4) / Math.max(1e-6, scale);
     const [lxMm, lyMm] = _snPickLabelPos(part, labelWmm, labelHmm);
     const cx = ox + lxMm * scale;
     const cy = oy + lyMm * scale;
     const rawTy = (badgeReserve > 0 && ph < 50 && Math.abs(lyMm - (part.y + part.height * 0.5)) < 1) ? cy + 4 : cy;
     const tyMin = py + labelFs + 2;
-    const tyMax = py + ph - dimFs - 2;
+    const tyMax = showInchLine ? (py + ph - dimFs * 1.8 - 3) : (py + ph - dimFs - 2);
     const ty = tyMin <= tyMax ? Math.max(tyMin, Math.min(tyMax, rawTy)) : cy;
-    lines.push(
-      `<text x="${_snFmt(cx)}" y="${_snFmt(ty - dimFs * 0.25)}" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${_snFmt(labelFs)}" font-weight="600" text-anchor="middle">${_snEscXml(showLabel)}</text>`,
-      `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.95)}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(showDim)}</text>`,
-    );
+    if (showInchLine) {
+      lines.push(
+        `<text x="${_snFmt(cx)}" y="${_snFmt(ty - dimFs * 0.65)}" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${_snFmt(labelFs)}" font-weight="600" text-anchor="middle">${_snEscXml(showLabel)}</text>`,
+        `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.55)}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(showDim)}</text>`,
+        `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.55 + dimFs * 1.1)}" fill="#93c5fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(inText)}</text>`,
+      );
+    } else {
+      lines.push(
+        `<text x="${_snFmt(cx)}" y="${_snFmt(ty - dimFs * 0.25)}" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${_snFmt(labelFs)}" font-weight="600" text-anchor="middle">${_snEscXml(showLabel)}</text>`,
+        `<text x="${_snFmt(cx)}" y="${_snFmt(ty + labelFs * 0.95)}" fill="#bae6fd" font-family="ui-monospace,monospace" font-size="${_snFmt(dimFs)}" text-anchor="middle">${_snEscXml(showDim)}</text>`,
+      );
+    }
   } else if (pw >= 22 && ph >= 14) {
     const fs = Math.min(9.5, Math.max(7, Math.min(pw / 5, ph * 0.58)));
     const availW = Math.max(8, pw - 6 - (ph < 28 ? badgeReserve : 0));
@@ -399,6 +429,7 @@ function _snRenderPart(part, ox, oy, scale, clipId) {
 export function renderSheetNestSVG(nestResult, opts = {}) {
   const data = _snNormalize(nestResult);
   const title = opts.title || nestResult?.title || 'Sheet Nesting Cut Map';
+  const showInches = opts.showInches !== false;
   const totalW = Math.max(480, Number(opts.width) || 1200);
   const headerH = 44;
   const footerH = 34;
@@ -450,7 +481,9 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
       const availH = maxCardH - cardHeaderH - dimPadTop - dimPadBottom;
       const ox = cx + dimPadLeft + (innerMaxW - layout.drawW) * 0.5;
       const oy = cy + cardHeaderH + dimPadTop + (availH - layout.drawH) * 0.5;
-      const wasteColor = s.wastePct <= 25 ? '#4ade80' : (s.wastePct <= 45 ? '#fbbf24' : '#f87171');
+      const wasteColor = s.wastePct <= 25
+        ? '#4ade80'
+        : (s.wastePct <= 45 || (data.sheetsUsed === 1 && s.wastePct < 65) ? '#fbbf24' : '#f87171');
       const utilPct = Math.max(0, 100 - s.wastePct);
 
       body.push(
@@ -480,43 +513,53 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
 
       // Placed parts.
       s.parts.forEach((part, pIdx) => {
-        body.push(_snRenderPart(part, ox, oy, layout.scale, `_sn_c_${i}_${pIdx}`));
+        body.push(_snRenderPart(part, ox, oy, layout.scale, `_sn_c_${i}_${pIdx}`, showInches));
       });
 
       // Overall sheet dimension lines.
+      const sheetWLbl = showInches ? `${_snFmt(s.sheetW, 0)} mm (${_snFmtIn(s.sheetW, 1)})` : `${_snFmt(s.sheetW, 0)} mm`;
+      const sheetHLbl = showInches ? `${_snFmt(s.sheetH, 0)} mm (${_snFmtIn(s.sheetH, 1)})` : `${_snFmt(s.sheetH, 0)} mm`;
       body.push(
-        _snDimH(ox, ox + layout.drawW, oy - 13, `${_snFmt(s.sheetW, 0)} mm`),
-        _snDimV(ox + layout.drawW + 16, oy, oy + layout.drawH, `${_snFmt(s.sheetH, 0)} mm`),
+        _snDimH(ox, ox + layout.drawW, oy - 13, sheetWLbl),
+        _snDimV(ox + layout.drawW + 16, oy, oy + layout.drawH, sheetHLbl),
         `</g>`,
       );
     });
   }
 
-  const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm · WASTE ${_snFmt(data.wastePct, 1)}%`;
+  const hdrIn = showInches ? ` (${_snFmt(data.sheetW / 25.4, 1)}×${_snFmt(data.sheetH / 25.4, 1)}")` : '';
+  const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm${hdrIn} · WASTE ${_snFmt(data.wastePct, 1)}%`;
   const fy = totalH - footerH;
 
   const isPoly = nestResult?.packingMode === 'polygon';
   const kerfLabel = _snFmt(data.kerf, 3);
+  const hasRotated = data.sheets.some((s) => s.parts.some((p) => p.rotated));
   const rotLegend = isPoly ? 'Rotated' : 'Rotated 90°';
-  const footerSvg = totalW < 760
+  const unitLabel = showInches ? 'mm / in' : 'mm';
+  const footerItems = totalW < 760
     ? [
         `<rect x="14" y="${_snFmt(fy + 11)}" width="18" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>`,
         `<text x="38" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Margin (${_snFmt(data.margin, 1)} mm)</text>`,
         `<text x="162" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
-        `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
-        `<text x="285" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-        `<text x="298" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
-        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? 'Polygon Nest · mm' : 'MaxRects · mm'}</text>`,
-      ].join('\n  ')
+        ...(hasRotated ? [
+          `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
+          `<text x="285" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+          `<text x="298" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+        ] : []),
+        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Polygon Nest · ${unitLabel}` : `MaxRects · ${unitLabel}`}</text>`,
+      ]
     : [
         `<rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4 3"/>`,
         `<text x="42" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>`,
         `<text x="235" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
-        `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
-        `<text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-        `<text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
-        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? 'Blood Polygon Nest · Top-left origin · mm' : 'MaxRects BSSF · Top-left origin · mm'}</text>`,
-      ].join('\n  ');
+        ...(hasRotated ? [
+          `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="#2d230d" stroke="#fbbf24" stroke-width="0.9"/>`,
+          `<text x="362" y="${_snFmt(fy + 20.5)}" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+          `<text x="375" y="${_snFmt(fy + 21)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+        ] : []),
+        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`}</text>`,
+      ];
+  const footerSvg = footerItems.join('\n  ');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${_snFmt(totalW, 0)}" height="${_snFmt(totalH, 0)}" viewBox="0 0 ${_snFmt(totalW, 0)} ${_snFmt(totalH, 0)}">

@@ -40,8 +40,10 @@ export type SectionId =
   | 'rhs_2x6x0188'
   | 'rhs_3x5x0188'
   | 'cedar_picket'
+  | 'lumber_1x2'
   | 'lumber_1x4'
   | 'lumber_1x6'
+  | 'lumber_2x2'
   | 'lumber_2x4'
   | 'lumber_2x6'
   | 'lumber_4x4';
@@ -1189,6 +1191,134 @@ export interface BuilderSchemaEntry {
   example: Record<string, unknown>;
 }
 
+export interface EnclosureBossSpec {
+  x: LengthInput;
+  z: LengthInput;
+  h?: LengthInput;
+  screw?: 'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6' | string;
+  insert?: boolean;
+}
+
+export interface EnclosureSpec {
+  kind: 'enclosure';
+  title?: string;
+  length?: LengthInput;
+  width?: LengthInput;
+  height?: LengthInput;
+  wall?: LengthInput;
+  floor?: LengthInput;
+  cornerR?: LengthInput;
+  edgeChamfer?: LengthInput;
+  edgeFillet?: LengthInput;
+  material?: MaterialId | string;
+  bodyColor?: [number, number, number] | string;
+  lidMaterial?: MaterialId | string;
+  lidColor?: [number, number, number] | string;
+  lidType?: 'recessed' | 'flat' | 'none';
+  lidThickness?: LengthInput;
+  lidClearance?: LengthInput;
+  lidGap?: LengthInput;
+  mountingEars?: boolean;
+  earHoleDia?: LengthInput;
+  bosses?: 'corners' | false | Array<{ x: LengthInput; z: LengthInput; h?: LengthInput; insert?: boolean }>;
+  pcbBosses?: EnclosureBossSpec[];
+  bossGussets?: boolean;
+  bossScrew?: 'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6' | string;
+  bossInsert?: boolean;
+  bossMode?: 'standoff' | 'lid';
+  lidCounterbore?: boolean;
+  cutouts?: Array<Record<string, unknown>>;
+  bedW?: LengthInput;
+  bedD?: LengthInput;
+  strictInterference?: boolean;
+  [key: string]: unknown;
+}
+
+export interface WorkbenchSpec {
+  kind: 'workbench';
+  title?: string;
+  length?: LengthInput;
+  depth?: LengthInput;
+  height?: LengthInput;
+  load?: ForceInput;
+  racking?: ForceInput;
+  topPlies?: number;
+  plyThickness?: LengthInput;
+  legSection?: SectionId | string;
+  apronSection?: SectionId | string;
+  lowerShelf?: boolean;
+  shelfHeight?: LengthInput;
+  effectiveLengthK?: number;
+  bracing?: 'none' | 'knee';
+  lumberStockLen?: LengthInput;
+  sheetW?: LengthInput;
+  sheetH?: LengthInput;
+  kerf?: LengthInput;
+  sheetGap?: LengthInput | null;
+  sheetMargin?: LengthInput;
+  combos?: LoadComboDef[] | Record<string, number | Record<string, number>>;
+  joints?: JointSpec[];
+  minSafetyFactor?: number;
+  minBucklingSF?: number;
+  minJointSF?: number;
+  enforceL360?: boolean;
+  strictInterference?: boolean;
+  [key: string]: unknown;
+}
+
+export interface TrailerSpec {
+  kind: 'trailer';
+  title?: string;
+  deckLength?: LengthInput;
+  deckWidth?: LengthInput;
+  tongueLength?: LengthInput;
+  axleOffsetPct?: number;
+  payload?: MassInput;
+  frontPayload?: MassInput;
+  frontPayloadX?: LengthInput;
+  brakeG?: number;
+  swayG?: number;
+  dynFactor?: number;
+  railSection?: SectionId | string;
+  crossSection?: SectionId | string;
+  material?: MaterialId | string;
+  steelStockLen?: LengthInput;
+  kerf?: LengthInput;
+  combos?: LoadComboDef[] | Record<string, number | Record<string, number>>;
+  joints?: JointSpec[];
+  minSafetyFactor?: number;
+  minBucklingSF?: number;
+  minJointSF?: number;
+  targetTongueMinPct?: number;
+  targetTongueMaxPct?: number;
+  [key: string]: unknown;
+}
+
+export interface PlanterSpec {
+  kind: 'planter';
+  title?: string;
+  length?: LengthInput;
+  width?: LengthInput;
+  height?: LengthInput;
+  interiorDepth?: LengthInput | null;
+  soilDepth?: LengthInput | null;
+  legClearance?: LengthInput;
+  material?: MaterialId | string;
+  postSection?: SectionId | string;
+  slatSection?: SectionId | string;
+  slatGap?: LengthInput;
+  capSection?: SectionId | 'none' | string;
+  capJoinery?: 'miter' | 'butt';
+  drainSection?: SectionId | string;
+  stockLen?: LengthInput;
+  kerf?: LengthInput;
+  joints?: JointSpec[];
+  minSafetyFactor?: number;
+  minBucklingSF?: number;
+  minJointSF?: number;
+  [key: string]: unknown;
+}
+
 export interface FountainSpec {
   kind: 'fountain';
   title?: string;
@@ -1196,6 +1326,7 @@ export interface FountainSpec {
   basinHeight?: LengthInput;
   wallThick?: LengthInput;
   draftDeg?: AngleInput;
+  minDraftDeg?: AngleInput;
   includePedestal?: boolean;
   includeMold?: boolean;
   moldMode?: 'revolve' | 'boolean';
@@ -1203,11 +1334,69 @@ export interface FountainSpec {
   [key: string]: unknown;
 }
 
+export interface FrameDeckSpec {
+  thickness: LengthInput;
+  material?: MaterialId | string;
+  xMin?: LengthInput;
+  xMax?: LengthInput;
+  zMin?: LengthInput;
+  zMax?: LengthInput;
+  y?: LengthInput;
+}
+
+export interface FrameMemberSpec {
+  name: string;
+  ni: string;
+  nj: string;
+  material?: MaterialId | string;
+  section?: SectionId | string;
+  rotationDeg?: AngleInput;
+  releases?: boolean[] | null;
+  effectiveLengthK?: number;
+  miterStart?: AngleInput;
+  miterEnd?: AngleInput;
+  caseName?: string;
+}
+
+export interface FrameSpec {
+  kind: 'frame';
+  title?: string;
+  nodes?: Record<string, [LengthInput, LengthInput, LengthInput]>;
+  supports?: Record<string, 'fixed' | 'pinned' | 'roller_y' | 'roller_yz' | boolean[]>;
+  material?: MaterialId | string;
+  section?: SectionId | string;
+  members?: FrameMemberSpec[];
+  loads?: Array<Record<string, unknown>>;
+  addSelfWeight?: boolean;
+  combo?: Record<string, number>;
+  combos?: LoadComboDef[] | Record<string, Record<string, number>>;
+  joints?: JointSpec[];
+  stockLen?: LengthInput;
+  stockLenBySection?: Record<string, LengthInput>;
+  deck?: FrameDeckSpec;
+  kerf?: LengthInput;
+  minSafetyFactor?: number;
+  minBucklingSF?: number;
+  minJointSF?: number;
+  maxDeflectionRatio?: number;
+  maxDeflectionMm?: LengthInput | null;
+  [key: string]: unknown;
+}
+
 export interface AssemblyPartSpec {
   name?: string;
   shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean' | 'counterbore' | 'countersink' | 'heatSetBoss' | 'hexNutPocket';
+  w?: LengthInput;
+  h?: LengthInput;
+  d?: LengthInput;
+  r?: LengthInput;
+  height?: LengthInput;
+  depth?: LengthInput;
+  segs?: number;
+  profile?: 'circle' | 'teardrop' | 'roundedRect' | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> };
+  rings?: number[][] | number[][][];
   material?: MaterialId | string;
-  color?: [number, number, number];
+  color?: [number, number, number] | string;
   roughness?: number;
   metalness?: number;
   toolOnly?: boolean;
@@ -1252,11 +1441,28 @@ export interface AssemblyPartSpec {
   [key: string]: unknown;
 }
 
-export interface DesignSpec {
-  kind: 'enclosure' | 'workbench' | 'trailer' | 'planter' | 'fountain' | 'frame' | 'assembly';
+export interface AssemblySpec {
+  kind: 'assembly';
   title?: string;
+  domain?: DomainKind;
+  parts?: AssemblyPartSpec[];
+  cutList?: { items: Array<number | CutItem>; stockLen: LengthInput; kerf?: LengthInput } | null;
+  sheetNest?: { items: SheetNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; allowRotate?: boolean } | null;
+  polyNest?: { items: PolygonNestItem[]; sheetW: LengthInput; sheetH: LengthInput; kerf?: LengthInput; margin?: LengthInput; rotationSteps?: number; allowHoles?: boolean } | null;
+  bom?: BomItem[];
+  checkInterference?: boolean;
+  strictInterference?: boolean;
   [key: string]: unknown;
 }
+
+export type DesignSpec =
+  | EnclosureSpec
+  | WorkbenchSpec
+  | TrailerSpec
+  | PlanterSpec
+  | FountainSpec
+  | FrameSpec
+  | AssemblySpec;
 
 export interface OptimizeGoalSpec {
   constraints?: {

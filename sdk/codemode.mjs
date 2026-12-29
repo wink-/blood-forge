@@ -270,22 +270,29 @@ export function diffReports(beforeRaw, afterRaw) {
       }
     : null;
 
+  const _cmIsSliceLike = (obj) => Boolean(
+    obj && typeof obj === 'object' && (
+      obj.massG !== undefined || obj.timeMin !== undefined || obj.thinWallLayerCount !== undefined || obj.supportMassG !== undefined
+    )
+  );
   const _cmPickSlice = (rep) => {
-    if (rep?.slice && typeof rep.slice === 'object') return rep.slice;
+    if (_cmIsSliceLike(rep?.slice)) return rep.slice;
     if (rep?.sliceSummary && typeof rep.sliceSummary === 'object') return rep.sliceSummary;
+    if (rep?.slice && typeof rep.slice === 'object') return rep.slice;
     return null;
   };
   const _cmFiniteNum = (v, dp = 2) => (typeof v === 'number' && Number.isFinite(v) ? round(v, dp) : null);
   const _cmFiniteInt = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
+  const _cmSliceTotal = (val) => (typeof val === 'number' ? val : val?.total);
   const bSlice = _cmPickSlice(b) || _cmPickSlice(beforeRaw);
   const aSlice = _cmPickSlice(a) || _cmPickSlice(afterRaw);
   const sliceDelta = (bSlice || aSlice) ? (() => {
-    const beforeMassG = _cmFiniteNum(bSlice?.massG?.total, 2);
-    const afterMassG = _cmFiniteNum(aSlice?.massG?.total, 2);
-    const beforeSupportG = _cmFiniteNum(bSlice?.massG?.support, 2);
-    const afterSupportG = _cmFiniteNum(aSlice?.massG?.support, 2);
-    const beforeTimeMin = _cmFiniteNum(bSlice?.timeMin?.total, 2);
-    const afterTimeMin = _cmFiniteNum(aSlice?.timeMin?.total, 2);
+    const beforeMassG = _cmFiniteNum(_cmSliceTotal(bSlice?.massG), 2);
+    const afterMassG = _cmFiniteNum(_cmSliceTotal(aSlice?.massG), 2);
+    const beforeSupportG = _cmFiniteNum(bSlice?.massG?.support ?? bSlice?.supportMassG, 2);
+    const afterSupportG = _cmFiniteNum(aSlice?.massG?.support ?? aSlice?.supportMassG, 2);
+    const beforeTimeMin = _cmFiniteNum(_cmSliceTotal(bSlice?.timeMin), 2);
+    const afterTimeMin = _cmFiniteNum(_cmSliceTotal(aSlice?.timeMin), 2);
     const beforeThinWallLayers = _cmFiniteInt(bSlice?.thinWallLayerCount);
     const afterThinWallLayers = _cmFiniteInt(aSlice?.thinWallLayerCount);
     return {
@@ -309,6 +316,8 @@ export function diffReports(beforeRaw, afterRaw) {
     if (Array.isArray(rep?.goalChecks)) return rep.goalChecks;
     return null;
   };
+  const _cmGoalKey = (c) => (c && typeof c.name === 'string' ? c.name : (c && typeof c.goal === 'string' ? c.goal : null));
+  const _cmNormTarget = (t) => (t === undefined || t === null ? '' : (typeof t === 'object' ? JSON.stringify(t) : String(t).trim()));
   const bChecks = _cmPickGoalChecks(b) || _cmPickGoalChecks(beforeRaw);
   const aChecks = _cmPickGoalChecks(a) || _cmPickGoalChecks(afterRaw);
   const goalsFlipped = ((Array.isArray(bChecks) && bChecks.length > 0) || (Array.isArray(aChecks) && aChecks.length > 0)) ? (() => {
@@ -316,12 +325,14 @@ export function diffReports(beforeRaw, afterRaw) {
     const aGoalMap = new Map();
     if (Array.isArray(bChecks)) {
       for (const c of bChecks) {
-        if (c && typeof c.name === 'string') bGoalMap.set(c.name, Boolean(c.pass));
+        const k = _cmGoalKey(c);
+        if (k) bGoalMap.set(k, Boolean(c.pass ?? (c.status ? c.status === 'PASS' : c.ok)));
       }
     }
     if (Array.isArray(aChecks)) {
       for (const c of aChecks) {
-        if (c && typeof c.name === 'string') aGoalMap.set(c.name, Boolean(c.pass));
+        const k = _cmGoalKey(c);
+        if (k) aGoalMap.set(k, Boolean(c.pass ?? (c.status ? c.status === 'PASS' : c.ok)));
       }
     }
     const passed = [];
@@ -336,6 +347,36 @@ export function diffReports(beforeRaw, afterRaw) {
     }
     return { passed, regressed, stillFailing };
   })() : null;
+
+  const _cmThresholdChangedSet = new Set();
+  if (Array.isArray(bChecks) && Array.isArray(aChecks)) {
+    const bTargetMap = new Map();
+    for (const c of bChecks) {
+      const k = _cmGoalKey(c);
+      if (k) bTargetMap.set(k, _cmNormTarget(c.target));
+    }
+    for (const c of aChecks) {
+      const k = _cmGoalKey(c);
+      if (k && bTargetMap.has(k) && bTargetMap.get(k) !== _cmNormTarget(c.target)) {
+        _cmThresholdChangedSet.add(k);
+      }
+    }
+  }
+  const _cmPickThresholdChanged = (rep) => (
+    Array.isArray(rep?.review?.thresholdChanged)
+      ? rep.review.thresholdChanged
+      : (Array.isArray(rep?.thresholdChanged) ? rep.thresholdChanged : [])
+  );
+  for (const k of [..._cmPickThresholdChanged(a), ..._cmPickThresholdChanged(afterRaw)]) {
+    if (typeof k === 'string' && k) _cmThresholdChangedSet.add(k);
+  }
+  if (Array.isArray(aChecks)) {
+    for (const c of aChecks) {
+      const k = _cmGoalKey(c);
+      if (k && c.targetChanged === true) _cmThresholdChangedSet.add(k);
+    }
+  }
+  const thresholdChanged = [..._cmThresholdChangedSet];
 
   return {
     okChanged: Boolean(b.ok) !== Boolean(a.ok),
@@ -353,6 +394,7 @@ export function diffReports(beforeRaw, afterRaw) {
     sheetNestDelta,
     sliceDelta,
     goalsFlipped,
+    thresholdChanged,
     interferenceDelta,
     warningsAdded,
     warningsResolved,

@@ -611,6 +611,7 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   const readyToShip = Boolean(report?.ok) && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
+  const thresholdChanged = [];
   const prevChecks = prevReportOrReview?.review?.goalChecks
     || prevReportOrReview?.goalChecks
     || prevReportOrReview?.checks
@@ -618,20 +619,30 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   if (Array.isArray(prevChecks) && prevChecks.length > 0 && goalEval) {
     const prevMap = new Map();
     for (const c of prevChecks) {
-      if (c && typeof c.name === 'string') prevMap.set(c.name, Boolean(c.pass));
+      if (c && typeof c.name === 'string') prevMap.set(c.name, c);
     }
     const passed = [];
     const regressed = [];
     const stillFailing = [];
     for (const c of goalEval.checks) {
       if (!prevMap.has(c.name)) continue;
-      const was = prevMap.get(c.name);
+      const prevC = prevMap.get(c.name);
+      const was = Boolean(prevC.pass);
       const now = Boolean(c.pass);
+      if (prevC.target !== undefined && c.target !== undefined && String(prevC.target) !== String(c.target)) {
+        c.targetChanged = true;
+        thresholdChanged.push(c.name);
+      }
       if (!was && now) passed.push(c.name);
       else if (was && !now) regressed.push(c.name);
       else if (!was && !now) stillFailing.push(c.name);
     }
-    goalsFlipped = { passed, regressed, stillFailing };
+    goalsFlipped = {
+      passed,
+      regressed,
+      stillFailing,
+      ...(thresholdChanged.length > 0 ? { thresholdChanged } : {}),
+    };
   }
   const recommendedViews = recommendViews(report);
   const warningCount = Array.isArray(report?.warnings) ? report.warnings.length : 0;
@@ -656,6 +667,7 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     failedGoals: goalEval ? goalEval.failedGoals : [],
     goalChecks: goalEval ? goalEval.checks : [],
     goalsFlipped,
+    thresholdChanged,
     recommendedViews,
     nextAction,
   };
@@ -701,7 +713,9 @@ function _opDefaultCandidatesForSpec(baseSpec, constraints, objective, lockedSet
       const maxRip2 = Math.floor((sheetH - 2 * margin - sheetSpacing) / 2);
       const legSec = Catalog.sections[baseSpec.legSection || 'lumber_4x4'] || Catalog.sections.lumber_4x4;
       const legD = Math.min(legSec.b, legSec.h);
-      const shelfInset = 2 * 55 + 2 * legD;
+      const apronSec = Catalog.sections[baseSpec.apronSection || 'lumber_2x4'] || Catalog.sections.lumber_2x4;
+      const apronT = Math.min(apronSec.b, apronSec.h);
+      const shelfInset = 2 * 55 + legD - apronT;
       const maxRipAll = curLowerShelf
         ? Math.floor((sheetH - 2 * margin - curPlies * sheetSpacing + shelfInset) / (curPlies + 1))
         : Math.floor((sheetH - 2 * margin - (curPlies - 1) * sheetSpacing) / curPlies);
@@ -1144,6 +1158,7 @@ function _opScoreWasmWorkbench(forge, baseSpec, candidates, constraints, objecti
     const legW = Math.max(legSec.b, legSec.h);
     const legD = Math.min(legSec.b, legSec.h);
     const apronH = Math.max(apronSec.b, apronSec.h);
+    const apronT = Math.min(apronSec.b, apronSec.h);
     const fx = Math.max(legW + 40, L * 0.5 - 55 - legW * 0.5);
     const fz = Math.max(legD + 40, D * 0.5 - 55 - legD * 0.5);
     const legH = Math.max(200, H - topT);
@@ -1163,7 +1178,7 @@ function _opScoreWasmWorkbench(forge, baseSpec, candidates, constraints, objecti
       aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi, aSi,
     ];
     variants.push({ nodes, secIdx, distW: [wTop, wTop, wTop, wTop] });
-    meta.push({ patch, sp, L, D, fx, fz, legW, legD, topPlies, lowerShelf });
+    meta.push({ patch, sp, L, D, fx, fz, legW, legD, apronT, topPlies, lowerShelf });
   }
 
   // Note: add point/rack loads via a base-free check if rackN is non-zero by using first candidate rackN
@@ -1187,9 +1202,9 @@ function _opScoreWasmWorkbench(forge, baseSpec, candidates, constraints, objecti
       const kerf = parseLengthMm(sp.kerf, 3.2);
       const sheetSpacing = Math.max(kerf, parseLengthMm(sp.sheetGap, 0));
       const margin = parseLengthMm(sp.sheetMargin, 6);
-      const items = [{ label: 'Benchtop Lam', width: m.L, height: m.D, qty: m.topPlies }];
+      const items = [{ label: m.topPlies === 1 ? 'Benchtop' : 'Benchtop Lam', width: m.L, height: m.D, qty: m.topPlies }];
       if (m.lowerShelf) {
-        items.push({ label: 'Lower Shelf', width: Math.max(40, m.fx * 2 - m.legW), height: Math.max(60, m.fz * 2 - m.legD), qty: 1 });
+        items.push({ label: 'Lower Shelf', width: m.fx * 2 + m.apronT, height: m.fz * 2 + m.apronT, qty: 1 });
       }
       try {
         const sn = forge.nestSheets(items, sheetW, sheetH, { kerf: sheetSpacing, margin });
@@ -1657,9 +1672,10 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
         ...(lockList.length > 0 ? { lockedParams: lockList } : {}),
       };
 
+  const metAll = Boolean(best.metAll) && (!Array.isArray(best.checks) || best.checks.every((c) => c.pass));
   return {
-    ok: best.metAll,
-    metAllConstraints: best.metAll,
+    ok: metAll,
+    metAllConstraints: metAll,
     iterations,
     elapsedMs,
     sweepStats: { usedWasmSweep, sweepEvaluated, fullBuilds, sweepMs },

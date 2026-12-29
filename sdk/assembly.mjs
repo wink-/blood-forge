@@ -572,8 +572,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const msx = useExBounds ? (exMaxX - exMinX) : sx;
       const msy = useExBounds ? (exMaxY - exMinY) : sy;
       const msz = useExBounds ? (exMaxZ - exMinZ) : sz;
+      const fmtDim = (n) => {
+        const v = Math.max(0, n);
+        const rounded = Math.round(v + 1e-9);
+        if (v >= 100 || Math.abs(v - rounded) < 0.05) return String(rounded);
+        const d1 = Number(v.toFixed(1));
+        return Math.abs(d1 - Math.round(d1)) < 1e-9 ? String(Math.round(d1)) : d1.toFixed(1);
+      };
       const metrics = {
-        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${Math.round(msx + 1e-9)} × ${Math.round(msy + 1e-9)} × ${Math.round(msz + 1e-9)}`,
+        dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${fmtDim(msx)} × ${fmtDim(msy)} × ${fmtDim(msz)}`,
         partCount: entries.length,
         totalTris,
         volumeCm3: Number(((exportParts.length > 0 ? exportableVolMm3 : totalVolMm3) / 1000).toFixed(2)),
@@ -703,15 +710,23 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             hints: [...report.hints],
           };
         },
-        toSTL() {
+        toSTL(stlOpts = {}) {
           if (!exportParts.length) return new Uint8Array(0);
           const merged = exportParts.length === 1 ? exportParts[0] : forge.Solid.merge(exportParts);
-          return merged.toBinarySTL();
+          const optsObj = stlOpts && typeof stlOpts === 'object' ? stlOpts : {};
+          const zUp = optsObj.zUp !== undefined ? Boolean(optsObj.zUp) : (domain === '3d_print');
+          return merged.toBinarySTL({ ...optsObj, zUp });
         },
         to3MF(mfOpts) {
+          const defaultBed = {};
+          if (Number.isFinite(report.metrics?.bedW) && report.metrics.bedW > 0) defaultBed.bedW = report.metrics.bedW;
+          if (Number.isFinite(report.metrics?.bedD) && report.metrics.bedD > 0) defaultBed.bedD = report.metrics.bedD;
+          const hasDefaultBed = Object.keys(defaultBed).length > 0;
           const arg = typeof mfOpts === 'string'
-            ? mfOpts
-            : (mfOpts && typeof mfOpts === 'object' ? { title, ...mfOpts } : title);
+            ? (hasDefaultBed ? { title: mfOpts, ...defaultBed } : mfOpts)
+            : (mfOpts && typeof mfOpts === 'object'
+              ? { title, ...defaultBed, ...mfOpts }
+              : (hasDefaultBed ? { title, ...defaultBed } : title));
           const partsToExport = report.printParts?.length ? report.printParts : exportParts;
           return export3MF(partsToExport, arg, forge.render);
         },

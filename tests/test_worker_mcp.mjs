@@ -58,6 +58,9 @@ const hJson = await health.json();
 assert.equal(hJson.ok, true);
 assert.equal(hJson.version, VERSION);
 assert.equal(hJson.endpoint, '/mcp');
+assert.equal(hJson.defaultIncludeBlueprintPng, false);
+assert.equal(hJson.defaultDetail, 'fast');
+assert.equal(hJson.workerFreeTier, true);
 
 const optRes = await handler.fetch(new Request('https://blood-forge-mcp.example/mcp', { method: 'OPTIONS' }));
 assert.equal(optRes.status, 204);
@@ -90,6 +93,10 @@ const tList = await rpc({ jsonrpc: '2.0', id: 20, method: 'tools/list' }, { 'MCP
 assert.equal(tList.status, 200);
 assert.equal(tList.headers.get('MCP-Protocol-Version'), '2026-07-28');
 assert.equal(tList.json.result.tools.length, 8);
+const designTool = tList.json.result.tools.find((t) => t.name === 'design');
+assert.equal(designTool.inputSchema.properties.includeBlueprintPng.default, false);
+assert.equal(designTool.inputSchema.properties.detail.default, 'fast');
+assert.ok(designTool.inputSchema.properties.layerHeightMm && designTool.inputSchema.properties.autoOrient);
 
 const notif = await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
 assert.equal(notif.status, 202);
@@ -212,22 +219,46 @@ const encSpec = {
   bossMode: 'lid',
   lidCounterbore: true,
 };
-const encDes = await rpc({ jsonrpc: '2.0', id: 202, method: 'tools/call', params: { name: 'design', arguments: { spec: encSpec, goals: { zeroWarnings: true } } } });
-assert.notEqual(encDes.json.result.isError, true);
-const encReport = JSON.parse(encDes.json.result.content[0].text);
+const encDesDefault = await rpc({ jsonrpc: '2.0', id: 202, method: 'tools/call', params: { name: 'design', arguments: { spec: encSpec, goals: { zeroWarnings: true } } } });
+assert.notEqual(encDesDefault.json.result.isError, true);
+assert.equal(encDesDefault.json.result.content.length, 1, 'Free-tier Worker design must omit blueprint PNG by default');
+const encReport = JSON.parse(encDesDefault.json.result.content[0].text);
 assert.equal(encReport.ok, true);
-assert.equal(encDes.json.result.content[1].mimeType, 'image/png');
+
+const encDesPng = await rpc({
+  jsonrpc: '2.0',
+  id: 2021,
+  method: 'tools/call',
+  params: {
+    name: 'design',
+    arguments: { spec: encSpec, goals: { zeroWarnings: true, maxPrintTimeMin: 600 }, layerHeightMm: 0.28, infillPct: 20, includeBlueprintPng: true },
+  },
+});
+assert.notEqual(encDesPng.json.result.isError, true);
+const encReportSliced = JSON.parse(encDesPng.json.result.content[0].text);
+assert.equal(encDesPng.json.result.content[1].mimeType, 'image/png');
+assert.ok(encReportSliced.slice, 'Expected slice summary persisted when slice goals are evaluated');
+assert.equal(encReportSliced.slice.layerHeightMm, 0.28);
+assert.equal(encReportSliced.slice.infillPct, 20);
+
+const encSlice = await rpc({ jsonrpc: '2.0', id: 2022, method: 'tools/call', params: { name: 'inspect_spec', arguments: { spec: encSpec, section: 'slice', format: 'json' } } });
+assert.notEqual(encSlice.json.result.isError, true);
+assert.equal(JSON.parse(encSlice.json.result.content[0].text).autoOriented, true, 'inspect_spec section=slice must default autoOrient: true');
 
 const encFastPatch = await rpc({
   jsonrpc: '2.0',
   id: 203,
   method: 'tools/call',
-  params: { name: 'patch_design', arguments: { spec: encSpec, beforeReport: encReport, patch: { wall: 2.8 }, goals: { zeroWarnings: true }, includeBlueprintPng: false } },
+  params: {
+    name: 'patch_design',
+    arguments: { spec: encSpec, beforeReport: encReportSliced, patch: { wall: 2.8 }, goals: { zeroWarnings: true, maxPrintTimeMin: 600 }, layerHeightMm: 0.28, infillPct: 20, includeBlueprintPng: false },
+  },
 });
 assert.notEqual(encFastPatch.json.result.isError, true);
 const encFastPatchJson = JSON.parse(encFastPatch.json.result.content[0].text);
 assert.equal(encFastPatchJson.ok, true);
 assert.ok(encFastPatchJson.diff?.metricsDelta, 'patch_design with beforeReport must return diff');
+assert.ok(encFastPatchJson.diff?.sliceDelta, 'patch_design with sliced beforeReport must return sliceDelta');
 
 const encOpt = await rpc({
   jsonrpc: '2.0',

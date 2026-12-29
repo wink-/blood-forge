@@ -262,16 +262,27 @@ export function sliceSolid(forge, target, rawOpts = {}) {
     return chosen.sliceLayer(merged);
   };
 
+  const uniformWallLoops = partReports.length > 0 && partReports.every((pr) => pr.wallLoops === partReports[0].wallLoops)
+    ? partReports[0].wallLoops
+    : null;
+  const uniformInfillPct = partReports.length > 0 && partReports.every((pr) => pr.infillPct === partReports[0].infillPct)
+    ? partReports[0].infillPct
+    : null;
+  const effectiveWallLoops = uniformWallLoops !== null ? uniformWallLoops : opts.wallLoops;
+  const effectiveInfillPct = uniformInfillPct !== null ? uniformInfillPct : opts.infillPct;
+
   const report = {
     ok: orientedSolids.length > 0 && thinLayerCount === 0,
     layerCount,
     layerHeightMm: opts.layerHeightMm,
     nozzleWidthMm: opts.nozzleWidthMm,
     lineWidthMm: opts.lineWidthMm,
-    wallLoops: opts.wallLoops,
+    wallLoops: effectiveWallLoops,
+    ...(effectiveWallLoops !== opts.wallLoops ? { defaultWallLoops: opts.wallLoops } : {}),
     topLayers: opts.topLayers,
     bottomLayers: opts.bottomLayers,
-    infillPct: opts.infillPct,
+    infillPct: effectiveInfillPct,
+    ...(effectiveInfillPct !== opts.infillPct ? { defaultInfillPct: opts.infillPct } : {}),
     infillPattern: opts.infillPattern,
     filamentDiameterMm: opts.filamentDiameterMm,
     overhangDeg: opts.overhangDeg,

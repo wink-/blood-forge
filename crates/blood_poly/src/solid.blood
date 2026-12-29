@@ -725,12 +725,12 @@ pub fn analyze_dfm(
             if max_tri_y > min_y + p1 && ny < -1e-6 {
                 let ov_deg: f64 = std.f64.asin(std.f64.clamp(-ny, 0.0, 1.0)) * rad_to_deg
                 if ov_deg > worst_deg { worst_deg = ov_deg }
-                if ov_deg > p0 + 10.0 {
+                if ov_deg > p0 + 10.0 + 0.05 {
                     risk = 1.0
                     flagged_tris += 1u32
                     severe_tris += 1u32
                     flagged_area += area
-                } else if ov_deg > p0 {
+                } else if ov_deg > p0 + 0.05 {
                     risk = 0.6
                     flagged_tris += 1u32
                     flagged_area += area

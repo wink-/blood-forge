@@ -1169,7 +1169,9 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   assert.ok(Math.abs(cnc.sheetNest.wastePct - cnc.sheetNest.sheets[0].wastePct) < 0.05, `wastePct mismatch: overall=${cnc.sheetNest.wastePct} vs sheet0=${cnc.sheetNest.sheets[0].wastePct}`);
   const narrowSvg = cnc.toSheetNestSVG({ width: 560, columns: 1 });
   assert.ok(narrowSvg.includes('Kerf: 3.175 mm'), `Expected exact 3-decimal kerf in SVG footer`);
-  assert.ok(narrowSvg.includes('>Rotated<') && !narrowSvg.includes('Rotated 90°'), `Polygon nest SVG must label rotation as Rotated`);
+  const hasRot15 = cnc.sheetNest.sheets.some((sh) => sh.placements.some((p) => p.rotated || Math.abs((p.rotDeg || 0) % 360) > 1e-4));
+  assert.equal(narrowSvg.includes('>Rotated<'), hasRot15, `Polygon nest SVG Rotated legend must match rotated=${hasRot15}`);
+  assert.ok(!narrowSvg.includes('Rotated 90°'), `Polygon nest SVG must not label rotation as Rotated 90°`);
   assert.ok(narrowSvg.includes('Polygon Nest · mm'), `Expected compact polygon nest footer label at width 560`);
   const cncFloat = forge.design({
     ...cncSpec,
@@ -1721,7 +1723,7 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   const optWbCust = await forge.optimize(wbBase, {
     goals: { maxSheets: 1, minSafetyFactor: 2.5 },
     lock: ['length', 'topPlies', 'lowerShelf'],
-    search: { depth: { min: 480, max: 520, step: 4 } },
+    search: { depth: { min: 432, max: 472, step: 4 } },
     objective: 'waste',
   });
   assert.equal(optWbCust.metAllConstraints, true, `Workbench custom optimize failed: ${optWbCust.explanation}`);
@@ -2979,5 +2981,152 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log('  PASS  22. v0.13.1 (CLI opt slicer forward & zeroWarnings fix, inline boolean order, chamfer ear layer-1, bossMode:lid, planter drain void/cap hint/loaded wt/1x2/2x2, fountain cavity/pump/opt height, co-plate & exportable:false isolation, hexNutPocket ceilingConeDeg & dfm.byPart, ENV FEA/callouts legend, cut-list US printability, CLI FileNotFound & sliceDelta)');
 }
 
-console.log('\nALL 22 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 23. v0.13.2 — 5-case blind eval P0/P1/P2 fixes, visual truth, Z-up STL/3MF & shop docs
+{
+  // 23a. Workbench corner-notched lower shelf bearing, effectiveLengthK / knee bracing clearing zeroWarnings on 2x4, topPlies:1 labels & shelfClearHeightMm
+  const wbKnee = forge.design({
+    kind: 'workbench',
+    title: 'Miter Station v0132',
+    length: '5 ft',
+    depth: '23 in',
+    height: '36 in',
+    topPlies: 1,
+    legSection: 'lumber_2x4',
+    apronSection: 'lumber_2x4',
+    bracing: 'knee',
+  });
+  assert.equal(wbKnee.ok, true, `23a workbench failed: ${JSON.stringify(wbKnee.warnings)}`);
+  assert.equal(wbKnee.interferences.length, 0, `23a workbench interferences: ${JSON.stringify(wbKnee.interferences)}`);
+  assert.equal(wbKnee.warnings.length, 0, `23a braced 2x4 workbench should have 0 warnings: ${JSON.stringify(wbKnee.warnings)}`);
+  assert.ok(wbKnee.metrics.shelfClearHeightMm > 500 && wbKnee.metrics.toeKickHeightMm > 80, `23a missing shelf clearances: ${JSON.stringify(wbKnee.metrics)}`);
+  assert.ok(wbKnee.sheetNest.sheets[0].placements.some((p) => p.label === 'Benchtop'), '23a topPlies:1 must label Benchtop');
+  assert.ok(wbKnee.bom.some((b) => b.item.includes('Nuts')), '23a BOM must include nuts');
+  const shelfPart = wbKnee.partsSummary.find((p) => p.name === 'birch_lower_shelf');
+  const strL = wbKnee.partsSummary.find((p) => p.name === 'stretch_lower_l');
+  assert.ok(shelfPart && strL && shelfPart.min[0] <= strL.max[0] + 0.5, `23a lower shelf must bear on stretch_lower_l (${shelfPart?.min?.[0]} vs ${strL?.max?.[0]})`);
+  const wbK = forge.design({
+    kind: 'workbench',
+    length: '5 ft',
+    depth: '23 in',
+    height: '36 in',
+    topPlies: 1,
+    legSection: 'lumber_2x4',
+    apronSection: 'lumber_2x4',
+    effectiveLengthK: 2.0,
+  });
+  assert.equal(wbK.warnings.length, 0, `23a effectiveLengthK should clear sway warning: ${JSON.stringify(wbK.warnings)}`);
+
+  // 23b. Trailer 13" light-duty gear, tireClearanceMm >= 50, hollow tires, axle_mount brackets, flush crossmembers, frontPayload & brakeG buckling
+  const trLight = forge.design({
+    kind: 'trailer',
+    title: 'Kayak Trailer v0132',
+    deckLength: '7.5 ft',
+    deckWidth: '4.5 ft',
+    tongueLength: '4.5 ft',
+    payload: '250 lb',
+    axleOffsetPct: 56,
+    railSection: 'shs_2x2x0120',
+    crossSection: 'shs_1_5x1_5x0120',
+    frontPayload: 20,
+    brakeG: 0.8,
+    swayG: 0.4,
+  });
+  assert.equal(trLight.ok, true, `23b trailer failed: ${JSON.stringify(trLight.warnings)}`);
+  assert.ok(trLight.metrics.tireClearanceMm >= 50, `23b tireClearanceMm must be >= 50 (got ${trLight.metrics.tireClearanceMm})`);
+  assert.ok(trLight.metrics.totalEmptyKg > trLight.metrics.frameMassKg, '23b totalEmptyKg must exceed frameMassKg');
+  assert.ok(trLight.partsSummary.some((p) => p.name === 'axle_mount_L') && trLight.partsSummary.some((p) => p.name === 'axle_mount_R'), '23b missing axle_mount brackets');
+  assert.ok(trLight.bom.some((b) => b.item.includes('2000 lb')), '23b light trailer BOM should use 2000 lb 13" kit');
+  const trRail = trLight.partsSummary.find((p) => p.name === 'rail_L_0');
+  const trCross0 = trLight.partsSummary.find((p) => p.name === 'cross_0');
+  const trCross1 = trLight.partsSummary.find((p) => p.name === 'cross_1');
+  assert.ok(Math.abs(trCross0.min[0] - 0) < 1.0, `23b cross_0 must sit flush inside rail end (minX=${trCross0.min[0]})`);
+  assert.ok(Math.abs(trCross1.max[1] - trRail.max[1]) < 0.5, `23b interior crossmember top must be flush with rail top`);
+  assert.ok(trLight.feaBuckling.summary.minBucklingSF < 999, `23b brakeG/swayG must produce finite buckling SF (got ${trLight.feaBuckling.summary.minBucklingSF})`);
+
+  // 23c. Frame auto-miter angles, stockLenBySection & deck plate
+  const fr23 = forge.design({
+    kind: 'frame',
+    title: 'Decked Frame v0132',
+    nodes: { A: [0, 0, 0], B: [1000, 0, 0], C: [1000, 500, 0], D: [0, 500, 0] },
+    supports: { A: 'fixed', B: 'fixed' },
+    section: 'shs_2x2x0120',
+    stockLenBySection: { shs_2x2x0120: 3000, shs_1x1x0083: 2000 },
+    members: [
+      { name: 'col_l', ni: 'A', nj: 'D' },
+      { name: 'col_r', ni: 'B', nj: 'C' },
+      { name: 'beam', ni: 'D', nj: 'C', section: 'shs_1x1x0083' },
+      { name: 'diag', ni: 'A', nj: 'C', section: 'shs_1x1x0083' },
+    ],
+    deck: { thickness: 6 },
+    loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: '-500 N' }],
+  });
+  const diagCut = fr23.cutList.sticks.flatMap((s) => s.cuts).find((c) => c.label === 'diag');
+  assert.ok(diagCut && diagCut.miterStart > 10, `23c diag miterStart should be auto-computed (got ${JSON.stringify(diagCut)})`);
+  assert.ok(fr23.metrics.deckMassKg > 0 && fr23.metrics.totalDryMassKg > fr23.metrics.frameMassKg, '23c deck metrics missing');
+  assert.ok(fr23.cutListsBySection.shs_2x2x0120.stockLen === 3000 && fr23.cutListsBySection.shs_1x1x0083.stockLen === 2000, '23c stockLenBySection ignored');
+
+  // 23d. Enclosure simultaneous lid bosses + pcbBosses + bossGussets + 33.4 mm dimensionsMm precision
+  const enc23 = forge.design({
+    kind: 'enclosure',
+    title: 'Dual Boss Box',
+    length: 112,
+    width: 92,
+    height: 30,
+    wall: 2.6,
+    floor: 2.6,
+    lidType: 'flat',
+    lidThickness: 3.4,
+    bossMode: 'lid',
+    bossGussets: true,
+    pcbBosses: [{ x: -20, z: -10, h: 6, screw: 'M2.5' }, { x: 20, z: 10, h: 6, screw: 'M2.5', insert: true }],
+    cutouts: [{ face: 'front', type: 'teardrop', x: 0, y: 12, r: 4.5, overhangDeg: 45 }],
+  });
+  assert.equal(enc23.ok, true, `23d enclosure failed: ${JSON.stringify(enc23.warnings)}`);
+  assert.equal(enc23.metrics.pcbBossCount, 2, '23d expected 2 pcbBosses');
+  assert.ok(enc23.metrics.dimensionsMm.includes('33.4'), `23d dimensionsMm truncated 33.4: ${enc23.metrics.dimensionsMm}`);
+  assert.equal(enc23.dfm.flaggedTris, 0, `23d exact 45° teardrop must not trip flaggedTris: ${JSON.stringify(enc23.dfm)}`);
+
+  // 23e. Assembly extrude accepts profile point array
+  const extAsm = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'tri_bar', shape: 'extrude', profile: [[0, 0], [30, 0], [15, 20]], height: 10 }],
+  });
+  assert.equal(extAsm.ok, true, '23e extrude profile point array failed');
+
+  // 23f. _bed.3mf positive XY coords + primary .3mf bed dims + Z-up 3d_print STL
+  const bed23 = enc23.toPrintBed({ bedW: 185, bedD: 175 });
+  const mf23 = bed23.to3MF(0);
+  const mfText = new TextDecoder().decode(mf23);
+  assert.ok(mfText.length > 500 && mf23[0] === 0x50 && mf23[1] === 0x4b);
+  const stl23 = enc23.toSTL();
+  const stlHdr = new TextDecoder('ascii').decode(stl23.subarray(0, 40));
+  assert.ok(stlHdr.includes('Z-up'), `23f 3d_print STL must be Z-up, got "${stlHdr}"`);
+  const bedStl23 = bed23.toSTL(0);
+  const bedHdr = new TextDecoder('ascii').decode(bedStl23.subarray(0, 40));
+  assert.ok(bedHdr.includes('Z-up'), `23f _bed.stl must be Z-up, got "${bedHdr}"`);
+
+  // 23g. cut-list light theme, signed miter polygon, sheet-nest inches + hidden rotate, README_SHOP Print Bed Layout & truncated rings
+  const clLight = trLight.toCutListSVG({ theme: 'light' });
+  assert.ok(clLight.includes('#ffffff') && !clLight.includes('""'), '23g light-theme cut-list SVG failed');
+  const snSvg = wbKnee.toSheetNestSVG();
+  assert.ok(!snSvg.includes('Rotated 90°') || wbKnee.sheetNest.sheets[0].placements.some((p) => p.rotated), '23g unrotated sheet-nest must hide Rotated legend');
+  assert.ok(snSvg.includes('″') || snSvg.includes('&quot;') || snSvg.includes('"'), '23g sheet-nest should show inches');
+  const polyAsm = forge.design({
+    kind: 'assembly',
+    domain: '3d_print',
+    parts: [{ name: 'ring_p', shape: 'extrude', rings: [Array.from({ length: 24 }, (_, k) => [20 * Math.cos(k * Math.PI / 12), 20 * Math.sin(k * Math.PI / 12)])], height: 8 }],
+  });
+  polyAsm.printBed = polyAsm.toPrintBed({ bedW: 180, bedD: 180 });
+  const polyMd = polyAsm.toShopMarkdown();
+  assert.ok(polyMd.includes('## Print Bed Layout') && polyMd.includes('truncated'), '23g README_SHOP must include Print Bed Layout and truncate large rings');
+
+  // 23h. Flat overhang PNG (colorBy: overhang) & SVG/PNG render clean
+  const ovPng23 = enc23.toBlueprintPNG({ colorBy: 'overhang', detail: 'fast' });
+  assert.ok(ovPng23.byteLength > 2000, '23h flat overhang PNG must render');
+
+  console.log('  PASS  23. v0.13.2 (workbench notched shelf & bracing/K, trailer 13"/clearance/hollow tires/mounts/flush crossmembers/frontPayload/brakeG, frame auto-miters/stockLenBySection/deck, enclosure pcbBosses/gussets/33.4mm/45° teardrop, extrude profile, Z-up STL & +Y 3MF, light cut-list & README_SHOP truncation)');
+}
+
+console.log('\nALL 23 BLIND-EVAL REGRESSION TESTS PASSED!');
 

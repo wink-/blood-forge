@@ -265,6 +265,59 @@ test "raster_panel supports DFM risk modes and Blood-native FEA colormap" {
     assert dst[mid + 1] > dst[mid] && dst[mid + 1] > dst[mid + 2]
 }
 
+test "raster_panel color_mode=3 shades vertical wall sharing vertices with 60deg ceiling pure green" {
+    // Vertical front quad y=0..20 at z=10 sharing top edge (v2,v3) with a 60deg overhang ceiling
+    // extending to (0..10, 25, 18.660254). Outward normals: wall=(0,0,1), ceiling=(0,-0.866,0.5).
+    let verts: [f64; 18] = [
+        0.0, 0.0, 10.0,
+        10.0, 0.0, 10.0,
+        10.0, 20.0, 10.0,
+        0.0, 20.0, 10.0,
+        0.0, 25.0, 18.660254,
+        10.0, 25.0, 18.660254,
+    ]
+    let tris: [u32; 12] = [
+        0u32, 1u32, 2u32,  0u32, 2u32, 3u32,
+        3u32, 2u32, 5u32,  3u32, 5u32, 4u32,
+    ]
+    // Even if vertex risks mark the shared top edge (v2, v3) as 1.0, color_mode=3 must ignore them.
+    let risks: [f32; 6] = [0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let pmeta: [f64; 9] = [0.0, 6.0, 0.0, 4.0, 0.5, 0.5, 0.5, 0.0, 1.0]
+    let bg: f64 = (15u32 * 65536u32 + 21u32 * 256u32 + 32u32).to_f64()
+    // Right-handed basis viewing from (0, -0.6, 0.8) so both vertical wall and 60deg ceiling face camera
+    let cfg: [f64; 26] = [
+        1.0, 0.0, 0.0,
+        0.0, 0.8, 0.6,
+        0.0, -0.6, 0.8,
+        0.0, -0.6, 0.8,
+        0.0, 0.0, 64.0, 64.0,
+        0.0, 0.0, 64.0,
+        6.0, 0.0, bg,
+        0.0, 0.0, 2.0, 3.0,
+    ]
+    let dst: Vec<u8> = Vec.with_capacity<u8>(64 * 64 * 3)
+    let dst_len: u64 = 64 * 64 * 3
+    for _ in 0..dst_len { dst.push(0u8) }
+    let rect: [f64; 4] = [0.0; 4]
+    assert raster_panel(verts, tris, risks, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    // Lower/middle vertical wall (just below shared edge at y=18..19) must be pure green (0.10, 0.72, 0.45)*lum
+    let wall_o: u64 = (30 * 64 + 32) * 3
+    let wr: u32 = dst[wall_o].to_u32()
+    let wg: u32 = dst[wall_o + 1].to_u32()
+    let wb: u32 = dst[wall_o + 2].to_u32()
+    assert wg > wr * 3u32 && wg > wb && wb > wr * 2u32
+    // Upper 60deg overhang ceiling must be red (0.94, 0.18, 0.22)*lum
+    let ceil_o: u64 = (14 * 64 + 32) * 3
+    let cr: u32 = dst[ceil_o].to_u32()
+    let cg: u32 = dst[ceil_o + 1].to_u32()
+    let cb: u32 = dst[ceil_o + 2].to_u32()
+    assert cr > cg * 2u32 && cr > cb * 2u32
+    // By contrast, legacy vertex-interpolated color_mode=1 bleeds red/amber onto that same vertical wall pixel
+    cfg[25] = 1.0
+    assert raster_panel(verts, tris, risks, pmeta, cfg, mut dst.items.slice_mut(0, dst.len()), mut rect) == 1u32
+    assert dst[wall_o] > dst[wall_o + 1]
+}
+
 test "canvas_draw draws HUD, text, FEA bar, RISK bar, and cyan dimensions" {
     let txt: [u8] = "HI 120 MM"
     let ops: [i32; 51] = [

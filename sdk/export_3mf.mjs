@@ -246,8 +246,8 @@ export function export3MF(parts, titleOrOpts = 'blood-forge model', renderApi = 
     plateMeta[i * 5] = pid;
     plateMeta[i * 5 + 1] = pOff;
     plateMeta[i * 5 + 2] = pLen;
-    plateMeta[i * 5 + 3] = Number(pl.bedW ?? 250);
-    plateMeta[i * 5 + 4] = Number(pl.bedD ?? 210);
+    plateMeta[i * 5 + 3] = Number(pl.bedW ?? opts.bedW ?? 250);
+    plateMeta[i * 5 + 4] = Number(pl.bedD ?? opts.bedD ?? 210);
   }
 
   const headerMeta = Uint32Array.from([

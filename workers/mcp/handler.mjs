@@ -74,14 +74,47 @@ function _wmSerializeReport(res) {
   };
 }
 
-function _wmBuildPngOpts(args, defaultView = undefined) {
+const _WM_SLICE_KEYS = ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'printSpeedMmS', 'autoOrient'];
+
+const _WM_SLICE_SCHEMA_PROPS = {
+  layerHeightMm: { type: 'number' },
+  nozzleWidthMm: { type: 'number' },
+  wallLoops: { type: 'number' },
+  infillPct: { type: 'number' },
+  printSpeedMmS: { type: 'number' },
+  autoOrient: { type: 'boolean' },
+};
+
+function _wmExtractSliceOpts(args) {
+  const sOpts = {};
+  for (const k of _WM_SLICE_KEYS) {
+    if (args[k] !== undefined) sOpts[k] = args[k];
+  }
+  return sOpts;
+}
+
+function _wmEvalOpts(args) {
+  const sliceOpts = _wmExtractSliceOpts(args);
+  return Object.keys(sliceOpts).length > 0 ? { sliceOpts } : {};
+}
+
+function _wmAttachSliceSummary(report, json) {
+  const rawSlice = (report?.sliceSummary && typeof report.sliceSummary === 'object')
+    ? report.sliceSummary
+    : ((report?.slice && typeof report.slice === 'object') ? report.slice : null);
+  if (rawSlice) {
+    json.slice = _wmStripSliceFns(rawSlice);
+  }
+}
+
+function _wmBuildPngOpts(args, defaultView = undefined, defaultDetail = 'high') {
   const opts = {};
   const hasOrbit = args.yawDeg !== undefined || args.pitchDeg !== undefined;
   if (args.view !== undefined) opts.view = args.view;
   else if (defaultView !== undefined && !hasOrbit) opts.view = defaultView;
   if (args.colorBy !== undefined) opts.colorBy = args.colorBy;
   if (args.edges !== undefined) opts.edges = args.edges;
-  opts.detail = args.detail !== undefined ? args.detail : 'fast';
+  opts.detail = args.detail !== undefined ? args.detail : defaultDetail;
   if (args.width !== undefined) opts.width = args.width;
   if (args.height !== undefined) opts.height = args.height;
   if (args.yawDeg !== undefined) opts.yawDeg = args.yawDeg;
@@ -108,7 +141,7 @@ function _wmJsonResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
-function _wmTools() {
+function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', workerFreeTier = false } = {}) {
   return [
     {
       name: 'get_catalog',
@@ -132,14 +165,15 @@ function _wmTools() {
         properties: {
           spec: { type: 'object', additionalProperties: true },
           goals: { type: 'object', additionalProperties: true },
-          includeBlueprintPng: { type: 'boolean', default: true },
+          includeBlueprintPng: { type: 'boolean', default: defaultIncludeBlueprintPng },
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: defaultDetail },
           sectionPct: { type: 'number' },
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
+          ..._WM_SLICE_SCHEMA_PROPS,
         },
         required: ['spec'],
         additionalProperties: false,
@@ -155,14 +189,15 @@ function _wmTools() {
           patch: { type: 'object', additionalProperties: true },
           beforeReport: { type: 'object', additionalProperties: true },
           goals: { type: 'object', additionalProperties: true },
-          includeBlueprintPng: { type: 'boolean', default: true },
+          includeBlueprintPng: { type: 'boolean', default: defaultIncludeBlueprintPng },
           view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
           colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: defaultDetail },
           sectionPct: { type: 'number' },
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
+          ..._WM_SLICE_SCHEMA_PROPS,
         },
         required: ['spec', 'patch'],
         additionalProperties: false,
@@ -181,8 +216,16 @@ function _wmTools() {
           search: { type: 'object', additionalProperties: true },
           lock: { type: 'array', items: { type: 'string' } },
           title: { type: 'string' },
-          maxEvaluations: { type: 'number', default: 24 },
-          includeBlueprintPng: { type: 'boolean', default: false },
+          maxEvaluations: { type: 'number', default: workerFreeTier ? 24 : 80 },
+          includeBlueprintPng: { type: 'boolean', default: defaultIncludeBlueprintPng },
+          view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+          colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+          edges: { type: 'boolean', default: true },
+          detail: { type: 'string', enum: ['fast', 'high'], default: defaultDetail },
+          sectionPct: { type: 'number' },
+          explodePct: { type: 'number' },
+          callouts: { type: 'boolean' },
+          ..._WM_SLICE_SCHEMA_PROPS,
         },
         required: ['spec'],
         additionalProperties: false,
@@ -207,18 +250,13 @@ function _wmTools() {
           explodePct: { type: 'number' },
           callouts: { type: 'boolean' },
           edges: { type: 'boolean', default: true },
-          detail: { type: 'string', enum: ['fast', 'high'], default: 'fast' },
+          detail: { type: 'string', enum: ['fast', 'high'], default: defaultDetail },
           width: { type: 'number' },
           height: { type: 'number' },
-          layerHeightMm: { type: 'number' },
-          nozzleWidthMm: { type: 'number' },
-          wallLoops: { type: 'number' },
-          infillPct: { type: 'number' },
-          printSpeedMmS: { type: 'number' },
+          ..._WM_SLICE_SCHEMA_PROPS,
           layerIndex: { type: 'number' },
           layerPct: { type: 'number' },
           layerY: { type: 'number' },
-          autoOrient: { type: 'boolean' },
           format: { type: 'string', enum: ['png', 'svg', 'json'] },
         },
         required: ['spec'],
@@ -272,7 +310,17 @@ function _wmTools() {
   ];
 }
 
-export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, docs = {}, version = '0.13.1' }) {
+export function createMcpWorkerHandler({
+  sdk,
+  polyWasm,
+  stiffWasm,
+  renderWasm,
+  docs = {},
+  version = '0.13.2',
+  defaultIncludeBlueprintPng = true,
+  defaultDetail = 'high',
+  workerFreeTier = false,
+}) {
   const {
     createForge,
     Catalog,
@@ -288,7 +336,7 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
   } = sdk;
 
   const serverInfo = { name: 'blood-forge', version };
-  const tools = _wmTools();
+  const tools = _wmTools({ defaultIncludeBlueprintPng, defaultDetail, workerFreeTier });
   const resources = [
     { uri: 'blood-forge://llms.txt', name: 'llms.txt', description: 'blood-forge agent reference', mimeType: 'text/plain', getText: () => docs.llms || '' },
     { uri: 'blood-forge://SKILL.md', name: 'SKILL.md', description: 'blood-forge workflow skill', mimeType: 'text/markdown', getText: () => docs.skill || '' },
@@ -348,40 +396,47 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       const report = forge.design(args.spec);
       const json = _wmSerializeReport(report);
       if (_wmHasGoals(args.goals)) {
-        const review = buildReview(report, args.goals);
+        const evalOpts = _wmEvalOpts(args);
+        const review = buildReview(report, args.goals, null, evalOpts);
         report.review = review;
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
         json.review = review;
+        _wmAttachSliceSummary(report, json);
       }
       const content = [{ type: 'text', text: JSON.stringify(json) }];
-      if (args.includeBlueprintPng !== false) {
-        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+      const incPng = args.includeBlueprintPng !== undefined ? Boolean(args.includeBlueprintPng) : defaultIncludeBlueprintPng;
+      if (incPng) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, undefined, defaultDetail));
         content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
       }
       return { content };
     }
     if (name === 'patch_design') {
       const forge = await getForge();
+      const evalOpts = _wmEvalOpts(args);
       const hasBeforeReport = Boolean(args.beforeReport && typeof args.beforeReport === 'object' && !Array.isArray(args.beforeReport));
       const prevReport = hasBeforeReport ? null : forge.design(args.spec);
-      const prevJson = hasBeforeReport ? args.beforeReport : _wmSerializeReport(prevReport);
+      const prevJson = hasBeforeReport ? { ...args.beforeReport } : _wmSerializeReport(prevReport);
       const nextSpec = patchSpec(args.spec, args.patch || {});
       const report = forge.design(nextSpec);
       const json = _wmSerializeReport(report);
       let prevReview = hasBeforeReport ? (prevJson.review || null) : null;
       if (_wmHasGoals(args.goals)) {
         if (!prevReview && prevReport) {
-          prevReview = buildReview(prevReport, args.goals);
+          prevReview = buildReview(prevReport, args.goals, null, evalOpts);
+          _wmAttachSliceSummary(prevReport, prevJson);
         }
-        const review = buildReview(report, args.goals, prevReview);
+        const review = buildReview(report, args.goals, prevReview, evalOpts);
         report.review = review;
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
         json.review = review;
+        _wmAttachSliceSummary(report, json);
       }
       const diff = diffReports(prevReview && !prevJson.review ? { ...prevJson, review: prevReview } : prevJson, json);
       const content = [{ type: 'text', text: JSON.stringify({ ...json, spec: report.spec, diff }) }];
-      if (args.includeBlueprintPng !== false) {
-        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+      const incPng = args.includeBlueprintPng !== undefined ? Boolean(args.includeBlueprintPng) : defaultIncludeBlueprintPng;
+      if (incPng) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, undefined, defaultDetail));
         content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
       }
       return { content };
@@ -389,10 +444,15 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
     if (name === 'optimize_design') {
       const forge = await getForge();
       const goals = _wmHasGoals(args.goals) ? args.goals : {};
+      const evalOpts = _wmEvalOpts(args);
       const kind = String(args.spec?.kind || '').toLowerCase();
-      const isHeavyCsg = kind === 'enclosure' || kind === 'assembly' || kind === 'fountain';
-      const defaultMaxEval = isHeavyCsg ? 12 : 32;
-      const hardMaxEval = isHeavyCsg ? 20 : 48;
+      let defaultMaxEval = 80;
+      let hardMaxEval = 120;
+      if (workerFreeTier) {
+        const isHeavyCsg = kind === 'enclosure' || kind === 'assembly' || kind === 'fountain';
+        defaultMaxEval = isHeavyCsg ? 12 : 32;
+        hardMaxEval = isHeavyCsg ? 20 : 48;
+      }
       const reqMaxEval = args.maxEvaluations !== undefined ? Number(args.maxEvaluations) : defaultMaxEval;
       const effMaxEval = Number.isFinite(reqMaxEval) && reqMaxEval > 0
         ? Math.min(hardMaxEval, Math.max(1, Math.round(reqMaxEval)))
@@ -406,20 +466,25 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
         lock: args.lock,
         title: args.title,
         maxEvaluations: effMaxEval,
-      });
+      }, evalOpts);
       const optWarnings = Array.isArray(opt.warnings) ? [...opt.warnings] : [];
       if (cappedByWorker) {
-        optWarnings.push(`Hosted free-tier Worker capped optimization at ${effMaxEval} evaluations to stay within free limits; run locally via npx blood-forge for exhaustive sweeps.`);
+        optWarnings.push(
+          workerFreeTier
+            ? `Hosted free-tier Worker capped optimization at ${effMaxEval} evaluations to stay within free limits; run locally via npx blood-forge for exhaustive sweeps.`
+            : `Server capped optimization at ${effMaxEval} evaluations (hard limit ${hardMaxEval}).`,
+        );
       }
       const report = opt.bestReport;
       const json = _wmSerializeReport(report);
       let review = null;
       if (_wmHasGoals(goals)) {
-        review = buildReview(report, goals);
+        review = buildReview(report, goals, null, evalOpts);
         report.review = review;
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
         json.review = review;
       }
+      _wmAttachSliceSummary(report, json);
       const content = [{
         type: 'text',
         text: JSON.stringify({
@@ -443,8 +508,9 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
           report: json,
         }),
       }];
-      if (args.includeBlueprintPng === true) {
-        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args));
+      const incPng = args.includeBlueprintPng !== undefined ? Boolean(args.includeBlueprintPng) : defaultIncludeBlueprintPng;
+      if (incPng) {
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, undefined, defaultDetail));
         content.push({ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' });
       }
       return { content };
@@ -455,7 +521,10 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       const json = _wmSerializeReport(report);
       const sec = args.section || 'summary';
       if (sec === 'summary') return _wmJsonResult(json);
-      if (sec === 'review') return _wmJsonResult(buildReview(report, _wmHasGoals(args.goals) ? args.goals : null));
+      if (sec === 'review') {
+        const evalOpts = _wmEvalOpts(args);
+        return _wmJsonResult(buildReview(report, _wmHasGoals(args.goals) ? args.goals : null, null, evalOpts));
+      }
       if (sec === 'part') {
         const part = (json.partsSummary || []).find((p) => p.name === args.partName);
         if (!part) throw new Error(`Part "${args.partName}" not found.`);
@@ -474,13 +543,16 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       if (sec === 'codemode') return _wmTextResult(typeof report.toCodemode === 'function' ? report.toCodemode() : '// Unavailable');
       if (sec === 'shopMarkdown') return _wmTextResult(typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, report.spec));
       if (sec === 'view') {
-        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, 'iso'));
+        const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, 'iso', defaultDetail));
         return { content: [{ type: 'image', data: _wmBytesToBase64(png), mimeType: 'image/png' }] };
       }
       if (sec === 'slice' || sec === 'layer') {
         const sOpts = {};
         for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'printSpeedMmS', 'layerIndex', 'layerPct', 'layerY', 'autoOrient', 'partName', 'width', 'height']) {
           if (args[k] !== undefined) sOpts[k] = args[k];
+        }
+        if (sec === 'slice' && args.autoOrient === undefined) {
+          sOpts.autoOrient = true;
         }
         const sr = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
         if (sec === 'slice') {
@@ -515,7 +587,7 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
       const forge = await getForge();
       const report = forge.design(args.spec);
       const out = { ok: report.ok, artifacts: {} };
-      const pngOpts = _wmBuildPngOpts(args);
+      const pngOpts = _wmBuildPngOpts(args, undefined, defaultDetail);
       const svgOpts = { ...pngOpts };
       delete svgOpts.view;
       const dxfOpts = {};
@@ -645,6 +717,9 @@ export function createMcpWorkerHandler({ sdk, polyWasm, stiffWasm, renderWasm, d
             transport: 'streamable-http',
             endpoint: '/mcp',
             protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+            defaultIncludeBlueprintPng,
+            defaultDetail,
+            workerFreeTier,
             tools: tools.map((t) => t.name),
           });
         }

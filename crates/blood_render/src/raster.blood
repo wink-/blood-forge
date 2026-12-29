@@ -47,7 +47,7 @@ priv fn max_u64(a: u64, b: u64) -> u64 {
 //   [22]     optional section_enabled (> 0.5 enables Y-axis clipping)
 //   [23]     optional section_y (world Y clip threshold in mm)
 //   [24]     optional rim_band (world Y cut-rim highlight thickness, default 2.0)
-//   [25]     optional color_mode (0=material/FEA/part, 1=overhang DFM, 2=mold_draft DFM)
+//   [25]     optional color_mode (0=material/FEA/part, 1=overhang DFM, 2=mold_draft DFM, 3=flat per-face overhang DFM)
 pub fn raster_panel(
     verts: [f64],
     tris: [u32],
@@ -93,6 +93,7 @@ pub fn raster_panel(
     let color_mode: i32 = if proj_cfg.len() >= 26 { proj_cfg[25].to_i32() } else { 0i32 }
     let use_risk_col: bool = color_mode == 1i32 || color_mode == 2i32
     let is_draft_mode: bool = color_mode == 2i32
+    let is_flat_ov_mode: bool = color_mode == 3i32
 
     if dst_rgb.len() < (dst_y + ph) * dst_stride * 3 {
         return 0u32
@@ -193,18 +194,31 @@ pub fn raster_panel(
     let tp_pid: Vec<u16> = Vec.with_capacity<u16>(est_tris)
     let tp_flags: Vec<u8> = Vec.with_capacity<u8>(est_tris)
     let risk_len: u64 = vert_risks.len()
+    let rad_to_deg: f64 = 180.0 / std.f64.PI
 
     for pi in 0..np {
         let mb: u64 = pi * 9
         let voff: u64 = part_meta[mb].to_u64()
+        let vcnt: u64 = part_meta[mb + 1].to_u64()
         let toff: u64 = part_meta[mb + 2].to_u64()
         let tcnt: u64 = part_meta[mb + 3].to_u64()
+        let part_min_y: f64 = 0.0
+        if is_flat_ov_mode {
+            let vend: u64 = min_u64(voff + vcnt, n_verts)
+            if voff < vend {
+                part_min_y = verts[voff * 3 + 1]
+                for vi in (voff + 1)..vend {
+                    let wy: f64 = verts[vi * 3 + 1]
+                    if wy < part_min_y { part_min_y = wy }
+                }
+            }
+        }
         let fea_val: f64 = part_meta[mb + 7]
         let is_fea: bool = fea_val >= 1.0
         let part_br: f64 = part_meta[mb + 4]
         let part_bg: f64 = part_meta[mb + 5]
         let part_bb: f64 = part_meta[mb + 6]
-        if is_fea && !use_risk_col {
+        if is_fea && !use_risk_col && !is_flat_ov_mode {
             let (sr, sg, sb) = stress_color_rgb(fea_val - 1.0)
             part_br = sr.to_f64() / 255.0
             part_bg = sg.to_f64() / 255.0
@@ -315,6 +329,24 @@ pub fn raster_panel(
                 bb = 0.18
                 pid_out = (pid_u16.to_u32() | 0x8000u32).to_u16()
                 flags = 0u8
+            } else if is_flat_ov_mode {
+                let max_tri_y: f64 = std.f64.max(ay, std.f64.max(by, cy))
+                let ov_risk: f64 = 0.0
+                if max_tri_y > part_min_y + 0.5 && ny < -1e-4 {
+                    let ov_deg: f64 = std.f64.asin(std.f64.clamp(-ny, 0.0, 1.0)) * rad_to_deg
+                    if ov_deg > 55.05 {
+                        ov_risk = 1.0
+                    } else if ov_deg > 45.05 {
+                        ov_risk = 0.6
+                    } else if ov_deg > 35.05 {
+                        ov_risk = 0.25
+                    }
+                }
+                let (rr, rg, rb) = risk_color_rgb(ov_risk, false)
+                br = rr
+                bgc = rg
+                bb = rb
+                flags = 1u8
             } else if use_risk_col {
                 r0 = if va < risk_len { vert_risks[va] } else { 0.0f32 }
                 r1 = if vb < risk_len { vert_risks[vb] } else { 0.0f32 }

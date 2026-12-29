@@ -400,7 +400,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   if (doStl) {
     const stl = typeof res.toSTL === 'function'
       ? res.toSTL()
-      : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL() : null);
+      : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL({ zUp: res.domain === '3d_print' }) : null);
     if (stl && stl.byteLength > 0) {
       const p = resolve(outDir, `${slug}.stl`);
       writeFileSync(p, stl);
@@ -408,10 +408,13 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     }
   }
   if (do3mf) {
-    const hasMf = Object.keys(mfOpts).length > 0;
-    const mfArg = hasMf ? { title: res.title || slug, ...mfOpts } : (res.title || slug);
+    const mergedMfOpts = { ...mfOpts };
+    if (Number.isFinite(bedOpts.bedW) && bedOpts.bedW > 0) mergedMfOpts.bedW = bedOpts.bedW;
+    if (Number.isFinite(bedOpts.bedD) && bedOpts.bedD > 0) mergedMfOpts.bedD = bedOpts.bedD;
+    const hasMf = Object.keys(mergedMfOpts).length > 0;
+    const mfArg = hasMf ? { title: res.title || slug, ...mergedMfOpts } : (res.title || slug);
     const mf = typeof res.to3MF === 'function'
-      ? res.to3MF(hasMf ? mfOpts : undefined)
+      ? res.to3MF(hasMf ? mergedMfOpts : undefined)
       : (res.exportParts?.length ? export3MF(res.exportParts, mfArg) : null);
     if (mf) {
       const p = resolve(outDir, `${slug}.3mf`);
@@ -707,6 +710,7 @@ if (cmd === 'design') {
     let printBedFailed = false;
     if (optMeta && !optMeta.metAllConstraints) {
       summary.ok = false;
+      optMeta.ok = false;
       summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
       summary.hints = Array.isArray(summary.hints) ? summary.hints : [];
       summary.warnings.push(`Optimization failed: ${optMeta.explanation}`);

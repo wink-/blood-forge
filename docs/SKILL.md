@@ -1,9 +1,9 @@
 ---
 name: blood-forge
-description: Design declaratively in natural human units with a closed-loop goal-driven workflow (build, review, surgical patch/WASM optimize, diff, ship packet), watertight 3D Solid Boolean CSG, parametric 3D edge chamfer/fillet and hollow shelling, 1D cut-list SVGs, exploded callout blueprints, standard fastener/teardrop CAD primitives, 2.5D mesh slicing, Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, and R12 DXF emission (blood_poly.wasm v104), 3D FEA with Euler buckling, weld/bolt joint checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.13.1 (local stdio or remote HTTP MCP https://blood-forge-mcp.winkky.workers.dev/mcp).
+description: Design declaratively in natural human units with a closed-loop goal-driven workflow (build, review, surgical patch/WASM optimize, diff, ship packet), watertight 3D Solid Boolean CSG, parametric 3D edge chamfer/fillet and hollow shelling, 1D cut-list SVGs, exploded callout blueprints, standard fastener/teardrop CAD primitives, 2.5D mesh slicing, Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, and R12 DXF emission (blood_poly.wasm v104), 3D FEA with Euler buckling, weld/bolt joint checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.13.2 (local stdio or remote HTTP MCP https://blood-forge-mcp.winkky.workers.dev/mcp).
 ---
 
-# blood-forge Agent Skill (v0.13.1)
+# blood-forge Agent Skill (v0.13.2)
 
 Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exporting physical-world CAD parts, molds, CNC brackets/sheet layouts, timber/furniture builds, or welded steel frames.
 
@@ -42,5 +42,5 @@ Run every physical design task as a closed verification loop until `review.ready
 - `Solid.counterboreHole(f, depth, opts?)`, `Solid.countersinkHole(f, depth, opts?)`, `Solid.heatSetBoss(f, height, { through?, wallThick?, boreDepth? })`, `Solid.hexNutPocket(f, depth?, { af?, rotDeg?, ceilingConeDeg?, clearanceDia? })` using `Catalog.fasteners` (`m2`–`m8`, `sae_4`–`sae_1_4`).
 - `report.toCutListSVG(opts)`, `report.toBlueprintSVG/PNG({ explodePct, callouts, ... })`, `report.slice({ printSpeedMmS, ... })`, `report.toLayerSVG/PNG()`, `report.toDXF()`, `report.to3MF(opts)`, `report.toPrintBed({ bedW, bedD })`, `report.toShopMarkdown()`.
 
-## Interactive WebGPU Studio v0.13.1 & RPC Bridge
+## Interactive WebGPU Studio v0.13.2 & RPC Bridge
 In `docs/index.html` or https://wink-.github.io/blood-forge/, `window.__BLOOD_FORGE_API__` & `postMessage` add `getCutListSVG` alongside `getVersions` (`poly: 104`, `stiff: 101`, `render: 102`), `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG/PNG`, `getBlueprintSVG/PNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, and `export3MF(opts)`.

@@ -119,6 +119,9 @@ export default createMcpWorkerHandler({
   renderWasm,
   docs: __BF_DOCS__,
   version: ${JSON.stringify(VERSION)},
+  defaultIncludeBlueprintPng: false,
+  defaultDetail: 'fast',
+  workerFreeTier: true,
 });
 `;
 

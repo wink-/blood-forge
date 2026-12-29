@@ -11,6 +11,44 @@ function _pkFmtMmIn(mm) {
   return `${Math.round(n + 1e-9)} mm (${(n / 25.4).toFixed(1)} in)`;
 }
 
+function _pkIsNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function _pkIsPoint(p) {
+  if (Array.isArray(p)) return p.length >= 2 && p.length <= 3 && p.every((v) => typeof v === 'number' && Number.isFinite(v));
+  return Boolean(p && typeof p === 'object' && !Array.isArray(p) && typeof p.x === 'number' && typeof p.y === 'number');
+}
+
+function _pkCompactSpec(val, key = '') {
+  if (Array.isArray(val)) {
+    if ((key === 'rings' || key === 'profile') && val.length > 8 && val.every(_pkIsPoint)) {
+      return `[... ${val.length} points truncated ...]`;
+    }
+    if (key === 'rings' || key === 'profile') {
+      const mapped = val.map((item) => {
+        if (Array.isArray(item) && item.length > 8 && item.every(_pkIsPoint)) {
+          return `[... ${item.length} points truncated ...]`;
+        }
+        return _pkCompactSpec(item, key);
+      });
+      if (mapped.length > 8 && mapped.every((m) => typeof m === 'string' && m.includes('truncated'))) {
+        return `[... ${val.length} rings truncated ...]`;
+      }
+      return mapped;
+    }
+    return val.map((item) => _pkCompactSpec(item, ''));
+  }
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = _pkCompactSpec(v, k);
+    }
+    return out;
+  }
+  return val;
+}
+
 export function renderShopMarkdown(report, spec = null) {
   const r = report || {};
   const title = r.title || spec?.title || 'blood-forge Build';
@@ -68,6 +106,12 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push(`- **Watertight Manifold:** ${watertight ? 'YES (0 open edges)' : 'NO'}`);
   }
   lines.push(`- **3D Interference Pairs:** ${interCount === 0 ? '0 (Clear)' : `${interCount} (CHECK)`}`);
+  if (_pkIsNum(metrics.shelfClearHeightMm)) {
+    lines.push(`- **Shelf Clear Height (\`shelfClearHeightMm\`):** ${_pkFmtMmIn(metrics.shelfClearHeightMm)}`);
+  }
+  if (_pkIsNum(metrics.toeKickHeightMm)) {
+    lines.push(`- **Toe-Kick Height (\`toeKickHeightMm\`):** ${_pkFmtMmIn(metrics.toeKickHeightMm)}`);
+  }
   lines.push('');
 
   // Goal Acceptance Review
@@ -166,7 +210,12 @@ export function renderShopMarkdown(report, spec = null) {
       const joints = r.feaJoints || r.fea.joints;
       if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
         const hasComboCol = joints.joints.some((jt) => Boolean(jt.governingCombo));
-        const hasSpecCol = joints.joints.some((jt) => jt.legMm !== undefined || jt.diaMm !== undefined);
+        const hasSpecCol = joints.joints.some((jt) => (
+          jt.legMm !== undefined || jt.diaMm !== undefined || _pkIsNum(jt.plateThickMm) || _pkIsNum(jt.minConnectedWallMm)
+        ));
+        const hasShearCol = joints.joints.some((jt) => _pkIsNum(jt.shearStressMpa));
+        const hasPlateThick = joints.joints.some((jt) => _pkIsNum(jt.plateThickMm));
+        const hasMinWall = joints.joints.some((jt) => _pkIsNum(jt.minConnectedWallMm));
         const hasWeld = joints.joints.some((jt) => jt.type === 'weld');
         lines.push('');
         lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
@@ -175,25 +224,45 @@ export function renderShopMarkdown(report, spec = null) {
         const align = ['---', '---', '---'];
         if (hasSpecCol) { cols.push('Spec'); align.push('---'); }
         if (hasComboCol) { cols.push('Combo'); align.push('---'); }
-        cols.push('Demand (MPa)', 'Capacity (MPa)', 'Util', 'SF');
-        align.push('---:', '---:', '---:', '---:');
+        cols.push('Demand (MPa)', 'Capacity (MPa)');
+        align.push('---:', '---:');
+        if (hasShearCol) { cols.push('Shear (MPa)'); align.push('---:'); }
+        cols.push('Util', 'SF');
+        align.push('---:', '---:');
         lines.push(`| ${cols.join(' | ')} |`);
         lines.push(`| ${align.join(' | ')} |`);
         for (const jt of joints.joints) {
           const row = [`\`${_pkEsc(jt.label)}\``, jt.type, jt.mode];
           if (hasSpecCol) {
-            const spTxt = jt.type === 'weld' && jt.legMm !== undefined
-              ? `${jt.legMm}mm ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`
-              : (jt.type === 'bolt' && jt.diaMm !== undefined ? `${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim() : '—');
-            row.push(_pkEsc(spTxt));
+            const specParts = [];
+            if (jt.type === 'weld' && jt.legMm !== undefined) {
+              specParts.push(`${jt.legMm}mm ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`);
+            } else if (jt.type === 'bolt' && jt.diaMm !== undefined) {
+              specParts.push(`${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim());
+            }
+            if (_pkIsNum(jt.plateThickMm)) specParts.push(`plate ${Number(jt.plateThickMm)}mm`);
+            if (_pkIsNum(jt.minConnectedWallMm)) specParts.push(`min wall ${Number(jt.minConnectedWallMm).toFixed(2)}mm`);
+            row.push(_pkEsc(specParts.length > 0 ? specParts.join(', ') : '—'));
           }
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
-          row.push(jt.demandMpa.toFixed(1), jt.capacityMpa.toFixed(1), `${(jt.utilization * 100).toFixed(1)}%`, jt.safetyFactor.toFixed(2));
+          row.push(jt.demandMpa.toFixed(1), jt.capacityMpa.toFixed(1));
+          if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? Number(jt.shearStressMpa).toFixed(1) : '—');
+          row.push(`${(jt.utilization * 100).toFixed(1)}%`, jt.safetyFactor.toFixed(2));
           lines.push(`| ${row.join(' | ')} |`);
         }
+        const notes = [];
         if (hasWeld) {
+          notes.push('Weld capacity uses AWS D1.1 nominal throat strength (`0.6·FEXX`) without LRFD φ; `minJointSF` acts as the ASD safety factor Ω.');
+        }
+        if (hasPlateThick || hasMinWall) {
+          notes.push('Connected member minimum wall thickness (`minConnectedWallMm`) and plate thickness (`plateThickMm`) are listed in Spec when present.');
+        }
+        if (hasShearCol) {
+          notes.push('Bolt/joint shear stress (`shearStressMpa`) is shown separately in Shear (MPa).');
+        }
+        if (notes.length > 0) {
           lines.push('');
-          lines.push('*Weld capacity uses AWS D1.1 nominal throat strength (`0.6·FEXX`) without LRFD φ; `minJointSF` acts as the ASD safety factor Ω.*');
+          lines.push(`*${notes.join(' ')}*`);
         }
       }
     } else {
@@ -226,6 +295,55 @@ export function renderShopMarkdown(report, spec = null) {
         }
       } else {
         lines.push(`- **${k}:** ${v}`);
+      }
+    }
+    lines.push('');
+  }
+
+  // Print Bed Layout
+  if (r.printBed && typeof r.printBed === 'object') {
+    const pb = r.printBed;
+    lines.push('## Print Bed Layout');
+    lines.push('');
+    const bedParts = [];
+    if (_pkIsNum(pb.bedW) && _pkIsNum(pb.bedD)) {
+      bedParts.push(`**Bed Size:** ${_pkFmtMmIn(pb.bedW)} × ${_pkFmtMmIn(pb.bedD)}`);
+    }
+    if (_pkIsNum(pb.platesUsed)) {
+      bedParts.push(`**Plates Used:** ${pb.platesUsed}${pb.fitsSinglePlate === false ? ' (multi-plate)' : ''}`);
+    }
+    if (pb.packingMode) bedParts.push(`**Packing:** \`${_pkEsc(pb.packingMode)}\``);
+    if (bedParts.length > 0) lines.push(`- ${bedParts.join(' · ')}`);
+    const pls = Array.isArray(pb.placements) ? pb.placements : [];
+    if (pls.some((p) => Boolean(p?.flipped))) {
+      lines.push('- *Flip-lid / auto-orient guidance: parts marked **Yes (flip flat-side down)** are flipped upside-down onto their largest flat face to reduce overhangs and supports.*');
+    }
+    if (pls.length > 0) {
+      const hasContact = pls.some((p) => _pkIsNum(p?.orientation?.bedContactAreaMm2 ?? p?.bedContactAreaMm2));
+      lines.push('');
+      const cols = ['Part', 'Plate', 'Pos X, Z (mm)', 'Rot (°)', 'Flipped'];
+      const align = ['---', '---:', '---:', '---:', ':---:'];
+      if (hasContact) { cols.push('Bed Contact (mm²)'); align.push('---:'); }
+      lines.push(`| ${cols.join(' | ')} |`);
+      lines.push(`| ${align.join(' | ')} |`);
+      for (const p of pls) {
+        const plateNum = p.plateNumber ?? (_pkIsNum(p.plate) ? Number(p.plate) + 1 : 1);
+        const posStr = (_pkIsNum(p.x) && _pkIsNum(p.z))
+          ? `${Number(p.x).toFixed(1)}, ${Number(p.z).toFixed(1)}`
+          : '—';
+        const rotDeg = _pkIsNum(p.rotDeg) ? Number(p.rotDeg) : (p.rotated ? 90 : 0);
+        const row = [
+          `\`${_pkEsc(p.name || p.label || 'part')}\``,
+          String(plateNum),
+          posStr,
+          `${rotDeg}°`,
+          p.flipped ? 'Yes (flip flat-side down)' : 'No',
+        ];
+        if (hasContact) {
+          const area = p?.orientation?.bedContactAreaMm2 ?? p?.bedContactAreaMm2;
+          row.push(_pkIsNum(area) ? Number(area).toFixed(1) : '—');
+        }
+        lines.push(`| ${row.join(' | ')} |`);
       }
     }
     lines.push('');
@@ -340,7 +458,7 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('## Declarative Spec');
     lines.push('');
     lines.push('```json');
-    lines.push(JSON.stringify(spec, null, 2));
+    lines.push(JSON.stringify(_pkCompactSpec(spec), null, 2));
     lines.push('```');
     lines.push('');
   }
