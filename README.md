@@ -4,9 +4,9 @@
 
 **Live WebGPU Studio:** https://wink-.github.io/blood-forge/
 **npm Package:** https://www.npmjs.com/package/blood-forge (`npx -y blood-forge mcp`)
-**For AI Agents:** [`llms.txt`](llms.txt) ([live](https://wink-.github.io/blood-forge/llms.txt)) · [`SKILL.md`](SKILL.md) ([live](https://wink-.github.io/blood-forge/SKILL.md)) · [`AGENTS.md`](AGENTS.md) · [`builders.json`](https://wink-.github.io/blood-forge/builders.json) · [`sdk/index.d.ts`](sdk/index.d.ts) ([live](https://wink-.github.io/blood-forge/types.d.ts)) · [`ROADMAP.md`](ROADMAP.md)
+**For AI Agents:** [`install.md`](install.md) ([live](https://wink-.github.io/blood-forge/install.md)) · [`llms.txt`](llms.txt) ([live](https://wink-.github.io/blood-forge/llms.txt)) · [`SKILL.md`](SKILL.md) ([live](https://wink-.github.io/blood-forge/SKILL.md)) · [`AGENTS.md`](AGENTS.md) · [`builders.json`](https://wink-.github.io/blood-forge/builders.json) · [`sdk/index.d.ts`](sdk/index.d.ts) ([live](https://wink-.github.io/blood-forge/types.d.ts)) · [`ROADMAP.md`](ROADMAP.md)
 
-`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`197.3 KB`** gzip-9 **combined**, `0` imports, `56` exports), paired with a zero-dependency TypeScript/ESM SDK, a **closed-loop goal-driven review workflow** (`validateGoals` / `evaluateGoals` / `recommendViews` / `buildReview`), watertight 3D Solid Boolean CSG, **parametric 3D chamfer/fillet/shell modifiers**, Blood-native 2.5D mesh slicing & Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, R12 DXF emission, Euler column buckling, weld/bolt joint checks, multi-combo LU load envelopes, batch sweep optimization (`6–9×` faster), declarative human-unit builders, **1D cut-list SVGs**, **exploded views with numbered part callouts**, **standard fastener/teardrop CAD primitives**, crease-outlined blueprint PNGs, **Blood-native slicer `.3MF` exports (Bambu/Prusa/Orca)**, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.13.3 server + **remote Streamable-HTTP MCP endpoints (full-power Cloud Run + fast `$0` Cloudflare Worker)**, a cross-model cold-start LLM eval harness (`npm run eval:llm`), and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
+`blood-forge` ports proven open-source geometry, structural engineering, rasterization, and compression pipelines into three compact, zero-import Blood `wasm32` kernels (**`197.9 KB`** gzip-9 **combined**, `0` imports, `56` exports), paired with a zero-dependency TypeScript/ESM SDK, a **closed-loop goal-driven review workflow** (`validateGoals` / `evaluateGoals` / `recommendViews` / `buildReview`), watertight 3D Solid Boolean CSG, **parametric 3D chamfer/fillet/shell modifiers**, Blood-native 2.5D mesh slicing & Quickhull 3D auto-orientation, kerf/dogbone CNC reliefs, irregular polygon-with-holes nesting, R12 DXF emission, Euler column buckling, weld/bolt joint checks, multi-combo LU load envelopes, batch sweep optimization (`6–9×` faster), declarative human-unit builders, **1D cut-list SVGs**, **exploded views with numbered part callouts**, **standard fastener/teardrop CAD primitives**, crease-outlined blueprint PNGs, **Blood-native slicer `.3MF` exports (Bambu/Prusa/Orca)**, shop-ready `README_SHOP.md` build packets, a stateful stdio MCP v0.13.3 server + **remote Streamable-HTTP MCP endpoints (full-power Cloud Run + fast `$0` Cloudflare Worker)**, a cross-model cold-start LLM eval harness (`npm run eval:llm`), and a single-file All-in-WebGPU Studio streaming zero-copy WASM vertex buffers straight into WebGPU.
 
 ---
 
@@ -46,10 +46,14 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 
 `blood-forge` works **either** as a zero-dependency local stdio MCP server (`npx -y blood-forge mcp`, Node.js 20+) **or** as a zero-install stateless remote Streamable-HTTP MCP endpoint — full-power on Google Cloud Run Starter Tier (`https://blood-forge-mcp.cloud.run/mcp`, high-res PNGs & full optimizer budgets) or fast lightweight JSON/SVG on Cloudflare Workers (`https://blood-forge-mcp.winkky.workers.dev/mcp`, `$0` free tier).
 
+> **Fastest setup — paste this into your AI agent (`agy`, Claude Code, Cursor, Codex, Windsurf):**
+> `Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me.`
+
 ### 1. Connect Your Selected Agent (Local Stdio `npx` or Remote HTTP)
 
 | Agent | Local Stdio (`npx -y blood-forge mcp`, supports disk exports) | Remote Streamable-HTTP (zero Node install, inline exports) |
 | :--- | :--- | :--- |
+| **Antigravity (`agy` CLI / App / IDE)** | `agy mcp add blood-forge -- npx -y blood-forge mcp` | `agy mcp add --type http blood-forge https://blood-forge-mcp.cloud.run/mcp` |
 | **Claude Code** | `claude mcp add blood-forge -- npx -y blood-forge mcp` | `claude mcp add --transport http blood-forge https://blood-forge-mcp.cloud.run/mcp` |
 | **Cursor** | `~/.cursor/mcp.json` (`command`/`args` JSON below) | `~/.cursor/mcp.json` (`"url"` JSON below) |
 | **OpenAI Codex CLI** | `~/.codex/config.toml` (`command`/`args` TOML below) | `~/.codex/config.toml` (`url` TOML below) |
@@ -58,7 +62,8 @@ Rendered 100% inside `blood_render.wasm` (**`9.69 MB`** peak WASM heap — **`4.
 
 > `blood-forge` is live on [npm](https://www.npmjs.com/package/blood-forge) (`0` runtime dependencies, no `git` required). See [`server.json`](server.json) for the MCP Registry manifest (`io.github.wink-/blood-forge`).
 
-**Claude Desktop / Cursor / Windsurf / VS Code / Cline — Local Stdio (MCP JSON):**
+**Antigravity (`~/.gemini/config/mcp_config.json`) / Claude Desktop / Cursor / Windsurf / VS Code / Cline — Local Stdio (MCP JSON):**
+*(In `agy` CLI, run `/mcp` after adding to confirm `✓ connected`.)*
 
 ```json
 {

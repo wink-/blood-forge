@@ -70,6 +70,7 @@
     "dist/blood_render.d.ts",
     "examples/",
     "server.json",
+    "install.md",
     "llms.txt",
     "SKILL.md",
     "AGENTS.md",

@@ -95,6 +95,7 @@ const html = `<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Zero-import Blood WASM + WebGPU physical-world CAD, 3D FEA, DFM, 2.5D slicer, and constraint auto-solver for AI agents." />
+  <link rel="alternate" type="text/markdown" title="install.md (Agent Self-Install Guide)" href="./install.md" />
   <link rel="alternate" type="text/plain" title="llms.txt (Agent Reference)" href="./llms.txt" />
   <link rel="alternate" type="text/markdown" title="SKILL.md (Agent Skill)" href="./SKILL.md" />
   <link rel="alternate" type="application/json" title="Builder JSON Schemas" href="./builders.json" />
@@ -140,6 +141,7 @@ if (scriptCount !== 1) throw new Error(`Expected exactly 1 </script>, found ${sc
 
 mkdirSync(resolve(ROOT, 'docs/assets'), { recursive: true });
 writeFileSync(resolve(ROOT, 'docs/index.html'), html, 'utf8');
+writeFileSync(resolve(ROOT, 'docs/install.md'), read('install.md'), 'utf8');
 writeFileSync(resolve(ROOT, 'docs/llms.txt'), read('llms.txt'), 'utf8');
 writeFileSync(resolve(ROOT, 'docs/SKILL.md'), read('SKILL.md'), 'utf8');
 writeFileSync(resolve(ROOT, 'docs/types.d.ts'), read('sdk/index.d.ts'), 'utf8');
@@ -148,4 +150,4 @@ if (ARTIFACT_OUT && existsSync(dirname(ARTIFACT_OUT))) {
   writeFileSync(ARTIFACT_OUT, html, 'utf8');
 }
 console.log(`Packed Blood Forge Studio: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${polyWasm.raw}+${stiffWasm.raw}+${renderWasm.raw} B raw, ${totalGzKb} KB gzip9, 0 imports)`);
-console.log('Published agent docs to docs/: llms.txt, SKILL.md, types.d.ts, builders.json');
+console.log('Published agent docs to docs/: install.md, llms.txt, SKILL.md, types.d.ts, builders.json');
