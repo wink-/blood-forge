@@ -1,6 +1,8 @@
 // Zero-dependency dark-theme dimensioned SVG cutting map renderer for 2D sheet nesting results.
 // All internal helpers and constants use the `_sn` prefix for safe studio bundle concatenation.
 
+import { formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
+
 const _snFills = [
   '#17304d', '#153e47', '#1e3f35', '#34294a',
   '#422f24', '#1d3654', '#163f3d', '#3e2940',
@@ -110,7 +112,11 @@ function _snFmtIn(mm, digits = 1) {
   return `${(Number(mm) / 25.4).toFixed(digits)}"`;
 }
 
-function _snDimLabel(w, h, showInches = false) {
+function _snDimLabel(w, h, showInches = false, unitMode = null, fracDenom = 16) {
+  if (unitMode) {
+    const dec = Math.abs(w - Math.round(w)) < 0.05 && Math.abs(h - Math.round(h)) < 0.05 ? 0 : 1;
+    return formatDimPair(w, h, { units: unitMode, fractionDenom: fracDenom, decimalsMm: dec });
+  }
   const rw = Math.abs(w - Math.round(w)) < 0.05 ? String(Math.round(w)) : _snFmt(w, 1);
   const rh = Math.abs(h - Math.round(h)) < 0.05 ? String(Math.round(h)) : _snFmt(h, 1);
   if (!showInches) return `${rw} × ${rh} mm`;
@@ -402,16 +408,23 @@ function _snPickLabelPos(part, labelWmm = 0, labelHmm = 0) {
   return best;
 }
 
-function _snRenderPart(part, ox, oy, scale, clipId, showInches = true, pal = _snPalette('dark')) {
+function _snRenderPart(part, ox, oy, scale, clipId, showInches = true, pal = _snPalette('dark'), unitMode = null, fracDenom = 16) {
   const px = ox + part.x * scale;
   const py = oy + part.y * scale;
   const pw = Math.max(0.5, part.width * scale);
   const ph = Math.max(0.5, part.height * scale);
   const fill = pal.fills[part.colorIdx % pal.fills.length];
   const stroke = pal.strokes[part.colorIdx % pal.strokes.length];
-  const dimTextMm = _snDimLabel(part.width, part.height, false);
-  const dimText = _snDimLabel(part.width, part.height, showInches);
-  const inText = `${_snFmt(part.width / 25.4, 1)}×${_snFmt(part.height / 25.4, 1)}"`;
+  const dimTextMm = unitMode === 'in_frac'
+    ? _snDimLabel(part.width, part.height, false, 'in_frac', fracDenom)
+    : _snDimLabel(part.width, part.height, false, unitMode ? 'mm' : null, fracDenom);
+  const dimText = _snDimLabel(part.width, part.height, showInches, unitMode, fracDenom);
+  const inText = unitMode
+    ? formatDimPair(part.width, part.height, { units: 'in_frac', fractionDenom: fracDenom })
+    : `${_snFmt(part.width / 25.4, 1)}×${_snFmt(part.height / 25.4, 1)}"`;
+  const compactInText = unitMode === 'in_frac'
+    ? formatDimPair(part.width, part.height, { units: 'in_frac', fractionDenom: fracDenom, compact: true })
+    : inText;
   const rotTag = part.rotDeg && Math.abs(part.rotDeg % 360) > 1e-4 ? `, rotated ${Math.round(part.rotDeg)}°` : (part.rotated ? ', rotated 90°' : '');
   const tooltip = `${part.label} (${dimText}${rotTag})`;
 
@@ -447,7 +460,9 @@ function _snRenderPart(part, ox, oy, scale, clipId, showInches = true, pal = _sn
     const showLabel = _snTruncate(part.label, maxLabelChars);
     let showDim;
     let showInchLine = false;
-    if (showInches && dimText.length <= maxDimChars) {
+    if (unitMode === 'in_frac') {
+      showDim = dimText.length <= maxDimChars ? dimText : compactInText;
+    } else if (showInches && dimText.length <= maxDimChars) {
       showDim = dimText;
     } else if (showInches && ph >= 48 && dimTextMm.length <= maxDimChars && inText.length <= maxDimChars) {
       showDim = dimTextMm;
@@ -510,7 +525,11 @@ function _snRenderPart(part, ox, oy, scale, clipId, showInches = true, pal = _sn
 export function renderSheetNestSVG(nestResult, opts = {}) {
   const data = _snNormalize(nestResult);
   const title = opts.title || nestResult?.title || 'Sheet Nesting Cut Map';
-  const showInches = opts.showInches !== false;
+  const unitMode = (opts.units === 'mm' || opts.units === 'in_frac' || opts.units === 'both') ? opts.units : null;
+  const fracDenom = Number.isFinite(Number(opts.fractionDenom)) && Number(opts.fractionDenom) >= 1
+    ? Math.round(Number(opts.fractionDenom))
+    : 16;
+  const showInches = unitMode ? unitMode !== 'mm' : (opts.showInches !== false);
   const theme = opts.theme === 'light' ? 'light' : 'dark';
   const pal = _snPalette(theme);
   const totalW = Math.max(480, Number(opts.width) || 1200);
@@ -596,12 +615,16 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
 
       // Placed parts.
       s.parts.forEach((part, pIdx) => {
-        body.push(_snRenderPart(part, ox, oy, layout.scale, `_sn_c_${i}_${pIdx}`, showInches, pal));
+        body.push(_snRenderPart(part, ox, oy, layout.scale, `_sn_c_${i}_${pIdx}`, showInches, pal, unitMode, fracDenom));
       });
 
       // Overall sheet dimension lines.
-      const sheetWLbl = showInches ? `${_snFmt(s.sheetW, 0)} mm (${_snFmtIn(s.sheetW, 1)})` : `${_snFmt(s.sheetW, 0)} mm`;
-      const sheetHLbl = showInches ? `${_snFmt(s.sheetH, 0)} mm (${_snFmtIn(s.sheetH, 1)})` : `${_snFmt(s.sheetH, 0)} mm`;
+      const sheetWLbl = unitMode
+        ? formatLength(s.sheetW, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 0 })
+        : (showInches ? `${_snFmt(s.sheetW, 0)} mm (${_snFmtIn(s.sheetW, 1)})` : `${_snFmt(s.sheetW, 0)} mm`);
+      const sheetHLbl = unitMode
+        ? formatLength(s.sheetH, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 0 })
+        : (showInches ? `${_snFmt(s.sheetH, 0)} mm (${_snFmtIn(s.sheetH, 1)})` : `${_snFmt(s.sheetH, 0)} mm`);
       body.push(
         _snDimH(ox, ox + layout.drawW, oy - 13, sheetWLbl, pal),
         _snDimV(ox + layout.drawW + 16, oy, oy + layout.drawH, sheetHLbl, pal),
@@ -611,37 +634,76 @@ export function renderSheetNestSVG(nestResult, opts = {}) {
   }
 
   const hdrIn = showInches ? ` (${_snFmt(data.sheetW / 25.4, 1)}×${_snFmt(data.sheetH / 25.4, 1)}")` : '';
-  const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm${hdrIn} · WASTE ${_snFmt(data.wastePct, 1)}%`;
+  const hdrSheetDim = unitMode
+    ? formatDimPair(data.sheetW, data.sheetH, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 0 })
+    : `${_snFmt(data.sheetW, 0)}×${_snFmt(data.sheetH, 0)} mm${hdrIn}`;
+  const headerStats = `${data.sheetsUsed} ${data.sheetsUsed === 1 ? 'SHEET' : 'SHEETS'} · ${data.totalParts} PARTS · ${hdrSheetDim} · WASTE ${_snFmt(data.wastePct, 1)}%`;
   const fy = totalH - footerH;
 
   const isPoly = nestResult?.packingMode === 'polygon';
   const kerfLabel = _snFmt(data.kerf, 3);
   const hasRotated = data.sheets.some((s) => s.parts.some((p) => p.rotated));
   const rotLegend = isPoly ? 'Rotated' : 'Rotated 90°';
-  const unitLabel = showInches ? 'mm / in' : 'mm';
-  const footerItems = totalW < 760
-    ? [
-        `<rect x="14" y="${_snFmt(fy + 11)}" width="18" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
-        `<text x="38" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Margin (${_snFmt(data.margin, 1)} mm)</text>`,
-        `<text x="162" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
-        ...(hasRotated ? [
-          `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
-          `<text x="285" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-          `<text x="298" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
-        ] : []),
-        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Polygon Nest · ${unitLabel}` : `MaxRects · ${unitLabel}`}</text>`,
-      ]
-    : [
-        `<rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
-        `<text x="42" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>`,
-        `<text x="235" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
-        ...(hasRotated ? [
-          `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
-          `<text x="362" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
-          `<text x="375" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
-        ] : []),
-        `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`}</text>`,
-      ];
+  const unitLabel = unitMode === 'in_frac' ? 'in' : (showInches ? 'mm / in' : 'mm');
+  let footerItems;
+  if (unitMode) {
+    const marginTxt = unitMode === 'in_frac'
+      ? formatInchesFrac(data.margin, fracDenom)
+      : formatLength(data.margin, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 1 });
+    const kerfTxt = unitMode === 'in_frac'
+      ? formatInchesFrac(data.kerf, fracDenom)
+      : formatLength(data.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 });
+    const marginLbl = totalW < 760
+      ? (unitMode === 'both' ? `Margin: ${marginTxt}` : `Margin (${marginTxt})`)
+      : (unitMode === 'both' ? `Usable margin: ${marginTxt}` : `Usable margin (${marginTxt})`);
+    const kerfLbl = `Kerf: ${kerfTxt}`;
+    const swatchW = totalW < 760 ? 18 : 22;
+    let fx = 14;
+    footerItems = [
+      `<rect x="${fx}" y="${_snFmt(fy + 11)}" width="${swatchW}" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
+      `<text x="${fx + swatchW + 6}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${_snEscXml(marginLbl)}</text>`,
+    ];
+    fx += swatchW + 6 + marginLbl.length * 6.2 + 16;
+    footerItems.push(
+      `<text x="${_snFmt(fx, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${_snEscXml(kerfLbl)}</text>`,
+    );
+    fx += kerfLbl.length * 6.2 + 16;
+    if (hasRotated) {
+      footerItems.push(
+        `<rect x="${_snFmt(fx, 0)}" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
+        `<text x="${_snFmt(fx + 7, 0)}" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+        `<text x="${_snFmt(fx + 20, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+      );
+    }
+    const brandTxt = totalW < 760
+      ? (isPoly ? `Polygon Nest · ${unitLabel}` : `MaxRects · ${unitLabel}`)
+      : (isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`);
+    footerItems.push(`<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${brandTxt}</text>`);
+  } else {
+    footerItems = totalW < 760
+      ? [
+          `<rect x="14" y="${_snFmt(fy + 11)}" width="18" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
+          `<text x="38" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Margin (${_snFmt(data.margin, 1)} mm)</text>`,
+          `<text x="162" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+          ...(hasRotated ? [
+            `<rect x="278" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
+            `<text x="285" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+            `<text x="298" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+          ] : []),
+          `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Polygon Nest · ${unitLabel}` : `MaxRects · ${unitLabel}`}</text>`,
+        ]
+      : [
+          `<rect x="14" y="${_snFmt(fy + 11)}" width="22" height="12" fill="none" stroke="${pal.marginStroke}" stroke-width="1" stroke-dasharray="4 3"/>`,
+          `<text x="42" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Usable margin (${_snFmt(data.margin, 1)} mm)</text>`,
+          `<text x="235" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">Kerf: ${kerfLabel} mm</text>`,
+          ...(hasRotated ? [
+            `<rect x="355" y="${_snFmt(fy + 10)}" width="14" height="14" rx="3" fill="${pal.badgeBg}" stroke="${pal.badgeBorder}" stroke-width="0.9"/>`,
+            `<text x="362" y="${_snFmt(fy + 20.5)}" fill="${pal.badgeText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.5" font-weight="700" text-anchor="middle">↻</text>`,
+            `<text x="375" y="${_snFmt(fy + 21)}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="10">${rotLegend}</text>`,
+          ] : []),
+          `<text x="${_snFmt(totalW - 14, 0)}" y="${_snFmt(fy + 21)}" fill="${pal.footerBrand}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end">${isPoly ? `Blood Polygon Nest · Top-left origin · ${unitLabel}` : `MaxRects BSSF · Top-left origin · ${unitLabel}`}</text>`,
+        ];
+  }
   const footerSvg = footerItems.join('\n  ');
 
   return `<?xml version="1.0" encoding="UTF-8"?>

@@ -3,6 +3,7 @@
 // bitmap text, HUD drawing, 2-way PNG filtering, CRC-32, Adler-32, and RFC 1951 DEFLATE run inside Blood WASM.
 // All private helpers use the `_BP_`/`_bp` prefix for pack_studio.mjs concatenation safety.
 import { getDefaultRenderApi } from './render.mjs';
+import { formatInchesFrac } from './units.mjs';
 
 function _bpBytesToBase64(bytes) {
   if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
@@ -22,9 +23,25 @@ function _bpFmt(n) {
   return Number.isFinite(n) ? n.toFixed(1) : '0.0';
 }
 
-function _bpExtractPartEntries(input) {
+function _bpExtractPartEntries(input, opts = {}) {
   if (!input) return [];
-  const raw = input.parts || input.exportParts || (Array.isArray(input) ? input : [input]);
+  let raw;
+  if (opts?.pose) {
+    if (input.poses && !input.poses[opts.pose]) {
+      const avail = Object.keys(input.poses);
+      throw new Error(`Unknown pose "${opts.pose}". Available: ${avail.length ? avail.join(', ') : '(none)'}`);
+    }
+    const posed = input.poses?.[opts.pose];
+    if (posed?.parts) {
+      raw = posed.parts;
+    } else if (Array.isArray(posed)) {
+      raw = posed;
+    } else {
+      raw = input.parts || input.exportParts || (Array.isArray(input) ? input : [input]);
+    }
+  } else {
+    raw = input.parts || input.exportParts || (Array.isArray(input) ? input : [input]);
+  }
   const out = [];
   for (const p of raw) {
     const solid = p && p.solid ? p.solid : p;
@@ -39,8 +56,8 @@ function _bpExtractPartEntries(input) {
   return out;
 }
 
-function _bpExtractParts(input) {
-  return _bpExtractPartEntries(input).map((e) => e.solid);
+function _bpExtractParts(input, opts = {}) {
+  return _bpExtractPartEntries(input, opts).map((e) => e.solid);
 }
 
 function _bpHasNonZero(arr) {
@@ -658,6 +675,20 @@ function _bpPointToAabbDist2(px, py, pz, bb) {
   return dx * dx + dy * dy + dz * dz;
 }
 
+function _bpNormalizeFeaMembers(s) {
+  const raw = s?.feaMembers !== undefined ? s.feaMembers : s?.feaMember;
+  if (raw === undefined || raw === null) return [];
+  const arr = Array.isArray(raw) ? raw : [raw];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 function _bpBuildFeaMap(input, parts, opts) {
   const hasFea = !!(input?.fea?.ok && input.fea.members?.length);
   let feaByName = null;
@@ -704,11 +735,37 @@ function _bpBuildFeaMap(input, parts, opts) {
       feaLegendRight = `YIELD${envTag}`;
     }
     feaByName = new Map();
+    const rawUtilByMember = new Map();
     for (const m of input.fea.members) {
-      feaByName.set(m.name, { util: Math.min(1, memberUtil(m) * scaleU) });
+      const u = memberUtil(m);
+      const prev = rawUtilByMember.get(m.name);
+      const best = prev === undefined || u > prev ? u : prev;
+      rawUtilByMember.set(m.name, best);
+      feaByName.set(m.name, { util: Math.min(1, best * scaleU) });
     }
+    const explicitSolidNames = new Set();
     for (const s of parts) {
-      if (feaByName.has(s.name)) matchedExactCount++;
+      const linked = _bpNormalizeFeaMembers(s);
+      if (linked.length > 0) {
+        let found = false;
+        let peakU = 0;
+        for (const mName of linked) {
+          if (rawUtilByMember.has(mName)) {
+            const u = rawUtilByMember.get(mName);
+            if (!found || u > peakU) peakU = u;
+            found = true;
+          }
+        }
+        if (found) {
+          feaByName.set(s.name, { util: Math.min(1, peakU * scaleU) });
+          explicitSolidNames.add(s.name);
+          matchedExactCount++;
+          continue;
+        }
+      }
+      if (!explicitSolidNames.has(s.name) && feaByName.has(s.name)) {
+        matchedExactCount++;
+      }
     }
     matchedFeaCount = matchedExactCount;
     if (opts.colorBy === 'fea' && matchedExactCount === 0) {
@@ -772,23 +829,27 @@ function _bpColorSuffix(colorBy, useFea) {
 
 function _bpDimH(x0, x1, y, label) {
   const mx = (x0 + x1) * 0.5;
+  const pillW = Math.max(56, Math.ceil(String(label).length * 6.4 + 10));
+  const half = pillW === 56 ? '28' : _bpFmt(pillW * 0.5);
   return [
     `<line x1="${_bpFmt(x0)}" y1="${_bpFmt(y)}" x2="${_bpFmt(x1)}" y2="${_bpFmt(y)}" stroke="#38bdf8" stroke-width="1" marker-start="url(#arr)" marker-end="url(#arr)"/>`,
     `<line x1="${_bpFmt(x0)}" y1="${_bpFmt(y - 6)}" x2="${_bpFmt(x0)}" y2="${_bpFmt(y + 6)}" stroke="#38bdf8" stroke-width="0.8"/>`,
     `<line x1="${_bpFmt(x1)}" y1="${_bpFmt(y - 6)}" x2="${_bpFmt(x1)}" y2="${_bpFmt(y + 6)}" stroke="#38bdf8" stroke-width="0.8"/>`,
-    `<rect x="${_bpFmt(mx - 28)}" y="${_bpFmt(y - 8)}" width="56" height="14" rx="2" fill="#0b0e14"/>`,
+    `<rect x="${_bpFmt(mx - Number(half))}" y="${_bpFmt(y - 8)}" width="${pillW}" height="14" rx="2" fill="#0b0e14"/>`,
     `<text x="${_bpFmt(mx)}" y="${_bpFmt(y + 3)}" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="10" text-anchor="middle">${_bpEscXml(label)}</text>`,
   ].join('');
 }
 
 function _bpDimV(x, y0, y1, label) {
   const my = (y0 + y1) * 0.5;
+  const pillW = Math.max(56, Math.ceil(String(label).length * 6.4 + 10));
+  const half = pillW === 56 ? '28' : _bpFmt(pillW * 0.5);
   return [
     `<line x1="${_bpFmt(x)}" y1="${_bpFmt(y0)}" x2="${_bpFmt(x)}" y2="${_bpFmt(y1)}" stroke="#38bdf8" stroke-width="1" marker-start="url(#arr)" marker-end="url(#arr)"/>`,
     `<line x1="${_bpFmt(x - 6)}" y1="${_bpFmt(y0)}" x2="${_bpFmt(x + 6)}" y2="${_bpFmt(y0)}" stroke="#38bdf8" stroke-width="0.8"/>`,
     `<line x1="${_bpFmt(x - 6)}" y1="${_bpFmt(y1)}" x2="${_bpFmt(x + 6)}" y2="${_bpFmt(y1)}" stroke="#38bdf8" stroke-width="0.8"/>`,
     `<g transform="translate(${_bpFmt(x)},${_bpFmt(my)}) rotate(-90)">`,
-    `<rect x="-28" y="-8" width="56" height="14" rx="2" fill="#0b0e14"/>`,
+    `<rect x="-${half}" y="-8" width="${pillW}" height="14" rx="2" fill="#0b0e14"/>`,
     `<text x="0" y="3" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="10" text-anchor="middle">${_bpEscXml(label)}</text>`,
     `</g>`,
   ].join('');
@@ -801,6 +862,52 @@ function _bpRoundMm(n) {
     return Number(v.toFixed(1));
   }
   return Math.round(v + 1e-9);
+}
+
+function _bpResolveUnits(opts = {}) {
+  const raw = opts?.units;
+  const units = raw === 'in_frac' || raw === 'both' ? raw : 'mm';
+  const denomRaw = Number(opts?.fractionDenom);
+  const denom = Number.isFinite(denomRaw) && denomRaw >= 2 ? Math.round(denomRaw) : 16;
+  return { units, denom };
+}
+
+function _bpFmtDim(v, units, denom, png = false) {
+  if (units === 'in_frac') return formatInchesFrac(v, denom);
+  if (units === 'both') return `${_bpRoundMm(v)}mm (${formatInchesFrac(v, denom)})`;
+  return png ? `${_bpRoundMm(v)} MM` : `${_bpRoundMm(v)} mm`;
+}
+
+function _bpFmtHeaderUnits(units, denom) {
+  if (units === 'in_frac') return `Y-UP IN (1/${denom})`;
+  if (units === 'both') return `Y-UP MM / IN (1/${denom})`;
+  return 'Y-UP MM';
+}
+
+function _bpFmtEnvelope(b, units, denom, png = false) {
+  if (units === 'in_frac') {
+    const sep = png ? 'X' : ' × ';
+    return ['ENVELOPE (IN)', `${formatInchesFrac(b.sx, denom)}${sep}${formatInchesFrac(b.sy, denom)}${sep}${formatInchesFrac(b.sz, denom)}`];
+  }
+  if (units === 'both') {
+    const mmPart = png
+      ? `${_bpRoundMm(b.sx)}X${_bpRoundMm(b.sy)}X${_bpRoundMm(b.sz)}`
+      : `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`;
+    const inPart = png
+      ? `${formatInchesFrac(b.sx, denom)}X${formatInchesFrac(b.sy, denom)}X${formatInchesFrac(b.sz, denom)}`
+      : `${formatInchesFrac(b.sx, denom)} × ${formatInchesFrac(b.sy, denom)} × ${formatInchesFrac(b.sz, denom)}`;
+    return ['ENVELOPE (MM/IN)', `${mmPart} (${inPart})`];
+  }
+  return png
+    ? ['ENVELOPE (MM)', `${_bpRoundMm(b.sx)}X${_bpRoundMm(b.sy)}X${_bpRoundMm(b.sz)}`]
+    : ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`];
+}
+
+function _bpFmtMaxDisp(d, units, png = false) {
+  const v = Number.isFinite(d) ? d : 0;
+  if (units === 'in_frac') return `${(v / 25.4).toFixed(3)}"`;
+  if (units === 'both') return png ? `${v.toFixed(2)}MM (${(v / 25.4).toFixed(3)}")` : `${v.toFixed(2)} mm (${(v / 25.4).toFixed(3)}")`;
+  return png ? `${v.toFixed(2)} MM` : `${v.toFixed(2)} mm`;
 }
 
 function _bpRingArea2D(pts) {
@@ -906,12 +1013,17 @@ function _bpBuildSectionCaps(parts, section, polyApi = null) {
 
 export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const rawEntries = _bpExtractPartEntries(input);
+  const rawEntries = _bpExtractPartEntries(input, opts);
   const rawParts = rawEntries.map((e) => e.solid);
   const b = _bpComputeBounds(rawParts);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
+  const { units, denom } = _bpResolveUnits(opts);
+  const activePose = (opts?.pose && (input?.poses?.[opts.pose]?.parts || Array.isArray(input?.poses?.[opts.pose])))
+    ? String(opts.pose)
+    : '';
+  const poseTag = activePose ? ` · POSE: ${activePose.toUpperCase()}` : '';
   const expTag = exp.exploded ? ` · EXPLODED ${Math.round(exp.factor * 100)}%` : '';
   const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'blood-forge Blueprint';
@@ -949,10 +1061,10 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const gh = (H - headerH - footerH - 24) / 2;
   const forceFeaAll = colorBy === 'fea' && colorByFea && colorMode === 0 && !partColoring;
   const boxes = [
-    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
-    { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}${expTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
-    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
-    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
+    { key: 'TOP', label: `TOP VIEW (X × Z)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}${poseTag}`, x: 8, y: headerH + 8, w: gw, h: gh, ...projs.top, fea: forceFeaAll },
+    { key: 'ISO', label: `ISOMETRIC 3D${_bpColorSuffix(colorBy, colorByFea)}${cutTag}${expTag}${poseTag}`, x: 16 + gw, y: headerH + 8, w: gw, h: gh, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring },
+    { key: 'FRONT', label: `FRONT VIEW (X × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}${poseTag}`, x: 8, y: headerH + 16 + gh, w: gw, h: gh, ...projs.front, fea: forceFeaAll },
+    { key: 'RIGHT', label: `RIGHT VIEW (Z × Y)${_bpColorSuffix(colorBy, forceFeaAll)}${cutTag}${expTag}${poseTag}`, x: 16 + gw, y: headerH + 16 + gh, w: gw, h: gh, ...projs.right, fea: forceFeaAll },
   ];
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
@@ -969,12 +1081,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     };
   });
 
-  const dimsTop = exp.exploded ? '' : (_bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, `${_bpRoundMm(b.sz)} mm`));
-  const dimsFront = exp.exploded ? '' : (_bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), `${_bpRoundMm(b.sx)} mm`)
-    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, `${_bpRoundMm(b.sy)} mm`));
-  const dimsRight = exp.exploded ? '' : (_bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), `${_bpRoundMm(b.sz)} mm`)
-    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, `${_bpRoundMm(b.sy)} mm`));
+  const dimsTop = exp.exploded ? '' : (_bpDimH(panels[0].rect.x0, panels[0].rect.x1, Math.max(boxes[0].y + 28, panels[0].rect.y0 - 16), _bpFmtDim(b.sx, units, denom, false))
+    + _bpDimV(Math.min(boxes[0].x + boxes[0].w - 16, panels[0].rect.x1 + 18), panels[0].rect.y0, panels[0].rect.y1, _bpFmtDim(b.sz, units, denom, false)));
+  const dimsFront = exp.exploded ? '' : (_bpDimH(panels[2].rect.x0, panels[2].rect.x1, Math.max(boxes[2].y + 28, panels[2].rect.y0 - 16), _bpFmtDim(b.sx, units, denom, false))
+    + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, _bpFmtDim(b.sy, units, denom, false)));
+  const dimsRight = exp.exploded ? '' : (_bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), _bpFmtDim(b.sz, units, denom, false))
+    + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, _bpFmtDim(b.sy, units, denom, false)));
   const isoCallouts = opts.callouts ? _bpComputeCalloutLayout(renderParts, boxes[1], 42, false) : [];
   let isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(isoCallouts) : '';
   if (opts.callouts && isoCallouts.length > 0) {
@@ -1001,12 +1113,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     </g>`;
 
   const statPairs = [
-    ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`],
+    _bpFmtEnvelope(b, units, denom, false),
     ['PARTS / TRIS', `${rawParts.length} / ${totalTris}`],
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)} MPa · SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', `${input.fea.summary.maxDisp.toFixed(2)} mm`]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, false)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% (${input.balance.inSafeBand ? 'SAFE' : 'CHECK'})`]);
@@ -1027,11 +1139,14 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   }
   const cols = statPairs.slice(0, 5);
   const colW = (W - 24) / Math.max(1, cols.length);
+  const availValW = colW - 16;
   const footerCells = cols.map(([k, v], i) => {
     const cx = 14 + i * colW;
+    const vLen = String(v).length;
+    const valFs = vLen * 7.8 <= availValW ? 13 : Math.max(7.5, Number((availValW / (vLen * 0.62)).toFixed(1)));
     return `<line x1="${_bpFmt(cx - 2)}" y1="${H - footerH + 8}" x2="${_bpFmt(cx - 2)}" y2="${H - 14}" stroke="#232f42" stroke-width="${i === 0 ? 0 : 1}"/>` +
       `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 26}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_bpEscXml(k)}</text>` +
-      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 46}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="13" font-weight="700">${_bpEscXml(v)}</text>`;
+      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 46}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="${valFs}" font-weight="700">${_bpEscXml(v)}</text>`;
   }).join('');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -1044,7 +1159,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   <rect width="${W}" height="${H}" fill="#0b0e14"/>
   <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="#253145"/>
   <text x="14" y="25" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700">${_bpEscXml(title)}</text>
-  <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${statusLabel} · Y-UP MM</text>
+  <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${statusLabel} · ${_bpEscXml(_bpFmtHeaderUnits(units, denom) + poseTag)}</text>
   ${viewSvg(boxes[0], panels[0].svg, dimsTop)}
   ${viewSvg(boxes[1], panels[1].svg, isoCalloutsSvg)}
   ${viewSvg(boxes[2], panels[2].svg, dimsFront)}
@@ -1076,14 +1191,14 @@ function _bpFitText(str, scale, maxW) {
   return s.slice(0, maxChars);
 }
 
-function _bpStatPairs(input, parts, b, totalTris) {
+function _bpStatPairs(input, parts, b, totalTris, units = 'mm', denom = 16) {
   const statPairs = [
-    ['ENVELOPE (MM)', `${_bpRoundMm(b.sx)}X${_bpRoundMm(b.sy)}X${_bpRoundMm(b.sz)}`],
+    _bpFmtEnvelope(b, units, denom, true),
     ['PARTS / TRIS', `${parts.length} / ${totalTris}`],
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)}MPA SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', `${input.fea.summary.maxDisp.toFixed(2)} MM`]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, true)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% ${input.balance.inSafeBand ? 'SAFE' : 'CHK'}`]);
@@ -1110,12 +1225,17 @@ function _bpStatPairs(input, parts, b, totalTris) {
 
 export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
-  const rawEntries = _bpExtractPartEntries(input);
+  const rawEntries = _bpExtractPartEntries(input, opts);
   const rawParts = rawEntries.map((e) => e.solid);
   const b = _bpComputeBounds(rawParts);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
+  const { units, denom } = _bpResolveUnits(opts);
+  const activePose = (opts?.pose && (input?.poses?.[opts.pose]?.parts || Array.isArray(input?.poses?.[opts.pose])))
+    ? String(opts.pose)
+    : '';
+  const poseTag = activePose ? ` - POSE: ${activePose.toUpperCase()}` : '';
   const expTag = exp.exploded ? ` - EXPLODED ${Math.round(exp.factor * 100)}%` : '';
   const { W, H } = _bpResolveDims(opts);
   const title = opts.title || input?.title || 'BLOOD-FORGE BLUEPRINT';
@@ -1148,17 +1268,17 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const headerH = 38;
   const footerH = 74;
   const viewDefs = {
-    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.top, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
-    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.bottom, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sz)} MM`] },
-    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.front, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.back, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sx)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.right, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}`, ...projs.left, fea: explicitFea, dims: exp.exploded ? null : [`${_bpRoundMm(b.sz)} MM`, `${_bpRoundMm(b.sy)} MM`] },
-    iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}${expTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
-    iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}${expTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    top: { key: 'TOP', label: `TOP VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.top, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sx, units, denom, true), _bpFmtDim(b.sz, units, denom, true)] },
+    bottom: { key: 'BOTTOM', label: `BOTTOM VIEW (XZ)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.bottom, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sx, units, denom, true), _bpFmtDim(b.sz, units, denom, true)] },
+    front: { key: 'FRONT', label: `FRONT VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.front, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sx, units, denom, true), _bpFmtDim(b.sy, units, denom, true)] },
+    back: { key: 'BACK', label: `BACK VIEW (XY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.back, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sx, units, denom, true), _bpFmtDim(b.sy, units, denom, true)] },
+    right: { key: 'RIGHT', label: `RIGHT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.right, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sz, units, denom, true), _bpFmtDim(b.sy, units, denom, true)] },
+    left: { key: 'LEFT', label: `LEFT VIEW (ZY)${colorMode || partColoring ? riskSuffix : (explicitFea ? ' (FEA)' : '')}${cutTag}${expTag}${poseTag}`, ...projs.left, fea: explicitFea, dims: exp.exploded ? null : [_bpFmtDim(b.sz, units, denom, true), _bpFmtDim(b.sy, units, denom, true)] },
+    iso: { key: 'ISO', label: `ISOMETRIC 3D${feaSuffix}${cutTag}${expTag}${poseTag}`, ...projs.iso, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
+    iso_back: { key: 'ISO_BACK', label: `ISOMETRIC BACK 3D${feaSuffix}${cutTag}${expTag}${poseTag}`, ...projs.iso_back, fea: colorByFea && colorMode === 0 && !partColoring, dims: null },
     orbit: {
       key: 'ORBIT',
-      label: `ORBIT YAW ${Math.round(Number(opts.yawDeg ?? 39))} PITCH ${Math.round(Number(opts.pitchDeg ?? 26))}${feaSuffix}${cutTag}${expTag}`,
+      label: `ORBIT YAW ${Math.round(Number(opts.yawDeg ?? 39))} PITCH ${Math.round(Number(opts.pitchDeg ?? 26))}${feaSuffix}${cutTag}${expTag}${poseTag}`,
       ...projs.iso,
       fea: colorByFea && colorMode === 0 && !partColoring,
       dims: null,
@@ -1207,7 +1327,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     fillRect(0, 0, W, 3, okCol);
     strokeRect(0, 0, W, H, borderCol);
     drawText(14, 14, title, [241, 245, 249], 2, 0);
-    drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - Y-UP MM`, okCol, 1, 2);
+    drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - ${_bpFmtHeaderUnits(units, denom)}${poseTag}`, okCol, 1, 2);
 
     const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
     let multiCallouts = null;
@@ -1277,7 +1397,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     // Footer engineering stats table
     fillRect(8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
     strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
-    const cols = _bpStatPairs(input, rawParts, b, totalTris);
+    const cols = _bpStatPairs(input, rawParts, b, totalTris, units, denom);
     const colW = (W - 24) / Math.max(1, cols.length);
     const maxW = colW - 20;
     const valScale = cols.every(([, v]) => _bpTextWidth(v, 2) <= maxW) ? 2 : 1;

@@ -664,7 +664,10 @@ export function createStiffApi(ex) {
       const jMeta = [];
       for (let i = 0; i < specs.length; i++) {
         const sp = specs[i];
-        const jType = String(sp.type || 'weld').toLowerCase() === 'bolt' ? 1 : 0;
+        const rawType = String(sp.type || 'weld').toLowerCase();
+        const isPin = rawType === 'pin' || rawType === 'clevis' || rawType === 'shear_pin';
+        const jType = (rawType === 'bolt' || isPin) ? 1 : 0;
+        const axialInShear = jType === 1 && (isPin || Boolean(sp.axialInShear || sp.clevis));
         let f6 = sp.forces;
         if (!Array.isArray(f6) && solveRes?.ok && sp.member) {
           const mr = solveRes.members.find((m) => m.name === sp.member);
@@ -680,7 +683,16 @@ export function createStiffApi(ex) {
         const [P = 0, Vy = 0, Vz = 0, T = 0, My = 0, Mz = 0] = f6 || [0, 0, 0, 0, 0, 0];
         const b = i * 16;
         arr[b] = jType;
-        arr[b + 1] = P; arr[b + 2] = Vy; arr[b + 3] = Vz;
+        if (axialInShear) {
+          const vTotal = Math.hypot(P, Vy, Vz);
+          arr[b + 1] = 0;
+          arr[b + 2] = vTotal;
+          arr[b + 3] = 0;
+        } else {
+          arr[b + 1] = P;
+          arr[b + 2] = Vy;
+          arr[b + 3] = Vz;
+        }
         arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
         if (jType === 0) {
           const preset = typeof sp.weldGrade === 'string' ? Catalog.welds[sp.weldGrade] : null;
@@ -716,18 +728,35 @@ export function createStiffApi(ex) {
           });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
+          const count = Number(sp.count ?? sp.nBolts ?? (isPin ? 1 : 2));
+          const shearPlanes = Number(sp.shearPlanes ?? (isPin ? 2 : 1));
+          const threadsInShear = isPin
+            ? Boolean(sp.threadsInShear ?? false)
+            : Boolean(sp.threadsInShear ?? preset?.threadsInShear ?? true);
+          const plateThickMm = Number(sp.plateThickMm ?? 0);
           arr[b + 7] = Number(sp.diaMm ?? 12);
-          arr[b + 8] = Number(sp.count ?? sp.nBolts ?? 2);
-          arr[b + 9] = Number(sp.shearPlanes ?? 1);
+          arr[b + 8] = count;
+          arr[b + 9] = shearPlanes;
           arr[b + 10] = Number(sp.fUb ?? preset?.fUb ?? 827);
-          arr[b + 11] = (sp.threadsInShear ?? preset?.threadsInShear ?? true) ? 1 : 0;
-          arr[b + 12] = Number(sp.plateThickMm ?? 0);
+          arr[b + 11] = threadsInShear ? 1 : 0;
+          arr[b + 12] = plateThickMm;
           arr[b + 13] = Number(sp.plateFu ?? 400);
           arr[b + 14] = Number(sp.spacingMm ?? 0);
-          jMeta.push({ diaMm: Number(arr[b + 7].toFixed(2)), count: Math.round(arr[b + 8]), grade: sp.grade || null });
+          jMeta.push({
+            isPin,
+            axialInShear,
+            P,
+            Vy,
+            Vz,
+            diaMm: Number(arr[b + 7].toFixed(2)),
+            count: Math.round(arr[b + 8]),
+            shearPlanes: Math.round(arr[b + 9]),
+            grade: sp.grade || null,
+            plateThickMm,
+          });
         }
         labels.push(sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`));
-        types.push(jType === 0 ? 'weld' : 'bolt');
+        types.push(jType === 0 ? 'weld' : (isPin ? 'pin' : 'bolt'));
       }
       return withArena(ex, (a) => {
         const jIn = a.f64In(arr);
@@ -738,6 +767,12 @@ export function createStiffApi(ex) {
         const rj = outJ.read();
         const rs = outS.read();
         const jointWarnings = [];
+        const pinModeMap = {
+          bolt_shear: 'pin_shear',
+          bolt_tension: 'pin_tension',
+          bolt_combined: 'pin_combined',
+          bolt_bearing: 'pin_bearing',
+        };
         const joints = specs.map((_, i) => {
           const b = i * 6;
           const isWeld = types[i] === 'weld';
@@ -770,17 +805,29 @@ export function createStiffApi(ex) {
               capacityBasis: '0.6*FEXX nominal (AWS D1.1; minJointSF acts as ASD Omega)',
             };
           }
+          const jm = jMeta[i];
           const isBearing = base.mode === 'bolt_bearing';
+          const mode = jm.isPin ? (pinModeMap[base.mode] || base.mode) : base.mode;
+          // In blood_stiff check_joints, P > 0 is compression and produces zero bolt tension (max(0, -P)).
+          if (!jm.isPin && !jm.axialInShear && jm.P > 10 && Math.hypot(jm.Vy, jm.Vz) < Math.abs(jm.P) * 0.05 && base.demandMpa < 0.05) {
+            jointWarnings.push(`Bolt joint "${labels[i]}" carries axial compression (P=${jm.P.toFixed(1)} N) with negligible shear (V=${Math.hypot(jm.Vy, jm.Vz).toFixed(1)} N) and near-zero reported stress (${base.demandMpa.toFixed(3)} MPa). For pinned compression struts or clevises where axial load loads the pin in shear, use type: "pin" or axialInShear: true.`);
+          }
           return {
             ...base,
+            mode,
             auxStressMpa: rj[b + 5],
             ...(isBearing ? {
               bearingStressMpa: Number(rj[b].toFixed(2)),
               shearStressMpa: Number(rj[b + 5].toFixed(2)),
             } : {}),
-            diaMm: jMeta[i].diaMm,
-            count: jMeta[i].count,
-            grade: jMeta[i].grade,
+            diaMm: jm.diaMm,
+            count: jm.count,
+            grade: jm.grade,
+            ...(jm.isPin || jm.axialInShear ? {
+              axialInShear: true,
+              shearPlanes: jm.shearPlanes,
+            } : {}),
+            ...(jm.isPin && jm.plateThickMm > 0 ? { plateThickMm: jm.plateThickMm } : {}),
           };
         });
         const govIdx = Math.round(rs[2]);
@@ -1053,12 +1100,20 @@ export function createStiffApi(ex) {
     }
   }
 
-  const optimizeCutList = (items, stockLen, kerf = 3.2) => {
+  const optimizeCutList = (items, stockLen, kerf = 3.2, opts = {}) => {
     if (!(Number.isFinite(stockLen) && stockLen > 0)) {
       throw new Error(`optimizeCutList stockLen must be > 0 (got ${stockLen}).`);
     }
     if (!(Number.isFinite(kerf) && kerf >= 0)) {
       throw new Error(`optimizeCutList kerf must be >= 0 (got ${kerf}).`);
+    }
+    const endTrim = Number(opts?.endTrim ?? 0);
+    if (!(Number.isFinite(endTrim) && endTrim >= 0)) {
+      throw new Error(`optimizeCutList endTrim must be >= 0 (got ${opts?.endTrim}).`);
+    }
+    const effectiveStockLen = stockLen - endTrim;
+    if (!(effectiveStockLen > 0)) {
+      throw new Error(`optimizeCutList usable stockLen (stockLen=${stockLen} - endTrim=${endTrim} = ${effectiveStockLen}) must be > 0.`);
     }
     const lens = items.map((x, i) => {
       const len = typeof x === 'number' ? x : x.length;
@@ -1066,24 +1121,47 @@ export function createStiffApi(ex) {
       if (!(Number.isFinite(len) && len > 0)) {
         throw new Error(`optimizeCutList item "${lbl}" has invalid length ${len} (must be > 0).`);
       }
-      if (len > stockLen) {
+      if (len > effectiveStockLen) {
+        if (endTrim > 0) {
+          throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds usable stockLen=${effectiveStockLen} mm (stockLen=${stockLen} mm - endTrim=${endTrim} mm). Split the member or use longer stock.`);
+        }
         throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds stockLen=${stockLen} mm. Split the member or use longer stock.`);
       }
       return len;
     });
     if (lens.length === 0) {
-      return { stockLen, kerf, sticksUsed: 0, totalStockLen: 0, totalUsedLen: 0, wastePct: 0, sticks: [] };
+      return {
+        stockLen,
+        kerf,
+        ...(endTrim > 0 ? { endTrim, usableStockLen: effectiveStockLen } : {}),
+        sticksUsed: 0,
+        totalStockLen: 0,
+        totalUsedLen: 0,
+        wastePct: 0,
+        sticks: [],
+      };
     }
     return withArena(ex, (a) => {
       const cIn = a.f64In(lens);
       const sticks = a.u32Out(lens.length);
       const sum = a.f64Out(4);
-      const ok = ex.stiff_optimize_cutlist(cIn.ptr, cIn.len, stockLen, kerf, sticks.ptr, sticks.len, sum.ptr, sum.len) >>> 0;
-      if (!ok) throw new Error('optimizeCutList failed (check cut lengths <= stockLen)');
+      const ok = ex.stiff_optimize_cutlist(cIn.ptr, cIn.len, effectiveStockLen, kerf, sticks.ptr, sticks.len, sum.ptr, sum.len) >>> 0;
+      if (!ok) {
+        throw new Error(endTrim > 0 ? 'optimizeCutList failed (check cut lengths <= stockLen - endTrim)' : 'optimizeCutList failed (check cut lengths <= stockLen)');
+      }
       const sIdx = sticks.read();
       const s = sum.read();
       const numSticks = Math.round(s[0]);
-      const packed = Array.from({ length: numSticks }, (_, i) => ({ stick: i + 1, stockLen, cuts: [], used: 0, kerfLoss: 0, rem: stockLen }));
+      const packed = Array.from({ length: numSticks }, (_, i) => ({
+        stick: i + 1,
+        stockLen,
+        ...(endTrim > 0 ? { endTrim } : {}),
+        cuts: [],
+        used: 0,
+        kerfLoss: 0,
+        rem: effectiveStockLen,
+        ...(endTrim > 0 ? { rawRem: stockLen } : {}),
+      }));
       items.forEach((item, i) => {
         const entry = typeof item === 'number' ? { label: `Part ${i + 1}`, length: item, miterStart: 0, miterEnd: 0 } : item;
         const bin = packed[sIdx[i]];
@@ -1091,15 +1169,22 @@ export function createStiffApi(ex) {
         bin.cuts.push(entry);
         bin.used += entry.length;
         bin.kerfLoss += kCost;
-        bin.rem = Math.max(0, stockLen - bin.used - bin.kerfLoss);
+        bin.rem = Math.max(0, effectiveStockLen - bin.used - bin.kerfLoss);
+        if (endTrim > 0) {
+          bin.rawRem = Math.max(0, stockLen - bin.used - bin.kerfLoss);
+        }
       });
+      const totalStockLen = numSticks * stockLen;
+      const totalUsedLen = lens.reduce((acc, v) => acc + v, 0);
+      const wastePct = totalStockLen > 0 ? ((totalStockLen - totalUsedLen) / totalStockLen) * 100 : 0;
       return {
         stockLen,
         kerf,
+        ...(endTrim > 0 ? { endTrim, usableStockLen: effectiveStockLen } : {}),
         sticksUsed: numSticks,
-        totalStockLen: s[1],
-        totalUsedLen: s[2],
-        wastePct: s[3],
+        totalStockLen,
+        totalUsedLen,
+        wastePct,
         sticks: packed,
       };
     });

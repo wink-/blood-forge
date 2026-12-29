@@ -1,5 +1,5 @@
 {
-  "version": "0.13.3",
+  "version": "0.14.0",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -261,6 +261,11 @@
           "type": "length",
           "default": 3.2
         },
+        "endTrim": {
+          "type": "length",
+          "default": 0,
+          "note": "Total end-trim deducted per stock length before packing."
+        },
         "sheetGap": {
           "type": "length",
           "default": null,
@@ -379,6 +384,11 @@
           "type": "length",
           "default": 3.2
         },
+        "endTrim": {
+          "type": "length",
+          "default": 0,
+          "note": "Total end-trim deducted per stock length before packing."
+        },
         "combos": {
           "type": "Array<{name, factors}> | Record<string, number|Record<string, number>>",
           "default": "{ Dead: 1.0, Payload: dynFactor }"
@@ -494,6 +504,11 @@
         "kerf": {
           "type": "length",
           "default": 3.2
+        },
+        "endTrim": {
+          "type": "length",
+          "default": 0,
+          "note": "Total end-trim deducted per stock length before packing."
         },
         "joints": {
           "type": "Array<JointSpec>",
@@ -620,9 +635,9 @@
           "default": null
         },
         "joints": {
-          "type": "Array<{label?, type:\"weld\"|\"bolt\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>",
+          "type": "Array<{label?, type:\"weld\"|\"bolt\"|\"pin\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?}>",
           "default": null,
-          "note": "b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo."
+          "note": "b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX. For clevis/pinned struts, use type:\"pin\" or axialInShear:true to route axial force into shear."
         },
         "stockLen": {
           "type": "length",
@@ -641,6 +656,11 @@
         "kerf": {
           "type": "length",
           "default": 3.2
+        },
+        "endTrim": {
+          "type": "length",
+          "default": 0,
+          "note": "Total end-trim deducted per stock length before packing."
         },
         "minSafetyFactor": {
           "type": "number",
@@ -723,7 +743,7 @@
       }
     },
     "assembly": {
-      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.",
+      "description": "General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:\"boolean\", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional fea/poses/cutList/sheetNest/polyNest.",
       "params": {
         "title": {
           "type": "string",
@@ -734,12 +754,22 @@
           "default": "generic"
         },
         "parts": {
-          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
+          "type": "Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y. Accepts profile: \"circle\" | \"teardrop\" | \"roundedRect\" | [[x,y],...] | [[[x,y],...]] (or rings: [[x,y],...] | [[[x,y],...]]). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0 or blind:true for blind tapered apex with 0 flat cap overhang). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating)."
+          "note": "shape:\"extrude\" extrudes along +Y (profile: \"circle\"|\"teardrop\"|\"roundedRect\"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. feaMember/feaMembers map solids to fea members."
+        },
+        "fea": {
+          "type": "{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}",
+          "default": null,
+          "note": "Optional 3D FEA solved with assembly; joints accept type:\"weld\"|\"bolt\"|\"pin\" and axialInShear."
+        },
+        "poses": {
+          "type": "Record<string, Record<string, {pivot?, rotate?, translate?, visible?, hidden?}>>",
+          "default": null,
+          "note": "Named rigid-body pose checks (pivot: [x,y,z]|\"center\")."
         },
         "cutList": {
-          "type": "{items, stockLen, kerf?}",
+          "type": "{items, stockLen, kerf?, endTrim?}",
           "default": null
         },
         "sheetNest": {

@@ -135,6 +135,77 @@ export function parseAngleDeg(val, fallback = 0) {
   return num;
 }
 
+function _unGcd(a, b) {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+function _unFmtMmNum(mm, decimalsMm = 0) {
+  const v = Number(mm);
+  const n = Number.isFinite(v) ? v : 0;
+  const d = Number.isFinite(Number(decimalsMm)) && Number(decimalsMm) >= 0
+    ? Math.min(6, Math.round(Number(decimalsMm)))
+    : 0;
+  const rounded = d === 0 ? Math.round(n) : Number(n.toFixed(d));
+  return String(Object.is(rounded, -0) || rounded === 0 ? 0 : rounded);
+}
+
+export function formatInchesFrac(mm, denom = 16) {
+  const v = Number(mm);
+  if (!Number.isFinite(v) || Math.abs(v) < 1e-9) return '0"';
+  const d = Number.isFinite(Number(denom)) && Number(denom) >= 1 ? Math.round(Number(denom)) : 16;
+  const absInches = Math.abs(v) / 25.4;
+  const totalTicks = Math.round(absInches * d);
+  if (totalTicks === 0) return '0"';
+  const sign = v < 0 ? '-' : '';
+  const whole = Math.floor(totalTicks / d);
+  const rem = totalTicks % d;
+  if (rem === 0) return `${sign}${whole}"`;
+  const g = _unGcd(rem, d);
+  const num = rem / g;
+  const den = d / g;
+  if (whole === 0) return `${sign}${num}/${den}"`;
+  return `${sign}${whole}-${num}/${den}"`;
+}
+
+export function formatLength(mm, opts = {}) {
+  const unitMode = opts?.units || 'mm';
+  const fractionDenom = opts?.fractionDenom ?? 16;
+  const decimalsMm = opts?.decimalsMm ?? 0;
+  const compact = Boolean(opts?.compact);
+  if (unitMode === 'in_frac') {
+    return formatInchesFrac(mm, fractionDenom);
+  }
+  const mmStr = `${_unFmtMmNum(mm, decimalsMm)}${compact ? 'mm' : ' mm'}`;
+  if (unitMode === 'both') {
+    return `${mmStr} (${formatInchesFrac(mm, fractionDenom)})`;
+  }
+  return mmStr;
+}
+
+export function formatDimPair(w, h, opts = {}) {
+  const unitMode = opts?.units || 'mm';
+  const fractionDenom = opts?.fractionDenom ?? 16;
+  const decimalsMm = opts?.decimalsMm ?? 0;
+  const compact = Boolean(opts?.compact);
+  const sep = compact ? '×' : ' × ';
+  if (unitMode === 'in_frac') {
+    return `${formatInchesFrac(w, fractionDenom)}${sep}${formatInchesFrac(h, fractionDenom)}`;
+  }
+  const mmPair = `${_unFmtMmNum(w, decimalsMm)}${sep}${_unFmtMmNum(h, decimalsMm)}${compact ? 'mm' : ' mm'}`;
+  if (unitMode === 'both') {
+    const inPair = `${formatInchesFrac(w, fractionDenom)}${sep}${formatInchesFrac(h, fractionDenom)}`;
+    return `${mmPair} (${inPair})`;
+  }
+  return mmPair;
+}
+
 export function formatMmImperial(mm) {
   const v = Number.isFinite(mm) ? mm : 0;
   const inches = v / 25.4;
@@ -146,5 +217,8 @@ export const units = {
   parseMassKg,
   parseForceN,
   parseAngleDeg,
+  formatInchesFrac,
+  formatLength,
+  formatDimPair,
   formatMmImperial,
 };

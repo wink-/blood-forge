@@ -1,6 +1,8 @@
 // Zero-dependency shop-ready fabrication packet Markdown renderer (`README_SHOP.md`).
 // All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
 
+import { formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
+
 function _pkEsc(s) {
   return String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
@@ -49,8 +51,54 @@ function _pkCompactSpec(val, key = '') {
   return val;
 }
 
-export function renderShopMarkdown(report, spec = null) {
+export function renderShopMarkdown(report, spec = null, opts = {}) {
   const r = report || {};
+  const unitMode = (opts?.units === 'mm' || opts?.units === 'in_frac' || opts?.units === 'both')
+    ? opts.units
+    : null;
+  const fracDenom = Number.isFinite(Number(opts?.fractionDenom)) && Number(opts.fractionDenom) >= 1
+    ? Math.round(Number(opts.fractionDenom))
+    : 16;
+  const fmtLen = (mm, decimalsMm = 0) => {
+    const n = Number(mm);
+    if (!Number.isFinite(n)) return '—';
+    if (!unitMode) return _pkFmtMmIn(n);
+    return formatLength(n, { units: unitMode, fractionDenom: fracDenom, decimalsMm });
+  };
+  const fmtSize3 = (arr) => {
+    if (!Array.isArray(arr)) return '—';
+    if (!unitMode) return arr.map((n) => Number(n).toFixed(1)).join(' × ');
+    if (unitMode === 'in_frac') return arr.map((n) => formatInchesFrac(Number(n), fracDenom)).join(' × ');
+    const mmStr = arr.map((n) => Number(n).toFixed(1)).join(' × ');
+    if (unitMode === 'both') {
+      const inStr = arr.map((n) => formatInchesFrac(Number(n), fracDenom)).join(' × ');
+      return `${mmStr} mm (${inStr})`;
+    }
+    return mmStr;
+  };
+  const fmtPair = (w, h, decimalsMm = 1) => {
+    if (!unitMode) return `${Number(w).toFixed(decimalsMm)} × ${Number(h).toFixed(decimalsMm)}`;
+    if (unitMode === 'in_frac') return formatDimPair(Number(w), Number(h), { units: 'in_frac', fractionDenom: fracDenom });
+    if (unitMode === 'both') {
+      return `${Number(w).toFixed(decimalsMm)} × ${Number(h).toFixed(decimalsMm)} mm (${formatDimPair(Number(w), Number(h), { units: 'in_frac', fractionDenom: fracDenom })})`;
+    }
+    return `${Number(w).toFixed(decimalsMm)} × ${Number(h).toFixed(decimalsMm)}`;
+  };
+  const fmtDimsStr = (dims) => {
+    if (Array.isArray(dims) && dims.length > 0) return fmtSize3(dims);
+    if (typeof dims === 'string' && dims.trim()) {
+      const m = dims.trim().match(/^(-?\d+(?:\.\d+)?)\s*[×x]\s*(-?\d+(?:\.\d+)?)\s*[×x]\s*(-?\d+(?:\.\d+)?)(?:\s*mm)?$/i);
+      if (m && unitMode === 'in_frac') {
+        return [m[1], m[2], m[3]].map((v) => formatInchesFrac(Number(v), fracDenom)).join(' × ');
+      }
+      if (m && unitMode === 'both') {
+        const inStr = [m[1], m[2], m[3]].map((v) => formatInchesFrac(Number(v), fracDenom)).join(' × ');
+        return `${m[1]} × ${m[2]} × ${m[3]} mm (${inStr})`;
+      }
+      return dims.trim();
+    }
+    return '—';
+  };
   const title = r.title || spec?.title || 'blood-forge Build';
   const domain = r.domain || spec?.kind || 'generic';
   const ok = Boolean(r.ok);
@@ -95,10 +143,14 @@ export function renderShopMarkdown(report, spec = null) {
       }
     }
     if (Number.isFinite(minX)) {
-      lines.push(`- **Envelope (X × Y × Z):** ${_pkFmtMmIn(maxX - minX)} × ${_pkFmtMmIn(maxY - minY)} × ${_pkFmtMmIn(maxZ - minZ)}`);
+      lines.push(`- **Envelope (X × Y × Z):** ${fmtLen(maxX - minX)} × ${fmtLen(maxY - minY)} × ${fmtLen(maxZ - minZ)}`);
     }
   } else if (metrics.dimensionsMm) {
-    lines.push(`- **Dimensions:** ${metrics.dimensionsMm} mm`);
+    if (unitMode === 'in_frac' || unitMode === 'both') {
+      lines.push(`- **Dimensions:** ${fmtDimsStr(metrics.dimensionsMm)}`);
+    } else {
+      lines.push(`- **Dimensions:** ${metrics.dimensionsMm} mm`);
+    }
   }
 
   const watertight = metrics.watertight !== undefined ? metrics.watertight : (r.partReports ? r.partReports.every((p) => p.isManifold) : null);
@@ -107,10 +159,10 @@ export function renderShopMarkdown(report, spec = null) {
   }
   lines.push(`- **3D Interference Pairs:** ${interCount === 0 ? '0 (Clear)' : `${interCount} (CHECK)`}`);
   if (_pkIsNum(metrics.shelfClearHeightMm)) {
-    lines.push(`- **Shelf Clear Height (\`shelfClearHeightMm\`):** ${_pkFmtMmIn(metrics.shelfClearHeightMm)}`);
+    lines.push(`- **Shelf Clear Height (\`shelfClearHeightMm\`):** ${fmtLen(metrics.shelfClearHeightMm)}`);
   }
   if (_pkIsNum(metrics.toeKickHeightMm)) {
-    lines.push(`- **Toe-Kick Height (\`toeKickHeightMm\`):** ${_pkFmtMmIn(metrics.toeKickHeightMm)}`);
+    lines.push(`- **Toe-Kick Height (\`toeKickHeightMm\`):** ${fmtLen(metrics.toeKickHeightMm)}`);
   }
   lines.push('');
 
@@ -153,12 +205,13 @@ export function renderShopMarkdown(report, spec = null) {
 
   // Parts & Callout Index (matches exploded blueprint callout numbering 1..N)
   if (Array.isArray(r.partsSummary) && r.partsSummary.length > 0 && r.partsSummary.length <= 60) {
+    const sizeCol = unitMode === 'in_frac' ? 'Size (in)' : (unitMode === 'both' ? 'Size' : 'Size (mm)');
     lines.push('## Parts & Callout Index');
     lines.push('');
-    lines.push('| # | Part | Material | Size (mm) | Vol (cm³) |');
+    lines.push(`| # | Part | Material | ${sizeCol} | Vol (cm³) |`);
     lines.push('| ---: | --- | --- | --- | ---: |');
     r.partsSummary.forEach((p, idx) => {
-      const sz = Array.isArray(p.size) ? p.size.map((n) => Number(n).toFixed(1)).join(' × ') : '—';
+      const sz = fmtSize3(p.size);
       const refTag = p.exportable === false ? ' *(ref)*' : '';
       lines.push(`| ${idx + 1} | \`${_pkEsc(p.name)}\`${refTag} | ${_pkEsc(p.material || 'generic')} | ${sz} | ${p.volumeCm3 !== undefined ? Number(p.volumeCm3).toFixed(2) : '—'} |`);
     });
@@ -217,8 +270,9 @@ export function renderShopMarkdown(report, spec = null) {
         const hasPlateThick = joints.joints.some((jt) => _pkIsNum(jt.plateThickMm));
         const hasMinWall = joints.joints.some((jt) => _pkIsNum(jt.minConnectedWallMm));
         const hasWeld = joints.joints.some((jt) => jt.type === 'weld');
+        const hasPin = joints.joints.some((jt) => jt.type === 'pin');
         lines.push('');
-        lines.push('### Joint Checks (Weld Throat / Bolt Shear & Bearing)');
+        lines.push('### Joint Checks (Weld Throat / Bolt & Pin Shear / Bearing)');
         lines.push('');
         const cols = ['Joint', 'Type', 'Mode'];
         const align = ['---', '---', '---'];
@@ -239,6 +293,9 @@ export function renderShopMarkdown(report, spec = null) {
               specParts.push(`${jt.legMm}mm ${jt.pattern || 'all_around'}${jt.weldGrade ? ` ${jt.weldGrade}` : ''}`);
             } else if (jt.type === 'bolt' && jt.diaMm !== undefined) {
               specParts.push(`${jt.count || 1}×Ø${jt.diaMm}mm ${jt.grade || ''}`.trim());
+            } else if (jt.type === 'pin' && jt.diaMm !== undefined) {
+              const spTxt = _pkIsNum(jt.shearPlanes) ? ` (${jt.shearPlanes}-shear)` : '';
+              specParts.push(`${jt.count || 1}×Ø${jt.diaMm}mm pin${spTxt}${jt.grade ? ` ${jt.grade}` : ''}`.trim());
             }
             if (_pkIsNum(jt.plateThickMm)) specParts.push(`plate ${Number(jt.plateThickMm)}mm`);
             if (_pkIsNum(jt.minConnectedWallMm)) specParts.push(`min wall ${Number(jt.minConnectedWallMm).toFixed(2)}mm`);
@@ -258,7 +315,7 @@ export function renderShopMarkdown(report, spec = null) {
           notes.push('Connected member minimum wall thickness (`minConnectedWallMm`) and plate thickness (`plateThickMm`) are listed in Spec when present.');
         }
         if (hasShearCol) {
-          notes.push('Bolt/joint shear stress (`shearStressMpa`) is shown separately in Shear (MPa).');
+          notes.push(`${hasPin ? 'Bolt/pin/joint' : 'Bolt/joint'} shear stress (\`shearStressMpa\`) is shown separately in Shear (MPa).`);
         }
         if (notes.length > 0) {
           lines.push('');
@@ -267,6 +324,31 @@ export function renderShopMarkdown(report, spec = null) {
       }
     } else {
       lines.push(`- **Solve Status:** \`${r.fea.status || 'FAILED'}\` — ${_pkEsc(r.fea.diagnostic?.hint || 'Check supports and sections.')}`);
+    }
+    lines.push('');
+  }
+
+  // Mechanism Poses
+  const poseSource = (r.poseSummary && typeof r.poseSummary === 'object' && Object.keys(r.poseSummary).length > 0)
+    ? r.poseSummary
+    : ((r.poses && typeof r.poses === 'object' && Object.keys(r.poses).length > 0) ? r.poses : null);
+  if (poseSource) {
+    const poseDimCol = unitMode === 'in_frac' ? 'Dimensions (in)' : (unitMode === 'both' ? 'Dimensions' : 'Dimensions (mm)');
+    lines.push('## Mechanism Poses');
+    lines.push('');
+    lines.push(`| Pose | ${poseDimCol} | Interference Pairs | Status |`);
+    lines.push('| --- | --- | --- | :---: |');
+    for (const [poseName, pInfo] of Object.entries(poseSource)) {
+      const pObj = pInfo || {};
+      const pInters = Array.isArray(pObj.interferences) ? pObj.interferences : [];
+      const pInterCount = _pkIsNum(pObj.interferenceCount) ? Number(pObj.interferenceCount) : pInters.length;
+      const pOk = pObj.ok !== undefined ? Boolean(pObj.ok) : pInterCount === 0;
+      const pStatus = pOk && pInterCount === 0 ? 'PASS' : 'CHECK';
+      const pDims = fmtDimsStr(pObj.dimensionsMm);
+      const interLabel = pInterCount === 0
+        ? '0 (Clear)'
+        : `${pInterCount}${pInters.length > 0 ? ` (${pInters.slice(0, 2).map((it) => `${it.partA}×${it.partB}`).join(', ')}${pInters.length > 2 ? ', …' : ''})` : ''}`;
+      lines.push(`| \`${_pkEsc(poseName)}\` | ${_pkEsc(pDims)} | ${_pkEsc(interLabel)} | ${pStatus} |`);
     }
     lines.push('');
   }
@@ -307,7 +389,7 @@ export function renderShopMarkdown(report, spec = null) {
     lines.push('');
     const bedParts = [];
     if (_pkIsNum(pb.bedW) && _pkIsNum(pb.bedD)) {
-      bedParts.push(`**Bed Size:** ${_pkFmtMmIn(pb.bedW)} × ${_pkFmtMmIn(pb.bedD)}`);
+      bedParts.push(`**Bed Size:** ${fmtLen(pb.bedW)} × ${fmtLen(pb.bedD)}`);
     }
     if (_pkIsNum(pb.platesUsed)) {
       bedParts.push(`**Plates Used:** ${pb.platesUsed}${pb.fitsSinglePlate === false ? ' (multi-plate)' : ''}`);
@@ -376,9 +458,15 @@ export function renderShopMarkdown(report, spec = null) {
   // 1D Cut-List
   if (r.cutList && Array.isArray(r.cutList.sticks) && r.cutList.sticks.length > 0) {
     const cl = r.cutList;
-    lines.push(`## 1D Stock Cut-List (${cl.sticksUsed} sticks · ${cl.wastePct.toFixed(1)}% waste @ ${cl.kerf} mm kerf)`);
+    const clKerfStr = unitMode
+      ? formatLength(cl.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 })
+      : `${cl.kerf} mm`;
+    lines.push(`## 1D Stock Cut-List (${cl.sticksUsed} sticks · ${cl.wastePct.toFixed(1)}% waste @ ${clKerfStr} kerf)`);
     lines.push('');
-    lines.push(`Stock length: ${_pkFmtMmIn(cl.stockLen)}`);
+    const clTrimNote = (_pkIsNum(cl.endTrim) && Number(cl.endTrim) > 0)
+      ? ` · End trim: ${fmtLen(cl.endTrim, 1)}`
+      : '';
+    lines.push(`Stock length: ${fmtLen(cl.stockLen)}${clTrimNote}`);
     if (domain === 'steel_frame') {
       lines.push('*Lengths are node-to-node centerlines; deduct half-width or add cope/miter allowance at intersecting joints.*');
     }
@@ -387,9 +475,10 @@ export function renderShopMarkdown(report, spec = null) {
       const secTag = st.section ? ` [${st.section}]` : '';
       const cutsStr = (st.cuts || []).map((c) => {
         const mit = (c.miterStart || c.miterEnd) ? ` [${c.miterStart || 0}°/${c.miterEnd || 0}°]` : '';
-        return `${c.label}: ${Math.round(c.length)} mm${mit}`;
+        return `${c.label}: ${unitMode ? fmtLen(c.length) : `${Math.round(c.length)} mm`}${mit}`;
       }).join(' · ');
-      lines.push(`- **Stick #${st.stick}${secTag}** (rem ${Math.round(st.rem)} mm): ${cutsStr}`);
+      const remStr = unitMode ? fmtLen(st.rem) : `${Math.round(st.rem)} mm`;
+      lines.push(`- **Stick #${st.stick}${secTag}** (rem ${remStr}): ${cutsStr}`);
     }
     lines.push('');
   }
@@ -399,10 +488,15 @@ export function renderShopMarkdown(report, spec = null) {
     const sn = r.sheetNest;
     lines.push(`## 2D Sheet-Goods Nesting (${sn.sheetsUsed} sheet${sn.sheetsUsed === 1 ? '' : 's'} · ${sn.wastePct.toFixed(1)}% waste)`);
     lines.push('');
-    const gapLabel = (r.cutList && Number.isFinite(r.cutList.kerf) && Math.abs(Number(sn.kerf) - Number(r.cutList.kerf)) > 1e-6)
-      ? `Sheet Gap: ${sn.kerf} mm`
-      : `Kerf: ${sn.kerf} mm`;
-    lines.push(`Sheet size: ${_pkFmtMmIn(sn.sheetW)} × ${_pkFmtMmIn(sn.sheetH)} · ${gapLabel} · Margin: ${sn.margin} mm`);
+    const isDiffGap = r.cutList && Number.isFinite(r.cutList.kerf) && Math.abs(Number(sn.kerf) - Number(r.cutList.kerf)) > 1e-6;
+    const snKerfStr = unitMode
+      ? formatLength(sn.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 })
+      : `${sn.kerf} mm`;
+    const gapLabel = isDiffGap ? `Sheet Gap: ${snKerfStr}` : `Kerf: ${snKerfStr}`;
+    const marginStr = unitMode
+      ? formatLength(sn.margin, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 1 })
+      : `${sn.margin} mm`;
+    lines.push(`Sheet size: ${fmtLen(sn.sheetW)} × ${fmtLen(sn.sheetH)} · ${gapLabel} · Margin: ${marginStr}`);
     if (r.dxfExportMeta && typeof r.dxfExportMeta === 'object') {
       const m = r.dxfExportMeta;
       const dxfParts = [`kerf=${m.kerf ?? 0} mm`, `toolRadius=${m.toolRadius ?? 0} mm`, `dogbone=${m.dogbone || 'none'}`];
@@ -411,13 +505,23 @@ export function renderShopMarkdown(report, spec = null) {
       lines.push(`- **DXF Toolpath:** ${dxfParts.join(' · ')}`);
     }
     lines.push('');
+    const snXCol = unitMode === 'in_frac' ? 'X (in)' : (unitMode === 'both' ? 'X' : 'X (mm)');
+    const snYCol = unitMode === 'in_frac' ? 'Y (in)' : (unitMode === 'both' ? 'Y' : 'Y (mm)');
+    const snWHCol = unitMode === 'in_frac' ? 'W × H (in)' : (unitMode === 'both' ? 'W × H' : 'W × H (mm)');
     for (const sh of sn.sheets) {
       lines.push(`### Sheet #${sh.sheet} (${sh.wastePct.toFixed(1)}% waste)`);
       lines.push('');
-      lines.push('| Part | X (mm) | Y (mm) | W × H (mm) | Rotated |');
+      lines.push(`| Part | ${snXCol} | ${snYCol} | ${snWHCol} | Rotated |`);
       lines.push('| --- | ---: | ---: | --- | :---: |');
       for (const p of (sh.placements || [])) {
-        lines.push(`| ${_pkEsc(p.label)} | ${p.x.toFixed(1)} | ${p.y.toFixed(1)} | ${p.width.toFixed(1)} × ${p.height.toFixed(1)} | ${p.rotated ? 'Yes' : 'No'} |`);
+        const px = unitMode === 'in_frac'
+          ? formatInchesFrac(p.x, fracDenom)
+          : (unitMode === 'both' ? `${p.x.toFixed(1)} mm (${formatInchesFrac(p.x, fracDenom)})` : p.x.toFixed(1));
+        const py = unitMode === 'in_frac'
+          ? formatInchesFrac(p.y, fracDenom)
+          : (unitMode === 'both' ? `${p.y.toFixed(1)} mm (${formatInchesFrac(p.y, fracDenom)})` : p.y.toFixed(1));
+        const pwh = fmtPair(p.width, p.height, 1);
+        lines.push(`| ${_pkEsc(p.label)} | ${px} | ${py} | ${pwh} | ${p.rotated ? 'Yes' : 'No'} |`);
       }
       lines.push('');
     }

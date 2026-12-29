@@ -34,3 +34,4 @@ export {
   createRenderApi,
   instantiateKernel,
 } from './forge.mjs';
+export { formatInchesFrac, formatLength, formatDimPair } from './units.mjs';

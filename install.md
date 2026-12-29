@@ -109,6 +109,7 @@ Installing `SKILL.md` teaches the agent the closed-loop `design → review → p
     -o ~/.claude/skills/blood-forge/SKILL.md
   ```
 - **Other agents:** Save https://wink-.github.io/blood-forge/SKILL.md into the host's skills/rules directory, or point the agent to https://wink-.github.io/blood-forge/llms.txt.
+- **Windows PowerShell note:** In Windows PowerShell 5.1, bare `curl` aliases `Invoke-WebRequest` and rejects flags like `-fsSL`. Use `curl.exe -fsSL` or `Invoke-RestMethod` instead (e.g., `New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\blood-forge" | Out-Null; curl.exe -fsSL https://wink-.github.io/blood-forge/SKILL.md -o "$HOME\.gemini\config\skills\blood-forge\SKILL.md"` or `Invoke-RestMethod https://wink-.github.io/blood-forge/SKILL.md -OutFile "$HOME\.gemini\config\skills\blood-forge\SKILL.md"`).
 
 ---
 

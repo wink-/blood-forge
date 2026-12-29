@@ -321,6 +321,30 @@ export function createPolyApi(ex, Catalog = null) {
     }
   }
 
+  function normalizeFeaMembers(value) {
+    if (value === null || value === undefined) return [];
+    const list = Array.isArray(value) ? value : [value];
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+    return out;
+  }
+
+  function mergeSolidMeta(base, override) {
+    if (!override) return base;
+    const merged = { ...base, ...override };
+    if (override.feaMember !== undefined && override.feaMembers === undefined) {
+      delete merged.feaMembers;
+    }
+    return merged;
+  }
+
   class Solid {
     constructor(verts, tris, meta = {}) {
       this.verts = verts instanceof Float64Array ? verts : Float64Array.from(verts);
@@ -335,22 +359,30 @@ export function createPolyApi(ex, Catalog = null) {
       if (Array.isArray(meta.modifierHistory) && meta.modifierHistory.length > 0) {
         this.modifierHistory = meta.modifierHistory.map((m) => ({ ...m }));
       }
+      const feaList = normalizeFeaMembers(meta.feaMembers !== undefined ? meta.feaMembers : meta.feaMember);
+      if (feaList.length > 0) this.feaMembers = feaList;
     }
-    withMeta(meta) {
-      const mergedSlicer = meta.slicerMeta !== undefined
-        ? (meta.slicerMeta ? { ...(this.slicerMeta || {}), ...meta.slicerMeta } : undefined)
+    withMeta(meta = {}) {
+      const m = meta || {};
+      const mergedSlicer = m.slicerMeta !== undefined
+        ? (m.slicerMeta ? { ...(this.slicerMeta || {}), ...m.slicerMeta } : undefined)
         : this.slicerMeta;
-      const mergedModifier = meta.modifierInfo !== undefined ? meta.modifierInfo : this.modifierInfo;
-      const mergedHistory = meta.modifierHistory !== undefined ? meta.modifierHistory : this.modifierHistory;
+      const mergedModifier = m.modifierInfo !== undefined ? m.modifierInfo : this.modifierInfo;
+      const mergedHistory = m.modifierHistory !== undefined ? m.modifierHistory : this.modifierHistory;
+      const hasFeaOverride = m.feaMembers !== undefined || m.feaMember !== undefined;
+      const mergedFea = hasFeaOverride
+        ? normalizeFeaMembers(m.feaMembers !== undefined ? m.feaMembers : m.feaMember)
+        : normalizeFeaMembers(this.feaMembers);
       return new Solid(this.verts, this.tris, {
-        name: meta.name ?? this.name,
-        color: meta.color ?? this.color,
-        roughness: meta.roughness ?? this.roughness,
-        metalness: meta.metalness ?? this.metalness,
-        material: meta.material ?? this.material,
+        name: m.name ?? this.name,
+        color: m.color ?? this.color,
+        roughness: m.roughness ?? this.roughness,
+        metalness: m.metalness ?? this.metalness,
+        material: m.material ?? this.material,
         ...(mergedSlicer ? { slicerMeta: mergedSlicer } : {}),
         ...(mergedModifier ? { modifierInfo: mergedModifier } : {}),
         ...(Array.isArray(mergedHistory) && mergedHistory.length > 0 ? { modifierHistory: mergedHistory } : {}),
+        ...(mergedFea.length > 0 ? { feaMembers: mergedFea } : {}),
       });
     }
     withSlicerMeta(slicerMeta) {
@@ -532,12 +564,22 @@ export function createPolyApi(ex, Catalog = null) {
         tOff += s.tris.length;
         vBase += s.verts.length / 3;
       }
-      return new Solid(verts, tris, meta);
+      const m = meta || {};
+      const mergedFea = (m.feaMembers === undefined && m.feaMember === undefined)
+        ? normalizeFeaMembers(list.flatMap((s) => s.feaMembers || []))
+        : [];
+      const outMeta = mergedFea.length > 0 ? { ...m, feaMembers: mergedFea } : m;
+      return new Solid(verts, tris, outMeta);
     }
     static unionAll(solids, meta = {}) {
       let layer = (solids || []).filter((s) => s && s.tris && s.tris.length > 0);
-      if (layer.length === 0) return new Solid(new Float64Array(0), new Uint32Array(0), meta);
-      if (layer.length === 1) return layer[0].withMeta(meta);
+      const m = meta || {};
+      const mergedFea = (m.feaMembers === undefined && m.feaMember === undefined)
+        ? normalizeFeaMembers(layer.flatMap((s) => s.feaMembers || []))
+        : [];
+      const outMeta = mergedFea.length > 0 ? { ...m, feaMembers: mergedFea } : m;
+      if (layer.length === 0) return new Solid(new Float64Array(0), new Uint32Array(0), outMeta);
+      if (layer.length === 1) return layer[0].withMeta(outMeta);
       const isDisjoint = (a, b, tol = 1e-4) => (
         a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol ||
         a.max[1] < b.min[1] - tol || b.max[1] < a.min[1] - tol ||
@@ -558,7 +600,7 @@ export function createPolyApi(ex, Catalog = null) {
         }
         layer = next;
       }
-      return layer[0].withMeta(meta);
+      return layer[0].withMeta(outMeta);
     }
     static subtractAll(base, cutters, meta = null) {
       if (!base || !base.verts || !base.tris) {
@@ -807,7 +849,12 @@ export function createPolyApi(ex, Catalog = null) {
           outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
         );
       }, initV, initT);
-      return out.withMeta(meta || this);
+      const nextMeta = meta
+        ? ((meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers)
+          ? { ...meta, feaMembers: this.feaMembers }
+          : meta)
+        : this;
+      return out.withMeta(nextMeta);
     }
     union(other, meta = null) {
       return this.boolean(0, other, meta);
@@ -824,7 +871,7 @@ export function createPolyApi(ex, Catalog = null) {
         throw new Error(`Solid.chamfer requires a finite non-negative distance (got ${distance}).`);
       }
       if (this.isEmpty() || dist <= 1e-9) {
-        const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
+        const cloned = new Solid(this.verts.slice(), this.tris.slice(), mergeSolidMeta(this, opts.meta));
         const info = { kind: (opts.segments ?? 1) > 1 ? 'fillet' : 'chamfer', requestedDistance: dist, appliedDistance: 0, segments: Math.max(1, Math.min(16, Math.round(opts.segments ?? 1))), edgeFilter: opts.edgeFilter || 'all', edgesModified: 0, clamped: false };
         const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
         cloned.modifierInfo = info;
@@ -868,7 +915,7 @@ export function createPolyApi(ex, Catalog = null) {
         tCap = Math.max(tCap * 2, res.needT + 64);
       }
       if (!outRes) throw new Error('Solid.chamfer buffer expansion exceeded retries');
-      const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
+      const s = new Solid(outRes.verts, outRes.tris, mergeSolidMeta(this, opts.meta));
       const info = {
         kind: segs > 1 ? 'fillet' : 'chamfer',
         requestedDistance: dist,
@@ -894,7 +941,7 @@ export function createPolyApi(ex, Catalog = null) {
       const outward = opts.outward !== undefined ? Boolean(opts.outward) : rawT < 0;
       const signedT = outward ? -Math.abs(rawT) : Math.abs(rawT);
       if (this.isEmpty() || Math.abs(signedT) <= 1e-9) {
-        const cloned = new Solid(this.verts.slice(), this.tris.slice(), opts.meta ? { ...this, ...opts.meta } : this);
+        const cloned = new Solid(this.verts.slice(), this.tris.slice(), mergeSolidMeta(this, opts.meta));
         const info = { kind: 'shell', requestedThickness: signedT, appliedThickness: 0, outward, openFacesRemoved: 0, clamped: false };
         const prevHist = this.modifierHistory || (this.modifierInfo ? [this.modifierInfo] : []);
         cloned.modifierInfo = info;
@@ -953,7 +1000,7 @@ export function createPolyApi(ex, Catalog = null) {
         tCap = Math.max(tCap * 2, res.needT + 64);
       }
       if (!outRes) throw new Error('Solid.shell buffer expansion exceeded retries');
-      const s = new Solid(outRes.verts, outRes.tris, opts.meta ? { ...this, ...opts.meta } : this);
+      const s = new Solid(outRes.verts, outRes.tris, mergeSolidMeta(this, opts.meta));
       const info = {
         kind: 'shell',
         requestedThickness: signedT,
@@ -1076,14 +1123,24 @@ export function createPolyApi(ex, Catalog = null) {
       return new Solid(v, this.tris.slice(), this);
     }
     convexHull(meta = null) {
+      const nextMeta = meta
+        ? ((meta.feaMembers === undefined && meta.feaMember === undefined && this.feaMembers)
+          ? { ...meta, feaMembers: this.feaMembers }
+          : meta)
+        : null;
       if (this.verts.length < 12) {
-        return new Solid(new Float64Array(0), new Uint32Array(0), meta || this);
+        return new Solid(new Float64Array(0), new Uint32Array(0), nextMeta || this);
       }
       const out = callMeshOut((a, outV, outT, counts) => {
         const vIn = a.f64In(this.verts);
         return ex.poly_convex_hull_3d(vIn.ptr, vIn.len, outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len);
       }, Math.max(256, this.verts.length), Math.max(256, this.tris.length));
-      return out.withMeta(meta || { name: `${this.name}_hull`, color: this.color, material: this.material });
+      return out.withMeta(nextMeta || {
+        name: `${this.name}_hull`,
+        color: this.color,
+        material: this.material,
+        ...(this.feaMembers ? { feaMembers: this.feaMembers } : {}),
+      });
     }
     autoOrient(opts = {}) {
       if (this.verts.length < 9 || this.tris.length < 3) {

@@ -112,6 +112,10 @@ const TOOLS = [
         sectionPct: { type: 'number', description: 'Optional Y-axis section-cut height percentage (1..99.9).' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        pose: { type: 'string' },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64 (returns pngSavedTo + pngBytes).' },
       },
       required: ['spec'],
       additionalProperties: false,
@@ -156,6 +160,10 @@ const TOOLS = [
         sectionPct: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        pose: { type: 'string' },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
       },
       required: ['patch'],
       additionalProperties: false,
@@ -184,6 +192,7 @@ const TOOLS = [
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
       },
       additionalProperties: false,
     },
@@ -210,6 +219,10 @@ const TOOLS = [
         sectionY: { type: 'number', description: 'World Y-axis section-cut height in mm.' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        pose: { type: 'string' },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         width: { type: 'number' },
@@ -233,7 +246,7 @@ const TOOLS = [
   },
   {
     name: 'build_and_verify',
-    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, and return JSON report plus optional labeled 4-view blueprint PNG.',
+    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, optionally evaluate goals & prevBuildId review diff, and return JSON report plus optional blueprint PNG.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -241,11 +254,19 @@ const TOOLS = [
         scriptPath: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
         buildId: { type: 'string' },
+        prevBuildId: { type: 'string', description: 'Cached build ID to compare goalsFlipped and diff against.' },
+        goals: { type: 'object', description: 'Optional measurable acceptance goals (merged with prevBuildId goals).', additionalProperties: true },
         includeBlueprintPng: { type: 'boolean', default: true },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
+        explodePct: { type: 'number' },
+        callouts: { type: 'boolean' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        pose: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -266,7 +287,7 @@ const TOOLS = [
   },
   {
     name: 'check_interference',
-    description: 'Run pairwise 3D BVH + Moller 1997 solid interference checks across all parts in a cached or freshly executed build.',
+    description: 'Run pairwise 3D BVH + Moller 1997 solid interference checks across all parts (and mechanism poses) in a cached or freshly executed build.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -275,6 +296,7 @@ const TOOLS = [
         scriptPath: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
         tolMm: { type: 'number', default: 0.15 },
+        pose: { type: 'string', description: 'Optional mechanism pose name; omit to check base + all poses.' },
       },
       additionalProperties: false,
     },
@@ -321,7 +343,7 @@ const TOOLS = [
         layerY: { type: 'number' },
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
-        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
+        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -iso.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -332,6 +354,9 @@ const TOOLS = [
         sectionY: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        pose: { type: 'string' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -416,10 +441,24 @@ function serializeReport(res) {
         }))
       : null,
     bom: res.bom || [],
+    ...(res.poseSummary ? { poseSummary: res.poseSummary } : {}),
     warnings: res.warnings || [],
     hints: res.hints || [],
     ...(res.review ? { review: res.review } : {}),
   };
+}
+
+function findSolidInterferences(solids, tolMm) {
+  const hits = [];
+  for (let i = 0; i < solids.length; i++) {
+    for (let j = i + 1; j < solids.length; j++) {
+      const res = solids[i].intersects(solids[j], tolMm);
+      if (res && res.collides) {
+        hits.push({ partA: solids[i].name || `part_${i}`, partB: solids[j].name || `part_${j}`, ...res });
+      }
+    }
+  }
+  return hits;
 }
 
 function extractSolids(report) {
@@ -532,6 +571,19 @@ function jsonResult(value) {
   return textResult(JSON.stringify(value));
 }
 
+function buildUnitOpts(args) {
+  const opts = {};
+  if (args.units !== undefined) opts.units = args.units;
+  if (args.fractionDenom !== undefined) opts.fractionDenom = args.fractionDenom;
+  return opts;
+}
+
+function buildSvgThemeOpts(args) {
+  const opts = buildUnitOpts(args);
+  if (args.theme) opts.theme = args.theme;
+  return opts;
+}
+
 function buildPngOpts(args, defaultView = undefined) {
   const opts = {};
   const hasOrbit = args.yawDeg !== undefined || args.pitchDeg !== undefined;
@@ -548,15 +600,32 @@ function buildPngOpts(args, defaultView = undefined) {
   if (args.sectionPct !== undefined) opts.sectionPct = args.sectionPct;
   if (args.explodePct !== undefined) opts.explodePct = args.explodePct;
   if (args.callouts !== undefined) opts.callouts = Boolean(args.callouts);
+  if (args.units !== undefined) opts.units = args.units;
+  if (args.fractionDenom !== undefined) opts.fractionDenom = args.fractionDenom;
+  if (args.pose !== undefined) opts.pose = args.pose;
   return opts;
 }
 
-function maybeAppendPng(content, forge, report, includePng, opts = {}) {
-  if (includePng !== false) {
+function writePngFile(outPngPath, pngBytes) {
+  const savePath = resolve(process.cwd(), outPngPath);
+  mkdirSync(dirname(savePath), { recursive: true });
+  writeFileSync(savePath, pngBytes);
+  return { pngSavedTo: savePath, pngBytes: pngBytes.byteLength };
+}
+
+function buildPngResponse(payload, forge, report, includePng, opts = {}, outPngPath = undefined) {
+  const hasOutPath = typeof outPngPath === 'string' && outPngPath.trim().length > 0;
+  let imageItem = null;
+  if (hasOutPath) {
     const pngBytes = forge.renderBlueprintPNG(report, opts);
-    content.push({ type: 'image', data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' });
+    Object.assign(payload, writePngFile(outPngPath, pngBytes));
+  } else if (includePng) {
+    const pngBytes = forge.renderBlueprintPNG(report, opts);
+    imageItem = { type: 'image', data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' };
   }
-  return content;
+  const content = [{ type: 'text', text: JSON.stringify(payload) }];
+  if (imageItem) content.push(imageItem);
+  return { content };
 }
 
 async function callTool(name, rawArgs) {
@@ -587,8 +656,7 @@ async function callTool(name, rawArgs) {
     const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = report.toCodemode();
     const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...json }) }];
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
+    return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
   if (name === 'patch_design') {
@@ -613,8 +681,7 @@ async function callTool(name, rawArgs) {
     const nextInput = withDiffExtras(json, nextSlice, review);
     const diff = diffReports(prevInput, nextInput);
     const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId: newBuildId, ...json, diff }) }];
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng, buildPngOpts(args)) };
+    return buildPngResponse({ buildId: newBuildId, ...json, diff }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
   if (name === 'optimize_design') {
@@ -672,13 +739,15 @@ async function callTool(name, rawArgs) {
       ...(review ? { review } : {}),
       report: json,
     };
-    const content = [{ type: 'text', text: JSON.stringify(payload) }];
-    return { content: maybeAppendPng(content, forge, report, args.includeBlueprintPng === true, buildPngOpts(args)) };
+    return buildPngResponse(payload, forge, report, args.includeBlueprintPng === true, buildPngOpts(args), args.outPngPath);
   }
 
   if (name === 'inspect_build') {
     const entry = getCachedBuild(args.buildId);
     const sec = args.section || 'summary';
+    const unitOpts = buildUnitOpts(args);
+    const svgThemeOpts = buildSvgThemeOpts(args);
+    const hasOutPng = typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0;
     if (sec === 'summary') return jsonResult(entry.json);
     if (sec === 'review') {
       const candidateGoals = args.goals || entry.goals || null;
@@ -694,21 +763,30 @@ async function callTool(name, rawArgs) {
     if (sec === 'fea') return jsonResult({ ok: entry.json.feaOk, feaOk: entry.json.feaOk, buildOk: entry.json.ok, buildWarnings: entry.json.warnings || [], summary: entry.json.feaSummary, hotspots: entry.json.feaHotspots, buckling: entry.json.feaBuckling, joints: entry.json.feaJoints, envelopes: entry.json.feaEnvelopes, warnings: entry.json.feaWarnings, diagnostic: entry.json.feaDiagnostic });
     if (sec === 'cutlist') {
       if (args.format === 'svg') {
-        const clOpts = args.theme ? { theme: args.theme } : {};
-        return textResult(typeof entry.report.toCutListSVG === 'function' ? entry.report.toCutListSVG(clOpts) : renderCutListSVG(entry.report, clOpts));
+        return textResult(typeof entry.report.toCutListSVG === 'function' ? entry.report.toCutListSVG(svgThemeOpts) : renderCutListSVG(entry.report, svgThemeOpts));
       }
       return jsonResult({ summary: entry.json.cutListSummary, sticks: entry.json.cutListSticks, ...(entry.json.cutListsBySection ? { bySection: entry.json.cutListsBySection } : {}) });
     }
-    if (sec === 'sheetnest') return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
+    if (sec === 'sheetnest') {
+      if (args.format === 'svg' && entry.report.sheetNest) {
+        if (typeof entry.report.toSheetNestSVG === 'function') return textResult(entry.report.toSheetNestSVG(svgThemeOpts));
+        const forge = await getForge();
+        return textResult(forge.renderSheetNestSVG(entry.report.sheetNest, svgThemeOpts));
+      }
+      return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
+    }
     if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
     if (sec === 'codemode') return textResult(entry.code || (entry.spec ? specToCodemode(entry.spec) : '// No codemode source available'));
     if (sec === 'shopMarkdown') {
-      const md = typeof entry.report.toShopMarkdown === 'function' ? entry.report.toShopMarkdown() : renderShopMarkdown(entry.report, entry.spec);
+      const md = typeof entry.report.toShopMarkdown === 'function' ? entry.report.toShopMarkdown(unitOpts) : renderShopMarkdown(entry.report, entry.spec, unitOpts);
       return textResult(md);
     }
     if (sec === 'view') {
       const forge = await getForge();
       const png = forge.renderBlueprintPNG(entry.report, buildPngOpts(args, 'iso'));
+      if (hasOutPng) {
+        return jsonResult({ ok: true, ...writePngFile(args.outPngPath, png) });
+      }
       return { content: [{ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' }] };
     }
     if (sec === 'slice' || sec === 'layer') {
@@ -722,7 +800,7 @@ async function callTool(name, rawArgs) {
         const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
         entry.slice = sliceJson;
         entry.report.sliceSummary = sliceJson;
-        const content = [{ type: 'text', text: JSON.stringify(sliceJson) }];
+        let imageItem = null;
         if (args.format !== 'json') {
           const previewOpts = { ...sOpts };
           if (previewOpts.layerIndex === undefined && previewOpts.layerY === undefined && previewOpts.layerZ === undefined && previewOpts.layerPct === undefined && sliceRes.thinWallLayers?.length > 0) {
@@ -731,9 +809,12 @@ async function callTool(name, rawArgs) {
           }
           const png = sliceRes.toLayerPNG(previewOpts);
           if (png && png.byteLength > 0) {
-            content.push({ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' });
+            if (hasOutPng) Object.assign(sliceJson, writePngFile(args.outPngPath, png));
+            else imageItem = { type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' };
           }
         }
+        const content = [{ type: 'text', text: JSON.stringify(sliceJson) }];
+        if (imageItem) content.push(imageItem);
         return { content };
       }
       const ld = sliceRes.sliceLayer(sOpts);
@@ -742,13 +823,16 @@ async function callTool(name, rawArgs) {
       if (args.format === 'svg') {
         return { content: [{ type: 'text', text: ld.toSVG(sOpts) }] };
       }
-      const content = [{ type: 'text', text: JSON.stringify(layerStats) }];
+      let imageItem = null;
       if (args.format !== 'json') {
         const png = ld.toPNG(sOpts);
         if (png && png.byteLength > 0) {
-          content.push({ type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' });
+          if (hasOutPng) Object.assign(layerStats, writePngFile(args.outPngPath, png));
+          else imageItem = { type: 'image', data: Buffer.from(png).toString('base64'), mimeType: 'image/png' };
         }
       }
+      const content = [{ type: 'text', text: JSON.stringify(layerStats) }];
+      if (imageItem) content.push(imageItem);
       return { content };
     }
     throw new Error(`Unknown inspect_build section "${sec}".`);
@@ -756,10 +840,28 @@ async function callTool(name, rawArgs) {
 
   if (name === 'build_and_verify') {
     const forge = await getForge();
+    const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
     const entry = await executeBuild(forge, args);
+    const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
+    const goals = hasGoals(rawMerged) ? rawMerged : null;
+    let review = null;
+    if (goals) {
+      review = buildReview(entry.report, goals, prevEntry?.review || null);
+      entry.report.review = review;
+      entry.json.warnings = Array.isArray(entry.report.warnings) ? [...entry.report.warnings] : [];
+      entry.json.review = review;
+    }
+    entry.goals = goals;
+    entry.review = review;
+    const diff = prevEntry
+      ? diffReports(
+          withDiffExtras(prevEntry.json, prevEntry.slice, prevEntry.review),
+          withDiffExtras(entry.json, entry.slice, review),
+        )
+      : null;
     const buildId = cacheEntry(entry, args.buildId);
-    const content = [{ type: 'text', text: JSON.stringify({ buildId, ...entry.json }) }];
-    return { content: maybeAppendPng(content, forge, entry.report, args.includeBlueprintPng, buildPngOpts(args)) };
+    const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
+    return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
   if (name === 'diff_builds') {
@@ -780,16 +882,36 @@ async function callTool(name, rawArgs) {
     const hasPath = typeof args.scriptPath === 'string' && args.scriptPath.length > 0;
     const forge = (hasCode || hasPath) ? await getForge() : null;
     const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
-    const solids = extractSolids(entry.report);
     const tolMm = args.tolMm ?? 0.15;
-    const interferences = [];
-    for (let i = 0; i < solids.length; i++) {
-      for (let j = i + 1; j < solids.length; j++) {
-        const res = solids[i].intersects(solids[j], tolMm);
-        if (res && res.collides) {
-          interferences.push({ partA: solids[i].name || `part_${i}`, partB: solids[j].name || `part_${j}`, ...res });
-        }
+    if (args.pose !== undefined && args.pose !== '') {
+      const poseName = String(args.pose);
+      if (!entry.report.poses || !entry.report.poses[poseName]) {
+        const avail = entry.report.poses ? Object.keys(entry.report.poses) : [];
+        throw new Error(`Unknown pose "${poseName}". Available: ${avail.length ? avail.join(', ') : '(none)'}`);
       }
+      const posed = entry.report.poses[poseName];
+      const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
+      const interferences = findSolidInterferences(pSolids, tolMm);
+      return jsonResult({ ok: interferences.length === 0, pose: poseName, interferenceCount: interferences.length, interferences });
+    }
+    const solids = extractSolids(entry.report);
+    const interferences = findSolidInterferences(solids, tolMm);
+    if (entry.report.poses && typeof entry.report.poses === 'object' && Object.keys(entry.report.poses).length > 0) {
+      const poses = {};
+      let poseInterferenceCount = 0;
+      for (const [poseName, posed] of Object.entries(entry.report.poses)) {
+        const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
+        const pHits = findSolidInterferences(pSolids, tolMm);
+        poses[poseName] = { ok: pHits.length === 0, interferenceCount: pHits.length, interferences: pHits };
+        poseInterferenceCount += pHits.length;
+      }
+      return jsonResult({
+        ok: interferences.length === 0 && poseInterferenceCount === 0,
+        interferenceCount: interferences.length,
+        interferences,
+        poseInterferenceCount,
+        poses,
+      });
     }
     return jsonResult({ ok: interferences.length === 0, interferenceCount: interferences.length, interferences });
   }
@@ -817,6 +939,7 @@ async function callTool(name, rawArgs) {
     const wantCodemode = wantPacket || Boolean(args.codemode);
     const wantShopMd = wantPacket || Boolean(args.shopMarkdown);
     let wantPrintBed = Boolean(args.printBed);
+    const unitOpts = buildUnitOpts(args);
     const expPngOpts = buildPngOpts(args);
     const expSvgOpts = { ...expPngOpts };
     delete expSvgOpts.view;
@@ -890,7 +1013,51 @@ async function callTool(name, rawArgs) {
         filesWritten.push(p);
       }
     }
-    const svgThemeOpts = args.theme ? { theme: args.theme } : {};
+    if (wantPacket) {
+      if (report.fea?.ok) {
+        const feaOpts = { ...expPngOpts, view: 'all', colorBy: 'fea' };
+        const feaPng = forge.renderBlueprintPNG(report, feaOpts);
+        if (feaPng && feaPng.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}-fea.blueprint.png`);
+          writeFileSync(p, feaPng);
+          filesWritten.push(p);
+        }
+      }
+      const isoOpts = { ...expPngOpts, view: 'iso', colorBy: 'material' };
+      delete isoOpts.explodePct;
+      delete isoOpts.explode;
+      delete isoOpts.sectionPct;
+      delete isoOpts.sectionY;
+      delete isoOpts.yawDeg;
+      delete isoOpts.pitchDeg;
+      delete isoOpts.callouts;
+      delete isoOpts.pose;
+      const isoPng = forge.renderBlueprintPNG(report, isoOpts);
+      if (isoPng && isoPng.byteLength > 0) {
+        const p = resolve(absOutDir, `${slug}-iso.png`);
+        writeFileSync(p, isoPng);
+        filesWritten.push(p);
+      }
+      if (report.poses && typeof report.poses === 'object') {
+        for (const poseName of Object.keys(report.poses).slice(0, 4)) {
+          try {
+            const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
+            const poseOpts = { ...expPngOpts, view: 'iso', pose: poseName };
+            delete poseOpts.explodePct;
+            delete poseOpts.explode;
+            const posePng = forge.renderBlueprintPNG(report, poseOpts);
+            if (posePng && posePng.byteLength > 0) {
+              const p = resolve(absOutDir, `${slug}-pose-${safePose}.png`);
+              writeFileSync(p, posePng);
+              filesWritten.push(p);
+            }
+          } catch (err) {
+            artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+          }
+        }
+      }
+    }
+    const svgThemeOpts = buildSvgThemeOpts(args);
     if (wantSheetSvg && report.sheetNest) {
       const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(report.sheetNest, svgThemeOpts);
       if (snSvg) {
@@ -1007,7 +1174,7 @@ async function callTool(name, rawArgs) {
       if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
         report.slice({ autoOrient: true, ...sOpts });
       }
-      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown() : renderShopMarkdown(report, entry.spec);
+      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(unitOpts) : renderShopMarkdown(report, entry.spec, unitOpts);
       const p = resolve(absOutDir, 'README_SHOP.md');
       writeFileSync(p, md, 'utf8');
       filesWritten.push(p);

@@ -1,6 +1,8 @@
 // Zero-dependency dark-theme dimensioned SVG cut-diagram renderer for 1D board/tube cut lists.
 // All internal helpers and constants use the `_cl` prefix for safe studio bundle concatenation.
 
+import { formatInchesFrac, formatLength } from './units.mjs';
+
 const _clFills = [
   '#17304d', '#153e47', '#1e3f35', '#34294a',
   '#422f24', '#1d3654', '#163f3d', '#3e2940',
@@ -47,6 +49,9 @@ function _clPalette(theme) {
       wasteLine: '#cbd5e1',
       wasteBorder: '#94a3b8',
       wasteText: '#475569',
+      trimBg: '#fef2f2',
+      trimLine: '#fca5a5',
+      trimBorder: '#dc2626',
       kerfFill: '#ea580c',
       kerfOpacity: '1',
       cutText: '#0f172a',
@@ -89,6 +94,9 @@ function _clPalette(theme) {
     wasteLine: '#334155',
     wasteBorder: '#475569',
     wasteText: '#94a3b8',
+    trimBg: '#23181f',
+    trimLine: '#6b4252',
+    trimBorder: '#9f5870',
     kerfFill: '#f59e0b',
     kerfOpacity: '0.96',
     cutText: '#f8fafc',
@@ -122,7 +130,10 @@ function _clFmt(n, digits = 1) {
   return Number(v.toFixed(digits)).toString();
 }
 
-function _clFmtLen(mm, showInches) {
+function _clFmtLen(mm, showInches, unitMode = null, fracDenom = 16, decimalsMm = 0) {
+  if (unitMode) {
+    return formatLength(mm, { units: unitMode, fractionDenom: fracDenom, decimalsMm });
+  }
   const r = Math.round(Number(mm) || 0);
   if (!showInches) return `${r} mm`;
   const inches = Number(mm) / 25.4;
@@ -146,6 +157,7 @@ function _clNormalize(input) {
   const bySecObj = input.cutListsBySection && typeof input.cutListsBySection === 'object'
     ? input.cutListsBySection
     : null;
+  const baseEndTrim = Math.max(0, Number(cl?.endTrim ?? input?.endTrim ?? 0) || 0);
 
   let sticks = [];
   if (cl && Array.isArray(cl.sticks) && cl.sticks.length > 0) {
@@ -153,6 +165,7 @@ function _clNormalize(input) {
       stick: Number.isFinite(st?.stick) ? st.stick : idx + 1,
       section: st?.section ? String(st.section) : '',
       stockLen: Number(st?.stockLen ?? cl.stockLen ?? 2438) || 2438,
+      endTrim: Math.max(0, Number(st?.endTrim ?? cl?.endTrim ?? input?.endTrim ?? 0) || 0),
       rem: Math.max(0, Number(st?.rem ?? 0) || 0),
       cuts: Array.isArray(st?.cuts)
         ? st.cuts.map((c) => ({
@@ -171,6 +184,7 @@ function _clNormalize(input) {
           stick: idx++,
           section: sec,
           stockLen: Number(st?.stockLen ?? scl.stockLen ?? 2438) || 2438,
+          endTrim: Math.max(0, Number(st?.endTrim ?? scl?.endTrim ?? cl?.endTrim ?? input?.endTrim ?? 0) || 0),
           rem: Math.max(0, Number(st?.rem ?? 0) || 0),
           cuts: Array.isArray(st?.cuts)
             ? st.cuts.map((c) => ({
@@ -186,6 +200,7 @@ function _clNormalize(input) {
   }
   if (sticks.length === 0) return null;
 
+  const endTrim = sticks.reduce((m, s) => Math.max(m, s.endTrim), baseEndTrim);
   const kerf = Number(cl?.kerf ?? 3.2);
   const totalStockLen = Number.isFinite(cl?.totalStockLen)
     ? cl.totalStockLen
@@ -201,6 +216,7 @@ function _clNormalize(input) {
     sticksUsed: Number.isFinite(cl?.sticksUsed) ? cl.sticksUsed : sticks.length,
     stockLen: Number(cl?.stockLen ?? sticks[0].stockLen) || sticks[0].stockLen,
     kerf: Number.isFinite(kerf) ? kerf : 3.2,
+    endTrim,
     wastePct,
   };
 }
@@ -235,7 +251,11 @@ export function renderCutListSVG(input, opts = {}) {
   if (!data) return '';
   const width = Math.max(460, Math.round(Number(opts.width ?? 1040) || 1040));
   const title = String(opts.title ?? data.title ?? '1D Stock Cut-List Diagram');
-  const showInches = opts.showInches !== false;
+  const unitMode = (opts.units === 'mm' || opts.units === 'in_frac' || opts.units === 'both') ? opts.units : null;
+  const fracDenom = Number.isFinite(Number(opts.fractionDenom)) && Number(opts.fractionDenom) >= 1
+    ? Math.round(Number(opts.fractionDenom))
+    : 16;
+  const showInches = unitMode ? unitMode !== 'mm' : (opts.showInches !== false);
   const groupBySection = opts.groupBySection !== false;
   const theme = opts.theme === 'light' ? 'light' : 'dark';
   const pal = _clPalette(theme);
@@ -285,7 +305,16 @@ export function renderCutListSVG(input, opts = {}) {
   };
 
   const kerfTxt = _clFmt(data.kerf, 3);
+  const kerfDisp = unitMode
+    ? formatLength(data.kerf, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 3 })
+    : `${kerfTxt} mm`;
+  const kerfLegLabel = unitMode === 'in_frac'
+    ? `KERF (${formatInchesFrac(data.kerf, fracDenom)})`
+    : (unitMode === 'both'
+      ? `KERF (${kerfTxt} MM / ${formatInchesFrac(data.kerf, fracDenom)})`
+      : `KERF (${kerfTxt} MM)`);
   const hasAnyMiter = data.sticks.some((st) => st.cuts.some((c) => Math.abs(c.miterStart) > 0.1 || Math.abs(c.miterEnd) > 0.1));
+  const hasAnyTrim = data.endTrim > 0 || data.sticks.some((st) => st.endTrim > 0);
 
   // Pre-build body elements so narrow-block footnote height is known before finalizing viewBox.
   const bodyParts = [];
@@ -310,7 +339,16 @@ export function renderCutListSVG(input, opts = {}) {
     const tx = innerX + barW * frac;
     if (i > 0 && i < ticks && (rulerEndX - tx) < 72) continue;
     const mm = maxStockLen * frac;
-    const lbl = showInches && i > 0 ? `${Math.round(mm)}mm / ${(mm / 25.4).toFixed(0)}"` : `${Math.round(mm)}mm`;
+    let lbl;
+    if (unitMode === 'in_frac') {
+      lbl = formatInchesFrac(mm, fracDenom);
+    } else if (unitMode === 'both') {
+      lbl = i > 0 ? `${Math.round(mm)}mm / ${formatInchesFrac(mm, fracDenom)}` : '0mm';
+    } else if (unitMode === 'mm') {
+      lbl = `${Math.round(mm)}mm`;
+    } else {
+      lbl = showInches && i > 0 ? `${Math.round(mm)}mm / ${(mm / 25.4).toFixed(0)}"` : `${Math.round(mm)}mm`;
+    }
     const anchor = i === 0 ? 'start' : (i === ticks ? 'end' : 'middle');
     bodyParts.push(`  <line x1="${_clFmt(tx)}" y1="${curY + 9}" x2="${_clFmt(tx)}" y2="${curY + 15}" stroke="${pal.rulerTick}" stroke-width="1"/>`);
     bodyParts.push(`  <text x="${_clFmt(tx)}" y="${curY + 6}" fill="${pal.rulerText}" font-family="ui-monospace,monospace" font-size="9.5" text-anchor="${anchor}">${_clEscXml(lbl)}</text>`);
@@ -334,8 +372,8 @@ export function renderCutListSVG(input, opts = {}) {
       const pxPerMm = barW / maxStockLen;
       const stickPx = Math.max(12, st.stockLen * pxPerMm);
       const secBadge = (!hasMultipleSections && st.section) ? ` [${st.section}]` : '';
-      const hdrLeft = `Stick #${st.stick}${secBadge} — ${_clFmtLen(st.stockLen, showInches)}`;
-      const remTxt = `offcut ${_clFmtLen(st.rem, showInches)}`;
+      const hdrLeft = `Stick #${st.stick}${secBadge} — ${_clFmtLen(st.stockLen, showInches, unitMode, fracDenom)}`;
+      const remTxt = `offcut ${_clFmtLen(st.rem, showInches, unitMode, fracDenom)}`;
       const remCol = st.rem > st.stockLen * 0.25 ? pal.remGood : pal.remLow;
 
       bodyParts.push(`  <text x="${innerX}" y="${curY + 13}" fill="${pal.rowLabel}" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">${_clEscXml(hdrLeft)}</text>`);
@@ -344,10 +382,21 @@ export function renderCutListSVG(input, opts = {}) {
       const by = curY + rowLabelH;
       bodyParts.push(`  <rect x="${innerX}" y="${by}" width="${_clFmt(stickPx)}" height="${barH}" rx="3" fill="${pal.barBg}" stroke="${pal.barBorder}" stroke-width="1"/>`);
 
+      const stickTrim = Math.max(0, Number(st.endTrim ?? data.endTrim ?? 0) || 0);
+      const halfTrim = stickTrim * 0.5;
+      const usableEndMm = Math.max(halfTrim, st.stockLen - halfTrim);
+
+      if (halfTrim > 0) {
+        const trimW = Math.max(1.5, Math.min(stickPx * 0.45, halfTrim * pxPerMm));
+        const trimDisp = _clFmtLen(halfTrim, showInches, unitMode, fracDenom, 1);
+        bodyParts.push(`  <rect x="${innerX}" y="${by + 1}" width="${_clFmt(trimW)}" height="${barH - 2}" rx="1" fill="url(#_cl_trim)" stroke="${pal.trimBorder}" stroke-width="0.8"><title>${_clEscXml(`End trim (left): ${trimDisp}`)}</title></rect>`);
+        bodyParts.push(`  <rect x="${_clFmt(innerX + stickPx - trimW)}" y="${by + 1}" width="${_clFmt(trimW)}" height="${barH - 2}" rx="1" fill="url(#_cl_trim)" stroke="${pal.trimBorder}" stroke-width="0.8"><title>${_clEscXml(`End trim (right): ${trimDisp}`)}</title></rect>`);
+      }
+
       // Compute raw mm/px spans and visible kerf rects first so adjacent cut boxes inset cleanly.
       const cutMetas = [];
       const kerfMetas = [];
-      let cursorMm = 0;
+      let cursorMm = halfTrim;
       for (let ci = 0; ci < st.cuts.length; ci++) {
         const c = st.cuts[ci];
         if (ci > 0 && data.kerf > 0) {
@@ -395,7 +444,7 @@ export function renderCutListSVG(input, opts = {}) {
         const shape = _clCutShape(vx, by + 2, vw, barH - 4, c.miterStart, c.miterEnd);
 
         bodyParts.push(`  <g>`);
-        bodyParts.push(`    <title>${_clEscXml(`${c.label}: ${_clFmtLen(c.length, showInches)}${miterTag}`)}</title>`);
+        bodyParts.push(`    <title>${_clEscXml(`${c.label}: ${_clFmtLen(c.length, showInches, unitMode, fracDenom)}${miterTag}`)}</title>`);
         bodyParts.push(`    <${shape.tag} ${shape.geom} fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
 
         if (cw >= 52) {
@@ -404,28 +453,57 @@ export function renderCutListSVG(input, opts = {}) {
           bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 16}" fill="${pal.cutText}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="600" text-anchor="middle">${_clEscXml(_clTruncate(c.label, maxChars))}</text>`);
           if (hasMiter) {
             const miterStr = ` ∠${_clFmt(c.miterStart, 0)}/${_clFmt(c.miterEnd, 0)}`;
-            const fullLen = showInches ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")${miterStr}` : `${Math.round(c.length)}mm${miterStr}`;
-            const mmMiter = `${Math.round(c.length)}mm${miterStr}`;
             let lenLine = '';
             let lenFs = 9;
-            if (showInches && fullLen.length * 5.4 <= usableW) {
-              lenLine = fullLen;
-              lenFs = 9;
-            } else if (showInches && fullLen.length * 4.8 <= usableW) {
-              lenLine = fullLen;
-              lenFs = 8;
-            } else if (mmMiter.length * 5.4 <= usableW) {
-              lenLine = mmMiter;
-              lenFs = 9;
-            } else if (mmMiter.length * 4.55 <= usableW) {
-              lenLine = mmMiter;
-              lenFs = 7.6;
+            if (unitMode === 'in_frac') {
+              const fracStr = formatInchesFrac(c.length, fracDenom);
+              const fullLen = `${fracStr}${miterStr}`;
+              if (fullLen.length * 5.4 <= usableW) {
+                lenLine = fullLen;
+                lenFs = 9;
+              } else if (fullLen.length * 4.8 <= usableW) {
+                lenLine = fullLen;
+                lenFs = 8;
+              } else {
+                registerNarrow(c, miterTag);
+                lenLine = fracStr;
+                lenFs = 8.5;
+              }
             } else {
-              registerNarrow(c, miterTag);
-              lenLine = `${Math.round(c.length)}mm`;
-              lenFs = 8.5;
+              const inStr = unitMode === 'both' ? formatInchesFrac(c.length, fracDenom) : `${(c.length / 25.4).toFixed(1)}"`;
+              const fullLen = showInches ? `${Math.round(c.length)}mm (${inStr})${miterStr}` : `${Math.round(c.length)}mm${miterStr}`;
+              const mmMiter = `${Math.round(c.length)}mm${miterStr}`;
+              if (showInches && fullLen.length * 5.4 <= usableW) {
+                lenLine = fullLen;
+                lenFs = 9;
+              } else if (showInches && fullLen.length * 4.8 <= usableW) {
+                lenLine = fullLen;
+                lenFs = 8;
+              } else if (mmMiter.length * 5.4 <= usableW) {
+                lenLine = mmMiter;
+                lenFs = 9;
+              } else if (mmMiter.length * 4.55 <= usableW) {
+                lenLine = mmMiter;
+                lenFs = 7.6;
+              } else {
+                registerNarrow(c, miterTag);
+                lenLine = `${Math.round(c.length)}mm`;
+                lenFs = 8.5;
+              }
             }
             bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(lenLine)}</text>`);
+          } else if (unitMode === 'in_frac') {
+            const baseLen = formatInchesFrac(c.length, fracDenom);
+            const lenFs = baseLen.length * 5.4 <= usableW ? 9 : (baseLen.length * 4.8 <= usableW ? 8 : 7.6);
+            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(baseLen)}</text>`);
+          } else if (unitMode === 'both') {
+            const bothLen = `${Math.round(c.length)}mm (${formatInchesFrac(c.length, fracDenom)})`;
+            const baseLen = cw >= 72 && bothLen.length * 4.6 <= usableW
+              ? bothLen
+              : (cw >= 72 && usableW >= 64 ? bothLen : `${Math.round(c.length)}mm`);
+            const lenFs = baseLen === bothLen && bothLen.length * 5.4 > usableW ? 8 : 9;
+            const lenMaxChars = lenFs === 8 ? Math.max(baseLen.length, Math.floor(usableW / 4.8)) : (maxChars + 4);
+            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 29}" fill="${pal.cutSub}" font-family="ui-monospace,monospace" font-size="${lenFs}" text-anchor="middle">${_clEscXml(_clTruncate(baseLen, lenMaxChars))}</text>`);
           } else {
             const baseLen = (showInches && cw >= 72)
               ? `${Math.round(c.length)}mm (${(c.length / 25.4).toFixed(1)}")`
@@ -438,12 +516,17 @@ export function renderCutListSVG(input, opts = {}) {
           const refIdx = registerNarrow(c, miterTag);
           if (cw >= 36) {
             const midX = vx + vw * 0.5;
-            const compactLbl = `#${refIdx} ${Math.round(c.length)}`;
+            const valStr = unitMode === 'in_frac' ? formatInchesFrac(c.length, fracDenom) : String(Math.round(c.length));
+            const compactLbl = (unitMode === 'in_frac' && (`#${refIdx} ${valStr}`).length * 4.6 > vw - 2)
+              ? `#${refIdx}`
+              : `#${refIdx} ${valStr}`;
             const fs = vw < 34 ? '7.5' : '8.2';
             bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 22}" fill="${pal.cutShort}" font-family="ui-monospace,monospace" font-size="${fs}" text-anchor="middle">${_clEscXml(compactLbl)}</text>`);
           } else if (cw >= 24) {
             const midX = vx + vw * 0.5;
-            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 22}" fill="${pal.cutShort}" font-family="ui-monospace,monospace" font-size="8" text-anchor="middle">${Math.round(c.length)}</text>`);
+            const valStr = unitMode === 'in_frac' ? formatInchesFrac(c.length, fracDenom) : String(Math.round(c.length));
+            const tinyLbl = (unitMode === 'in_frac' && valStr.length * 4.6 > vw - 2) ? `#${refIdx}` : valStr;
+            bodyParts.push(`    <text x="${_clFmt(midX)}" y="${by + 22}" fill="${pal.cutShort}" font-family="ui-monospace,monospace" font-size="8" text-anchor="middle">${_clEscXml(tinyLbl)}</text>`);
           }
         }
         bodyParts.push(`  </g>`);
@@ -452,19 +535,24 @@ export function renderCutListSVG(input, opts = {}) {
       // Draw orange kerf bars after cuts so borders never obscure kerf width.
       for (const km of kerfMetas) {
         if (!km) continue;
-        bodyParts.push(`  <rect x="${_clFmt(km.kx)}" y="${by + 1}" width="${_clFmt(km.kw)}" height="${barH - 2}" fill="${pal.kerfFill}" opacity="${pal.kerfOpacity}"><title>${_clEscXml(`Kerf: ${kerfTxt} mm`)}</title></rect>`);
+        bodyParts.push(`  <rect x="${_clFmt(km.kx)}" y="${by + 1}" width="${_clFmt(km.kw)}" height="${barH - 2}" fill="${pal.kerfFill}" opacity="${pal.kerfOpacity}"><title>${_clEscXml(`Kerf: ${kerfDisp}`)}</title></rect>`);
       }
 
-      // Hatched offcut remainder block
-      const remMm = Math.max(0, st.stockLen - cursorMm);
+      // Hatched offcut remainder block (stops before trailing end-trim band)
+      const remMm = Math.max(0, usableEndMm - cursorMm);
       if (remMm > 0.5) {
         const rx = innerX + cursorMm * pxPerMm;
         const rw = Math.max(1, remMm * pxPerMm);
+        const wasteLbl = unitMode === 'in_frac'
+          ? formatInchesFrac(remMm, fracDenom)
+          : (unitMode === 'both' && rw >= 96
+            ? `${Math.round(remMm)}mm (${formatInchesFrac(remMm, fracDenom)})`
+            : `${Math.round(remMm)}mm`);
         bodyParts.push(`  <g>`);
-        bodyParts.push(`    <title>${_clEscXml(`Offcut / waste: ${_clFmtLen(remMm, showInches)}`)}</title>`);
+        bodyParts.push(`    <title>${_clEscXml(`Offcut / waste: ${_clFmtLen(remMm, showInches, unitMode, fracDenom)}`)}</title>`);
         bodyParts.push(`    <rect x="${_clFmt(rx)}" y="${by + 2}" width="${_clFmt(rw)}" height="${barH - 4}" rx="1" fill="url(#_cl_waste)" stroke="${pal.wasteBorder}" stroke-width="0.9" stroke-dasharray="3,2"/>`);
         if (rw >= 46) {
-          bodyParts.push(`    <text x="${_clFmt(rx + rw * 0.5)}" y="${by + 22}" fill="${pal.wasteText}" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${Math.round(remMm)}mm</text>`);
+          bodyParts.push(`    <text x="${_clFmt(rx + rw * 0.5)}" y="${by + 22}" fill="${pal.wasteText}" font-family="ui-monospace,monospace" font-size="9" text-anchor="middle">${_clEscXml(wasteLbl)}</text>`);
         }
         bodyParts.push(`  </g>`);
       }
@@ -477,7 +565,7 @@ export function renderCutListSVG(input, opts = {}) {
   const footnoteLines = [];
   if (narrowEntries.length > 0) {
     const maxCharsPerLine = Math.max(40, Math.floor((width - padX * 2 - 12) / 5.7));
-    const tokens = narrowEntries.map((e) => `#${e.idx} ${e.label} (${_clFmtLen(e.length, showInches)}${e.miterTag})`);
+    const tokens = narrowEntries.map((e) => `#${e.idx} ${e.label} (${_clFmtLen(e.length, showInches, unitMode, fracDenom)}${e.miterTag})`);
     let line = 'Short cuts: ';
     for (let i = 0; i < tokens.length; i++) {
       const sep = i === 0 || line === '            ' ? '' : ' · ';
@@ -502,6 +590,12 @@ export function renderCutListSVG(input, opts = {}) {
   parts.push(`      <rect width="8" height="8" fill="${pal.wasteBg}"/>`);
   parts.push(`      <line x1="0" y1="0" x2="0" y2="8" stroke="${pal.wasteLine}" stroke-width="2"/>`);
   parts.push(`    </pattern>`);
+  if (hasAnyTrim) {
+    parts.push(`    <pattern id="_cl_trim" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">`);
+    parts.push(`      <rect width="6" height="6" fill="${pal.trimBg}"/>`);
+    parts.push(`      <line x1="0" y1="0" x2="0" y2="6" stroke="${pal.trimLine}" stroke-width="1.6"/>`);
+    parts.push(`    </pattern>`);
+  }
   parts.push(`  </defs>`);
   parts.push(`  <rect width="${width}" height="${height}" fill="${pal.bg}"/>`);
   parts.push(`  <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" fill="none" stroke="${pal.outerBorder}"/>`);
@@ -509,16 +603,20 @@ export function renderCutListSVG(input, opts = {}) {
 
   // Header
   const ripNotes = [];
+  const fmtRip = (mm) => unitMode
+    ? formatLength(mm, { units: unitMode, fractionDenom: fracDenom, decimalsMm: 1 })
+    : `${_clFmt(mm, 1)} mm${showInches ? ` (${(mm / 25.4).toFixed(1)}")` : ''}`;
   const slatRipMm = Number(input?.metrics?.slatRipHeightMm);
   if (Number.isFinite(slatRipMm) && slatRipMm > 0) {
-    ripNotes.push(`rip slats to ${_clFmt(slatRipMm, 1)} mm${showInches ? ` (${(slatRipMm / 25.4).toFixed(1)}")` : ''}`);
+    ripNotes.push(`rip slats to ${fmtRip(slatRipMm)}`);
   }
   const drainRipMm = Number(input?.metrics?.drainRipWidthMm);
   if (Number.isFinite(drainRipMm) && drainRipMm > 0) {
-    ripNotes.push(`rip drains to ${_clFmt(drainRipMm, 1)} mm${showInches ? ` (${(drainRipMm / 25.4).toFixed(1)}")` : ''}`);
+    ripNotes.push(`rip drains to ${fmtRip(drainRipMm)}`);
   }
   const ripSuffix = ripNotes.length > 0 ? ` · ${ripNotes.join(' · ')}` : '';
-  const subTxt = `${data.sticksUsed} stick${data.sticksUsed === 1 ? '' : 's'} · ${data.wastePct.toFixed(1)}% waste · ${kerfTxt} mm kerf · max stock ${_clFmtLen(maxStockLen, showInches)}${ripSuffix}`;
+  const trimSuffix = data.endTrim > 0 ? ` · end trim ${_clFmtLen(data.endTrim, showInches, unitMode, fracDenom, 1)}` : '';
+  const subTxt = `${data.sticksUsed} stick${data.sticksUsed === 1 ? '' : 's'} · ${data.wastePct.toFixed(1)}% waste · ${kerfDisp} kerf${trimSuffix} · max stock ${_clFmtLen(maxStockLen, showInches, unitMode, fracDenom)}${ripSuffix}`;
   parts.push(`  <text x="${padX}" y="27" fill="${pal.title}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="16" font-weight="700">${_clEscXml(_clTruncate(title, Math.floor((width - 260) / 8)))}</text>`);
   parts.push(`  <text x="${padX}" y="45" fill="${pal.sub}" font-family="ui-monospace,monospace" font-size="11">${_clEscXml(subTxt)}</text>`);
   parts.push(`  <text x="${width - padX}" y="27" fill="${pal.badge}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">1D CUT DIAGRAM</text>`);
@@ -547,9 +645,13 @@ export function renderCutListSVG(input, opts = {}) {
     items.push({ x: legX, label: 'MITER CUT', swatch: `<polygon points="${legX + 4},${ly} ${legX + 16},${ly} ${legX + 20},${ly + 10} ${legX},${ly + 10}" fill="${pal.legendMiterFill}" stroke="${pal.legendMiterStroke}"/>`, textOff: 26 });
     legX += 104;
   }
-  items.push({ x: legX, label: `KERF (${kerfTxt} MM)`, swatch: `<rect x="${legX}" y="${ly}" width="6" height="10" fill="${pal.kerfFill}"/>`, textOff: 12 });
-  legX += 110 + kerfTxt.length * 6;
+  items.push({ x: legX, label: kerfLegLabel, swatch: `<rect x="${legX}" y="${ly}" width="6" height="10" fill="${pal.kerfFill}"/>`, textOff: 12 });
+  legX += unitMode ? Math.max(110, kerfLegLabel.length * 6.2 + 26) : (110 + kerfTxt.length * 6);
   items.push({ x: legX, label: 'OFFCUT / WASTE', swatch: `<rect x="${legX}" y="${ly}" width="16" height="10" rx="1" fill="url(#_cl_waste)" stroke="${pal.wasteBorder}" stroke-dasharray="2,2"/>`, textOff: 22 });
+  if (hasAnyTrim) {
+    legX += 122;
+    items.push({ x: legX, label: 'END TRIM', swatch: `<rect x="${legX}" y="${ly}" width="16" height="10" rx="1" fill="url(#_cl_trim)" stroke="${pal.trimBorder}" stroke-width="0.9"/>`, textOff: 22 });
+  }
   for (const it of items) {
     parts.push(`  ${it.swatch}`);
     parts.push(`  <text x="${it.x + it.textOff}" y="${ly + 8.5}" fill="${pal.footerText}" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_clEscXml(it.label)}</text>`);

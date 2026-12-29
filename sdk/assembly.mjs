@@ -18,6 +18,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let cutSpec = null;
   let sheetSpec = null;
   let balSpec = null;
+  let posesSpec = null;
   let bomItems = opts.bom || [];
 
   const api = {
@@ -46,8 +47,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       jointSpec = Array.isArray(specs) ? specs : null;
       return api;
     },
-    withCutList(items, stockLen, kerf = 3.2) {
-      cutSpec = { items, stockLen, kerf };
+    withCutList(items, stockLen, kerf = 3.2, cutOpts = {}) {
+      cutSpec = { items, stockLen, kerf, opts: cutOpts && typeof cutOpts === 'object' ? cutOpts : {} };
       return api;
     },
     withSheetNest(items, sheetW, sheetH, sheetOpts = {}) {
@@ -56,6 +57,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
     },
     withTrailerBalance(components, hitchX, axleX) {
       balSpec = { components, hitchX, axleX };
+      return api;
+    },
+    withPoses(spec) {
+      posesSpec = spec && typeof spec === 'object' ? spec : null;
       return api;
     },
     withBom(items) {
@@ -456,11 +461,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
       if (feaJoints?.warnings?.length) {
         let addedWeldWallHint = false;
+        let addedPinHint = false;
         for (const jw of feaJoints.warnings) {
           if (!warnings.includes(jw)) warnings.push(jw);
           if (!addedWeldWallHint && jw.includes('exceeds HSS tube wall thickness')) {
             hints.push('Cap fillet weld legMm <= member wall thickness (e.g. 3.0 mm on 0.120" wall, 4.76 mm on 0.188" wall) or upsize the HSS section.');
             addedWeldWallHint = true;
+          }
+          if (!addedPinHint && (jw.includes('axialInShear') || jw.includes('type: "pin"'))) {
+            hints.push('Use type: "pin" (or axialInShear: true on bolt joints) for clevis/pinned struts carrying axial load in shear.');
+            addedPinHint = true;
           }
         }
       }
@@ -492,8 +502,50 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             warnings.push(`Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`);
             hints.push(jRec.type === 'weld'
               ? `Increase fillet weld legMm or weldGrade strength on joint "${gj}".`
-              : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
+              : jRec.type === 'pin'
+                ? `Increase pin diaMm, grade, shearPlanes, or bracket plateThickMm on joint "${gj}".`
+                : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
           }
+        }
+      }
+      if (fea?.ok && entries.length > 0) {
+        const mappedFea = new Set();
+        for (const e of entries) {
+          const s = e.solid;
+          if (s?.name) mappedFea.add(s.name);
+          if (Array.isArray(s?.feaMembers)) {
+            for (const fmName of s.feaMembers) if (typeof fmName === 'string' && fmName) mappedFea.add(fmName);
+          }
+          if (typeof s?.feaMember === 'string' && s.feaMember) mappedFea.add(s.feaMember);
+          else if (Array.isArray(s?.feaMember)) {
+            for (const fmName of s.feaMember) if (typeof fmName === 'string' && fmName) mappedFea.add(fmName);
+          }
+        }
+        const fyByMem = new Map((fea.members || []).map((m) => [m.name, m.fy]));
+        const unmappedHigh = [];
+        const seenUnmapped = new Set();
+        const addUnmapped = (name, util) => {
+          if (!name || mappedFea.has(name) || seenUnmapped.has(name) || !(util >= 0.15)) return;
+          seenUnmapped.add(name);
+          unmappedHigh.push({ name, util });
+        };
+        for (const hs of feaHotspots) addUnmapped(hs.name, Number(hs.peakUtilization ?? 0));
+        if (Array.isArray(feaEnvelopes?.members)) {
+          for (const em of feaEnvelopes.members) {
+            const fy = fyByMem.get(em.name) || 0;
+            const util = fy > 0 ? em.peakVmStress / fy : (em.minSafetyFactor > 0 ? 1 / em.minSafetyFactor : 0);
+            addUnmapped(em.name, util);
+          }
+        } else if (Array.isArray(fea.members)) {
+          for (const m of fea.members) {
+            addUnmapped(m.name, Number(m.peakUtilization ?? (m.fy > 0 ? m.peakVmStress / m.fy : 0)));
+          }
+        }
+        if (unmappedHigh.length > 0) {
+          unmappedHigh.sort((a, b) => b.util - a.util);
+          const sample = unmappedHigh.slice(0, 4).map((x) => `${x.name} (${Math.round(x.util * 100)}%)`);
+          const extra = unmappedHigh.length > 4 ? ` +${unmappedHigh.length - 4} more` : '';
+          hints.push(`High-stress FEA member(s) [${sample.join(', ')}${extra}] are unmapped to assembly solids; attach .withMeta({ feaMember: '...' }) or { feaMembers: [...] }.`);
         }
       }
 
@@ -531,7 +583,103 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
-      const cutList = cutSpec ? forge.optimizeCutList(cutSpec.items, cutSpec.stockLen, cutSpec.kerf) : null;
+      const fmtDim = (n) => {
+        const v = Math.max(0, n);
+        const rounded = Math.round(v + 1e-9);
+        if (v >= 100 || Math.abs(v - rounded) < 0.05) return String(rounded);
+        const d1 = Number(v.toFixed(1));
+        return Math.abs(d1 - Math.round(d1)) < 1e-9 ? String(Math.round(d1)) : d1.toFixed(1);
+      };
+
+      const poses = {};
+      const poseSummary = {};
+      let poseInterferences = 0;
+      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
+        for (const [poseName, overrides] of Object.entries(posesSpec)) {
+          if (!overrides || typeof overrides !== 'object') continue;
+          const posedEntries = [];
+          const posedSolids = [];
+          for (const e of entries) {
+            const ov = overrides[e.solid.name];
+            if (ov && (ov.visible === false || ov.hidden === true)) continue;
+            let ps = e.solid;
+            if (ov && typeof ov === 'object') {
+              const rot = Array.isArray(ov.rotate) ? ov.rotate : null;
+              const rx = Number(rot?.[0] ?? 0) || 0;
+              const ry = Number(rot?.[1] ?? 0) || 0;
+              const rz = Number(rot?.[2] ?? 0) || 0;
+              if (Math.abs(rx) > 1e-12 || Math.abs(ry) > 1e-12 || Math.abs(rz) > 1e-12) {
+                let px = 0, py = 0, pz = 0;
+                if (ov.pivot === 'center') {
+                  const bc = ps.bbox().center;
+                  px = bc[0]; py = bc[1]; pz = bc[2];
+                } else if (Array.isArray(ov.pivot)) {
+                  px = Number(ov.pivot[0] ?? 0) || 0;
+                  py = Number(ov.pivot[1] ?? 0) || 0;
+                  pz = Number(ov.pivot[2] ?? 0) || 0;
+                }
+                const hasPivot = Math.abs(px) > 1e-12 || Math.abs(py) > 1e-12 || Math.abs(pz) > 1e-12;
+                if (hasPivot) ps = ps.translate(-px, -py, -pz);
+                if (Math.abs(rx) > 1e-12) ps = ps.rotateX(rx);
+                if (Math.abs(ry) > 1e-12) ps = ps.rotateY(ry);
+                if (Math.abs(rz) > 1e-12) ps = ps.rotateZ(rz);
+                if (hasPivot) ps = ps.translate(px, py, pz);
+              }
+              const tr = Array.isArray(ov.translate) ? ov.translate : null;
+              const tx = Number(tr?.[0] ?? 0) || 0;
+              const ty = Number(tr?.[1] ?? 0) || 0;
+              const tz = Number(tr?.[2] ?? 0) || 0;
+              if (Math.abs(tx) > 1e-12 || Math.abs(ty) > 1e-12 || Math.abs(tz) > 1e-12) {
+                ps = ps.translate(tx, ty, tz);
+              }
+            }
+            posedEntries.push({ solid: ps, allowOverlap: e.allowOverlap });
+            posedSolids.push(ps);
+          }
+          const pInts = [];
+          for (let i = 0; i < posedEntries.length; i++) {
+            if (posedEntries[i].allowOverlap) continue;
+            for (let j = i + 1; j < posedEntries.length; j++) {
+              if (posedEntries[j].allowOverlap) continue;
+              const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
+              if (hit.collides) {
+                pInts.push({
+                  partA: posedEntries[i].solid.name,
+                  partB: posedEntries[j].solid.name,
+                  intersectingTris: hit.intersectingTris,
+                  contained: hit.contained,
+                  samplePoint: hit.samplePoint,
+                  maxPenetration: hit.maxPenetration,
+                });
+              }
+            }
+          }
+          let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+          let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+          for (const ps of posedSolids) {
+            const b = ps.bbox();
+            if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
+            if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
+            if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
+          }
+          const poseDims = posedSolids.length > 0 && Number.isFinite(pMinX)
+            ? `${fmtDim(pMaxX - pMinX)} × ${fmtDim(pMaxY - pMinY)} × ${fmtDim(pMaxZ - pMinZ)}`
+            : '0 × 0 × 0';
+          const poseOk = pInts.length === 0;
+          poses[poseName] = { ok: poseOk, interferenceCount: pInts.length, interferences: pInts, dimensionsMm: poseDims, parts: posedSolids };
+          poseSummary[poseName] = { ok: poseOk, interferenceCount: pInts.length, interferences: pInts, dimensionsMm: poseDims };
+          poseInterferences += pInts.length;
+          if (pInts.length > 0) {
+            for (const pi of pInts) {
+              warnings.push(`Pose "${poseName}": parts "${pi.partA}" and "${pi.partB}" interfere (${pi.contained ? 'contained' : `${pi.intersectingTris} crossing tri pairs`}).`);
+            }
+            hints.push(`Adjust pivot, rotate, translate, or part clearance in pose "${poseName}" (or set allowOverlap: true for intentional contact).`);
+          }
+        }
+      }
+      const poseCount = Object.keys(poses).length;
+
+      const cutList = cutSpec ? forge.optimizeCutList(cutSpec.items, cutSpec.stockLen, cutSpec.kerf, cutSpec.opts) : null;
       const sheetNest = sheetSpec ? forge.nestSheets(sheetSpec.items, sheetSpec.sheetW, sheetSpec.sheetH, sheetSpec.opts) : null;
       const balance = balSpec ? forge.analyzeTrailerBalance(balSpec.components, balSpec.hitchX, balSpec.axleX) : null;
       if (balance && !balance.inSafeBand) {
@@ -576,13 +724,6 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const msx = useExBounds ? (exMaxX - exMinX) : sx;
       const msy = useExBounds ? (exMaxY - exMinY) : sy;
       const msz = useExBounds ? (exMaxZ - exMinZ) : sz;
-      const fmtDim = (n) => {
-        const v = Math.max(0, n);
-        const rounded = Math.round(v + 1e-9);
-        if (v >= 100 || Math.abs(v - rounded) < 0.05) return String(rounded);
-        const d1 = Number(v.toFixed(1));
-        return Math.abs(d1 - Math.round(d1)) < 1e-9 ? String(Math.round(d1)) : d1.toFixed(1);
-      };
       const metrics = {
         dimensionsMm: entries.length === 0 ? '0 × 0 × 0' : `${fmtDim(msx)} × ${fmtDim(msy)} × ${fmtDim(msz)}`,
         partCount: entries.length,
@@ -619,10 +760,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         metrics.sheetsNeeded = sheetNest.sheetsUsed;
         metrics.sheetWastePct = Number(sheetNest.wastePct.toFixed(2));
       }
+      if (poseCount > 0) {
+        metrics.poseCount = poseCount;
+        metrics.poseInterferences = poseInterferences;
+      }
 
       const ok = allManifold
         && detachedParts.length === 0
-        && (!thresholds.strictInterference || interferences.length === 0)
+        && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0))
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
         && (!feaJoints || feaJoints.summary.minJointSF >= minJointSF)
         && (!balance || balance.inSafeBand);
@@ -638,6 +783,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         partsSummary,
         detachedParts,
         interferences,
+        ...(poseCount > 0 ? { poses, poseSummary } : {}),
         metrics,
         dfm,
         fea,
@@ -663,6 +809,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
             interferences: report.interferences,
+            ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             dfm: report.dfm,
             feaOk: fea ? fea.ok : null,
             feaDiagnostic: fea && !fea.ok ? fea.diagnostic : null,
@@ -675,7 +822,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             feaConfig: report.feaConfig,
             balance: report.balance,
             cutListSummary: report.cutList
-              ? { stockLen: report.cutList.stockLen, kerf: report.cutList.kerf, sticksUsed: report.cutList.sticksUsed, wastePct: Number(report.cutList.wastePct.toFixed(2)) }
+              ? {
+                  stockLen: report.cutList.stockLen,
+                  kerf: report.cutList.kerf,
+                  ...(Number(report.cutList.endTrim) > 0 ? { endTrim: report.cutList.endTrim } : {}),
+                  sticksUsed: report.cutList.sticksUsed,
+                  wastePct: Number(report.cutList.wastePct.toFixed(2)),
+                }
               : null,
             cutListSticks: report.cutList
               ? report.cutList.sticks.map((st) => ({
@@ -754,8 +907,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const partsToPack = report.printParts?.length ? report.printParts : exportParts;
           return packForPrintBed(forge, partsToPack, pbOpts);
         },
-        toShopMarkdown() {
-          return renderShopMarkdown(report, report.spec || null);
+        toShopMarkdown(mdOpts = {}) {
+          return renderShopMarkdown(report, report.spec || null, mdOpts);
         },
         slice(sliceOpts = {}) {
           const partsToSlice = report.printParts?.length ? report.printParts : exportParts;

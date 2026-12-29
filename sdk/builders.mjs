@@ -79,6 +79,7 @@ export const BUILDER_SCHEMAS = {
         sheetW: { type: 'length', default: 2440 },
         sheetH: { type: 'length', default: 1220 },
         kerf: { type: 'length', default: 3.2 },
+        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
         sheetGap: { type: 'length', default: null, note: 'Optional CNC spacing between nested sheet panels (overrides nest kerf without changing lumber cut-list kerf).' },
         sheetMargin: { type: 'length', default: 6 },
         combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Live: 1.0, Rack: 1.0 }' },
@@ -110,6 +111,7 @@ export const BUILDER_SCHEMAS = {
         material: { type: 'MaterialId', default: 'steel_a500b' },
         steelStockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
+        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
         combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Dead: 1.0, Payload: dynFactor }' },
         joints: { type: 'Array<JointSpec>', default: '3 fillet weld checks (tongue_L, tongue_R, cross_0)' },
         minSafetyFactor: { type: 'number', default: 1.5 },
@@ -139,6 +141,7 @@ export const BUILDER_SCHEMAS = {
         drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket", "lumber_1x2" for narrow boxes).' },
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
+        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
         joints: { type: 'Array<JointSpec>', default: '2 bottom-rail post fastener checks (#10 SS deck screws)' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
@@ -175,11 +178,12 @@ export const BUILDER_SCHEMAS = {
         addSelfWeight: { type: 'boolean', default: false, note: 'Applies member gravity distributed loads under caseName "Dead" (or per-member caseName). Include "Dead" in combo/combos factors to activate.' },
         combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
         combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type:"weld"|"bolt", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section when omitted. Welds use AWS D1.1 nominal 0.6*FEXX (minJointSF acts as ASD Omega). Multi-combo checks all combos and reports governingCombo.' },
+        joints: { type: 'Array<{label?, type:"weld"|"bolt"|"pin", member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?}>', default: null, note: 'b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX. For clevis/pinned struts, use type:"pin" or axialInShear:true to route axial force into shear.' },
         stockLen: { type: 'length', default: 6096 },
         stockLenBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section stock length overrides (e.g. { shs_2x2x0188: "4 ft" }).' },
         deck: { type: '{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?}', default: null, note: 'Optional solid deck plate resting on top of the frame (adds deck_plate solid, BOM line, metrics.deckMassKg, and metrics.totalDryMassKg).' },
         kerf: { type: 'length', default: 3.2 },
+        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
@@ -200,16 +204,18 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional cutList/sheetNest/polyNest.',
+      description: 'General declarative multi-part CAD assembly supporting boxes, cylinders, spheres, extrusions (incl. teardrop), revolves, wallWithCutouts, beams, hardware/fastener primitives (counterbore, countersink, heatSetBoss, hexNutPocket), 3D boolean CSG (shape:"boolean", toolOnly, subtract, unionWith, intersectWith), 3D chamfer/fillet/shell modifiers, slicer-native 3MF metadata (1-based extruder/plate, wallLoops/infillPct/support), placement helpers, optional fea/poses/cutList/sheetNest/polyNest.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
         parts: {
-          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
+          type: 'Array<{name, shape, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, allowFloating?, allowOverlap?, exportable?, dfm?}>',
           default: [],
-          note: 'shape:"extrude" extrudes along +Y. Accepts profile: "circle" | "teardrop" | "roundedRect" | [[x,y],...] | [[[x,y],...]] (or rings: [[x,y],...] | [[[x,y],...]]). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0 or blind:true for blind tapered apex with 0 flat cap overhang). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith execute in key declaration order; list unionWith before subtract to cut through unioned parts; earlier part name string(s) only) -> slicerMeta (floor-seated parts with explicit plate pass without floating).',
+          note: 'shape:"extrude" extrudes along +Y (profile: "circle"|"teardrop"|"roundedRect"|[[x,y],...]|[[[x,y],...]] or rings). hexNutPocket accepts rotDeg, ceilingConeDeg, clearanceDia (0/blind:true). Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans (unionWith/subtract/intersectWith in key order, earlier names only) -> slicerMeta. feaMember/feaMembers map solids to fea members.',
         },
-        cutList: { type: '{items, stockLen, kerf?}', default: null },
+        fea: { type: '{nodes, supports, material?, section?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}', default: null, note: 'Optional 3D FEA solved with assembly; joints accept type:"weld"|"bolt"|"pin" and axialInShear.' },
+        poses: { type: 'Record<string, Record<string, {pivot?, rotate?, translate?, visible?, hidden?}>>', default: null, note: 'Named rigid-body pose checks (pivot: [x,y,z]|"center").' },
+        cutList: { type: '{items, stockLen, kerf?, endTrim?}', default: null },
         sheetNest: { type: '{items, sheetW, sheetH, kerf?, margin?, allowRotate?}', default: null },
         polyNest: { type: '{items, sheetW, sheetH, kerf?, margin?, rotationSteps?, allowHoles?}', default: null },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
@@ -269,7 +275,9 @@ function _bdParseColor(col, fallback) {
   return fallback;
 }
 
-function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection = null) {
+function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection = null, cutOpts = {}) {
+  const endTrim = Math.max(0, _bdNumLen(cutOpts?.endTrim, 0));
+  const optArg = endTrim > 0 ? { endTrim } : {};
   const bySec = new Map();
   for (const c of cuts) {
     const secId = c.section || 'default';
@@ -284,7 +292,7 @@ function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySec
   for (const [secId, items] of bySec.entries()) {
     const rawSecLen = _bdIsPlainObj(stockLenBySection) ? stockLenBySection[secId] : undefined;
     const secStockLen = rawSecLen !== undefined && rawSecLen !== null ? _bdNumLen(rawSecLen, stockLen) : stockLen;
-    const cl = forge.optimizeCutList(items, secStockLen, kerf);
+    const cl = forge.optimizeCutList(items, secStockLen, kerf, optArg);
     cutListsBySection[secId] = cl;
     totalSticks += cl.sticksUsed;
     totalStockLen += cl.totalStockLen;
@@ -303,6 +311,7 @@ function _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySec
     cutList: {
       stockLen,
       kerf,
+      ...(endTrim > 0 ? { endTrim } : {}),
       sticksUsed: totalSticks,
       totalStockLen,
       totalUsedLen,
@@ -455,7 +464,7 @@ function _bdWarnUnknownKeys(kind, rawSpec, report) {
 function _bdAttachHelpers(report, normSpec) {
   report.spec = _bdClone(normSpec);
   report.toCodemode = () => specToCodemode(normSpec);
-  report.toShopMarkdown = () => renderShopMarkdown(report, normSpec);
+  report.toShopMarkdown = (mdOpts = {}) => renderShopMarkdown(report, normSpec, mdOpts);
   return report;
 }
 
@@ -1273,6 +1282,7 @@ function _bdBuildWorkbench(forge, raw) {
   const sheetW = _bdNumLen(raw.sheetW, 2440);
   const sheetH = _bdNumLen(raw.sheetH, 1220);
   const kerf = _bdNumLen(raw.kerf, 3.2);
+  const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const sheetSpacing = Math.max(kerf, _bdNumLen(raw.sheetGap, 0));
   const sheetMargin = _bdNumLen(raw.sheetMargin, 6);
   const minSF = Number(raw.minSafetyFactor ?? 2.0);
@@ -1481,7 +1491,7 @@ function _bdBuildWorkbench(forge, raw) {
     checkInterference: true,
     strictInterference,
   });
-  const wbCuts = _bdOptimizeCutListsBySection(forge, cuts, lumberStockLen, kerf);
+  const wbCuts = _bdOptimizeCutListsBySection(forge, cuts, lumberStockLen, kerf, null, endTrim > 0 ? { endTrim } : {});
   report.cutListsBySection = wbCuts.cutListsBySection;
   report.cutList = wbCuts.cutList;
   report.metrics.sticksNeeded = wbCuts.cutList.sticksUsed;
@@ -1543,6 +1553,7 @@ function _bdBuildWorkbench(forge, raw) {
     sheetW: _bdRound(sheetW, 1),
     sheetH: _bdRound(sheetH, 1),
     kerf: _bdRound(kerf, 3),
+    ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
     ...(raw.sheetGap !== undefined && raw.sheetGap !== null ? { sheetGap: _bdRound(sheetSpacing, 2) } : {}),
     sheetMargin: _bdRound(sheetMargin, 1),
     ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
@@ -1573,6 +1584,7 @@ function _bdBuildTrailer(forge, raw) {
   const matId = raw.material || 'steel_a500b';
   const steelStockLen = _bdNumLen(raw.steelStockLen, 6096);
   const kerf = _bdNumLen(raw.kerf, 3.2);
+  const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
   const tMin = Number(raw.targetTongueMinPct ?? 10);
   const tMax = Number(raw.targetTongueMaxPct ?? 15);
@@ -1768,8 +1780,9 @@ function _bdBuildTrailer(forge, raw) {
   let totalSticks = 0;
   let totalStockLen = 0;
   let totalUsedLen = 0;
+  const trCutOpts = endTrim > 0 ? { endTrim } : {};
   for (const [secId, items] of shopCutsBySec.entries()) {
-    const cl = forge.optimizeCutList(items, steelStockLen, kerf);
+    const cl = forge.optimizeCutList(items, steelStockLen, kerf, trCutOpts);
     cutListsBySection[secId] = cl;
     totalSticks += cl.sticksUsed;
     totalStockLen += cl.totalStockLen;
@@ -1787,6 +1800,7 @@ function _bdBuildTrailer(forge, raw) {
   report.cutList = {
     stockLen: steelStockLen,
     kerf,
+    ...(endTrim > 0 ? { endTrim } : {}),
     sticksUsed: totalSticks,
     totalStockLen,
     totalUsedLen,
@@ -1855,6 +1869,7 @@ function _bdBuildTrailer(forge, raw) {
     material: matId,
     steelStockLen: _bdRound(steelStockLen, 1),
     kerf: _bdRound(kerf, 3),
+    ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
     ...(raw.combos !== undefined ? { combos: raw.combos } : {}),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
@@ -1879,6 +1894,7 @@ function _bdBuildPlanter(forge, raw) {
   const drainSecId = raw.drainSection || 'lumber_1x4';
   const stockLen = _bdNumLen(raw.stockLen, 2438);
   const kerf = _bdNumLen(raw.kerf, 3.2);
+  const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
   const title = raw.title || 'Cedar Planter Box';
 
@@ -2123,7 +2139,7 @@ function _bdBuildPlanter(forge, raw) {
     report.warnings.push(`Drainage slats leave ${drainSideVoidMm.toFixed(1)} mm open side strips along each long wall — soil may sag through liner.`);
     report.hints.push('Use a narrower drainSection (e.g. "lumber_1x2" or "lumber_1x4"), adjust planter width, or change postSection so multiple drainage slats cover the floor.');
   }
-  const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf);
+  const plCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, null, endTrim > 0 ? { endTrim } : {});
   report.cutListsBySection = plCuts.cutListsBySection;
   report.cutList = plCuts.cutList;
   const woodVolMm3 = report.exportParts.reduce((acc, s) => acc + s.validate().volumeMm3, 0);
@@ -2185,6 +2201,7 @@ function _bdBuildPlanter(forge, raw) {
     ...(drainSecId !== 'lumber_1x4' ? { drainSection: drainSecId } : {}),
     stockLen: _bdRound(stockLen, 1),
     kerf: _bdRound(kerf, 3),
+    ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
     ...(raw.joints !== undefined ? { joints: raw.joints } : {}),
     minSafetyFactor: minSF,
     ...(raw.minBucklingSF !== undefined ? { minBucklingSF: raw.minBucklingSF } : {}),
@@ -2358,38 +2375,110 @@ function _bdSupportBools(sup) {
   return [true, true, true, false, false, false];
 }
 
-function _bdBuildFrame(forge, raw) {
-  const { Solid, FrameModel, Catalog } = forge;
-  const title = raw.title || 'Structural Frame';
-  const defMatId = raw.material || 'steel_a500b';
-  const defSecId = raw.section || 'rhs_2x3x0120';
-  const stockLen = _bdNumLen(raw.stockLen, 6096);
-  const stockLenBySection = _bdIsPlainObj(raw.stockLenBySection) ? raw.stockLenBySection : null;
-  const kerf = _bdNumLen(raw.kerf, 3.2);
-  const minSF = Number(raw.minSafetyFactor ?? 1.5);
-  const combo = raw.combo && typeof raw.combo === 'object' ? raw.combo : { Default: 1.0 };
+function _bdPopulateFrameModel(forge, fm, cfg) {
+  const { Catalog } = forge;
+  const defMatId = cfg.material || 'steel_a500b';
+  const defSecId = cfg.section || 'rhs_2x3x0120';
+  const combo = cfg.combo && typeof cfg.combo === 'object' ? { ...cfg.combo } : { Default: 1.0 };
 
-  const fm = new FrameModel();
   const nodeCoords = {};
-  for (const [id, pt] of Object.entries(raw.nodes || {})) {
+  let minNX = Infinity, minNY = Infinity, minNZ = Infinity;
+  let maxNX = -Infinity, maxNY = -Infinity, maxNZ = -Infinity;
+  for (const [id, pt] of Object.entries(cfg.nodes || {})) {
     const c = [_bdNumLen(pt[0], 0), _bdNumLen(pt[1], 0), _bdNumLen(pt[2], 0)];
     nodeCoords[id] = c;
     fm.addNode(id, c[0], c[1], c[2]);
+    if (c[0] < minNX) minNX = c[0]; if (c[0] > maxNX) maxNX = c[0];
+    if (c[1] < minNY) minNY = c[1]; if (c[1] > maxNY) maxNY = c[1];
+    if (c[2] < minNZ) minNZ = c[2]; if (c[2] > maxNZ) maxNZ = c[2];
   }
-  for (const [id, sup] of Object.entries(raw.supports || {})) {
+  for (const [id, sup] of Object.entries(cfg.supports || {})) {
     const s = _bdSupportBools(sup);
     fm.defSupport(id, s[0], s[1], s[2], s[3], s[4], s[5]);
   }
 
   const matIds = new Set([defMatId]);
   const secIds = new Set([defSecId]);
-  const members = Array.isArray(raw.members) ? raw.members : [];
+  const members = Array.isArray(cfg.members) ? cfg.members : [];
   for (const m of members) {
     if (m.material) matIds.add(m.material);
     if (m.section) secIds.add(m.section);
   }
   for (const id of matIds) fm.addMaterial(id, id);
   for (const id of secIds) fm.addSection(id, id);
+
+  let maxMemberLen = 0;
+  for (const m of members) {
+    const matKey = m.material || defMatId;
+    const secKey = m.section || defSecId;
+    const mat = Catalog.materials[matKey] || Catalog.materials.steel_a500b;
+    const sec = Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
+    const pA = nodeCoords[m.ni];
+    const pB = nodeCoords[m.nj];
+    if (!pA || !pB) throw new Error(`Frame member "${m.name}" references unknown node (${m.ni}, ${m.nj}).`);
+    const rotDeg = parseAngleDeg(m.rotationDeg, 0);
+    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, m.effectiveLengthK || 0);
+    const len = Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]);
+    if (len > maxMemberLen) maxMemberLen = len;
+    if (cfg.addSelfWeight) {
+      const selfCase = m.caseName || 'Dead';
+      if (!combo[selfCase] && cfg.combo === undefined && cfg.combos === undefined) combo[selfCase] = 1.0;
+      const wSelf = -sec.a * mat.rho * 9.81;
+      fm.addMemberDistLoad(m.name, 'FY', wSelf, wSelf, 0, null, selfCase);
+    }
+  }
+
+  for (const ld of (cfg.loads || [])) {
+    const caseName = ld.caseName || 'Default';
+    if (!combo[caseName] && cfg.combo === undefined && cfg.combos === undefined) combo[caseName] = 1.0;
+    if (ld.kind === 'nodal') {
+      fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), caseName);
+    } else if (ld.kind === 'memberPoint') {
+      fm.addMemberPtLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), _bdNumLen(ld.x, 0), caseName);
+    } else if (ld.kind === 'memberDist') {
+      const w1 = Number(ld.w1 ?? 0);
+      const w2 = Number(ld.w2 ?? w1);
+      fm.addMemberDistLoad(ld.target, ld.dir, w1, w2, _bdNumLen(ld.x1, 0), ld.x2 !== undefined && ld.x2 !== null ? _bdNumLen(ld.x2, 0) : null, caseName);
+    }
+  }
+
+  const refSpanMm = Math.max(
+    Number.isFinite(minNX) ? Math.max(maxNX - minNX, maxNY - minNY, maxNZ - minNZ) : 0,
+    maxMemberLen,
+    100,
+  );
+  return { nodeCoords, members, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, maxMemberLen, refSpanMm };
+}
+
+function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
+  const hasExplicitMm = cfg.maxDeflectionMm !== undefined && cfg.maxDeflectionMm !== null;
+  const hasExplicitRatio = cfg.maxDeflectionRatio !== undefined && cfg.maxDeflectionRatio !== null;
+  const hasExplicitDefl = hasExplicitMm || hasExplicitRatio;
+  const deflRatio = Math.max(10, Number(cfg.maxDeflectionRatio ?? 180));
+  const deflLimitMm = hasExplicitMm ? _bdNumLen(cfg.maxDeflectionMm, refSpanMm / deflRatio) : (refSpanMm / deflRatio);
+  if (report.fea?.ok) {
+    report.metrics.deflectionLimitMm = _bdRound(deflLimitMm, 2);
+    if (report.fea.summary.maxDisp > deflLimitMm) {
+      report.warnings.push(`Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${deflLimitMm.toFixed(2)} mm; span ${Math.round(refSpanMm)} mm).`);
+      report.hints.push('Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.');
+      if (hasExplicitDefl) report.ok = false;
+    }
+  }
+  return { hasExplicitMm, hasExplicitRatio, deflRatio, deflLimitMm };
+}
+
+function _bdBuildFrame(forge, raw) {
+  const { Solid, FrameModel, Catalog } = forge;
+  const title = raw.title || 'Structural Frame';
+  const stockLen = _bdNumLen(raw.stockLen, 6096);
+  const stockLenBySection = _bdIsPlainObj(raw.stockLenBySection) ? raw.stockLenBySection : null;
+  const kerf = _bdNumLen(raw.kerf, 3.2);
+  const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
+  const minSF = Number(raw.minSafetyFactor ?? 1.5);
+
+  const fm = new FrameModel();
+  const pop = _bdPopulateFrameModel(forge, fm, raw);
+  const { nodeCoords, members, defMatId, defSecId, combo, minNX, maxNX, minNY, maxNY, minNZ, maxNZ, refSpanMm } = pop;
 
   const asm = forge.assembly(title);
   const cuts = [];
@@ -2447,9 +2536,7 @@ function _bdBuildFrame(forge, raw) {
     const sec = Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
     const pA = nodeCoords[m.ni];
     const pB = nodeCoords[m.nj];
-    if (!pA || !pB) throw new Error(`Frame member "${m.name}" references unknown node (${m.ni}, ${m.nj}).`);
     const rotDeg = parseAngleDeg(m.rotationDeg, 0);
-    fm.addMember(m.name, m.ni, m.nj, matKey, secKey, rotDeg, m.releases || null, m.effectiveLengthK || 0);
     asm.add(Solid.beamBetween(pA, pB, sec.b, sec.h, sec.t, 0, 0, {
       name: m.name, color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.85, material: mat.name,
     }, rotDeg), { allowOverlap: true });
@@ -2466,20 +2553,6 @@ function _bdBuildFrame(forge, raw) {
       ? parseAngleDeg(m.miterEnd, 0)
       : autoMiterAtNode(m.nj, [-uSelf[0], -uSelf[1], -uSelf[2]], dx, dy, dz, len);
     cuts.push({ label: m.name, length: _bdRound(len, 1), miterStart, miterEnd, section: secKey });
-    if (raw.addSelfWeight) {
-      const selfCase = m.caseName || 'Dead';
-      if (!combo[selfCase] && raw.combo === undefined && raw.combos === undefined) combo[selfCase] = 1.0;
-      const wSelf = -sec.a * mat.rho * 9.81;
-      fm.addMemberDistLoad(m.name, 'FY', wSelf, wSelf, 0, null, selfCase);
-    }
-  }
-
-  let minNX = Infinity, minNY = Infinity, minNZ = Infinity;
-  let maxNX = -Infinity, maxNY = -Infinity, maxNZ = -Infinity;
-  for (const c of Object.values(nodeCoords)) {
-    if (c[0] < minNX) minNX = c[0]; if (c[0] > maxNX) maxNX = c[0];
-    if (c[1] < minNY) minNY = c[1]; if (c[1] > maxNY) maxNY = c[1];
-    if (c[2] < minNZ) minNZ = c[2]; if (c[2] > maxNZ) maxNZ = c[2];
   }
 
   const deckSpec = _bdIsPlainObj(raw.deck) ? raw.deck : null;
@@ -2521,20 +2594,6 @@ function _bdBuildFrame(forge, raw) {
     deckDimsTxt = `${Math.round(dx)}×${Math.round(dz)} mm`;
   }
 
-  for (const ld of (raw.loads || [])) {
-    const caseName = ld.caseName || 'Default';
-    if (!combo[caseName] && raw.combo === undefined && raw.combos === undefined) combo[caseName] = 1.0;
-    if (ld.kind === 'nodal') {
-      fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), caseName);
-    } else if (ld.kind === 'memberPoint') {
-      fm.addMemberPtLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), _bdNumLen(ld.x, 0), caseName);
-    } else if (ld.kind === 'memberDist') {
-      const w1 = Number(ld.w1 ?? 0);
-      const w2 = Number(ld.w2 ?? w1);
-      fm.addMemberDistLoad(ld.target, ld.dir, w1, w2, _bdNumLen(ld.x1, 0), ld.x2 !== undefined && ld.x2 !== null ? _bdNumLen(ld.x2, 0) : null, caseName);
-    }
-  }
-
   asm.withFrame(fm, raw.combos || combo, 11);
   if (Array.isArray(raw.joints) && raw.joints.length > 0) asm.withJoints(raw.joints);
   const report = asm.verify('steel_frame', {
@@ -2542,35 +2601,14 @@ function _bdBuildFrame(forge, raw) {
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
   });
-  const maxMemberLen = members.reduce((mx, m) => {
-    const pA = nodeCoords[m.ni], pB = nodeCoords[m.nj];
-    return pA && pB ? Math.max(mx, Math.hypot(pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2])) : mx;
-  }, 0);
-  const refSpanMm = Math.max(
-    Number.isFinite(minNX) ? Math.max(maxNX - minNX, maxNY - minNY, maxNZ - minNZ) : 0,
-    maxMemberLen,
-    100,
-  );
-  const hasExplicitMm = raw.maxDeflectionMm !== undefined && raw.maxDeflectionMm !== null;
-  const hasExplicitRatio = raw.maxDeflectionRatio !== undefined && raw.maxDeflectionRatio !== null;
-  const hasExplicitDefl = hasExplicitMm || hasExplicitRatio;
-  const deflRatio = Math.max(10, Number(raw.maxDeflectionRatio ?? 180));
-  const deflLimitMm = hasExplicitMm ? _bdNumLen(raw.maxDeflectionMm, refSpanMm / deflRatio) : (refSpanMm / deflRatio);
-  if (report.fea?.ok) {
-    report.metrics.deflectionLimitMm = _bdRound(deflLimitMm, 2);
-    if (report.fea.summary.maxDisp > deflLimitMm) {
-      report.warnings.push(`Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${deflLimitMm.toFixed(2)} mm; span ${Math.round(refSpanMm)} mm).`);
-      report.hints.push('Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.');
-      if (hasExplicitDefl) report.ok = false;
-    }
-  }
+  const { hasExplicitMm, hasExplicitRatio, deflRatio, deflLimitMm } = _bdApplyDeflectionCheck(report, raw, refSpanMm);
   report.metrics.frameMassKg = _bdRound(frameMassKg, 2);
   if (deckSpec && deckMassKg > 0) {
     report.metrics.deckMassKg = _bdRound(deckMassKg, 2);
     report.metrics.totalDryMassKg = _bdRound(frameMassKg + deckMassKg, 2);
   }
   if (cuts.length > 0) {
-    const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection);
+    const frCuts = _bdOptimizeCutListsBySection(forge, cuts, stockLen, kerf, stockLenBySection, endTrim > 0 ? { endTrim } : {});
     report.cutListsBySection = frCuts.cutListsBySection;
     report.cutList = frCuts.cutList;
     report.metrics.sticksNeeded = frCuts.cutList.sticksUsed;
@@ -2596,6 +2634,7 @@ function _bdBuildFrame(forge, raw) {
     title,
     material: defMatId,
     section: defSecId,
+    ...(endTrim > 0 ? { endTrim: _bdRound(endTrim, 3) } : {}),
     ...(stockLenBySection ? { stockLenBySection } : {}),
     ...(hasExplicitRatio ? { maxDeflectionRatio: deflRatio } : {}),
     ...(hasExplicitMm ? { maxDeflectionMm: _bdRound(deflLimitMm, 2) } : {}),
@@ -2609,6 +2648,7 @@ const _bdAssemblyPartKeys = new Set([
   'fastener', 'overhangDeg', 'headDepth', 'wallThick', 'boreDepth', 'through', 'blind', 'af', 'ceilingConeDeg', 'clearanceDia', 'extraTop', 'extraBot', 'od', 'id',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
+  'feaMember', 'feaMembers',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
   'color', 'material', 'roughness', 'metalness', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
 ]);
@@ -2659,6 +2699,8 @@ function _bdBuildAssembly(forge, raw) {
       roughness: p.roughness ?? matObj?.roughness ?? 0.45,
       metalness: p.metalness ?? matObj?.metalness ?? 0.08,
       material: matObj?.name || p.material || 'generic',
+      ...(p.feaMember !== undefined ? { feaMember: p.feaMember } : {}),
+      ...(p.feaMembers !== undefined ? { feaMembers: p.feaMembers } : {}),
     };
     let s;
     const sh = p.shape || 'box';
@@ -2890,7 +2932,13 @@ function _bdBuildAssembly(forge, raw) {
   }
 
   if (raw.cutList?.items) {
-    asm.withCutList(raw.cutList.items, _bdNumLen(raw.cutList.stockLen, 2438), _bdNumLen(raw.cutList.kerf, 3.2));
+    const clEndTrim = Math.max(0, _bdNumLen(raw.cutList.endTrim, 0));
+    asm.withCutList(
+      raw.cutList.items,
+      _bdNumLen(raw.cutList.stockLen, 2438),
+      _bdNumLen(raw.cutList.kerf, 3.2),
+      clEndTrim > 0 ? { endTrim: clEndTrim } : {},
+    );
   }
   if (raw.sheetNest?.items) {
     const snKerf = _bdNumLen(raw.sheetNest.kerf, 3.2);
@@ -2903,10 +2951,73 @@ function _bdBuildAssembly(forge, raw) {
     );
   }
 
-  const report = asm.verify(domain, {
+  const feaSpec = _bdIsPlainObj(raw.fea) ? raw.fea : null;
+  let feaRefSpanMm = 100;
+  let hasFea = false;
+  if (feaSpec && forge.FrameModel) {
+    const fm = new forge.FrameModel();
+    const pop = _bdPopulateFrameModel(forge, fm, feaSpec);
+    feaRefSpanMm = pop.refSpanMm;
+    asm.withFrame(fm, feaSpec.combos || pop.combo, 11);
+    if (Array.isArray(feaSpec.joints) && feaSpec.joints.length > 0) asm.withJoints(feaSpec.joints);
+    hasFea = true;
+  }
+
+  if (_bdIsPlainObj(raw.poses) && Object.keys(raw.poses).length > 0) {
+    const normPoses = {};
+    for (const [poseName, overrides] of Object.entries(raw.poses)) {
+      if (!_bdIsPlainObj(overrides)) continue;
+      const normOv = {};
+      for (const [partName, cfg] of Object.entries(overrides)) {
+        if (!_bdIsPlainObj(cfg)) continue;
+        const entry = {};
+        if (cfg.pivot === 'center') {
+          entry.pivot = 'center';
+        } else if (Array.isArray(cfg.pivot)) {
+          entry.pivot = [
+            _bdNumLen(cfg.pivot[0], 0),
+            _bdNumLen(cfg.pivot[1], 0),
+            _bdNumLen(cfg.pivot[2], 0),
+          ];
+        }
+        if (Array.isArray(cfg.rotate)) {
+          entry.rotate = [
+            parseAngleDeg(cfg.rotate[0], 0),
+            parseAngleDeg(cfg.rotate[1], 0),
+            parseAngleDeg(cfg.rotate[2], 0),
+          ];
+        }
+        if (Array.isArray(cfg.translate)) {
+          entry.translate = [
+            _bdNumLen(cfg.translate[0], 0),
+            _bdNumLen(cfg.translate[1], 0),
+            _bdNumLen(cfg.translate[2], 0),
+          ];
+        }
+        if (cfg.visible !== undefined) entry.visible = Boolean(cfg.visible);
+        if (cfg.hidden !== undefined) entry.hidden = Boolean(cfg.hidden);
+        normOv[partName] = entry;
+      }
+      normPoses[poseName] = normOv;
+    }
+    if (Object.keys(normPoses).length > 0) asm.withPoses(normPoses);
+  }
+
+  const verifyOpts = {
     checkInterference: raw.checkInterference !== false,
     strictInterference: Boolean(raw.strictInterference),
-  });
+  };
+  if (feaSpec) {
+    const feaMinSF = Number(feaSpec.minSafetyFactor ?? 1.5);
+    verifyOpts.minSafetyFactor = feaMinSF;
+    verifyOpts.minBucklingSF = feaSpec.minBucklingSF ?? feaMinSF;
+    verifyOpts.minJointSF = feaSpec.minJointSF ?? 1.0;
+  }
+
+  const report = asm.verify(domain, verifyOpts);
+  if (hasFea) {
+    _bdApplyDeflectionCheck(report, feaSpec, feaRefSpanMm);
+  }
   for (const mw of modWarnings) {
     report.warnings.push(mw);
     report.hints.push('Reduce chamfer/fillet/shell size, adjust edgeFilter/minAngleDeg, or apply the modifier to a simpler primitive.');

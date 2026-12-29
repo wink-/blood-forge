@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { BUILDER_SCHEMAS, VERSION, createForge, specToCodemode, units } from '../sdk/index.mjs';
+import { BUILDER_SCHEMAS, VERSION, createForge, formatDimPair, formatInchesFrac, formatLength, specToCodemode, units } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = resolve(ROOT, 'bin/blood-forge.mjs');
@@ -3386,5 +3386,451 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   console.log('  PASS  24. v0.13.3 (frame 3-4-5 per-end auto-miters, non-truncated cut-list + light theme, trailer Brake+Sway/buckling/red FEA peak/0083 opt, analytic enclosure R=2/gussets/teardrop minY, exploded deck_plate lift, hexNutPocket rotDeg/blind, CLI --print-bed README_SHOP, workbench 3-1/2" bolts & shelf notch)');
 }
 
-console.log('\nALL 24 BLIND-EVAL REGRESSION TESTS PASSED!');
+// 25. v0.14.0 — fractional-inch display units, cut-list endTrim, feaMembers survival & mapping,
+//     pin/clevis compression strut joints, MCP build_and_verify/export_artifacts/check_interference upgrades,
+//     declarative assembly fea & poses, CLI --units/--packet, and install.md curl.exe note.
+{
+  const isPngMagic = (buf) => buf && buf.length >= 8
+    && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+
+  // 25a. formatInchesFrac / formatLength / formatDimPair & units: 'in_frac' | 'both' across SVGs, PNG, and Shop Markdown
+  assert.equal(formatInchesFrac(0), '0"');
+  assert.equal(formatInchesFrac(0.1, 16), '0"');
+  assert.equal(formatInchesFrac(25.4), '1"');
+  assert.equal(formatInchesFrac(743), '29-1/4"');
+  assert.equal(formatInchesFrac(12.7), '1/2"');
+  assert.equal(formatInchesFrac(-25.4), '-1"');
+  assert.equal(formatInchesFrac(-38.1), '-1-1/2"');
+  assert.equal(formatInchesFrac(25.4 * (1 + 63 / 64), 16), '2"');
+  assert.equal(formatInchesFrac(-25.4 * (1 + 63 / 64), 16), '-2"');
+  assert.equal(formatInchesFrac(25.4 * (31 / 32), 16), '1"');
+  assert.equal(formatInchesFrac(25.4 * (5 / 32), 32), '5/32"');
+  assert.equal(units.formatInchesFrac(743, 16), '29-1/4"');
+  assert.equal(formatLength(743, { units: 'in_frac', fractionDenom: 16 }), '29-1/4"');
+  assert.equal(formatLength(743, { units: 'both', fractionDenom: 16 }), '743 mm (29-1/4")');
+  assert.equal(formatDimPair(609.6, 1219.2, { units: 'in_frac', fractionDenom: 16 }), '24" × 48"');
+  assert.equal(formatDimPair(609.6, 1219.2, { units: 'both', fractionDenom: 16 }), '610 × 1219 mm (24" × 48")');
+
+  const wb25 = forge.design({ kind: 'workbench', title: 'Unit Mode Bench', length: '5 ft', depth: '24 in', height: '34 in', topPlies: 1 });
+  const clIn25 = wb25.toCutListSVG({ units: 'in_frac', fractionDenom: 16 });
+  const clBoth25 = wb25.toCutListSVG({ units: 'both', fractionDenom: 16 });
+  assert.ok((clIn25.includes('1/8&quot;') || clIn25.includes('1/8"')) && (clIn25.includes('96&quot;') || clIn25.includes('96"') || clIn25.includes('60&quot;') || clIn25.includes('60"')) && !clIn25.includes('mm ('),
+    '25a cut-list in_frac must render fractional inches without mm (in)');
+  assert.ok(clBoth25.includes('mm (') && (clBoth25.includes('1/8&quot;') || clBoth25.includes('1/8"')), '25a cut-list both must include mm and fractional inches');
+
+  const snIn25 = wb25.toSheetNestSVG({ units: 'in_frac', fractionDenom: 16 });
+  const snBoth25 = wb25.toSheetNestSVG({ units: 'both', fractionDenom: 16 });
+  assert.ok(snIn25.includes('1/8&quot;') || snIn25.includes('1/8"'), '25a sheet-nest in_frac must render fractional kerf');
+  assert.ok(!/\d+\s*mm\b/i.test(snIn25), '25a sheet-nest in_frac must not render mm dimensions');
+  assert.ok(snBoth25.includes('mm (') && (snBoth25.includes('1/8&quot;') || snBoth25.includes('1/8"')),
+    '25a sheet-nest both must render mm and fractional inches');
+
+  const bpIn25 = wb25.toBlueprintSVG({ units: 'in_frac', fractionDenom: 16, detail: 'fast' });
+  const bpBoth25 = wb25.toBlueprintSVG({ units: 'both', fractionDenom: 16, detail: 'fast' });
+  assert.ok(bpIn25.includes('Y-UP IN (1/16)') && bpIn25.includes('ENVELOPE (IN)') && (bpIn25.includes('60&quot;') || bpIn25.includes('60"')),
+    '25a blueprint SVG in_frac missing header/envelope fractional units');
+  assert.ok(bpBoth25.includes('Y-UP MM / IN (1/16)') && bpBoth25.includes('ENVELOPE (MM/IN)'),
+    '25a blueprint SVG both missing dual unit header/envelope');
+
+  const bpPngMm25 = Buffer.from(wb25.toBlueprintPNG({ units: 'mm', detail: 'fast' }));
+  const bpPngIn25 = Buffer.from(wb25.toBlueprintPNG({ units: 'in_frac', fractionDenom: 16, detail: 'fast' }));
+  const bpPngBoth25 = Buffer.from(wb25.toBlueprintPNG({ units: 'both', fractionDenom: 16, detail: 'fast' }));
+  assert.ok(isPngMagic(bpPngIn25) && isPngMagic(bpPngBoth25), '25a blueprint PNGs must have valid PNG magic');
+  assert.ok(!bpPngIn25.equals(bpPngMm25), '25a blueprint PNG in_frac must differ from mm PNG');
+  assert.ok(!bpPngBoth25.equals(bpPngIn25) && !bpPngBoth25.equals(bpPngMm25), '25a blueprint PNG both must differ from single-unit PNGs');
+
+  const mdIn25 = wb25.toShopMarkdown({ units: 'in_frac', fractionDenom: 16 });
+  const mdBoth25 = wb25.toShopMarkdown({ units: 'both', fractionDenom: 16 });
+  assert.ok(mdIn25.includes('Size (in)') && mdIn25.includes('60"') && mdIn25.includes('24"'),
+    '25a shop markdown in_frac missing fractional columns/dims');
+  assert.ok(mdBoth25.includes('mm (') && mdBoth25.includes('60"'), '25a shop markdown both missing dual units');
+
+  // 25b. optimizeCutList endTrim + cut-list SVG END TRIM band & legend + builder endTrim
+  const trimItems25 = [{ label: 'rail_a', length: 1210 }, { label: 'rail_b', length: 1210 }];
+  const clNoTrim25 = forge.optimizeCutList(trimItems25, 2438.4, 3.2);
+  assert.equal(clNoTrim25.sticksUsed, 1, '25b without endTrim, 1210+3.2+1210=2423.2 fits in 2438.4');
+  assert.equal(clNoTrim25.endTrim, undefined, '25b zero endTrim must omit endTrim');
+  assert.equal(clNoTrim25.usableStockLen, undefined, '25b zero endTrim must omit usableStockLen');
+  assert.equal(clNoTrim25.sticks[0].endTrim, undefined, '25b zero endTrim must omit stick.endTrim');
+  assert.equal(clNoTrim25.sticks[0].rawRem, undefined, '25b zero endTrim must omit stick.rawRem');
+
+  const clZeroTrim25 = forge.optimizeCutList(trimItems25, 2438.4, 3.2, { endTrim: 0 });
+  assert.equal(clZeroTrim25.endTrim, undefined, '25b explicit endTrim:0 must omit endTrim');
+  assert.equal(clZeroTrim25.sticks[0].rawRem, undefined, '25b explicit endTrim:0 must omit stick.rawRem');
+
+  const clTrim25 = forge.optimizeCutList(trimItems25, 2438.4, 3.2, { endTrim: 25.4 });
+  assert.equal(clTrim25.sticksUsed, 2, '25b endTrim=25.4 leaves 2413 usable, so 2423.2 must split to 2 sticks');
+  assert.equal(clTrim25.stockLen, 2438.4, '25b purchased stockLen must remain unchanged');
+  assert.equal(clTrim25.endTrim, 25.4);
+  assert.ok(Math.abs(clTrim25.usableStockLen - 2413.0) < 1e-6);
+  for (const st of clTrim25.sticks) {
+    assert.equal(st.stockLen, 2438.4);
+    assert.equal(st.endTrim, 25.4);
+    assert.ok(Math.abs(st.rem - (2413.0 - 1210)) < 1e-6, `25b unexpected stick.rem=${st.rem}`);
+    assert.ok(Math.abs(st.rawRem - (2438.4 - 1210)) < 1e-6, `25b unexpected stick.rawRem=${st.rawRem}`);
+    assert.ok(Math.abs((st.rawRem - st.rem) - 25.4) < 1e-6);
+  }
+  assert.throws(
+    () => forge.optimizeCutList([2420], 2438.4, 3.2, { endTrim: 25.4 }),
+    /usable stockLen/,
+    '25b cut > stockLen - endTrim must throw',
+  );
+  const clTrimSvg25 = forge.renderCutListSVG({ title: 'End Trim Check', cutList: clTrim25 }, { units: 'in_frac', fractionDenom: 16 });
+  assert.ok(clTrimSvg25.includes('END TRIM') && clTrimSvg25.includes('End trim (left)') && clTrimSvg25.includes('End trim (right)') && clTrimSvg25.includes('url(#_cl_trim)'),
+    '25b cut-list SVG must render END TRIM bands and legend');
+  assert.ok(clTrimSvg25.includes('end trim 1&quot;') || clTrimSvg25.includes('end trim 1"'), '25b cut-list SVG header should show end trim 1"');
+
+  assert.equal(wb25.spec.endTrim, undefined, '25b zero-trim workbench spec must omit endTrim');
+  assert.equal(wb25.cutList.endTrim, undefined, '25b zero-trim workbench cutList must omit endTrim');
+  assert.ok(!clIn25.includes('END TRIM'), '25b zero-trim cut-list SVG must omit END TRIM legend');
+
+  const wbTrim25 = forge.design({ kind: 'workbench', title: 'Trimmed Bench', length: '5 ft', depth: '24 in', height: '34 in', endTrim: '2 in' });
+  assert.ok(Math.abs(wbTrim25.spec.endTrim - 50.8) < 1e-3, `25b workbench spec.endTrim=${wbTrim25.spec.endTrim}`);
+  assert.ok(Math.abs(wbTrim25.cutList.endTrim - 50.8) < 1e-3, `25b workbench cutList.endTrim=${wbTrim25.cutList.endTrim}`);
+  for (const [sec, scl] of Object.entries(wbTrim25.cutListsBySection)) {
+    assert.ok(Math.abs(scl.endTrim - 50.8) < 1e-3 && Math.abs(scl.usableStockLen - (scl.stockLen - 50.8)) < 1e-3,
+      `25b workbench cutListsBySection.${sec} missing endTrim/usableStockLen: ${JSON.stringify({ endTrim: scl.endTrim, usableStockLen: scl.usableStockLen, stockLen: scl.stockLen })}`);
+  }
+  for (const st of wbTrim25.cutList.sticks) {
+    assert.ok(st.used + st.kerfLoss <= st.stockLen - 50.8 + 1e-6, '25b workbench stick packed past usableStockLen');
+  }
+  assert.ok(wbTrim25.toCutListSVG().includes('END TRIM'), '25b trimmed workbench SVG must show END TRIM');
+  assert.ok(wbTrim25.toShopMarkdown().includes('End trim:'), '25b trimmed workbench README_SHOP must mention End trim:');
+
+  // 25c. feaMembers survival across transforms/modifiers/merge/unionAll + FEA PNG red pixels + unmapped hints (not warnings)
+  const fm25c = new forge.FrameModel();
+  fm25c.addNode('A', 0, 0, 0).addNode('B', 1000, 0, 0);
+  fm25c.defSupport('A', true, true, true, true, true, true);
+  fm25c.addMaterial('S', 'steel_a500b').addSection('SEC', 'shs_1x1x0083');
+  fm25c.addMember('high_bar', 'A', 'B', 'S', 'SEC');
+  fm25c.addNodalLoad('B', 'FY', -480, 'Load');
+
+  const feaSol1 = forge.Solid.box(200, 50, 50, true, { name: 'strut_geo', feaMember: 'high_bar', color: [0.4, 0.45, 0.5] })
+    .translate(10, 25, 0)
+    .rotateY(15)
+    .chamfer(0.5);
+  assert.deepEqual(feaSol1.feaMembers, ['high_bar'], '25c feaMembers must survive translate/rotateY/chamfer');
+  const feaSol2 = forge.Solid.box(40, 40, 40, true, { name: 'gusset_geo', feaMembers: ['col_l', 'col_r'] }).translate(220, 20, 0);
+  const mergedFea25 = forge.Solid.merge([feaSol1, feaSol2]);
+  assert.deepEqual([...mergedFea25.feaMembers].sort(), ['col_l', 'col_r', 'high_bar'], '25c Solid.merge must merge feaMembers');
+  if (typeof forge.Solid.unionAll === 'function') {
+    const uA = forge.Solid.box(30, 30, 30, true, { feaMember: 'm1' });
+    const uB = forge.Solid.box(30, 30, 30, true, { feaMember: 'm2' }).translate(10, 0, 0);
+    const uRes = forge.Solid.unionAll([uA, uB]);
+    assert.deepEqual([...(uRes.feaMembers || [])].sort(), ['m1', 'm2'], '25c Solid.unionAll must merge feaMembers');
+  }
+
+  const mappedAsm25 = forge.assembly('Mapped FEA Solid')
+    .add(feaSol1)
+    .withFrame(fm25c, { Load: 1.0 }, 11)
+    .verify('steel_frame', { minSafetyFactor: 1.0 });
+  assert.ok(mappedAsm25.fea?.ok, '25c mapped FEA assembly must solve');
+  const feaRedPng25 = decodePngRgb(forge.renderBlueprintPNG(mappedAsm25, { view: 'iso', colorBy: 'fea', detail: 'fast' }));
+  const matCmpPng25 = decodePngRgb(forge.renderBlueprintPNG(mappedAsm25, { view: 'iso', colorBy: 'material', detail: 'fast' }));
+  const countGeoRed = (img) => {
+    let cnt = 0;
+    for (let y = 54; y < 600 && y < img.h; y++) {
+      for (let x = 0; x < img.w; x++) {
+        const i = (y * img.w + x) * 3;
+        if (img.rgb[i] > 180 && img.rgb[i + 1] < 95 && img.rgb[i + 2] < 95) cnt++;
+      }
+    }
+    return cnt;
+  };
+  const redFeaCnt = countGeoRed(feaRedPng25);
+  const redMatCnt = countGeoRed(matCmpPng25);
+  assert.ok(redFeaCnt > 200 && redFeaCnt > redMatCnt * 5,
+    `25c expected red high-stress pixels in FEA PNG geometry region (fea=${redFeaCnt}, mat=${redMatCnt})`);
+
+  const unmappedAsm25 = forge.assembly('Unmapped FEA Solid')
+    .add(forge.Solid.box(100, 40, 40, true, { name: 'unrelated_block' }).restOnFloor(0))
+    .withFrame(fm25c, { Load: 1.0 }, 11)
+    .verify('steel_frame', { minSafetyFactor: 1.0 });
+  assert.ok(unmappedAsm25.hints.some((h) => h.includes('unmapped to assembly solids') && h.includes('high_bar')),
+    `25c expected unmapped high-stress hint: ${JSON.stringify(unmappedAsm25.hints)}`);
+  assert.ok(!unmappedAsm25.warnings.some((w) => w.toLowerCase().includes('unmapped')),
+    `25c unmapped FEA member must emit hint, NOT warning: ${JSON.stringify(unmappedAsm25.warnings)}`);
+
+  // 25d. checkJoints compression strut (P = +1403 N): plain bolt silent-zero warning vs pin / clevis / shear_pin / axialInShear
+  const fmPin25 = new forge.FrameModel();
+  fmPin25.addNode('A', 0, 0, 0).addNode('B', 500, 0, 0);
+  fmPin25.defSupport('A', true, true, true, true, true, true);
+  fmPin25.addMaterial('S', 'steel_a500b').addSection('SEC', 'shs_1x1x0083');
+  fmPin25.addMember('strut', 'A', 'B', 'S', 'SEC');
+  fmPin25.addNodalLoad('B', 'FX', -1403, 'Comp');
+  const solPin25 = fmPin25.solve({ Comp: 1.0 }, 5);
+  assert.ok(solPin25.ok && Math.abs(solPin25.members[0].endForces[0] - 1403) < 0.5,
+    `25d expected compression endForce P=+1403 N, got ${solPin25.members?.[0]?.endForces?.[0]}`);
+  const jc25 = fmPin25.checkJoints(solPin25, [
+    { label: 'plain_bolt', type: 'bolt', member: 'strut', end: 'i', diaMm: 8, count: 1, grade: 'grade_5', plateThickMm: 6 },
+    { label: 'clevis_pin', type: 'pin', member: 'strut', end: 'i', diaMm: 8, grade: 'grade_5', plateThickMm: 6 },
+    { label: 'clevis_alias', type: 'clevis', member: 'strut', end: 'i', diaMm: 8, grade: 'grade_5', plateThickMm: 6 },
+    { label: 'shear_pin_alias', type: 'shear_pin', member: 'strut', end: 'i', diaMm: 8, grade: 'grade_5', plateThickMm: 6 },
+    { label: 'bolt_axial_shear', type: 'bolt', axialInShear: true, member: 'strut', end: 'i', diaMm: 8, count: 1, shearPlanes: 2, grade: 'grade_5', plateThickMm: 6 },
+  ]);
+  const jByLbl = Object.fromEntries(jc25.joints.map((j) => [j.label, j]));
+  assert.ok(jByLbl.plain_bolt.demandMpa < 0.05, `25d plain bolt compression expected silent zero <0.05 MPa, got ${jByLbl.plain_bolt.demandMpa}`);
+  assert.ok(jc25.warnings.some((w) => w.includes('plain_bolt') && w.includes('axialInShear') && w.includes('type: "pin"')),
+    `25d expected plain_bolt compression warning: ${JSON.stringify(jc25.warnings)}`);
+  for (const pinKey of ['clevis_pin', 'clevis_alias', 'shear_pin_alias']) {
+    const pj = jByLbl[pinKey];
+    assert.equal(pj.type, 'pin', `25d ${pinKey} must normalize to type='pin'`);
+    assert.equal(pj.axialInShear, true);
+    assert.equal(pj.count, 1);
+    assert.equal(pj.shearPlanes, 2);
+    assert.ok(pj.demandMpa > 1, `25d ${pinKey} demandMpa=${pj.demandMpa} must be > 1`);
+    assert.ok(['pin_shear', 'pin_bearing'].includes(pj.mode), `25d ${pinKey} unexpected mode=${pj.mode}`);
+    assert.ok(Number.isFinite(pj.safetyFactor) && pj.safetyFactor < 999, `25d ${pinKey} invalid SF=${pj.safetyFactor}`);
+  }
+  assert.equal(jByLbl.bolt_axial_shear.type, 'bolt');
+  assert.equal(jByLbl.bolt_axial_shear.axialInShear, true);
+  assert.ok(jByLbl.bolt_axial_shear.demandMpa > 1 && Number.isFinite(jByLbl.bolt_axial_shear.safetyFactor) && jByLbl.bolt_axial_shear.safetyFactor < 999);
+  assert.ok(!jc25.warnings.some((w) => w.includes('bolt_axial_shear')), '25d axialInShear bolt must not trigger silent-zero warning');
+
+  // 25f. Declarative kind:'assembly' with fea (supports, members, loads, pin joint) & feaMember/feaMembers
+  const pinBracketSpec = (secId = 'shs_1x1x0083') => ({
+    kind: 'assembly',
+    domain: 'steel_frame',
+    title: 'Pinned Compression Bracket',
+    parts: [
+      { name: 'post_solid', shape: 'box', sx: 50, sy: 600, sz: 50, translate: [0, 300, 0], feaMember: 'post', material: 'steel_a500b' },
+      { name: 'arm_solid', shape: 'box', sx: 800, sy: 40, sz: 40, translate: [426, 580, 0], feaMembers: ['arm', 'diag'], material: 'steel_a500b' },
+    ],
+    fea: {
+      material: 'steel_a500b',
+      section: secId,
+      minSafetyFactor: 1.0,
+      minJointSF: 1.0,
+      nodes: { A: [0, 0, 0], B: [0, 600, 0], C: [800, 600, 0] },
+      supports: { A: 'fixed' },
+      members: [
+        { name: 'post', ni: 'A', nj: 'B', section: secId },
+        { name: 'arm', ni: 'B', nj: 'C', section: secId },
+        { name: 'diag', ni: 'A', nj: 'C', section: secId },
+      ],
+      loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -1800, caseName: 'Lift' }],
+      joints: [
+        { label: 'clevis_pin', type: 'pin', member: 'diag', end: 'j', diaMm: 8, grade: 'grade_5', plateThickMm: 6 },
+      ],
+    },
+  });
+  const pinAsm25 = forge.design(pinBracketSpec('shs_1x1x0083'));
+  assert.ok(pinAsm25.fea?.ok, `25f declarative assembly FEA failed: ${JSON.stringify(pinAsm25.fea?.diagnostic || pinAsm25.warnings)}`);
+  const asmPinJ = pinAsm25.feaJoints?.joints?.find((j) => j.label === 'clevis_pin');
+  assert.ok(asmPinJ && asmPinJ.type === 'pin' && asmPinJ.axialInShear === true && asmPinJ.demandMpa > 1 && Number.isFinite(asmPinJ.safetyFactor) && asmPinJ.safetyFactor < 999,
+    `25f unexpected pin joint result: ${JSON.stringify(asmPinJ)}`);
+  const pinFeaSvg25 = pinAsm25.toBlueprintSVG({ colorBy: 'fea', detail: 'fast' });
+  const pinFeaPng25 = Buffer.from(pinAsm25.toBlueprintPNG({ colorBy: 'fea', detail: 'fast' }));
+  assert.ok(pinFeaSvg25.includes('<svg') && pinFeaSvg25.includes('FEA'), '25f FEA SVG missing FEA tag');
+  assert.ok(isPngMagic(pinFeaPng25) && pinFeaPng25.byteLength > 2000, '25f FEA PNG invalid');
+  const pinMd25 = pinAsm25.toShopMarkdown();
+  assert.ok(pinMd25.includes('clevis_pin') && pinMd25.includes('| pin |') && pinMd25.includes('2-shear'),
+    '25f shop markdown missing pin joint row/spec');
+
+  // 25g (SDK half). Declarative kind:'assembly' with poses (deployed clear + folded colliding)
+  const poseSpec25 = {
+    kind: 'assembly',
+    domain: 'steel_frame',
+    title: 'Folding Arm Mechanism',
+    parts: [
+      { name: 'base', shape: 'box', sx: 100, sy: 20, sz: 40, restOnFloor: 0, material: 'steel_a500b' },
+      { name: 'arm', shape: 'box', sx: 100, sy: 15, sz: 20, translate: [105, 10, 0], material: 'al_6061_t6' },
+    ],
+    poses: {
+      deployed: { arm: { pivot: [52.5, 10, 0], rotate: [0, 0, 0] } },
+      folded: { arm: { pivot: [52.5, 10, 0], rotate: [0, 0, 180] } },
+    },
+  };
+  const poseAsm25 = forge.design(poseSpec25);
+  assert.equal(poseAsm25.metrics.poseCount, 2, '25g expected poseCount=2');
+  assert.ok(poseAsm25.metrics.poseInterferences >= 1, `25g expected folded collision, got ${poseAsm25.metrics.poseInterferences}`);
+  assert.equal(poseAsm25.poses.deployed.ok, true);
+  assert.equal(poseAsm25.poses.deployed.interferenceCount, 0);
+  assert.equal(poseAsm25.poses.folded.ok, false);
+  assert.ok(poseAsm25.poses.folded.interferenceCount >= 1);
+  assert.equal(poseAsm25.poseSummary.folded.interferenceCount, poseAsm25.poses.folded.interferenceCount);
+  const poseMd25 = poseAsm25.toShopMarkdown();
+  assert.ok(poseMd25.includes('## Mechanism Poses') && poseMd25.includes('`deployed`') && poseMd25.includes('`folded`'),
+    '25g shop markdown missing Mechanism Poses section');
+  const poseDepSvg25 = poseAsm25.toBlueprintSVG({ pose: 'deployed', detail: 'fast' });
+  const poseFoldSvg25 = poseAsm25.toBlueprintSVG({ pose: 'folded', detail: 'fast' });
+  assert.ok(poseFoldSvg25.includes('POSE: FOLDED') && poseFoldSvg25 !== poseDepSvg25, '25g folded pose SVG missing tag or matches deployed');
+  assert.throws(() => poseAsm25.toBlueprintSVG({ pose: 'nonexistent', detail: 'fast' }), /Unknown pose/, '25g invalid pose must throw');
+
+  // 25e & 25g (MCP half). build_and_verify (goals, prevBuildId, outPngPath, units, explodePct, callouts, pose),
+  //                       export_artifacts({ packet: true }), and check_interference with/without pose.
+  const tmp25 = mkdtempSync(join(tmpdir(), 'bf-v0140-'));
+  try {
+    const mcpBin25 = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
+    const proc25 = spawn(process.execPath, [mcpBin25], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl25 = createInterface({ input: proc25.stdout });
+    let nextId25 = 1;
+    const pending25 = new Map();
+    rl25.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.id !== undefined && pending25.has(m.id)) {
+        pending25.get(m.id)(m);
+        pending25.delete(m.id);
+      }
+    });
+    const rpc25 = (method, params = {}) => new Promise((res, rej) => {
+      const id = nextId25++;
+      const t = setTimeout(() => rej(new Error(`25 MCP timeout on ${method}`)), 30000);
+      pending25.set(id, (msg) => {
+        clearTimeout(t);
+        if (msg.error) rej(new Error(msg.error.message));
+        else res(msg.result);
+      });
+      proc25.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await rpc25('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'v0140-test', version: '1.0' } });
+
+      const v1Spec = {
+        ...pinBracketSpec('shs_1x1x0083'),
+        fea: { ...pinBracketSpec('shs_1x1x0083').fea, loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -2500, caseName: 'Lift' }] },
+        poses: {
+          deployed: { arm_solid: { pivot: [26, 580, 0], rotate: [0, 0, 0] } },
+          folded: { arm_solid: { pivot: [26, 580, 0], rotate: [0, 0, -90] } },
+        },
+      };
+      const v2Spec = {
+        ...pinBracketSpec('shs_2x2x0188'),
+        fea: { ...pinBracketSpec('shs_2x2x0188').fea, loads: [{ kind: 'nodal', target: 'C', dir: 'FY', mag: -2500, caseName: 'Lift' }] },
+        poses: v1Spec.poses,
+      };
+      const v1PngPath = join(tmp25, 'bv_v1.png');
+      const v2PngPath = join(tmp25, 'bv_v2.png');
+
+      const bv1Res = await rpc25('tools/call', {
+        name: 'build_and_verify',
+        arguments: {
+          buildId: 'bv25_v1',
+          code: `export async function build(f) { return f.design(${JSON.stringify(v1Spec)}); }`,
+          goals: { minSafetyFactor: 2.0 },
+          outPngPath: v1PngPath,
+          units: 'in_frac',
+          fractionDenom: 16,
+          explodePct: 15,
+          callouts: true,
+          pose: 'deployed',
+        },
+      });
+      const bv1Text = bv1Res.content[0].text;
+      const bv1Json = JSON.parse(bv1Text);
+      assert.equal(bv1Json.review?.readyToShip, false, `25e expected v1 readyToShip=false: ${JSON.stringify(bv1Json.review)}`);
+      assert.ok(existsSync(v1PngPath), '25e outPngPath v1.png must be written');
+      assert.ok(isPngMagic(readFileSync(v1PngPath)), '25e v1.png must have valid PNG magic');
+      assert.ok(bv1Json.pngSavedTo && bv1Json.pngBytes > 1000, `25e missing pngSavedTo/pngBytes: ${JSON.stringify({ pngSavedTo: bv1Json.pngSavedTo, pngBytes: bv1Json.pngBytes })}`);
+      assert.ok(!bv1Res.content.some((c) => c.type === 'image') && !bv1Text.includes('iVBORw0KGgo'),
+        '25e outPngPath must suppress inline base64 PNG');
+
+      const bv2Res = await rpc25('tools/call', {
+        name: 'build_and_verify',
+        arguments: {
+          buildId: 'bv25_v2',
+          prevBuildId: 'bv25_v1',
+          code: `export async function build(f) { return f.design(${JSON.stringify(v2Spec)}); }`,
+          goals: { minSafetyFactor: 2.0 },
+          outPngPath: v2PngPath,
+          units: 'in_frac',
+          fractionDenom: 16,
+          pose: 'deployed',
+        },
+      });
+      const bv2Json = JSON.parse(bv2Res.content[0].text);
+      assert.equal(bv2Json.review?.readyToShip, true, `25e expected v2 readyToShip=true: ${JSON.stringify(bv2Json.review)}`);
+      const flipped = bv2Json.diff?.goalsFlipped || bv2Json.review?.goalsFlipped;
+      assert.ok(flipped?.passed?.includes('minSafetyFactor'),
+        `25e expected minSafetyFactor in goalsFlipped.passed, got ${JSON.stringify({ diff: bv2Json.diff, review: bv2Json.review })}`);
+      assert.ok(existsSync(v2PngPath) && isPngMagic(readFileSync(v2PngPath)), '25e v2.png must exist with valid PNG magic');
+
+      const expDir25 = join(tmp25, 'exp_pkt');
+      const expRes = JSON.parse((await rpc25('tools/call', {
+        name: 'export_artifacts',
+        arguments: { buildId: 'bv25_v2', outDir: expDir25, name: 'bv25_pkt', packet: true, units: 'in_frac', fractionDenom: 16, detail: 'fast' },
+      })).content[0].text);
+      assert.ok(Array.isArray(expRes.filesWritten), '25e export_artifacts missing filesWritten');
+      for (const reqFile of ['bv25_pkt-fea.blueprint.png', 'bv25_pkt-iso.png', 'bv25_pkt-pose-deployed.png']) {
+        const fullP = join(expDir25, reqFile);
+        assert.ok(expRes.filesWritten.some((f) => String(f).endsWith(reqFile)),
+          `25e filesWritten missing ${reqFile}: ${JSON.stringify(expRes.filesWritten)}`);
+        assert.ok(existsSync(fullP) && isPngMagic(readFileSync(fullP)), `25e ${reqFile} missing or invalid PNG`);
+      }
+
+      // 25g (MCP half): check_interference with pose & omitted pose
+      await rpc25('tools/call', {
+        name: 'design',
+        arguments: { buildId: 'pose25_mcp', spec: poseSpec25, includeBlueprintPng: false },
+      });
+      const ciDep = JSON.parse((await rpc25('tools/call', {
+        name: 'check_interference',
+        arguments: { buildId: 'pose25_mcp', pose: 'deployed' },
+      })).content[0].text);
+      assert.equal(ciDep.interferenceCount, 0, `25g MCP check_interference deployed expected 0, got ${JSON.stringify(ciDep)}`);
+
+      const ciFold = JSON.parse((await rpc25('tools/call', {
+        name: 'check_interference',
+        arguments: { buildId: 'pose25_mcp', pose: 'folded' },
+      })).content[0].text);
+      assert.ok(ciFold.interferenceCount >= 1, `25g MCP check_interference folded expected >=1, got ${JSON.stringify(ciFold)}`);
+
+      const ciAll = JSON.parse((await rpc25('tools/call', {
+        name: 'check_interference',
+        arguments: { buildId: 'pose25_mcp' },
+      })).content[0].text);
+      assert.ok(ciAll.poses || ciAll.poseSummary || ciAll.poseInterferences >= 1,
+        `25g MCP check_interference without pose must check all poses: ${JSON.stringify(ciAll)}`);
+    } finally {
+      rl25.close();
+      proc25.stdin.end();
+      proc25.kill();
+    }
+
+    // 25h. CLI run --units in_frac --fraction-denom 16 --theme light --packet + install.md curl.exe note
+    const cliDir25 = join(tmp25, 'cli_pkt');
+    const cliScript25 = join(tmp25, 'combo25.codemode.mjs');
+    const cliSpec25 = {
+      ...pinBracketSpec('shs_2x2x0188'),
+      cutList: {
+        items: [{ label: 'post', length: 600 }, { label: 'arm', length: 800 }],
+        stockLen: 2438.4,
+        kerf: 3.2,
+        endTrim: '1 in',
+      },
+      poses: {
+        deployed: { arm_solid: { pivot: [0, 600, 0], rotate: [0, 0, 0] } },
+      },
+    };
+    writeFileSync(cliScript25, `export async function build(f) { return f.design(${JSON.stringify(cliSpec25)}); }\n`, 'utf8');
+    execFileSync(process.execPath, [
+      CLI, 'run', cliScript25,
+      '--units', 'in_frac', '--fraction-denom', '16',
+      '--theme', 'light', '--packet', '--detail', 'fast',
+      '--out-dir', cliDir25, '--out-name', 'combo25',
+    ], { encoding: 'utf8' });
+    const cliClSvg = readFileSync(join(cliDir25, 'combo25.cut-list.svg'), 'utf8');
+    assert.ok(cliClSvg.includes('#ffffff') && cliClSvg.includes('END TRIM') && cliClSvg.includes('1/8'),
+      '25h CLI cut-list.svg missing light theme, END TRIM, or fractional inches');
+    const cliBpSvg = readFileSync(join(cliDir25, 'combo25.blueprint.svg'), 'utf8');
+    assert.ok(cliBpSvg.includes('Y-UP IN (1/16)'), '25h CLI blueprint.svg missing Y-UP IN (1/16)');
+    const cliMd = readFileSync(join(cliDir25, 'README_SHOP.md'), 'utf8');
+    assert.ok(cliMd.includes('Size (in)') && cliMd.includes('End trim:') && cliMd.includes('## Mechanism Poses'),
+      '25h CLI README_SHOP.md missing fractional units, End trim, or Mechanism Poses');
+    for (const reqPng of ['combo25-fea.blueprint.png', 'combo25-iso.png', 'combo25-pose-deployed.png']) {
+      const p = join(cliDir25, reqPng);
+      assert.ok(existsSync(p) && isPngMagic(readFileSync(p)), `25h CLI missing or invalid ${reqPng}`);
+    }
+
+    const installMd = readFileSync(resolve(ROOT, 'install.md'), 'utf8');
+    assert.ok(installMd.includes('curl.exe'), '25h install.md must include Windows PowerShell curl.exe note');
+  } finally {
+    rmSync(tmp25, { recursive: true, force: true });
+  }
+
+  console.log('  PASS  25. v0.14.0 (in_frac units, endTrim, feaMembers survival/red FEA/unmapped hint, pin/clevis compression joints, MCP build_and_verify/export_artifacts/check_interference, declarative assembly fea & poses, CLI run --units/--packet, install.md curl.exe)');
+}
+
+console.log('\nALL 25 BLIND-EVAL REGRESSION TESTS PASSED!');
 

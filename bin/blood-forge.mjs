@@ -43,6 +43,7 @@ const CLI_BOOL_FLAGS = new Set([
 const CLI_VALUE_FLAGS = new Set([
   '--spec', '--patch', '--write-spec', '--goals', '--optimize', '--title', '--out-dir', '--out-name', '--slicer', '--wall-loops',
   '--infill', '--kerf', '--min-gap', '--tool-radius', '--dogbone', '--diff', '--color-by', '--theme',
+  '--units', '--fraction-denom', '--pose',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--explode', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height', '--print-speed',
   '--bed-w', '--bed-d', '--eval', '--params',
@@ -50,6 +51,8 @@ const CLI_VALUE_FLAGS = new Set([
 const CLI_ENUMS = {
   '--color-by': ['material', 'fea', 'overhang', 'mold_draft', 'part'],
   '--theme': ['dark', 'light'],
+  '--units': ['mm', 'in_frac', 'both'],
+  '--fraction-denom': ['8', '16', '32', '64'],
   '--slicer': ['all', 'bambu', 'prusa', 'orca', 'core'],
   '--dogbone': ['none', 'dogbone', 'tbone_x', 'tbone_y'],
   '--detail': ['fast', 'high'],
@@ -106,8 +109,8 @@ function printUsage(subcmd = 'help') {
     '                   zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance',
   ].join('\n');
   const commonFlags = [
-    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
-    '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back',
+    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
+    '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high',
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
     '  Slice:   --slice  --layer-svg  --layer-png  --wall-loops N  --infill PCT  --layer-pct PCT  --layer-y MM',
@@ -300,18 +303,30 @@ function serializeReport(res) {
         }))
       : null,
     bom: res.bom || [],
+    ...(res.poseSummary ? { poseSummary: res.poseSummary } : {}),
     warnings: res.warnings || [],
     hints: res.hints || [],
     ...(res.review ? { review: res.review } : {}),
   };
 }
 
-function parseRenderOpts() {
+function parseUnitOpts() {
   const opts = {};
+  const u = flagVal('--units');
+  if (u && ['mm', 'in_frac', 'both'].includes(u)) opts.units = u;
+  const fd = flagVal('--fraction-denom');
+  if (fd !== null && Number.isFinite(Number(fd))) opts.fractionDenom = Number(fd);
+  return opts;
+}
+
+function parseRenderOpts() {
+  const opts = parseUnitOpts();
   const colorBy = flagVal('--color-by');
   if (colorBy && ['material', 'fea', 'overhang', 'mold_draft', 'part'].includes(colorBy)) opts.colorBy = colorBy;
   const view = flagVal('--view');
   if (view) opts.view = view;
+  const pose = flagVal('--pose');
+  if (pose) opts.pose = pose;
   const yaw = flagVal('--yaw');
   if (yaw !== null && Number.isFinite(Number(yaw))) opts.yawDeg = Number(yaw);
   const pitch = flagVal('--pitch');
@@ -397,6 +412,9 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   const doDxf = wantPacket || wantDxf;
   const doJson = wantPacket || wantJson;
   const doCodemode = wantPacket || wantCodemode;
+  const unitOpts = {};
+  if (renderOpts.units !== undefined) unitOpts.units = renderOpts.units;
+  if (renderOpts.fractionDenom !== undefined) unitOpts.fractionDenom = renderOpts.fractionDenom;
 
   if (doStl) {
     const stl = typeof res.toSTL === 'function'
@@ -437,8 +455,52 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, png);
     filesWritten.push(p);
   }
+  if (wantPacket) {
+    if (res.fea?.ok) {
+      const feaOpts = { ...renderOpts, view: 'all', colorBy: 'fea' };
+      const feaPng = forge.renderBlueprintPNG(res, feaOpts);
+      if (feaPng && feaPng.byteLength > 0) {
+        const p = resolve(outDir, `${slug}-fea.blueprint.png`);
+        writeFileSync(p, feaPng);
+        filesWritten.push(p);
+      }
+    }
+    const isoOpts = { ...renderOpts, view: 'iso', colorBy: 'material' };
+    delete isoOpts.explodePct;
+    delete isoOpts.explode;
+    delete isoOpts.sectionPct;
+    delete isoOpts.sectionY;
+    delete isoOpts.yawDeg;
+    delete isoOpts.pitchDeg;
+    delete isoOpts.callouts;
+    delete isoOpts.pose;
+    const isoPng = forge.renderBlueprintPNG(res, isoOpts);
+    if (isoPng && isoPng.byteLength > 0) {
+      const p = resolve(outDir, `${slug}-iso.png`);
+      writeFileSync(p, isoPng);
+      filesWritten.push(p);
+    }
+    if (res.poses && typeof res.poses === 'object') {
+      for (const poseName of Object.keys(res.poses).slice(0, 4)) {
+        try {
+          const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
+          const poseOpts = { ...renderOpts, view: 'iso', pose: poseName };
+          delete poseOpts.explodePct;
+          delete poseOpts.explode;
+          const posePng = forge.renderBlueprintPNG(res, poseOpts);
+          if (posePng && posePng.byteLength > 0) {
+            const p = resolve(outDir, `${slug}-pose-${safePose}.png`);
+            writeFileSync(p, posePng);
+            filesWritten.push(p);
+          }
+        } catch (err) {
+          artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+        }
+      }
+    }
+  }
   const svgTheme = flagVal('--theme');
-  const svgThemeOpts = svgTheme ? { theme: svgTheme } : {};
+  const svgThemeOpts = { ...unitOpts, ...(svgTheme ? { theme: svgTheme } : {}) };
   if (wantPacket || wantSheetNestSvg) {
     if (res.sheetNest) {
       const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(res.sheetNest, svgThemeOpts);
@@ -573,7 +635,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
       res.slice({ autoOrient: true, ...sliceOpts });
     }
-    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown() : renderShopMarkdown(res, res.spec || null);
+    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown(unitOpts) : renderShopMarkdown(res, res.spec || null, unitOpts);
     const p = resolve(outDir, 'README_SHOP.md');
     writeFileSync(p, md, 'utf8');
     filesWritten.push(p);

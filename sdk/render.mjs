@@ -49,6 +49,30 @@ function _rnToU8(data) {
   return Uint8Array.from(data || []);
 }
 
+function _rnFeaMemberNames(s) {
+  const raw = s?.feaMembers !== undefined ? s.feaMembers : s?.feaMember;
+  if (raw === undefined || raw === null) return [];
+  const arr = Array.isArray(raw) ? raw : [raw];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function _rnSolidHasFeaMember(s, feaNameSet) {
+  if (!feaNameSet || !s) return false;
+  if (feaNameSet.has(s.name)) return true;
+  const linked = _rnFeaMemberNames(s);
+  for (const nm of linked) {
+    if (feaNameSet.has(nm)) return true;
+  }
+  return false;
+}
+
 export function createRenderApi(ex) {
   const version = ex.render_version() >>> 0;
 
@@ -196,7 +220,24 @@ export function createRenderApi(ex) {
       const baseCol = partColoring
         ? _RN_PART_PALETTE[i % _RN_PART_PALETTE.length]
         : (s.color || [0.68, 0.74, 0.82]);
-      const feaMem = feaByName ? feaByName.get(s.name) : null;
+      let feaMem = null;
+      if (feaByName) {
+        const linked = _rnFeaMemberNames(s);
+        if (linked.length > 0) {
+          let bestUtil = -1;
+          for (const nm of linked) {
+            const m = feaByName.get(nm);
+            if (m) {
+              const u = Number.isFinite(m.util) ? m.util : 0;
+              if (u > bestUtil) {
+                bestUtil = u;
+                feaMem = m;
+              }
+            }
+          }
+        }
+        if (!feaMem) feaMem = feaByName.get(s.name) || null;
+      }
       partColors.push({ baseCol, feaMem });
       const mb = i * 9;
       partMeta[mb] = vBase;
@@ -407,7 +448,7 @@ export function createRenderApi(ex) {
     let activeParts = 0;
     for (const p of parts) {
       const s = p.solid;
-      if (feaMode && feaNameSet.has(s.name)) continue;
+      if (feaMode && _rnSolidHasFeaMember(s, feaNameSet)) continue;
       totalVF += s.verts.length;
       totalTI += s.tris.length;
       const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
@@ -426,7 +467,7 @@ export function createRenderApi(ex) {
     let pIdx = 0;
     for (const p of parts) {
       const s = p.solid;
-      if (feaMode && feaNameSet.has(s.name)) continue;
+      if (feaMode && _rnSolidHasFeaMember(s, feaNameSet)) continue;
       flatVerts.set(s.verts, vBase * 3);
       flatTris.set(s.tris, tBase * 3);
       const riskArr = useDraft ? p.draftRisk : (useOverhang ? p.overhangRisk : null);
