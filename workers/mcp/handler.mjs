@@ -364,7 +364,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.16.0',
+  version = '0.16.1',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,

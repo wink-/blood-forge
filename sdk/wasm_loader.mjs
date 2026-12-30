@@ -137,10 +137,14 @@ export function createArena(ex) {
 
 export function withArena(ex, fn) {
   const arena = createArena(ex);
+  let trapped = false;
   try {
     return fn(arena);
+  } catch (err) {
+    if (err instanceof WebAssembly.RuntimeError) trapped = true;
+    throw err;
   } finally {
-    arena.free();
+    if (!trapped) arena.free();
   }
 }
 

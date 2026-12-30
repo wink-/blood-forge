@@ -1,7 +1,7 @@
 {
   "name": "blood-forge",
   "mcpName": "io.github.wink-/blood-forge",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Lightweight Blood WASM + WebGPU physical-world CAD & 3D FEA builder for AI agents",
   "type": "module",
   "license": "MIT",
