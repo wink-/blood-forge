@@ -1,0 +1,35 @@
+{
+  "id": "mahiong-100n-10in-gas-strut",
+  "component": "gas-strut",
+  "title": "MAHIONG 100N (22.5 lb) 10\" Gas Strut",
+  "params": {
+    "extendedLen": "248 mm",
+    "barrelLen": "120 mm",
+    "stroke": "82 mm",
+    "barrelDia": "15 mm",
+    "rodDia": "6 mm",
+    "forceN": 100,
+    "baseMount": "flat_2slot",
+    "rodMount": "round_3hole",
+    "basePlateLen": "40 mm",
+    "basePlateW": "15 mm",
+    "rodPlateDia": "30 mm",
+    "screwLen": "16 mm"
+  },
+  "sourcing": {
+    "kind": "cots",
+    "vendor": "Amazon",
+    "brand": "MAHIONG",
+    "sku": "B0BQ6SY47F",
+    "asin": "B0BQ6SY47F",
+    "url": "https://www.amazon.com/dp/B0BQ6SY47F",
+    "packQty": 10,
+    "priceUsd": 18.99,
+    "pricePer": "pack",
+    "loadRatingN": 100,
+    "loadRatingLb": 22.5,
+    "includedHardware": "50× 16 mm (0.63\") flat-head screws (5 per strut)",
+    "verifiedDate": "2026-12-30",
+    "notes": "Diagram dims verified (248/120/82 mm, 16 mm screws). barrelDia/rodDia/plate bolt spacing use standard 100N cabinet defaults — tweak with calipers if needed."
+  }
+}

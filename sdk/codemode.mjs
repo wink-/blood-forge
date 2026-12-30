@@ -206,6 +206,35 @@ export function diffReports(beforeRaw, afterRaw) {
   const warningsAdded = [...aw].filter((w) => !bw.has(w));
   const warningsResolved = [...bw].filter((w) => !aw.has(w));
 
+  const _cmDiagKey = (d) => `${d.code}\0${d.target ?? ''}`;
+  const _cmBuildDiagMap = (arr) => {
+    const m = new Map();
+    if (!Array.isArray(arr)) return m;
+    for (const d of arr) {
+      if (!d || typeof d !== 'object' || !d.code) continue;
+      let k = _cmDiagKey(d);
+      if (m.has(k) && m.get(k).message !== d.message) k = `${k}\0${d.message || ''}`;
+      m.set(k, {
+        code: d.code,
+        severity: d.severity,
+        domain: d.domain,
+        ...(d.target ? { target: d.target } : {}),
+        message: d.message,
+      });
+    }
+    return m;
+  };
+  const bDiagMap = _cmBuildDiagMap(b.diagnostics);
+  const aDiagMap = _cmBuildDiagMap(a.diagnostics);
+  const diagnosticsAdded = [];
+  const diagnosticsResolved = [];
+  for (const [k, d] of aDiagMap) {
+    if (!bDiagMap.has(k)) diagnosticsAdded.push(d);
+  }
+  for (const [k, d] of bDiagMap) {
+    if (!aDiagMap.has(k)) diagnosticsResolved.push(d);
+  }
+
   const slicerMetaDelta = [];
   const allPartNames = new Set([...bParts.keys(), ...aParts.keys()]);
   for (const name of allPartNames) {
@@ -398,5 +427,7 @@ export function diffReports(beforeRaw, afterRaw) {
     interferenceDelta,
     warningsAdded,
     warningsResolved,
+    diagnosticsAdded,
+    diagnosticsResolved,
   };
 }

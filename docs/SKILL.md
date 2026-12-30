@@ -1,34 +1,39 @@
 ---
 name: blood-forge
-description: Design declaratively in natural human units with a closed-loop goal-driven workflow (build, review, surgical patch/WASM optimize, diff, ship packet), watertight 3D Solid Boolean CSG, parametric 3D edge chamfer/fillet and hollow shelling, 1D cut-list SVGs (endTrim/endTrimBySection, in_frac/both), axis-aware exploded callout blueprints, multi-stage mechanism poses (tRange/stage/stages/parent, trackBetween/baseTrackBetween), keep-out zones, pose comparison PNGs, CG tipping stability checks, standard fastener/teardrop CAD primitives, 2.5D mesh slicing, Quickhull 3D auto-orientation, selective CNC dogbones, profile extraction, polygon-with-holes nesting (fromParts), and R12 DXF emission (--dxf-units mm|in) (blood_poly.wasm v104), 3D FEA with dual-axis Euler buckling, scoped AWS D1.1 weld, bolt, pin/clevis & NDS wood fastener checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.16.1 (local stdio or remote HTTP MCP https://blood-forge-mcp.cloud.run/mcp / https://blood-forge-mcp.winkky.workers.dev/mcp).
+description: Design declaratively in natural human units with a closed-loop goal-driven workflow (build, review, surgical patch/WASM optimize, diff, ship packet), watertight 3D Solid Boolean CSG, 3D parallel-transport sweep (`pathFillet3D`), multi-station loft, `Frame3D`/`Workplane`, `Port`, transforms/mirrors/linear & circular patterns, parametric 3D edge chamfer/fillet and hollow shelling, 1D cut-list SVGs (endTrim/endTrimBySection, in_frac/both), axis-aware exploded callout blueprints, multi-stage mechanism poses (tRange/stage/stages/parent, trackBetween/baseTrackBetween), keep-out zones, pose comparison PNGs, CG tipping stability checks, standard fastener/teardrop CAD primitives, 2.5D mesh slicing, Quickhull 3D auto-orientation, selective CNC dogbones, profile extraction, polygon-with-holes nesting (fromParts), and R12 DXF emission (--dxf-units mm|in) (blood_poly.wasm v105), 3D FEA with dual-axis Euler buckling, scoped AWS D1.1 weld, bolt, pin/clevis & NDS wood fastener checks, multi-combo LU envelopes, and batch sweep optimization (blood_stiff.wasm v101), render Blood banded 2x SSAA crease-outlined blueprint PNGs, layer previews, and Blood-native slicer .3MF archives for Bambu/Prusa/Orca (blood_render.wasm v102), emit shop-ready README_SHOP.md packets, and export watertight .STL / .3MF / .DXF & multi-plate polygon-packed print-bed layouts using blood-forge v0.17.0 (local stdio or remote HTTP MCP https://blood-forge-mcp.cloud.run/mcp / https://blood-forge-mcp.winkky.workers.dev/mcp).
 ---
 
-# blood-forge Agent Skill (v0.16.1)
+# blood-forge Agent Skill (v0.17.0)
 
 Use `blood-forge` whenever building, analyzing, optimizing, iterating on, or exporting physical-world CAD parts, molds, CNC brackets/sheet layouts, timber/furniture builds, or welded steel frames.
 
-- **Local stdio MCP:** `npx -y blood-forge mcp` (full disk shop-packet exports; 10 tools).
+- **Local stdio MCP:** `npx -y blood-forge mcp` (full disk shop-packet exports; 15 tools).
 - **Full-power remote Streamable-HTTP MCP:** `https://blood-forge-mcp.cloud.run/mcp` (zero Node install; Cloud Run Starter Tier `$0`, 8 inline tools with high-res blueprint PNGs and full optimizer budgets).
 - **Fast lightweight remote Streamable-HTTP MCP:** `https://blood-forge-mcp.winkky.workers.dev/mcp` (Cloudflare Workers `$0` free tier; 8 inline tools, lightweight JSON/SVG default).
 
-## Closed-Loop Goal-Driven Workflow (Primary Path)
+## Phase 3 Component Library & Closed-Loop Workflow (Primary Path)
+
+`Search Library (search_components) → Reuse or Invent (.bf.mjs) → Corner-Fuzz Verify (verifyComponent) → Save (save_component / save_preset) → Compose (addComponent / use)`
 
 Run every physical design task as a closed verification loop until `review.readyToShip === true`:
 
-1. **Human request → Spec + Measurable `goals`:**
+1. **Component Library First (`./components/` → `~/.blood-forge/components/` → built-in):**
+   - Call `search_components()` (or `blood-forge lib list|search`) to reuse the 5 built-in parametric components (`gas-strut`, `hydraulic-cylinder`, `clevis-bracket`, `caster-wheel`, `nema-stepper`) and COTS preset `mahiong-100n-10in-gas-strut` (`B0BQ6SY47F`), plus saved `.bf.mjs` / `.part.json` items (with `.meta.json` `sha256` & `portsSummary` sidecars).
+   - Use `inspect_component({ id, params?, includePreviewPng: true })` (e.g. `params: { size: 'nema23' }`, or `blood-forge lib inspect <id>`) to view live ports (`showPorts: true` default) and resized metrics. When inventing a reusable component or COTS preset, persist via `save_component({ source, scope?, draft? })` / `save_preset({ preset, scope?, draft? })` (or `blood-forge lib save|import`), which automatically runs corner-fuzz `verifyComponent()` (`0% / 50% / 100%` DOF sweep; nested or flat single-DOF forms accepted) and returns structured rejection JSON unless `draft: true`.
+2. **Human request → Spec + Measurable `goals`:**
    - Discover schemas & units via MCP (`blood-forge://builders.json` / `get_docs({ kind: 'builders' })`, `blood-forge://llms.txt`, `get_catalog` incl. `materials` w/ `tpu`, `SHS`/`RHS`/lumber `sections`, `welds`, `bolts`, `fasteners` 12 ISO/UNC sizes) or CLI (`npx -y blood-forge builders <kind>`, `catalog`, `docs`, `skill`, `types`).
    - Write a declarative spec in human units (`"5 ft"`, `"24 in"`, `"3/4 in"`, `"3000 lb"`, `"400 lbf"`, `"6 deg"`) plus `goals`: `ok`, `minSafetyFactor`, `minBucklingSF`, `minJointSF`, `minTippingSF`, `maxDeflectionMm` (unit string OK), `tongueWeightRange`, `maxSheets`, `maxSticks`, `maxWeightKg` (unit string OK), `maxMassG` (unit string OK), `maxFilamentG` (unit string OK), `zeroInterference`, `zeroUndercuts`, `zeroShallowDraft`, `minDraftDeg`, `fitsSinglePrintPlate`, `bedW`, `bedD`, `zeroWarnings`, `zeroThinWalls`, `maxPrintTimeMin`, `maxCutWastePct`, `maxSheetWastePct`, `maxPlates`, `dxfClearance`.
-2. **Build & `review` (`readyToShip`, `goalChecks`, `recommendedViews`):**
-   - **MCP:** `design({ spec, goals, buildId?, units?, fractionDenom?, pose?, explodePct?, callouts?, outPngPath? })` or `build_and_verify({ code|scriptPath, goals?, prevBuildId?, outPngPath?, units?, fractionDenom?, explodePct?, callouts?, pose? })`. Passing `outPngPath` writes PNG to disk and returns `pngSavedTo`/`pngBytes` instead of inline base64.
-   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --goals '{"minSafetyFactor":2.5,"zeroWarnings":true}' --units in_frac --fraction-denom 16 --out-dir ./out --out-name v1 --packet` (exits `1` when goals fail).
-3. **Surgical `patchSpec` / `patch_design` OR WASM `optimize` (auto-inheriting `goals`):**
+3. **Build & `review` (`readyToShip`, `goalChecks`, `recommendedViews`):**
+   - **MCP:** `design({ spec, goals, buildId?, units?, fractionDenom?, pose?, explodePct?, callouts?, outPngPath? })`, `build_component({ id, params?, buildId?, goals?, showPorts?, outPngPath? })`, or `build_and_verify({ code|scriptPath, goals?, prevBuildId?, outPngPath?, units?, fractionDenom?, explodePct?, callouts?, pose? })`. Passing `outPngPath` writes PNG to disk and returns `pngSavedTo`/`pngBytes` instead of inline base64.
+   - **CLI:** `node bin/blood-forge.mjs design --spec spec.json --goals '{"minSafetyFactor":2.5,"zeroWarnings":true}' --units in_frac --fraction-denom 16 --show-ports --out-dir ./out --out-name v1 --packet` (exits `1` when goals fail) or `node bin/blood-forge.mjs lib build <id> --params JSON --packet --show-ports --units in_frac --out-dir ./out --out-name slug`.
+4. **Surgical `patchSpec` / `patch_design` OR WASM `optimize` (auto-inheriting `goals`):**
    - **MCP:** `patch_design({ buildId, newBuildId, patch, units?, fractionDenom?, pose?, explodePct?, callouts?, outPngPath? })` — supports `updateParts`, `updateMembers`, `updateJoints`, `updateCutouts`, `updateLoads`, `add*`/`remove*`, `removeNodes`. Auto-inherits cached `goals`.
    - **MCP / CLI WASM Optimizer (`6–9×` sweep):** `optimize_design({ spec | buildId, goals, lock?, title?, objective, direction, search?, outPngPath? })` or `--optimize '{"goals":...,"objective":"mass"}'`. Automatically sweeps `assembly.sectionGroups` ladders (supports dotted `search` paths and nested `lock`, e.g. `sectionGroups.legs`).
-4. **Re-review (`goalsFlipped`, `sliceDelta`, `slicerMetaDelta`, `feaConfigDelta`) until `readyToShip: true`:**
+5. **Re-review (`goalsFlipped`, `sliceDelta`, `slicerMetaDelta`, `feaConfigDelta`) until `readyToShip: true`:**
    - **MCP `inspect_build({ buildId, section })`:** `'summary' | 'part' | 'fea' | 'cutlist' (format:'svg', theme, units, fractionDenom) | 'sheetnest' (format:'svg', theme, units, fractionDenom) | 'bom' | 'codemode' | 'shopMarkdown' (units, fractionDenom) | 'review' | 'view' (incl. view:'pose_compare', poseA, poseB, pose, explodePct, callouts, units, fractionDenom, outPngPath) | 'slice' | 'layer' (outPngPath)`.
    - `check_interference({ buildId, pose? })`: checks single pose or base + all poses when omitted (surfaces `sweepSteps`, `sweepInterferenceCount`, `sweepInterferences`, `linkages`, `strokeViolations`).
    - Standalone diff CLI: `node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json`.
-5. **Export Shop Packet (once `readyToShip: true`):**
+6. **Export Shop Packet (once `readyToShip: true`):**
    - **MCP:** `export_artifacts({ buildId, outDir, name, packet: true, units?, fractionDenom?, pose?, poseA?, poseB?, cutListSvg?, explodePct?, callouts?, slicer?, wallLoops?, dxf?, dxfUnits?, kerf?, toolRadius?, dogbone?, sliceJson?, layerSvg?, layerPng? })`. `packet: true` auto-emits `<slug>-fea.blueprint.png`, `<slug>-iso.png`, `<slug>-overhang.blueprint.png` (for `domain: '3d_print'`), `<slug>-exploded.png` (>=3 exportable non-keepout parts; honors `explodeDir` & lifts horizontal rings `+Y`), `<slug>-poses-compare.png` (when posed; respects `poseA`/`poseB`, skips `mid`/`_45` poses by default), and up to 4 material-default `<slug>-pose-<name>.png`. Remote `export_inline` adds `explodedPng`, `overhangPng`, `poseComparePng`, `poseA`, `poseB`, and `dxfUnits` (`'mm' | 'in'`).
    - **CLI:** `--packet` emits `<slug>.cut-list.svg` (when `cutList`/`cutListsBySection` exists), `<slug>-fea.blueprint.png`, `<slug>-iso.png`, `<slug>-overhang.blueprint.png` (for `3d_print`), `<slug>-exploded.png` (>=3 parts), `<slug>-poses-compare.png`, and up to 4 material-default `<slug>-pose-<name>.png`. Use `--units mm|in_frac|both --fraction-denom 8|16|32|64 --dxf-units mm|in --pose NAME --pose-a NAME --pose-b NAME` (`--auto-orient` is opt-in for `--slice`).
 
@@ -44,7 +49,53 @@ Run every physical design task as a closed verification loop until `review.ready
 - `CrossSection.teardrop(r, overhangDeg=45, segs=24)`, `CrossSection.applyDogbones(toolRadius, mode?)`, `Solid.extractProfile2D({ axis?, forceSlice? })`, `Solid.counterboreHole`, `Solid.countersinkHole`, `Solid.heatSetBoss`, `Solid.hexNutPocket` (`Catalog.fasteners`).
 - Use `forge.assembly(title)` (factory function, **NOT** `new forge.Assembly()`), `asm.add(solid, { material, color, roughness, metalness, feaMember, feaMembers, pullAxis, printOrient, explodeDir, ... })`, `asm.withStability(spec)`, `forge.analyzeTrailerBalance(components, hitchX, axleX)`, `FrameModel.setMemberEffectiveK(name, kSpec)`, and 1-arg `FrameModel.addMaterial('steel_a500b')` / `addSection('rhs_2x4x0120')` shorthand.
 - `optimizeCutList(items, stockLen, kerf, { endTrim })` (supports `qty`/`count` & unit strings), `assembly.withCutList(..., { endTrim })`, `assembly.withPolyNest(items, sheetW, sheetH, polyOpts?)` (`toSheetNestSVG`, `toDXF`, `toCutSVG`), `assembly.withPoses(posesSpec, { sweepSteps, baseTrackBetween })`.
-- `report.toCutListSVG/toSheetNestSVG/toShopMarkdown({ theme?, units?, fractionDenom? })`, `report.toBlueprintSVG/PNG({ units?, fractionDenom?, pose?, explodePct?, callouts?, ... })` (pose views default `colorBy: 'material'`), `report.toPoseComparePNG({ poseA?, poseB?, units?, fractionDenom?, detail?, colorBy? })`, `report.slice()` (honors `slicerMeta.printOrient`), `report.toDXF({ dxfUnits?: 'mm' | 'in', ... })`, `report.to3MF(opts)`, `report.toPrintBed()`.
+- **Phase 1 Geometry (`blood_poly.wasm` v105):** `CrossSection.{sweep,linearPattern,circularPattern,mirror}`, `Solid.{sweep,loft,transform,mirror,linearPattern,circularPattern,faceFrame}`, `Frame3D`/`Workplane` (`fromOriginNormal`, `fromFace`, `extrude` `±h`, `drill`, `transformTo`, `port`), `Port` (`transform`/`translate`/`rotateX|Y|Z`/`flipped`/`toJSON`), and `pathFillet3D(points, radius, segs?, { closed? })`.
+- **Phase 2 & 3 Components, Verifier & Layered Library:** `defineComponent`, `definePreset`, `normalizeSourcing`, `computeHardwareBomRollup`, `defaultComponentRegistry` (`forge.components`), `verifyComponent` / `formatVerifyFailures` (`blood-forge/verify`), and `createComponentLibrary` / `loadComponentSource` (`blood-forge/library`). Precedence: `./components/` (`project`) > `~/.blood-forge/components/` (`global`) > `builtin`; stores `.bf.mjs` + `catalog/*.part.json` + `.meta.json` (`sha256`, `portsSummary`). **5 built-in components:** `gas-strut`, `hydraulic-cylinder`, `clevis-bracket`, `caster-wheel`, `nema-stepper`; **preset:** `mahiong-100n-10in-gas-strut` (`ASIN: B0BQ6SY47F`, `248/120/82/166 mm`, `100 N`, `packQty: 10`, `$18.99`). Mount with `asm.addPort(name, frameOrSpec)` / `asm.getPort(name)` / `asm.addComponent(use, params, { as?, mount?, flip?, spinDeg?, offset?, upHint?, at? })`, or declaratively via `ports` / `components` / `{ use: '<id>', ... }` in `assembly` specs. Reports include `components`, `ports`, `strokeViolations`, and `hardwareBom` (`## Hardware & Purchased Parts BOM` in `README_SHOP.md`). CLI: `blood-forge lib <list|search|inspect|verify|save|import|build>`.
+- **Contract 2 `scene.manifest.json` (`schema_version: 1`, `origin_convention: 'floor_center_y_up_m'` SI meters):** exact `glb_sha256` parity with sibling `.glb` (`keepouts[]` excluded from GLB mesh nodes), plus additive `components[]`, `ports{}`, `sourcing{}` (`items[]`, `total_usd`, `total_items`), `keepouts[]`, and per-part `component_alias` / `component_id` / `preset_id` (non-component builds emit empty arrays/objects and `null` part tags). Export via CLI `--glb --scene-manifest`, stdio MCP `export_artifacts({ glb: true, sceneManifest: true })`, or Worker MCP `export_inline({ glb: true, sceneManifest: true })`.
+- `report.toCutListSVG/toSheetNestSVG/toShopMarkdown({ theme?, units?, fractionDenom? })`, `report.toBlueprintSVG/PNG({ units?, fractionDenom?, pose?, explodePct?, callouts?, showPorts?, ... })` (pose views default `colorBy: 'material'`), `report.toPoseComparePNG({ poseA?, poseB?, units?, fractionDenom?, detail?, colorBy? })`, `report.slice()` (honors `slicerMeta.printOrient`), `report.toDXF({ dxfUnits?: 'mm' | 'in', ... })`, `report.to3MF(opts)`, `report.toPrintBed()`.
 
-## Interactive WebGPU Studio v0.16.1 & RPC Bridge
-In `docs/index.html` or https://wink-.github.io/blood-forge/, `window.__BLOOD_FORGE_API__` & `postMessage` add `getCutListSVG` alongside `getVersions` (`poly: 104`, `stiff: 101`, `render: 102`), `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG/PNG`, `getBlueprintSVG/PNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, and `export3MF(opts)`.
+## `.bf.mjs` Authoring Template & Exact `mount` Grammar
+Copy-pasteable component template (`defineComponent`; linear RGB `[0..1]`, `internalPairs` exempts intentional mating overlap, `fixedParts`/`movingParts` splits kinematic halves; both nested `dof: { extension: { ... } }` and flat single-DOF `dof: { kind: 'prismatic', param, min, max, fromPort?, toPort? }` work, and `verifyComponent` fuzzes `0% / 50% / 100%`):
+```js
+import { defineComponent, Frame3D, Port } from 'blood-forge/component';
+
+export default defineComponent({
+  id: 'sliding-stop',
+  version: '1.0.0',
+  title: 'Sliding Rail Stop',
+  domain: 'mechanical',
+  role: 'part',
+  tags: ['stop', 'rail', 'prismatic'],
+  dof: { kind: 'prismatic', param: 'offsetPct', min: 0, max: 100, fromPort: 'rail_origin', toPort: 'stop_face' },
+  params: {
+    offsetPct: { type: 'number', default: 0, min: 0, max: 100, label: 'Offset (%)' },
+    railLen: { type: 'length', default: '140 mm', min: '100 mm', max: '240 mm', label: 'Rail Length' },
+  },
+  build(forge, p) {
+    const x = 20 + (p.offsetPct / 100) * (p.railLen - 40);
+    const rail = forge.Solid.box(p.railLen, 10, 30, true, { name: 'rail', material: '6061-T6 Aluminum', color: [0.72, 0.76, 0.80] }).translate(p.railLen * 0.5, 5, 0);
+    const carriage = forge.Solid.box(18, 14, 24, true, { name: 'carriage', material: 'Steel', color: [0.22, 0.45, 0.78] }).translate(x, 17, 0);
+    const clearance = forge.Solid.box(18, 18, 24, true, { name: 'stop_clearance', role: 'keepout', color: [0.22, 0.74, 0.97] }).translate(x, 33, 0);
+    return {
+      parts: [rail, carriage],
+      keepouts: [clearance],
+      ports: {
+        rail_origin: new Port('rail_origin', Frame3D.fromOriginNormal([0, 17, 0], [1, 0, 0], [0, 1, 0]), { kind: 'face' }),
+        stop_face: new Port('stop_face', Frame3D.fromOriginNormal([x, 17, 0], [1, 0, 0], [0, 1, 0]), { kind: 'face' }),
+        base_mount: new Port('base_mount', Frame3D.fromOriginNormal([p.railLen * 0.5, 0, 0], [0, -1, 0], [1, 0, 0]), { kind: 'face' }),
+      },
+      fixedParts: ['rail'],
+      movingParts: ['carriage'],
+      internalPairs: [], // add ['partA', 'partB'] for intentional mating contacts
+      metrics: { stopXMm: x },
+    };
+  },
+});
+```
+Exact `addComponent(use, params, opts)` / declarative `{ use, as, params, mount }` grammar:
+- **1-port rigid mate** (`{ localPort: targetPort }`): aligns `localPort.zAxis` **parallel** to `targetPort.zAxis`; use `flip: true` for **anti-parallel** (face-to-face) mating, plus optional `spinDeg` and `offset` (`mm` or `[dx, dy, dz]`): e.g. `mount: { base_mount: { port: 'target_port', flip: true, spinDeg: 90, offset: [0, 0, 5] } }`. `targetPort` accepts a port name, `Port`, `Frame3D`, `{ origin, normal, xHint? }`, or `{ part, offset?, axis? }`.
+- **2-port kinematic span** (`{ base_pivot: targetA, rod_pivot: targetB }`): spans prismatic `fromPort`→`toPort` between targets (re-solved across poses & `sweepSteps`, records `strokeViolations`), with optional `upHint: [x, y, z]` to lock roll.
+- Inspect live resized ports/metrics before mounting via `inspect_component({ id, params })` (e.g. `{ id: 'nema-stepper', params: { size: 'nema23' } }`).
+
+## Interactive WebGPU Studio v0.17.0 & RPC Bridge
+In `docs/index.html` or https://wink-.github.io/blood-forge/, `window.__BLOOD_FORGE_API__` & `postMessage` add `getCutListSVG` alongside `getVersions` (`poly: 105`, `stiff: 101`, `render: 102`), `design`, `patchDesign`, `optimizeDesign`, `ejectCodemode`, `getShopMarkdown`, `slice`, `getSliceLayerSVG/PNG`, `getBlueprintSVG/PNG`, `getSheetNestSVG`, `nestPolygons`, `exportDXF`, and `export3MF(opts)`.

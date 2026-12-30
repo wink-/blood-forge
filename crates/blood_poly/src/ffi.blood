@@ -4,7 +4,7 @@ namespace blood_poly
 const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
 
 @export("poly_version")
-pub fn poly_version() -> u32 { 104u32 }
+pub fn poly_version() -> u32 { 105u32 }
 
 @export("poly_earcut_f64")
 pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
@@ -386,6 +386,45 @@ pub fn poly_shell_3d(
     1u32
 }
 
+@export("poly_sweep_3d")
+pub fn poly_sweep_3d(
+    rings_xy: [f64],
+    ring_off: [u32],
+    path_xyz: [f64],
+    flags: u32,
+    twist_deg: f64,
+    scale_x: f64,
+    scale_y: f64,
+    miter_limit: f64,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = solid_sweep(
+        cs_from_flat(rings_xy, ring_off),
+        path_xyz, flags, twist_deg, scale_x, scale_y, miter_limit,
+    )
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
+@export("poly_loft_3d")
+pub fn poly_loft_3d(
+    stations_xy: [f64],
+    ring_off: [u32],
+    station_ring_off: [u32],
+    frames_f64: [f64],
+    samples_per_ring: u32,
+    flags: u32,
+    mut out_verts: [f64],
+    mut out_tris: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let m: Mesh = solid_loft(
+        stations_xy, ring_off, station_ring_off, frames_f64, samples_per_ring, flags,
+    )
+    write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
+}
+
 @export("poly_root")
 pub fn root(flag: u32) -> u32 {
     if flag == POLY_ROOT_MAGIC {
@@ -403,6 +442,11 @@ pub fn root(flag: u32) -> u32 {
         let mcounts: [u32; 4] = [0u32; 4]
         let applied: [f64; 1] = [0.0; 1]
         let open_dirs: [f64; 3] = [0.0, 1.0, 0.0]
+        let path9: [f64; 9] = [0.0; 9]
+        let s_xy12: [f64; 12] = [0.0; 12]
+        let r_off2: [u32; 2] = [0u32, 3u32]
+        let s_off2: [u32; 2] = [0u32, 1u32]
+        let frames24: [f64; 24] = [0.0; 24]
         let lcounts: [u32; 3] = [0u32; 3]
         let sl_cnt: [u32; 1] = [0u32; 1]
         let dxf_len: [u32; 1] = [0u32; 1]
@@ -449,6 +493,8 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_write_dxf_2d(coords, holes, ring_lids, s_rects, mut dxf_buf, mut dxf_len)
         let _ = poly_chamfer_3d(verts, tris, 1.0, 1u32, 30.0, 0u32, 1u32, mut out_verts, mut out_tris, mut mcounts, mut applied)
         let _ = poly_shell_3d(verts, tris, 1.0, 1u32, open_dirs, 3.0, 1u32, mut out_verts, mut out_tris, mut mcounts, mut applied)
+        let _ = poly_sweep_3d(coords, holes, path9, 0u32, 0.0, 1.0, 1.0, 2.5, mut out_verts, mut out_tris, mut counts)
+        let _ = poly_loft_3d(s_xy12, r_off2, s_off2, frames24, 0u32, 0u32, mut out_verts, mut out_tris, mut counts)
     }
     poly_version()
 }

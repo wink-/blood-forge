@@ -1239,3 +1239,262 @@ test "fab_kerf_compensate_2d skips 120 deg obtuse corner and avoids double dogbo
     assert second_rel == 0u32
 }
 
+priv fn test_push_cs_ring(mut dst_xy: Vec<f64>, mut ring_off: Vec<u32>, cs: CrossSection, r: u64) {
+    let (s, e) = cs_ring_bounds(cs, r)
+    ring_off.push((dst_xy.len() / 2).to_u32())
+    for i in s..e {
+        dst_xy.push(cs.xy[i * 2])
+        dst_xy.push(cs.xy[i * 2 + 1])
+    }
+}
+
+priv fn test_push_frame(mut f: Vec<f64>, ox: f64, oy: f64, oz: f64, ux: f64, uy: f64, uz: f64, vx: f64, vy: f64, vz: f64, tx: f64, ty: f64, tz: f64) {
+    f.push(ox)
+    f.push(oy)
+    f.push(oz)
+    f.push(ux)
+    f.push(uy)
+    f.push(uz)
+    f.push(vx)
+    f.push(vy)
+    f.push(vz)
+    f.push(tx)
+    f.push(ty)
+    f.push(tz)
+}
+
+test "solid_sweep straight path matches box and cylinder volume" {
+    assert poly_version() == 105u32
+    let rect_cs: CrossSection = cs_rect(10.0, 20.0, true)
+    let path_y: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 50.0, 0.0]
+    let m_box: Mesh = solid_sweep(rect_cs, path_y, 0u32, 0.0, 1.0, 1.0, 2.5)
+    let rb: MeshReport = validate_mesh(m_box.verts.view_of(), m_box.tris.view_of())
+    assert rb.is_manifold && rb.open_edges == 0u32 && rb.non_manifold_edges == 0u32
+    assert rb.genus == 0i32
+    assert std.f64.abs(rb.volume - 10000.0) < 1e-4
+
+    // Coincident duplicate path point should be deduplicated cleanly.
+    let path_dup: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 30.0, 0.0, 0.0]
+    let cyl_cs: CrossSection = cs_circle(5.0, 48u32)
+    let m_cyl: Mesh = solid_sweep(cyl_cs, path_dup, 0u32, 0.0, 1.0, 1.0, 2.5)
+    let rc: MeshReport = validate_mesh(m_cyl.verts.view_of(), m_cyl.tris.view_of())
+    assert rc.is_manifold && rc.open_edges == 0u32 && rc.non_manifold_edges == 0u32
+    assert rc.genus == 0i32
+    let cyl_exact: f64 = std.f64.PI * 25.0 * 30.0
+    assert std.f64.abs(rc.volume - cyl_exact) < cyl_exact * 0.01
+}
+
+test "solid_sweep 90 deg mitered rectangular tube bend preserves wall thickness and exact volume" {
+    let tube_cs: CrossSection = cs_boolean(1u32, cs_rect(12.0, 8.0, true), cs_rect(8.0, 4.0, true))
+    let area: f64 = 12.0 * 8.0 - 8.0 * 4.0
+    let path_l: [f64; 9] = [0.0, 0.0, 0.0, 50.0, 0.0, 0.0, 50.0, 40.0, 0.0]
+    let m: Mesh = solid_sweep(tube_cs, path_l, 0u32, 0.0, 1.0, 1.0, 2.5)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 1i32
+    assert std.f64.abs(r.volume - area * 90.0) < 1e-3
+    // Verify 45-deg miter outer corner extends to (54, -4) and inner to (46, 4).
+    assert std.f64.abs(r.max_x - 54.0) < 1e-6
+    assert std.f64.abs(r.min_y - (-4.0)) < 1e-6
+
+    // Mitered solid square bend also matches w*h*(L1+L2) exactly.
+    let sq_cs: CrossSection = cs_rect(10.0, 10.0, true)
+    let m_sq: Mesh = solid_sweep(sq_cs, path_l, 0u32, 0.0, 1.0, 1.0, 2.5)
+    let rs: MeshReport = validate_mesh(m_sq.verts.view_of(), m_sq.tris.view_of())
+    assert rs.is_manifold && rs.open_edges == 0u32 && rs.non_manifold_edges == 0u32
+    assert rs.genus == 0i32
+    assert std.f64.abs(rs.volume - 9000.0) < 1e-3
+}
+
+test "solid_sweep 3D S-bend hollow pipe is twist-free watertight manifold" {
+    let pipe_cs: CrossSection = cs_boolean(1u32, cs_circle(6.0, 20u32), cs_circle(4.0, 20u32))
+    let path: Vec<f64> = []
+    let n: u64 = 24
+    for i in 0..=n {
+        let t: f64 = i.to_f64() / n.to_f64()
+        path.push(t * 80.0)
+        path.push(18.0 * std.f64.sin(t * std.f64.PI))
+        path.push(20.0 * std.f64.sin(t * std.f64.TAU))
+    }
+    let m: Mesh = solid_sweep(pipe_cs, path.view_of(), 0u32, 0.0, 1.0, 1.0, 2.5)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 1i32
+    assert r.volume > 4000.0
+}
+
+test "solid_sweep closed-loop torus matches analytic volume and genus 1" {
+    let major_r: f64 = 30.0
+    let minor_r: f64 = 5.0
+    let path_segs: u64 = 48
+    let path: Vec<f64> = []
+    for i in 0..path_segs {
+        let a: f64 = std.f64.TAU * i.to_f64() / path_segs.to_f64()
+        path.push(major_r * std.f64.cos(a))
+        path.push(0.0)
+        path.push(major_r * std.f64.sin(a))
+    }
+    // Include closing duplicate of point 0 to verify dedup.
+    path.push(major_r)
+    path.push(0.0)
+    path.push(0.0)
+    let prof: CrossSection = cs_circle(minor_r, 32u32)
+    let torus: Mesh = solid_sweep(prof, path.view_of(), 1u32, 0.0, 1.0, 1.0, 2.5)
+    let r: MeshReport = validate_mesh(torus.verts.view_of(), torus.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 1i32
+    let exact_v: f64 = 2.0 * std.f64.PI * std.f64.PI * major_r * minor_r * minor_r
+    assert std.f64.abs(r.volume - exact_v) < exact_v * 0.03
+
+    // Closed-loop 3D twisted curve exercises non-zero holonomy twist distribution.
+    let loop3d: Vec<f64> = []
+    let ln: u64 = 48
+    for i in 0..ln {
+        let a: f64 = std.f64.TAU * i.to_f64() / ln.to_f64()
+        loop3d.push((25.0 + 6.0 * std.f64.cos(2.0 * a)) * std.f64.cos(a))
+        loop3d.push(8.0 * std.f64.sin(3.0 * a))
+        loop3d.push((25.0 + 6.0 * std.f64.cos(2.0 * a)) * std.f64.sin(a))
+    }
+    let knotted: Mesh = solid_sweep(cs_rect(4.0, 3.0, true), loop3d.view_of(), 1u32, 0.0, 1.0, 1.0, 2.5)
+    let rk: MeshReport = validate_mesh(knotted.verts.view_of(), knotted.tris.view_of())
+    assert rk.is_manifold && rk.open_edges == 0u32 && rk.non_manifold_edges == 0u32
+    assert rk.genus == 1i32 && rk.volume > 1000.0
+}
+
+test "solid_sweep helical coil with twist and taper is watertight manifold" {
+    let path: Vec<f64> = []
+    let n: u64 = 64
+    for i in 0..=n {
+        let t: f64 = i.to_f64() / n.to_f64()
+        let a: f64 = t * std.f64.TAU * 2.0
+        path.push(18.0 * std.f64.cos(a))
+        path.push(t * 50.0)
+        path.push(18.0 * std.f64.sin(a))
+    }
+    let m: Mesh = solid_sweep(cs_circle(3.0, 16u32), path.view_of(), 0u32, 90.0, 0.7, 0.7, 2.5)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 0i32 && r.volume > 3000.0
+}
+
+test "solid_loft circle-to-square transition is watertight with intermediate volume" {
+    let circ: CrossSection = cs_circle(12.0, 32u32)
+    let sq: CrossSection = cs_rect(24.0, 24.0, true)
+    let xy: Vec<f64> = []
+    let roff: Vec<u32> = []
+    let soff: Vec<u32> = [0u32, 1u32]
+    test_push_cs_ring(mut xy, mut roff, circ, 0)
+    test_push_cs_ring(mut xy, mut roff, sq, 0)
+    let frames: Vec<f64> = []
+    test_push_frame(mut frames, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    test_push_frame(mut frames, 0.0, 30.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    let m: Mesh = solid_loft(xy.view_of(), roff.view_of(), soff.view_of(), frames.view_of(), 0u32, 0u32)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 0i32
+    let a_circ: f64 = std.f64.PI * 144.0
+    let a_sq: f64 = 576.0
+    assert r.volume > a_circ * 30.0 && r.volume < a_sq * 30.0
+}
+
+test "solid_loft hollow round-to-square duct reducer is watertight genus 1" {
+    let round_duct: CrossSection = cs_boolean(1u32, cs_circle(16.0, 24u32), cs_circle(12.0, 24u32))
+    let sq_duct: CrossSection = cs_boolean(1u32, cs_rect(28.0, 28.0, true), cs_rect(20.0, 20.0, true))
+    let xy: Vec<f64> = []
+    let roff: Vec<u32> = []
+    let soff: Vec<u32> = [0u32, 2u32]
+    test_push_cs_ring(mut xy, mut roff, round_duct, 0)
+    test_push_cs_ring(mut xy, mut roff, round_duct, 1)
+    test_push_cs_ring(mut xy, mut roff, sq_duct, 0)
+    test_push_cs_ring(mut xy, mut roff, sq_duct, 1)
+    let frames: Vec<f64> = []
+    test_push_frame(mut frames, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    test_push_frame(mut frames, 0.0, 40.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    let m: Mesh = solid_loft(xy.view_of(), roff.view_of(), soff.view_of(), frames.view_of(), 0u32, 0u32)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 1i32
+    assert r.volume > 10000.0 && r.volume < 20000.0
+}
+
+test "solid_loft square to 45 deg rotated square avoids bowtie twist" {
+    let s: f64 = 10.0
+    let d: f64 = s * std.f64.sqrt(2.0)
+    // Station 1 is rotated 45 deg AND cyclically shifted by 2 vertices to force alignment search.
+    let xy: [f64] = [
+        -s, -s, s, -s, s, s, -s, s,
+        0.0, d, -d, 0.0, 0.0, -d, d, 0.0,
+    ]
+    let roff: [u32; 2] = [0u32, 4u32]
+    let soff: [u32; 2] = [0u32, 1u32]
+    let frames: Vec<f64> = []
+    test_push_frame(mut frames, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    test_push_frame(mut frames, 0.0, 20.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    let m: Mesh = solid_loft(xy, roff, soff, frames.view_of(), 0u32, 0u32)
+    let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+    assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+    assert r.genus == 0i32
+    // Equal-4-vertex loft preserves sharp corners (8 verts, 12 tris) and positive non-twisted volume.
+    assert r.vert_count == 8u32 && r.tri_count == 12u32
+    assert r.volume > 6500.0 && r.volume < 9500.0
+}
+
+priv fn test_cs_rotate_deg(cs: CrossSection, deg: f64) -> CrossSection {
+    let rad: f64 = deg * std.f64.PI / 180.0
+    let c: f64 = std.f64.cos(rad)
+    let sn: f64 = std.f64.sin(rad)
+    let xy: Vec<f64> = []
+    let nv: u64 = cs.xy.len() / 2
+    for i in 0..nv {
+        let x: f64 = cs.xy[i * 2]
+        let y: f64 = cs.xy[i * 2 + 1]
+        xy.push(x * c - y * sn)
+        xy.push(x * sn + y * c)
+    }
+    let off: Vec<u32> = []
+    for r in 0..cs.offsets.len() { off.push(cs.offsets[r]) }
+    CrossSection { xy: xy, offsets: off }
+}
+
+test "solid_loft sq40 to 45 deg square stays watertight at high samplesPerRing" {
+    let sq0: CrossSection = cs_rect(40.0, 40.0, true)
+    let sq1: CrossSection = test_cs_rotate_deg(sq0, 45.0)
+    let xy: Vec<f64> = []
+    let roff: Vec<u32> = []
+    let soff: Vec<u32> = [0u32, 1u32]
+    test_push_cs_ring(mut xy, mut roff, sq0, 0)
+    test_push_cs_ring(mut xy, mut roff, sq1, 0)
+    let frames: Vec<f64> = []
+    test_push_frame(mut frames, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    test_push_frame(mut frames, 0.0, 60.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    let samples: [u32; 5] = [48u32, 64u32, 96u32, 128u32, 256u32]
+    for s in samples {
+        let m: Mesh = solid_loft(xy.view_of(), roff.view_of(), soff.view_of(), frames.view_of(), s, 0u32)
+        let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+        assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+        assert r.genus == 0i32
+        assert r.volume > 96000.0 && r.volume < 112000.0
+    }
+}
+
+test "solid_loft sq40 shorter quad diagonal prevents concave pinch at 44 45 46 deg" {
+    let sq0: CrossSection = cs_rect(40.0, 40.0, true)
+    let frames: Vec<f64> = []
+    test_push_frame(mut frames, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    test_push_frame(mut frames, 0.0, 60.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    let degs: [f64; 3] = [44.0, 45.0, 46.0]
+    for deg in degs {
+        let sq1: CrossSection = test_cs_rotate_deg(sq0, deg)
+        let xy: Vec<f64> = []
+        let roff: Vec<u32> = []
+        let soff: Vec<u32> = [0u32, 1u32]
+        test_push_cs_ring(mut xy, mut roff, sq0, 0)
+        test_push_cs_ring(mut xy, mut roff, sq1, 0)
+        let m: Mesh = solid_loft(xy.view_of(), roff.view_of(), soff.view_of(), frames.view_of(), 0u32, 0u32)
+        let r: MeshReport = validate_mesh(m.verts.view_of(), m.tris.view_of())
+        assert r.is_manifold && r.open_edges == 0u32 && r.non_manifold_edges == 0u32
+        assert r.genus == 0i32
+        assert r.vert_count == 8u32 && r.tri_count == 12u32
+        assert r.volume > 100000.0 && r.volume < 110000.0
+    }
+}

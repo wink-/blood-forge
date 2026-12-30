@@ -925,6 +925,145 @@ export function exportGLB(input, opts = {}) {
   return built.glbBytes;
 }
 
+function _gbIsPlainObj(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v);
+}
+
+function _gbClonePlain(v) {
+  if (v === null || v === undefined || typeof v !== 'object') return v;
+  if (typeof v.toJSON === 'function') {
+    const j = v.toJSON();
+    if (j !== v) return _gbClonePlain(j);
+  }
+  if (Array.isArray(v)) return v.map((item) => _gbClonePlain(item));
+  if (ArrayBuffer.isView(v)) return Array.from(v);
+  const out = {};
+  for (const key of Object.keys(v)) {
+    const val = v[key];
+    if (typeof val === 'function' || val === undefined) continue;
+    out[key] = _gbClonePlain(val);
+  }
+  return out;
+}
+
+function _gbOptStr(v) {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim();
+  return s ? s : null;
+}
+
+function _gbOptFinite(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? (Object.is(n, -0) ? 0 : n) : null;
+}
+
+function _gbVec3Or(v, fallback) {
+  if ((Array.isArray(v) || ArrayBuffer.isView(v)) && v.length >= 3) {
+    const x = Number(v[0]);
+    const y = Number(v[1]);
+    const z = Number(v[2]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+  }
+  return [fallback[0], fallback[1], fallback[2]];
+}
+
+function _gbNormAxis(v, fallback) {
+  if ((Array.isArray(v) || ArrayBuffer.isView(v)) && v.length >= 3) {
+    const x = Number(v[0]);
+    const y = Number(v[1]);
+    const z = Number(v[2]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      const len = Math.hypot(x, y, z);
+      if (len > 1e-12) return [x / len, y / len, z / len];
+      return [0, 0, 0];
+    }
+  }
+  return [fallback[0], fallback[1], fallback[2]];
+}
+
+function _gbNormalizeSourcingSnake(raw) {
+  if (!_gbIsPlainObj(raw)) return null;
+  const packRaw = raw.packQty ?? raw.pack_qty;
+  const packNum = Number(packRaw);
+  const packQty = Number.isFinite(packNum) && packNum >= 1 ? Math.round(packNum) : 1;
+  const altRaw = raw.altSources ?? raw.alt_sources;
+  return {
+    kind: _gbOptStr(raw.kind) || 'cots',
+    vendor: _gbOptStr(raw.vendor),
+    brand: _gbOptStr(raw.brand),
+    sku: _gbOptStr(raw.sku),
+    asin: _gbOptStr(raw.asin),
+    url: _gbOptStr(raw.url),
+    pack_qty: packQty,
+    price_usd: _gbOptFinite(raw.priceUsd ?? raw.price_usd),
+    price_per: _gbOptStr(raw.pricePer ?? raw.price_per) || 'each',
+    weight_each_g: _gbOptFinite(raw.weightEachG ?? raw.weight_each_g),
+    load_rating_n: _gbOptFinite(raw.loadRatingN ?? raw.load_rating_n),
+    load_rating_lb: _gbOptFinite(raw.loadRatingLb ?? raw.load_rating_lb),
+    included_hardware: _gbOptStr(raw.includedHardware ?? raw.included_hardware),
+    alt_sources: Array.isArray(altRaw) ? _gbClonePlain(altRaw) : [],
+    verified_date: _gbOptStr(raw.verifiedDate ?? raw.verified_date),
+    notes: _gbOptStr(raw.notes),
+  };
+}
+
+function _gbNormalizeSourcingRollup(report) {
+  const hb = report?.hardwareBom;
+  if (!_gbIsPlainObj(hb)) {
+    return { items: [], total_usd: 0, total_items: 0 };
+  }
+  const rawItems = Array.isArray(hb.items) ? hb.items : [];
+  const items = rawItems
+    .filter((it) => _gbIsPlainObj(it))
+    .map((it) => {
+      const neededRaw = _gbOptFinite(it.neededQty ?? it.needed_qty);
+      const packRaw = _gbOptFinite(it.packQty ?? it.pack_qty);
+      const packsRaw = _gbOptFinite(it.packsToBuy ?? it.packs_to_buy);
+      return {
+        key: it.key !== undefined && it.key !== null ? String(it.key) : '',
+        id: _gbOptStr(it.id),
+        preset_id: _gbOptStr(it.presetId ?? it.preset_id),
+        title: it.title !== undefined && it.title !== null ? String(it.title) : '',
+        needed_qty: neededRaw !== null ? neededRaw : 0,
+        pack_qty: packRaw !== null && packRaw >= 1 ? Math.round(packRaw) : 1,
+        price_per: _gbOptStr(it.pricePer ?? it.price_per) || 'each',
+        packs_to_buy: packsRaw !== null ? packsRaw : 0,
+        unit_price_usd: _gbOptFinite(it.unitPriceUsd ?? it.unit_price_usd),
+        line_total_usd: _gbOptFinite(it.lineTotalUsd ?? it.line_total_usd),
+        buy_summary: it.buySummary !== undefined && it.buySummary !== null
+          ? String(it.buySummary)
+          : (it.buy_summary !== undefined && it.buy_summary !== null ? String(it.buy_summary) : ''),
+        vendor: _gbOptStr(it.vendor),
+        brand: _gbOptStr(it.brand),
+        sku: _gbOptStr(it.sku),
+        asin: _gbOptStr(it.asin),
+        url: _gbOptStr(it.url),
+        included_hardware: _gbOptStr(it.includedHardware ?? it.included_hardware),
+        note: _gbOptStr(it.note),
+      };
+    });
+  const totalUsdRaw = _gbOptFinite(hb.totalUsd ?? hb.total_usd);
+  const totalItemsRaw = _gbOptFinite(hb.totalItems ?? hb.total_items);
+  return {
+    items,
+    total_usd: totalUsdRaw !== null ? _gbRound(totalUsdRaw, 2) : 0,
+    total_items: totalItemsRaw !== null ? Math.round(totalItemsRaw) : items.length,
+  };
+}
+
+function _gbMatchComponentByPrefix(name, compRecsByLongestAlias) {
+  if (!name) return null;
+  const s = String(name);
+  const san = _gbSanitizeNodeId(s, '');
+  for (let i = 0; i < compRecsByLongestAlias.length; i++) {
+    const rec = compRecsByLongestAlias[i];
+    if (rec.alias && s.startsWith(`${rec.alias}.`)) return rec;
+    if (rec.sanAlias && san && san.startsWith(`${rec.sanAlias}.`)) return rec;
+  }
+  return null;
+}
+
 export function buildSceneManifest(input, opts = {}) {
   const hasExternalGlb = opts.glbBytes instanceof Uint8Array || opts.glbBytes instanceof ArrayBuffer;
   const externalBytes = opts.glbBytes instanceof ArrayBuffer ? new Uint8Array(opts.glbBytes) : opts.glbBytes;
@@ -938,17 +1077,112 @@ export function buildSceneManifest(input, opts = {}) {
     : 16;
   const unitOpts = { units: unitMode, fractionDenom: fracDenom };
   const report = built.isReport ? input : null;
+  const ox = built.originOffsetMm[0];
+  const oy = built.originOffsetMm[1];
+  const oz = built.originOffsetMm[2];
+
+  const hasMountedComponents = Array.isArray(report?.components) && report.components.length > 0;
+  const isStandaloneComponent = !hasMountedComponents && _gbIsPlainObj(report?.component);
+  const rawComponents = hasMountedComponents
+    ? report.components.filter((c) => _gbIsPlainObj(c))
+    : (isStandaloneComponent ? [report.component] : []);
+
+  const compRecs = rawComponents.map((raw) => {
+    const id = _gbOptStr(raw.id) || _gbOptStr(raw.presetId) || _gbOptStr(raw.componentId) || 'component';
+    const alias = _gbOptStr(raw.as) || id;
+    const componentId = _gbOptStr(raw.componentId) || _gbOptStr(raw.id) || id;
+    const presetId = _gbOptStr(raw.presetId) ?? null;
+    return {
+      raw,
+      alias,
+      sanAlias: _gbSanitizeNodeId(alias, ''),
+      id,
+      component_id: componentId,
+      preset_id: presetId,
+      title: _gbOptStr(raw.title) || id,
+      role: _gbOptStr(raw.role) || 'part',
+      params: _gbIsPlainObj(raw.params) ? _gbClonePlain(raw.params) : {},
+      part_ids: [],
+      partIdSet: new Set(),
+      keepout_ids: [],
+      keepoutIdSet: new Set(),
+      port_names: [],
+      portNameSet: new Set(),
+      dof: _gbIsPlainObj(raw.dof) ? _gbClonePlain(raw.dof) : {},
+      metrics: _gbIsPlainObj(raw.metrics) ? _gbClonePlain(raw.metrics) : {},
+      mount: raw.mount !== undefined && raw.mount !== null ? _gbClonePlain(raw.mount) : null,
+      sourcing: _gbNormalizeSourcingSnake(raw.sourcing),
+    };
+  });
+
+  const compRecsByLongestAlias = compRecs.slice().sort((a, b) => b.alias.length - a.alias.length);
+  const partOwnerByRaw = new Map();
+  const partOwnerBySan = new Map();
+  const keepoutOwnerByRaw = new Map();
+  const keepoutOwnerBySan = new Map();
+  const standalonePortOwner = new Map();
+
+  for (let i = 0; i < compRecs.length; i++) {
+    const rec = compRecs[i];
+    const pNames = Array.isArray(rec.raw.partNames) ? rec.raw.partNames : [];
+    for (let j = 0; j < pNames.length; j++) {
+      const pn = pNames[j];
+      if (!pn) continue;
+      const s = String(pn);
+      if (!partOwnerByRaw.has(s)) partOwnerByRaw.set(s, rec);
+      const san = _gbSanitizeNodeId(s, '');
+      if (san && !partOwnerBySan.has(san)) partOwnerBySan.set(san, rec);
+    }
+    const kNames = Array.isArray(rec.raw.keepoutNames) ? rec.raw.keepoutNames : [];
+    for (let j = 0; j < kNames.length; j++) {
+      const kn = kNames[j];
+      if (!kn) continue;
+      const s = String(kn);
+      if (!keepoutOwnerByRaw.has(s)) keepoutOwnerByRaw.set(s, rec);
+      const san = _gbSanitizeNodeId(s, '');
+      if (san && !keepoutOwnerBySan.has(san)) keepoutOwnerBySan.set(san, rec);
+    }
+    if (isStandaloneComponent && _gbIsPlainObj(rec.raw.ports)) {
+      for (const pk of Object.keys(rec.raw.ports)) {
+        if (!standalonePortOwner.has(pk)) standalonePortOwner.set(pk, rec);
+      }
+    }
+  }
+
+  const findPartOwner = (label, partId) => (
+    partOwnerByRaw.get(label)
+    || partOwnerBySan.get(partId)
+    || partOwnerBySan.get(_gbSanitizeNodeId(label, ''))
+    || _gbMatchComponentByPrefix(label, compRecsByLongestAlias)
+    || null
+  );
+
+  const findKeepoutOwner = (label, partId) => (
+    keepoutOwnerByRaw.get(label)
+    || keepoutOwnerBySan.get(partId)
+    || keepoutOwnerBySan.get(_gbSanitizeNodeId(label, ''))
+    || _gbMatchComponentByPrefix(label, compRecsByLongestAlias)
+    || null
+  );
 
   const parts = built.builtParts.map((p) => {
     const group = _gbInferGroup(p.partId);
     const cutRef = _gbMatchCutRef(p.partId, group, p.aabbMm, report, unitOpts);
     const bomRef = _gbMatchBomRef(p.partId, group, p.materialName, cutRef, report);
     const feaPeakRatio = _gbMatchFeaPeakRatio(p.solid, p.partId, report);
+    const owner = findPartOwner(p.label, p.partId);
+    if (owner && !owner.partIdSet.has(p.partId)) {
+      owner.partIdSet.add(p.partId);
+      owner.part_ids.push(p.partId);
+    }
     return {
       part_id: p.partId,
       label: p.label,
       group,
       role: p.role,
+      component_alias: owner ? owner.alias : null,
+      component_id: owner ? owner.component_id : null,
+      preset_id: owner ? owner.preset_id : null,
       material_tag: p.materialTag,
       material_name: p.materialName,
       aabb_m: p.aabbM,
@@ -962,11 +1196,134 @@ export function buildSceneManifest(input, opts = {}) {
     };
   });
 
+  const keepouts = [];
+  const rawKeepoutSource = report
+    ? (opts.pose
+        ? (Array.isArray(report.poses?.[opts.pose]) ? report.poses[opts.pose] : (Array.isArray(report.poses?.[opts.pose]?.parts) ? report.poses[opts.pose].parts : []))
+        : (Array.isArray(report.parts) ? report.parts : []))
+    : [];
+  const usedKeepoutIds = new Set();
+  for (let i = 0; i < rawKeepoutSource.length; i++) {
+    const item = rawKeepoutSource[i];
+    const solid = _gbIsSolid(item) ? item : (_gbIsSolid(item?.solid) ? item.solid : null);
+    if (!solid) continue;
+    const role = String(item?.role || solid.role || 'part').trim().toLowerCase();
+    if (role !== 'keepout') continue;
+    const ex = _gbExtractValidTriangles(solid);
+    if (!ex) continue;
+    const rawName = String(item?.name || solid.name || `keepout_${keepouts.length + 1}`);
+    const baseId = _gbSanitizeNodeId(rawName, `keepout_${keepouts.length + 1}`);
+    let partId = baseId;
+    if (usedKeepoutIds.has(partId)) {
+      let suffix = 2;
+      while (usedKeepoutIds.has(`${baseId}_${suffix}`)) suffix++;
+      partId = `${baseId}_${suffix}`;
+    }
+    usedKeepoutIds.add(partId);
+    const owner = findKeepoutOwner(rawName, partId);
+    if (owner && !owner.keepoutIdSet.has(partId)) {
+      owner.keepoutIdSet.add(partId);
+      owner.keepout_ids.push(partId);
+    }
+    const ksx = ex.aabbMm.max[0] - ex.aabbMm.min[0];
+    const ksy = ex.aabbMm.max[1] - ex.aabbMm.min[1];
+    const ksz = ex.aabbMm.max[2] - ex.aabbMm.min[2];
+    keepouts.push({
+      part_id: partId,
+      label: rawName,
+      component_alias: owner ? owner.alias : null,
+      aabb_m: {
+        min: [
+          _gbRound((ex.aabbMm.min[0] - ox) * _gbMmToM, 6),
+          _gbRound((ex.aabbMm.min[1] - oy) * _gbMmToM, 6),
+          _gbRound((ex.aabbMm.min[2] - oz) * _gbMmToM, 6),
+        ],
+        max: [
+          _gbRound((ex.aabbMm.max[0] - ox) * _gbMmToM, 6),
+          _gbRound((ex.aabbMm.max[1] - oy) * _gbMmToM, 6),
+          _gbRound((ex.aabbMm.max[2] - oz) * _gbMmToM, 6),
+        ],
+      },
+      centroid_m: [
+        _gbRound((ex.centroidMm[0] - ox) * _gbMmToM, 6),
+        _gbRound((ex.centroidMm[1] - oy) * _gbMmToM, 6),
+        _gbRound((ex.centroidMm[2] - oz) * _gbMmToM, 6),
+      ],
+      size_m: [
+        _gbRound(ksx * _gbMmToM, 6),
+        _gbRound(ksy * _gbMmToM, 6),
+        _gbRound(ksz * _gbMmToM, 6),
+      ],
+    });
+  }
+
+  const rawPorts = (opts.pose && _gbIsPlainObj(report?.poses?.[opts.pose]?.ports))
+    ? report.poses[opts.pose].ports
+    : (_gbIsPlainObj(report?.ports) ? report.ports : {});
+  const ports = {};
+  for (const [portName, rawPort] of Object.entries(rawPorts)) {
+    if (!rawPort || typeof rawPort !== 'object') continue;
+    const frame = rawPort.frame && typeof rawPort.frame === 'object' ? rawPort.frame : null;
+    const origMm = _gbVec3Or(frame?.origin ?? rawPort.origin, [0, 0, 0]);
+    const az = _gbNormAxis(frame?.zAxis ?? rawPort.axis ?? rawPort.normal, [0, 0, 1]);
+    const ax = _gbNormAxis(frame?.xAxis ?? rawPort.xAxis, [1, 0, 0]);
+    const ay = _gbNormAxis(frame?.yAxis ?? rawPort.yAxis, [0, 1, 0]);
+    const dia = _gbOptFinite(rawPort.dia);
+    const clearLen = _gbOptFinite(rawPort.clearLen ?? rawPort.clear_len);
+    const owner = _gbMatchComponentByPrefix(portName, compRecsByLongestAlias)
+      || (isStandaloneComponent ? (standalonePortOwner.get(portName) || null) : null);
+    if (owner && !owner.portNameSet.has(portName)) {
+      owner.portNameSet.add(portName);
+      owner.port_names.push(portName);
+    }
+    ports[portName] = {
+      name: portName,
+      kind: _gbOptStr(rawPort.kind) || 'generic',
+      origin_m: [
+        _gbRound((origMm[0] - ox) * _gbMmToM, 6),
+        _gbRound((origMm[1] - oy) * _gbMmToM, 6),
+        _gbRound((origMm[2] - oz) * _gbMmToM, 6),
+      ],
+      origin_mm: [
+        _gbRound(origMm[0], 3),
+        _gbRound(origMm[1], 3),
+        _gbRound(origMm[2], 3),
+      ],
+      axis_unit: [_gbRound(az[0], 6), _gbRound(az[1], 6), _gbRound(az[2], 6)],
+      x_axis_unit: [_gbRound(ax[0], 6), _gbRound(ax[1], 6), _gbRound(ax[2], 6)],
+      y_axis_unit: [_gbRound(ay[0], 6), _gbRound(ay[1], 6), _gbRound(ay[2], 6)],
+      dia_m: dia !== null ? _gbRound(dia * _gbMmToM, 6) : null,
+      dia_mm: dia !== null ? _gbRound(dia, 3) : null,
+      thread: rawPort.thread !== undefined && rawPort.thread !== null && String(rawPort.thread).trim() !== ''
+        ? String(rawPort.thread)
+        : null,
+      clear_len_m: clearLen !== null ? _gbRound(clearLen * _gbMmToM, 6) : null,
+      component_alias: owner ? owner.alias : null,
+      meta: _gbIsPlainObj(rawPort.meta) ? _gbClonePlain(rawPort.meta) : {},
+    };
+  }
+
+  const components = compRecs.map((rec) => ({
+    alias: rec.alias,
+    id: rec.id,
+    component_id: rec.component_id,
+    preset_id: rec.preset_id,
+    title: rec.title,
+    role: rec.role,
+    params: rec.params,
+    part_ids: rec.part_ids,
+    keepout_ids: rec.keepout_ids,
+    port_names: rec.port_names,
+    dof: rec.dof,
+    metrics: rec.metrics,
+    mount: rec.mount,
+    sourcing: rec.sourcing,
+  }));
+
+  const sourcing = _gbNormalizeSourcingRollup(report);
+
   const poses = {};
   if (!opts.pose && report?.poses && typeof report.poses === 'object') {
-    const ox = built.originOffsetMm[0];
-    const oy = built.originOffsetMm[1];
-    const oz = built.originOffsetMm[2];
     const restByName = new Map();
     for (let i = 0; i < built.builtParts.length; i++) {
       const bp = built.builtParts[i];
@@ -1046,6 +1403,10 @@ export function buildSceneManifest(input, opts = {}) {
     envelope_m: built.envelopeM,
     materials: built.manifestMaterials,
     parts,
+    components,
+    ports,
+    sourcing,
+    keepouts,
     poses,
     parity_scores: [],
     artifacts: {

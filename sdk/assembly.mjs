@@ -10,6 +10,283 @@ import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { renderShopMarkdown } from './packet.mjs';
 import { parseLengthMm } from './units.mjs';
+import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
+import { defaultComponentRegistry, computeHardwareBomRollup, normalizeSourcing } from './component.mjs';
+import { createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
+
+const _asIdentityMat4 = Object.freeze([
+  1, 0, 0, 0,
+  0, 1, 0, 0,
+  0, 0, 1, 0,
+  0, 0, 0, 1,
+]);
+
+function _asIsIdentityMat4(m) {
+  if (!m || m.length !== 16) return true;
+  for (let i = 0; i < 16; i++) {
+    const exp = (i === 0 || i === 5 || i === 10 || i === 15) ? 1 : 0;
+    if (Math.abs(m[i] - exp) > 1e-12) return false;
+  }
+  return true;
+}
+
+function _asDot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function _asCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function _asSub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function _asAdd(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+function _asScale(a, s) {
+  return [a[0] * s, a[1] * s, a[2] * s];
+}
+
+function _asMag(a) {
+  return Math.hypot(a[0], a[1], a[2]);
+}
+
+function _asVecNorm(v, fallback = [0, 0, 1]) {
+  const m = _asMag(v);
+  if (!(m > 1e-12) || !Number.isFinite(m)) return [fallback[0], fallback[1], fallback[2]];
+  return [v[0] / m, v[1] / m, v[2] / m];
+}
+
+function _asClamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function _asParseLen(v, fallback = 0) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
+  const s = typeof v === 'string' ? v.trim().replace(/^([+-]?\d+)-(\d+\s*\/\s*\d+)/, '$1 $2') : v;
+  const n = parseLengthMm(s, NaN);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function _asParseVec3(v, label = 'vector') {
+  if (!(Array.isArray(v) || ArrayBuffer.isView(v)) || v.length !== 3) {
+    throw new Error(`Expected ${label} to be a 3-element array, got ${String(v)}.`);
+  }
+  return [
+    _asParseLen(v[0], 0),
+    _asParseLen(v[1], 0),
+    _asParseLen(v[2], 0),
+  ];
+}
+
+function _asParseDir3(v) {
+  if (!(Array.isArray(v) || ArrayBuffer.isView(v)) || v.length !== 3) return null;
+  const d = [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0];
+  return _asMag(d) > 1e-9 ? _asVecNorm(d) : null;
+}
+
+function _asPickPerpUnit(dirUnit, hint, fallbacks = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]) {
+  const tryVec = (cand) => {
+    if (!cand) return null;
+    const magC = _asMag(cand);
+    if (!(magC > 1e-9) || !Number.isFinite(magC)) return null;
+    const proj = _asSub(cand, _asScale(dirUnit, _asDot(cand, dirUnit)));
+    if (_asMag(proj) > 1e-4 * Math.max(1, magC)) {
+      return _asVecNorm(proj);
+    }
+    return null;
+  };
+  const h = tryVec(hint);
+  if (h) return h;
+  for (const fb of fallbacks) {
+    const r = tryVec(fb);
+    if (r) return r;
+  }
+  return [0, 0, 1];
+}
+
+function _asBuildSpanBasis(dirUnit, upHint, fallbackZ = null) {
+  const y = _asVecNorm(dirUnit, [0, 1, 0]);
+  const z = _asPickPerpUnit(y, upHint, fallbackZ ? [fallbackZ, [0, 0, 1], [1, 0, 0], [0, 1, 0]] : [[0, 0, 1], [1, 0, 0], [0, 1, 0]]);
+  // x = y × z guarantees x × y = (y × z) × y = z (right-handed, det = +1).
+  const x = _asVecNorm(_asCross(y, z), [1, 0, 0]);
+  const zOrtho = _asVecNorm(_asCross(x, y), z);
+  return { x, y, z: zOrtho };
+}
+
+function _asApplyMat3Vec(m9, v) {
+  return [
+    m9[0] * v[0] + m9[1] * v[1] + m9[2] * v[2],
+    m9[3] * v[0] + m9[4] * v[1] + m9[5] * v[2],
+    m9[6] * v[0] + m9[7] * v[1] + m9[8] * v[2],
+  ];
+}
+
+function _asBuildSpanMat4(originLocal, dirLocal, targetOrigin, targetDir, upHint = null, localUp = [0, 0, 1]) {
+  const srcB = _asBuildSpanBasis(dirLocal, localUp);
+  const dstB = _asBuildSpanBasis(targetDir, upHint, localUp);
+  const srcFrame = new Frame3D(originLocal, srcB.x, srcB.y, srcB.z);
+  const dstFrame = new Frame3D(targetOrigin, dstB.x, dstB.y, dstB.z);
+  return {
+    mat4: srcFrame.transformTo(dstFrame),
+    srcBasis: srcB,
+    dstBasis: dstB,
+  };
+}
+
+function _asTransformFrameByFn(frame, xf, p0) {
+  if (!frame || !xf) return frame;
+  const pt = xf(p0);
+  const xPt = xf(_asAdd(p0, frame.xAxis));
+  const yPt = xf(_asAdd(p0, frame.yAxis));
+  const xDir = _asVecNorm(_asSub(xPt, pt), frame.xAxis);
+  const yDir = _asVecNorm(_asSub(yPt, pt), frame.yAxis);
+  try {
+    return new Frame3D(pt, xDir, yDir);
+  } catch {
+    return Frame3D.fromOriginNormal(pt, _asVecNorm(_asSub(xf(_asAdd(p0, frame.zAxis)), pt), frame.zAxis), xDir);
+  }
+}
+
+function _asApplyFrameModifiers(frame, spec, fallbackSpec = null) {
+  let out = frame;
+  const flip = spec?.flip !== undefined ? Boolean(spec.flip) : Boolean(fallbackSpec?.flip);
+  if (flip) out = out.flip();
+  const spinDeg = spec?.spinDeg !== undefined ? spec.spinDeg : fallbackSpec?.spinDeg;
+  if (spinDeg !== undefined && spinDeg !== null && Number.isFinite(Number(spinDeg)) && Math.abs(Number(spinDeg)) > 1e-12) {
+    out = out.rotateLocalZ(Number(spinDeg));
+  }
+  const off = spec?.offset !== undefined ? spec.offset : fallbackSpec?.offset;
+  if (off !== undefined && off !== null && off !== '') {
+    if (Array.isArray(off) || ArrayBuffer.isView(off)) {
+      const ov = _asParseVec3(off, 'mount offset');
+      out = out.offset(ov[0], ov[1], ov[2]);
+    } else {
+      out = out.offset(0, 0, _asParseLen(off, 0));
+    }
+  }
+  return out;
+}
+
+function _asResolvePointRef(ref, portLookup, xformPtByPart, bcMap = null) {
+  const idPt = (pt) => [Number(pt[0] ?? 0) || 0, Number(pt[1] ?? 0) || 0, Number(pt[2] ?? 0) || 0];
+  if (ref instanceof Port) {
+    const p0 = [ref.origin[0], ref.origin[1], ref.origin[2]];
+    return { p0, pt: p0, frame: ref.frame, partName: null, port: ref };
+  }
+  if (ref instanceof Frame3D) {
+    const p0 = [ref.origin[0], ref.origin[1], ref.origin[2]];
+    return { p0, pt: p0, frame: ref, partName: null, port: null };
+  }
+  if (Array.isArray(ref) || ArrayBuffer.isView(ref)) {
+    const p = _asParseVec3(ref, 'point reference');
+    return { p0: p, pt: p, frame: null, partName: null, port: null };
+  }
+  if (typeof ref === 'string') {
+    if (portLookup && portLookup.has(ref)) {
+      const rec = portLookup.get(ref);
+      const p0 = [rec.port.origin[0], rec.port.origin[1], rec.port.origin[2]];
+      const xf = (rec.partName && xformPtByPart && xformPtByPart.get(rec.partName)) || null;
+      const pt = xf ? xf(p0) : p0;
+      const frame = xf ? _asTransformFrameByFn(rec.port.frame, xf, p0) : rec.port.frame;
+      return { p0, pt, frame, partName: rec.partName || null, port: rec.port };
+    }
+    if (bcMap && bcMap.has(ref)) {
+      const bc = bcMap.get(ref);
+      const p0 = [bc[0], bc[1], bc[2]];
+      const xf = (xformPtByPart && xformPtByPart.get(ref)) || idPt;
+      return { p0, pt: xf(p0), frame: null, partName: ref, port: null };
+    }
+    const availPorts = portLookup ? [...portLookup.keys()] : [];
+    const availParts = bcMap ? [...bcMap.keys()] : [];
+    throw new Error(
+      `Unknown port or part reference "${ref}". Available ports: ${availPorts.length ? availPorts.join(', ') : '(none)'}; parts: ${availParts.length ? availParts.join(', ') : '(none)'}.`,
+    );
+  }
+  if (ref && typeof ref === 'object') {
+    if (ref.port !== undefined && ref.port !== null) {
+      const base = _asResolvePointRef(ref.port, portLookup, xformPtByPart, bcMap);
+      const frame = base.frame ? _asApplyFrameModifiers(base.frame, ref) : null;
+      const pt = frame ? [frame.origin[0], frame.origin[1], frame.origin[2]] : base.pt;
+      return { p0: base.p0, pt, frame, partName: base.partName, port: base.port };
+    }
+    if (typeof ref.part === 'string' && ref.part) {
+      if (bcMap && !bcMap.has(ref.part)) {
+        const avail = [...bcMap.keys()];
+        throw new Error(`Anchor references missing part "${ref.part}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
+      }
+      const xf = (xformPtByPart && xformPtByPart.get(ref.part)) || null;
+      let p0;
+      if (Array.isArray(ref.point) || ArrayBuffer.isView(ref.point)) {
+        p0 = _asParseVec3(ref.point, 'anchor.point');
+      } else {
+        const bc = (bcMap && bcMap.get(ref.part)) || [0, 0, 0];
+        const rawLoc = ref.offset !== undefined ? ref.offset : ref.local;
+        const loc = (Array.isArray(rawLoc) || ArrayBuffer.isView(rawLoc)) ? _asParseVec3(rawLoc, 'anchor.offset') : [0, 0, 0];
+        p0 = [bc[0] + loc[0], bc[1] + loc[1], bc[2] + loc[2]];
+      }
+      const pt = xf ? xf(p0) : p0;
+      let frame = null;
+      const rawDir = ref.axis ?? ref.normal;
+      if (rawDir !== undefined) {
+        const d0 = _asParseDir3(rawDir) || [0, 1, 0];
+        const xh = _asParseDir3(ref.xHint);
+        const f0 = Frame3D.fromOriginNormal(p0, d0, xh);
+        frame = xf ? _asTransformFrameByFn(f0, xf, p0) : f0;
+        frame = _asApplyFrameModifiers(frame, { flip: ref.flip, spinDeg: ref.spinDeg });
+      }
+      return { p0, pt, frame, partName: ref.part, port: null };
+    }
+    if (ref.origin !== undefined) {
+      const p0 = _asParseVec3(ref.origin, 'origin');
+      let frame;
+      if (ref.xAxis !== undefined && ref.yAxis !== undefined) {
+        frame = new Frame3D(p0, ref.xAxis, ref.yAxis, ref.zAxis ?? null);
+      } else {
+        const zDir = _asParseDir3(ref.axis ?? ref.normal) || [0, 1, 0];
+        frame = Frame3D.fromOriginNormal(p0, zDir, _asParseDir3(ref.xHint));
+      }
+      frame = _asApplyFrameModifiers(frame, { flip: ref.flip, spinDeg: ref.spinDeg, offset: ref.offset });
+      return { p0, pt: [frame.origin[0], frame.origin[1], frame.origin[2]], frame, partName: null, port: null };
+    }
+  }
+  throw new Error(`Invalid point/port reference: ${String(ref)}.`);
+}
+
+function _asSerializeMountVal(v) {
+  if (v === null || v === undefined) return v;
+  if (typeof v !== 'object') return v;
+  if (typeof v.toJSON === 'function') return v.toJSON();
+  if (Array.isArray(v)) return v.map(_asSerializeMountVal);
+  if (ArrayBuffer.isView(v)) return Array.from(v);
+  const out = {};
+  for (const [k, val] of Object.entries(v)) out[k] = _asSerializeMountVal(val);
+  return out;
+}
+
+function _asClonePlain(v) {
+  if (v === null || v === undefined || typeof v !== 'object') return v;
+  if (typeof v.toJSON === 'function') {
+    const j = v.toJSON();
+    if (j !== v) return _asClonePlain(j);
+  }
+  if (Array.isArray(v)) return v.map(_asClonePlain);
+  if (ArrayBuffer.isView(v)) return Array.from(v);
+  const out = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val === 'function' || val === undefined) continue;
+    out[k] = _asClonePlain(val);
+  }
+  return out;
+}
 
 function _asCloneVecOrStr(val) {
   if (val === undefined || val === null || val === '') return undefined;
@@ -206,6 +483,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let posesOpts = {};
   let stabSpec = null;
   let bomItems = opts.bom || [];
+  const assemblyPorts = new Map(); // name -> { port: Port, partName: string|null, localFrame: Frame3D|null }
+  const mountedComponents = [];
+  const componentInternalPairs = new Set();
+  const componentLinks = [];
+  const componentStrokeViolations = [];
+  const hardwareEntries = [];
+  let standaloneComponentMeta = null;
 
   const api = {
     add(solid, entryOpts = {}) {
@@ -250,6 +534,390 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       for (const s of solids) api.add(s, entryOpts);
       return api;
     },
+    addPort(nameOrPort, frameOrSpec, portOpts = {}) {
+      let port;
+      let partName = null;
+      if (nameOrPort instanceof Port) {
+        port = nameOrPort;
+        const optObj = (frameOrSpec && typeof frameOrSpec === 'object') ? frameOrSpec : {};
+        partName = (typeof optObj.part === 'string' && optObj.part.trim()) ? optObj.part.trim() : null;
+      } else {
+        const name = typeof nameOrPort === 'string' ? nameOrPort.trim() : '';
+        if (!name) {
+          throw new Error('asm.addPort requires a Port instance or non-empty port name.');
+        }
+        const optObj = (portOpts && typeof portOpts === 'object') ? portOpts : {};
+        let frame;
+        let metaSrc = optObj;
+        if (frameOrSpec instanceof Frame3D) {
+          frame = frameOrSpec;
+        } else if (frameOrSpec && typeof frameOrSpec === 'object') {
+          metaSrc = { ...frameOrSpec, ...optObj };
+          const origin = _asParseVec3(frameOrSpec.origin, `port "${name}" origin`);
+          if (frameOrSpec.xAxis !== undefined && frameOrSpec.yAxis !== undefined) {
+            frame = new Frame3D(origin, frameOrSpec.xAxis, frameOrSpec.yAxis, frameOrSpec.zAxis ?? null);
+          } else {
+            const zDir = _asParseDir3(frameOrSpec.axis ?? frameOrSpec.normal) || [0, 1, 0];
+            frame = Frame3D.fromOriginNormal(origin, zDir, _asParseDir3(frameOrSpec.xHint));
+          }
+        } else {
+          throw new Error(`asm.addPort("${name}") requires a Frame3D or { origin, axis?, normal?, xHint? } specification.`);
+        }
+        const pOpts = {};
+        if (metaSrc.kind !== undefined) pOpts.kind = metaSrc.kind;
+        if (metaSrc.dia !== undefined) pOpts.dia = metaSrc.dia;
+        if (metaSrc.thread !== undefined) pOpts.thread = metaSrc.thread;
+        if (metaSrc.clearLen !== undefined) pOpts.clearLen = metaSrc.clearLen;
+        if (metaSrc.meta !== undefined) pOpts.meta = metaSrc.meta;
+        port = new Port(name, frame, pOpts);
+        partName = (typeof metaSrc.part === 'string' && metaSrc.part.trim()) ? metaSrc.part.trim() : null;
+      }
+      assemblyPorts.set(port.name, { port, partName, localFrame: port.frame });
+      return api;
+    },
+    getPort(name) {
+      if (typeof name !== 'string' || !assemblyPorts.has(name)) return null;
+      return assemblyPorts.get(name).port;
+    },
+    addComponent(compOrId, params = {}, compOpts = {}) {
+      const optsObj = (compOpts && typeof compOpts === 'object') ? compOpts : {};
+      const reg = optsObj.registry || (forge && forge.components) || defaultComponentRegistry;
+      const target = reg.resolve(compOrId);
+      const isBuilder = typeof target.build === 'function';
+      const usedAs = new Set(mountedComponents.map((c) => c.as));
+      const explicitAs = optsObj.as !== undefined ? optsObj.as : optsObj.name;
+      let asName;
+      if (explicitAs !== undefined && explicitAs !== null && String(explicitAs).trim() !== '') {
+        asName = String(explicitAs).trim();
+        if (usedAs.has(asName)) {
+          throw new Error(`Component alias "${asName}" is already mounted in this assembly.`);
+        }
+      } else {
+        const baseId = String(target.id || target.componentId || 'component');
+        asName = baseId;
+        let suffix = 2;
+        while (usedAs.has(asName)) {
+          asName = `${baseId}_${suffix}`;
+          suffix++;
+        }
+      }
+
+      const buildInst = (p) => (isBuilder ? target.build(forge, p || {}, { registry: reg }) : target);
+      const rawMount = (optsObj.mount && typeof optsObj.mount === 'object' && !Array.isArray(optsObj.mount))
+        ? optsObj.mount
+        : null;
+      const mountKeys = rawMount ? Object.keys(rawMount) : [];
+      const bcMap = new Map();
+      for (const e of entries) {
+        if (e.solid && e.solid.name && typeof e.solid.bbox === 'function') {
+          try {
+            const bb = e.solid.bbox();
+            bcMap.set(e.solid.name, bb.center);
+          } catch {
+            // Skip degenerate solids without bbox.
+          }
+        }
+      }
+      const emptyXf = new Map();
+
+      let inst = buildInst(params);
+      let mountMat4 = _asIdentityMat4;
+      let linkRecord = null;
+      let matchedDof = null;
+
+      if (mountKeys.length === 2) {
+        // Mode A: 2-port kinematic mount (prismatic DOF re-solved across poses & sweepSteps).
+        const [rawPortA, rawPortB] = mountKeys;
+        inst.getPort(rawPortA);
+        inst.getPort(rawPortB);
+        let matchRev = false;
+        const dofEntries = Object.values(inst.dof || {});
+        for (const d of dofEntries) {
+          if (!d || typeof d !== 'object' || d.kind !== 'prismatic') continue;
+          const matchFwd = d.fromPort === rawPortA && d.toPort === rawPortB;
+          const matchRevCand = d.fromPort === rawPortB && d.toPort === rawPortA;
+          if (matchFwd || matchRevCand) {
+            matchedDof = d;
+            matchRev = matchRevCand;
+            break;
+          }
+        }
+        // Canonicalize portA = fixed/fromPort and portB = moving/toPort so reversed mount keys never swap barrel and rod.
+        const portA = matchRev ? rawPortB : rawPortA;
+        const portB = matchRev ? rawPortA : rawPortB;
+
+        const tA = rawMount[portA];
+        const tB = rawMount[portB];
+        const resA = _asResolvePointRef(tA, assemblyPorts, emptyXf, bcMap);
+        const resB = _asResolvePointRef(tB, assemblyPorts, emptyXf, bcMap);
+        const diff = _asSub(resB.pt, resA.pt);
+        const dist = _asMag(diff);
+        if (!(dist > 1e-6)) {
+          throw new Error(`Component "${asName}" 2-port mount targets "${portA}" and "${portB}" coincide.`);
+        }
+
+        let initialExt = 0;
+        let dofInfo = null;
+        if (matchedDof) {
+          const compLen = Number(matchedDof.compressedLen);
+          const extLen = Number(matchedDof.extendedLen);
+          const dofMin = Number.isFinite(Number(matchedDof.min)) ? Number(matchedDof.min) : 0;
+          const dofMax = Number.isFinite(Number(matchedDof.max))
+            ? Number(matchedDof.max)
+            : (Number.isFinite(Number(matchedDof.stroke)) ? Number(matchedDof.stroke) : Math.max(0, extLen - compLen));
+          const extParam = matchedDof.param || 'extension';
+          const neededExt = dist - compLen;
+          const clampedExt = _asClamp(neededExt, dofMin, dofMax);
+          initialExt = clampedExt;
+          dofInfo = {
+            param: extParam,
+            compressedLen: compLen,
+            extendedLen: extLen,
+            min: dofMin,
+            max: dofMax,
+          };
+          const primaryPart = (matchedDof.fixedParts && matchedDof.fixedParts[0]) || (inst.fixedParts && inst.fixedParts[0]) || 'body';
+          if (Number.isFinite(compLen) && dist < compLen - 0.5) {
+            componentStrokeViolations.push({
+              component: asName,
+              part: `${asName}.${primaryPart}`,
+              kind: 'bottom_out',
+              actualLen: Number(dist.toFixed(2)),
+              limitLen: Number(compLen.toFixed(2)),
+              atT: 0,
+            });
+          } else if (Number.isFinite(extLen) && dist > extLen + 0.5) {
+            componentStrokeViolations.push({
+              component: asName,
+              part: `${asName}.${primaryPart}`,
+              kind: 'over_stroke',
+              actualLen: Number(dist.toFixed(2)),
+              limitLen: Number(extLen.toFixed(2)),
+              atT: 0,
+            });
+          }
+          if (isBuilder) {
+            inst = buildInst({ ...(params || {}), [extParam]: clampedExt });
+          }
+        }
+
+        const pALocal = inst.getPort(portA).origin;
+        const pBLocal = inst.getPort(portB).origin;
+        const dirLocal = _asVecNorm(_asSub(pBLocal, pALocal), [0, 1, 0]);
+        const targetDir = _asScale(diff, 1 / dist);
+        const explicitUp = _asParseDir3(optsObj.upHint);
+        let upHint = explicitUp;
+        if (!upHint && resA.frame) {
+          const zProj = _asSub(resA.frame.zAxis, _asScale(targetDir, _asDot(resA.frame.zAxis, targetDir)));
+          if (_asMag(zProj) > 1e-3) {
+            upHint = _asVecNorm(zProj);
+          } else {
+            const yProj = _asSub(resA.frame.yAxis, _asScale(targetDir, _asDot(resA.frame.yAxis, targetDir)));
+            if (_asMag(yProj) > 1e-3) upHint = _asVecNorm(yProj);
+          }
+        }
+        const span = _asBuildSpanMat4(pALocal, dirLocal, resA.pt, targetDir, upHint, [0, 0, 1]);
+        mountMat4 = span.mat4;
+        const initWorldZ = _asVecNorm(mat4TransformDir(mountMat4, span.srcBasis.z), span.dstBasis.z);
+
+        const rawFixed = (inst.fixedParts && inst.fixedParts.length > 0)
+          ? inst.fixedParts
+          : (matchedDof?.fixedParts || []);
+        const rawMoving = (inst.movingParts && inst.movingParts.length > 0)
+          ? inst.movingParts
+          : (matchedDof?.movingParts || []);
+        const fixedSet = new Set(rawFixed.map(String));
+        const movingSet = new Set(rawMoving.map(String));
+        const fixedNames = [];
+        const movingNames = [];
+        for (const p of inst.parts) {
+          const sn = p.name || 'part';
+          const fn = `${asName}.${sn}`;
+          if (movingSet.has(sn)) movingNames.push(fn);
+          else if (fixedSet.has(sn) || rawFixed.length === 0) fixedNames.push(fn);
+          else fixedNames.push(fn);
+        }
+        const stretchKeepoutNames = [];
+        for (const k of inst.keepouts) {
+          const sn = k.name || 'keepout';
+          const fn = `${asName}.${sn}`;
+          if (sn === 'body_keepout') stretchKeepoutNames.push(fn);
+          else fixedNames.push(fn);
+        }
+
+        linkRecord = {
+          as: asName,
+          portA,
+          portB,
+          targetA: tA,
+          targetB: tB,
+          dof: dofInfo,
+          fixedNames,
+          movingNames,
+          stretchKeepoutNames,
+          initialP0: [resA.pt[0], resA.pt[1], resA.pt[2]],
+          initialP1: [resB.pt[0], resB.pt[1], resB.pt[2]],
+          initialLen: dist,
+          initialDir: [targetDir[0], targetDir[1], targetDir[2]],
+          initialX0: [span.dstBasis.x[0], span.dstBasis.x[1], span.dstBasis.x[2]],
+          initialY0: [span.dstBasis.y[0], span.dstBasis.y[1], span.dstBasis.y[2]],
+          initialZ0: [initWorldZ[0], initWorldZ[1], initWorldZ[2]],
+          initialExt,
+          upHint: upHint ? [upHint[0], upHint[1], upHint[2]] : null,
+        };
+      } else if (mountKeys.length === 1) {
+        // Mode B: 1-port rigid mate.
+        const [localPortName] = mountKeys;
+        const srcPort = inst.getPort(localPortName);
+        const tgtSpec = rawMount[localPortName];
+        const resTgt = _asResolvePointRef(tgtSpec, assemblyPorts, emptyXf, bcMap);
+        let tgtFrame = resTgt.frame || Frame3D.fromOriginNormal(resTgt.pt, [0, 1, 0]);
+        // Avoid double-applying modifiers already applied by _asResolvePointRef on { port, origin, part } objects.
+        const alreadyModified = Boolean(
+          tgtSpec && typeof tgtSpec === 'object' && !(tgtSpec instanceof Port) && !(tgtSpec instanceof Frame3D) && !Array.isArray(tgtSpec)
+          && (tgtSpec.port !== undefined || tgtSpec.origin !== undefined || tgtSpec.part !== undefined),
+        );
+        tgtFrame = alreadyModified
+          ? _asApplyFrameModifiers(tgtFrame, {
+              flip: tgtSpec.flip === undefined ? optsObj.flip : undefined,
+              spinDeg: tgtSpec.spinDeg === undefined ? optsObj.spinDeg : undefined,
+              offset: (tgtSpec.offset === undefined && tgtSpec.part === undefined) ? optsObj.offset : undefined,
+            })
+          : _asApplyFrameModifiers(tgtFrame, optsObj);
+        mountMat4 = srcPort.frame.transformTo(tgtFrame);
+      } else if (mountKeys.length > 2) {
+        throw new Error(`Component "${asName}" mount supports 1 (rigid mate) or 2 (kinematic span) ports, got ${mountKeys.length}.`);
+      } else if (optsObj.at instanceof Frame3D) {
+        mountMat4 = optsObj.at.toMatrix4();
+      } else if (Array.isArray(optsObj.at) || ArrayBuffer.isView(optsObj.at)) {
+        const [tx, ty, tz] = _asParseVec3(optsObj.at, 'at');
+        mountMat4 = [1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, tz, 0, 0, 0, 1];
+      }
+
+      if (!_asIsIdentityMat4(mountMat4)) {
+        inst = inst.transform(mountMat4);
+      }
+
+      const fullPartNames = [];
+      for (const p of inst.parts) {
+        const shortName = p.name || 'part';
+        const fullName = `${asName}.${shortName}`;
+        fullPartNames.push(fullName);
+        const pRole = p.role || inst.role || 'part';
+        const isCotsLike = pRole === 'cots' || pRole === 'hardware';
+        api.add(p, {
+          name: fullName,
+          role: pRole,
+          exportable: optsObj.exportable !== undefined ? optsObj.exportable !== false : true,
+          ...(optsObj.dfm !== undefined ? { dfm: optsObj.dfm !== false } : (isCotsLike ? { dfm: false } : {})),
+          allowFloating: Boolean(optsObj.allowFloating),
+          allowOverlap: Boolean(optsObj.allowOverlap),
+          ...(p.material !== undefined ? { material: p.material } : {}),
+          ...(p.color !== undefined ? { color: p.color } : {}),
+          ...(p.roughness !== undefined ? { roughness: p.roughness } : {}),
+          ...(p.metalness !== undefined ? { metalness: p.metalness } : {}),
+        });
+      }
+
+      const fullKeepoutNames = [];
+      for (const k of inst.keepouts) {
+        const shortName = k.name || 'keepout';
+        const fullName = `${asName}.${shortName}`;
+        fullKeepoutNames.push(fullName);
+        api.add(k, {
+          name: fullName,
+          role: 'keepout',
+          exportable: false,
+          dfm: false,
+          allowFloating: true,
+        });
+      }
+
+      for (const pair of (inst.internalPairs || [])) {
+        if (Array.isArray(pair) && pair.length >= 2) {
+          componentInternalPairs.add(_asPairKey(`${asName}.${pair[0]}`, `${asName}.${pair[1]}`));
+        }
+      }
+      // Keepouts authored inside a component guard against external assembly parts, not the component's own solids.
+      for (const koName of fullKeepoutNames) {
+        for (const pName of fullPartNames) {
+          componentInternalPairs.add(_asPairKey(koName, pName));
+        }
+      }
+
+      if (linkRecord) componentLinks.push(linkRecord);
+
+      const movingShortSet = new Set((inst.movingParts || []).map(String));
+      const defaultFixedOwner = (inst.fixedParts && inst.fixedParts[0]) ? `${asName}.${inst.fixedParts[0]}` : (fullPartNames[0] || null);
+      const defaultMovingOwner = (inst.movingParts && inst.movingParts[0]) ? `${asName}.${inst.movingParts[0]}` : defaultFixedOwner;
+      const transformedPortsJson = {};
+      for (const [portName, portVal] of Object.entries(inst.ports || {})) {
+        const fullPortName = `${asName}.${portName}`;
+        const isMovingPort = (matchedDof && matchedDof.toPort === portName)
+          || movingShortSet.has(portName)
+          || portName.startsWith('rod_');
+        const ownerPart = isMovingPort ? defaultMovingOwner : defaultFixedOwner;
+        assemblyPorts.set(fullPortName, {
+          port: portVal,
+          partName: ownerPart,
+          localFrame: portVal.frame,
+        });
+        transformedPortsJson[portName] = portVal.toJSON();
+      }
+
+      const instBom = Array.isArray(inst.bom) ? inst.bom : [];
+      const overrideSourcing = optsObj.sourcing !== undefined ? normalizeSourcing(optsObj.sourcing) : null;
+      if (instBom.length > 0) {
+        for (const b of instBom) {
+          const bSourcing = overrideSourcing || (b.sourcing ? normalizeSourcing(b.sourcing) : (inst.sourcing ? normalizeSourcing(inst.sourcing) : null));
+          hardwareEntries.push({
+            ...b,
+            id: b.id || inst.id,
+            presetId: b.presetId !== undefined ? b.presetId : inst.presetId,
+            title: b.title || inst.title,
+            qty: b.qty !== undefined ? b.qty : 1,
+            sourcing: bSourcing,
+            ...(b.note ? { note: b.note } : {}),
+          });
+        }
+      } else if (overrideSourcing || inst.sourcing) {
+        const s = overrideSourcing || normalizeSourcing(inst.sourcing);
+        hardwareEntries.push({
+          id: inst.id,
+          presetId: inst.presetId,
+          title: inst.title,
+          qty: 1,
+          sourcing: s,
+          ...(s && s.notes ? { note: s.notes } : {}),
+        });
+      }
+
+      mountedComponents.push({
+        as: asName,
+        id: inst.id,
+        componentId: inst.componentId,
+        presetId: inst.presetId,
+        title: inst.title,
+        role: inst.role,
+        params: { ...inst.params },
+        ports: transformedPortsJson,
+        dof: inst.dof && typeof inst.dof === 'object' ? _asClonePlain(inst.dof) : {},
+        metrics: inst.metrics ? { ...inst.metrics } : {},
+        sourcing: overrideSourcing ? { ...overrideSourcing } : (inst.sourcing ? { ...inst.sourcing } : null),
+        mount: rawMount
+          ? _asSerializeMountVal(rawMount)
+          : (optsObj.at !== undefined ? _asSerializeMountVal(optsObj.at) : null),
+        partNames: fullPartNames,
+        keepoutNames: fullKeepoutNames,
+        internalPairs: Array.isArray(inst.internalPairs) ? inst.internalPairs.map((pair) => [String(pair[0]), String(pair[1])]) : [],
+      });
+
+      return api;
+    },
+    withComponentMeta(meta) {
+      standaloneComponentMeta = meta && typeof meta === 'object' ? _asClonePlain(meta) : null;
+      return api;
+    },
     withFrame(fm, comboFactors = { Default: 1.0 }, nStations = 11) {
       frameModel = fm;
       frameCombo = comboFactors;
@@ -289,9 +957,17 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       bomItems = items;
       return api;
     },
+    exemptPair(partA, partB) {
+      if (typeof partA === 'string' && partA && typeof partB === 'string' && partB) {
+        componentInternalPairs.add(_asPairKey(String(partA), String(partB)));
+      }
+      return api;
+    },
     verify(domain = 'generic', thresholds = {}) {
       const warnings = [];
       const hints = [];
+      const diagnostics = [];
+      const addDiag = (code, opts = {}) => pushDiagnostic(diagnostics, createDiagnostic(code, opts), warnings, hints);
       const minSF = thresholds.minSafetyFactor ?? 1.5;
       const minBucklingSF = thresholds.minBucklingSF ?? minSF;
       const minJointSF = thresholds.minJointSF ?? 1.0;
@@ -460,8 +1136,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
 
       if (activeEntries.length === 0) {
-        warnings.push('Assembly has 0 parts.');
-        hints.push('Add at least one Solid via .add(solid) or .addMany([...]) before calling .verify().');
+        addDiag('GEOM_EMPTY_ASSEMBLY', {
+          message: 'Assembly has 0 parts.',
+          fix: 'Add at least one Solid via .add(solid) or .addMany([...]) before calling .verify().',
+        });
       }
 
       for (const e of activeEntries) {
@@ -491,10 +1169,20 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (!rep.isManifold) {
           allManifold = false;
           if (rep.triCount === 0) {
-            warnings.push(`Part "${s.name}" is empty (0 triangles) — boolean subtract/intersect or profile offset produced no geometry.`);
-            hints.push(`Check operand alignment/overlap for "${s.name}" (ensure subtract cutter does not engulf base, and intersect operands overlap).`);
+            addDiag('GEOM_EMPTY_SOLID', {
+              target: s.name,
+              actual: 0,
+              expected: '> 0 triangles',
+              message: `Part "${s.name}" is empty (0 triangles) — boolean subtract/intersect or profile offset produced no geometry.`,
+              fix: `Check operand alignment/overlap for "${s.name}" (ensure subtract cutter does not engulf base, and intersect operands overlap).`,
+            });
           } else {
-            warnings.push(`Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}, vol=${rep.volumeCm3.toFixed(2)} cm3).`);
+            addDiag('GEOM_NON_MANIFOLD', {
+              target: s.name,
+              actual: { openEdges: rep.openEdges, nonManifoldEdges: rep.nonManifoldEdges },
+              expected: 'watertight (0 open, 0 non-manifold)',
+              message: `Part "${s.name}" is not watertight (openEdges=${rep.openEdges}, nonManifold=${rep.nonManifoldEdges}, vol=${rep.volumeCm3.toFixed(2)} cm3).`,
+            });
           }
         }
         openEdges += rep.openEdges;
@@ -687,19 +1375,33 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           if (minGap > floatingTolMm) {
             const gRounded = r1(minGap);
             detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });
-            warnings.push(`Part "${partReports[i].name}" is floating ${gRounded} mm away from nearest part "${nearestPart}".`);
-            hints.push(`Seat "${partReports[i].name}" with .placeOnTopOf() or .align(), or pass { allowFloating: true } if intentionally exploded.`);
+            addDiag('GEOM_FLOATING_PART', {
+              target: partReports[i].name,
+              actual: gRounded,
+              expected: `<= ${floatingTolMm} mm`,
+              message: `Part "${partReports[i].name}" is floating ${gRounded} mm away from nearest part "${nearestPart}".`,
+              fix: `Seat "${partReports[i].name}" with .placeOnTopOf() or .align(), or pass { allowFloating: true } if intentionally exploded.`,
+              meta: { nearestPart },
+            });
           }
         }
       }
 
       if (severeOverhangTris > 0 && domain === '3d_print') {
-        warnings.push(`${severeOverhangTris} triangles exceed ${maxOverhangDeg + 10}° overhang.`);
-        hints.push('Add chamfers, split the part, or rotate the print orientation to eliminate severe overhangs.');
+        addDiag('DFM_OVERHANG', {
+          actual: severeOverhangTris,
+          expected: 0,
+          message: `${severeOverhangTris} triangles exceed ${maxOverhangDeg + 10}° overhang.`,
+          fix: 'Add chamfers, split the part, or rotate the print orientation to eliminate severe overhangs.',
+        });
       }
       if (undercutTris > 0 && domain === 'cast_cement') {
-        warnings.push(`${undercutTris} triangles form mold undercuts along pull axis [${pullDir.join(',')}].`);
-        hints.push('Increase draft taper or split the casting mold into additional parting halves.');
+        addDiag('DFM_UNDERCUT', {
+          actual: undercutTris,
+          expected: 0,
+          message: `${undercutTris} triangles form mold undercuts along pull axis [${pullDir.join(',')}].`,
+          fix: 'Increase draft taper or split the casting mold into additional parting halves.',
+        });
       }
 
       const isMultiCombo = Boolean(
@@ -815,6 +1517,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           let worstMinSF = Infinity;
           const seenJointWarn = new Set();
           const jointWarningsAll = [];
+          const jointDiagnosticsAll = [];
           for (let ci = 0; ci < feaComboList.length; ci++) {
             const cl = feaComboList[ci];
             const cName = cl.name || `Combo_${ci + 1}`;
@@ -824,12 +1527,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             for (const jw of (cj.warnings || [])) {
               if (!seenJointWarn.has(jw)) { seenJointWarn.add(jw); jointWarningsAll.push(jw); }
             }
+            for (const jd of (cj.diagnostics || [])) {
+              pushDiagnostic(jointDiagnosticsAll, jd);
+            }
             if (!worstJoints) {
               worstJoints = {
                 ok: true,
                 summary: { ...cj.summary, governingJointCombo: cName },
                 joints: cj.joints.map((j) => ({ ...j, governingCombo: cName })),
                 warnings: [],
+                diagnostics: [],
               };
               worstMinSF = cj.summary.minJointSF;
               govJointCombo = cName;
@@ -837,7 +1544,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               for (let ji = 0; ji < cj.joints.length; ji++) {
                 const cand = cj.joints[ji];
                 const cur = worstJoints.joints[ji];
-                if (!cur || cand.safetyFactor < cur.safetyFactor || (cand.safetyFactor === cur.safetyFactor && cand.utilization > cur.utilization)) {
+                const candProhibBeats = Boolean(cand.prohibited) && !cur?.prohibited;
+                if (!cur || candProhibBeats || (Boolean(cand.prohibited) === Boolean(cur.prohibited) && (cand.safetyFactor < cur.safetyFactor || (cand.safetyFactor === cur.safetyFactor && cand.utilization > cur.utilization)))) {
                   worstJoints.joints[ji] = { ...cand, governingCombo: cName };
                 }
               }
@@ -852,7 +1560,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             let maxUtilJ = -Infinity;
             let govLabelJ = null;
             let govComboJ = govJointCombo;
+            let pCount = 0;
             for (const j of worstJoints.joints) {
+              if (j.prohibited) pCount += 1;
               if (j.safetyFactor < minSFJ) {
                 minSFJ = j.safetyFactor;
                 govLabelJ = j.label;
@@ -860,6 +1570,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               }
               if (j.utilization > maxUtilJ) maxUtilJ = j.utilization;
             }
+            if (pCount > 0) worstJoints.prohibitedCount = pCount;
             worstJoints.summary = {
               minJointSF: Number.isFinite(minSFJ) ? minSFJ : 999,
               maxUtilization: Number.isFinite(maxUtilJ) ? maxUtilJ : 0,
@@ -867,13 +1578,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               governingJointCombo: govComboJ,
             };
             worstJoints.warnings = jointWarningsAll;
+            worstJoints.diagnostics = jointDiagnosticsAll;
             feaJoints = worstJoints;
           }
         } else {
           feaJoints = frameModel.checkJoints(fea, jointSpec);
         }
+        const hasProhibitedJoint = feaJoints ? (Array.isArray(feaJoints.joints) && feaJoints.joints.some((j) => j.prohibited)) : false;
         if (feaJoints) {
-          const jointsPass = feaJoints.summary.minJointSF >= minJointSF;
+          const jointsPass = feaJoints.summary.minJointSF >= minJointSF && !hasProhibitedJoint;
           feaJoints.passedTarget = jointsPass;
           feaJoints.minJointSFTarget = minJointSF;
           feaJoints.ok = jointsPass;
@@ -889,62 +1602,132 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const feaHotspots = fea?.ok ? (fea.hotspots || []) : [];
       let feaZeroLoadError = false;
       for (const fw of feaWarnings) {
-        warnings.push(fw);
         if (fw.includes('apply 0 load')) {
           feaZeroLoadError = true;
-          hints.push('Match comboFactors keys in withFrame(fm, comboFactors) to the load case names passed to add*Load().');
+          addDiag('FEA_ZERO_LOAD', {
+            severity: 'blocker',
+            message: fw,
+            fix: 'Match comboFactors keys in withFrame(fm, comboFactors) to the load case names passed to add*Load().',
+          });
         } else if (fw.includes('were NOT included in the FEA solve')) {
-          hints.push('Include all loaded case names (e.g. "Dead": 1.0 or 1.2 when addSelfWeight is true) in combo/combos.');
+          addDiag('FEA_OMITTED_LOAD_CASE', {
+            message: fw,
+            fix: 'Include all loaded case names (e.g. "Dead": 1.0 or 1.2 when addSelfWeight is true) in combo/combos.',
+          });
         } else if (fw.includes('Unbraced sway column')) {
-          hints.push('Set explicit effectiveLengthK (e.g. 1.5-2.0) on unbraced sway columns or add diagonal/knee bracing.');
+          addDiag('FEA_SWAY_COLUMN_K', {
+            message: fw,
+            fix: 'Set explicit effectiveLengthK (e.g. 1.5-2.0) on unbraced sway columns or add diagonal/knee bracing.',
+          });
+        } else {
+          addDiag('FEA_SOLVE_FAILED', {
+            severity: 'warning',
+            message: fw,
+            fix: null,
+          });
         }
       }
-      if (feaJoints?.warnings?.length) {
-        let addedWeldWallHint = false;
-        let addedPinHint = false;
+      if (Array.isArray(feaJoints?.diagnostics) && feaJoints.diagnostics.length > 0) {
+        for (const jd of feaJoints.diagnostics) {
+          pushDiagnostic(diagnostics, { ...jd, ...(jd.meta ? { meta: { ...jd.meta } } : {}) }, warnings, hints);
+        }
+      } else if (feaJoints?.warnings?.length) {
         for (const jw of feaJoints.warnings) {
           if (!warnings.includes(jw)) warnings.push(jw);
-          if (!addedWeldWallHint && jw.includes('exceeds HSS tube wall thickness')) {
-            hints.push('Cap fillet weld legMm <= member wall thickness (e.g. 3.0 mm on 0.120" wall, 4.76 mm on 0.188" wall) or upsize the HSS section.');
-            addedWeldWallHint = true;
-          }
-          if (!addedPinHint && (jw.includes('axialInShear') || jw.includes('type: "pin"'))) {
-            hints.push('Use type: "pin" (or axialInShear: true on bolt joints) for clevis/pinned struts carrying axial load in shear.');
-            addedPinHint = true;
-          }
         }
       }
       if (fea && !fea.ok) {
-        warnings.push(`FEA solve failed (${fea.status}): ${fea.diagnostic?.hint || 'Check supports and sections.'}`);
-        if (fea.diagnostic?.hint) hints.push(fea.diagnostic.hint);
+        addDiag('FEA_SOLVE_FAILED', {
+          severity: 'blocker',
+          message: `FEA solve failed (${fea.status}): ${fea.diagnostic?.hint || 'Check supports and sections.'}`,
+          fix: fea.diagnostic?.hint || 'Check supports and sections.',
+          meta: fea.diagnostic || undefined,
+        });
       } else if (fea) {
         if (fea.summary.minSafetyFactor < minSF) {
           const hs = feaHotspots[0];
           if (hs) {
-            warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF} (hotspot: "${hs.name}" [${hs.section}], ${hs.peakVmStress} MPa, SF=${hs.safetyFactor}).`);
-            hints.push(`Upsize member "${hs.name}" (section "${hs.section}") via setSection()/setMemberSection() or add bracing to reduce bending span.`);
+            addDiag('FEA_LOW_SF', {
+              severity: 'blocker',
+              target: hs.name,
+              actual: Number(fea.summary.minSafetyFactor.toFixed(2)),
+              expected: `>= ${minSF}`,
+              message: `FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF} (hotspot: "${hs.name}" [${hs.section}], ${hs.peakVmStress} MPa, SF=${hs.safetyFactor}).`,
+              fix: `Upsize member "${hs.name}" (section "${hs.section}") via setSection()/setMemberSection() or add bracing to reduce bending span.`,
+            });
           } else {
-            warnings.push(`FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`);
-            hints.push('Upsize the highest-utilization member section or add bracing to reduce bending span.');
+            addDiag('FEA_LOW_SF', {
+              severity: 'blocker',
+              actual: Number(fea.summary.minSafetyFactor.toFixed(2)),
+              expected: `>= ${minSF}`,
+              message: `FEA safety factor ${fea.summary.minSafetyFactor.toFixed(2)} below target ${minSF}.`,
+              fix: 'Upsize the highest-utilization member section or add bracing to reduce bending span.',
+            });
           }
         }
         if (Number.isFinite(fea.summary.minBucklingSF) && fea.summary.minBucklingSF < minBucklingSF) {
           const govB = fea.summary.governingBucklingMember || feaBuckling?.summary?.governingMember || 'member';
-          warnings.push(`Euler buckling SF ${fea.summary.minBucklingSF.toFixed(2)} below target ${minBucklingSF} (member: "${govB}").`);
-          hints.push(`Reduce unbraced length, add lateral bracing, or upsize weak-axis stiffness (Iy/Iz) on "${govB}".`);
+          addDiag('FEA_LOW_BUCKLING_SF', {
+            severity: 'blocker',
+            target: govB,
+            actual: Number(fea.summary.minBucklingSF.toFixed(2)),
+            expected: `>= ${minBucklingSF}`,
+            message: `Euler buckling SF ${fea.summary.minBucklingSF.toFixed(2)} below target ${minBucklingSF} (member: "${govB}").`,
+            fix: `Reduce unbraced length, add lateral bracing, or upsize weak-axis stiffness (Iy/Iz) on "${govB}".`,
+          });
         }
-        if (feaJoints && feaJoints.summary.minJointSF < minJointSF) {
-          const failingJoints = feaJoints.joints.filter((j) => j.safetyFactor < minJointSF);
+        const hasProhibitedInVerify = feaJoints && Array.isArray(feaJoints.joints) && feaJoints.joints.some((j) => j.prohibited);
+        if (feaJoints && (feaJoints.summary.minJointSF < minJointSF || hasProhibitedInVerify)) {
+          const failingJoints = feaJoints.joints.filter((j) => j.safetyFactor < minJointSF || j.prohibited);
           const toWarn = failingJoints.length > 0 ? failingJoints : [{ label: feaJoints.summary.governingJoint || 'joint', safetyFactor: feaJoints.summary.minJointSF, mode: 'check' }];
           for (const jRec of toWarn) {
             const gj = jRec.label || 'joint';
             const gcNote = jRec.governingCombo ? `, combo "${jRec.governingCombo}"` : '';
-            warnings.push(`Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`);
-            hints.push(jRec.type === 'weld'
+            if (jRec.prohibited) {
+              const pCode = jRec.mode === 'prohibited_non_wood' ? 'JOINT_PROHIBITED_NON_WOOD' : 'JOINT_PROHIBITED_MDF';
+              const existingP = diagnostics.find((d) => d && d.code === pCode && d.target === gj);
+              if (existingP) {
+                if (jRec.governingCombo) {
+                  existingP.meta = { ...(existingP.meta || {}), governingCombo: jRec.governingCombo };
+                }
+                continue;
+              }
+              const pHint = jRec.mode === 'prohibited_non_wood'
+                ? `Replace prohibited non-wood joint "${gj}" with type: "bolt", "weld", "pin", or material-appropriate inserts/anchors.`
+                : `Replace prohibited MDF pocket-hole joint "${gj}" with baltic_birch_ply/solid wood, or use dadoes, cleats, or straight wood/confirmat screws.`;
+              addDiag(pCode, {
+                severity: 'blocker',
+                target: gj,
+                message: `Joint "${gj}" (${jRec.mode || 'prohibited'}${gcNote}) is prohibited: ${jRec.prohibitedReason || 'disallowed material/fastener combination'}.`,
+                fix: pHint,
+                meta: {
+                  mode: jRec.mode,
+                  ...(jRec.governingCombo ? { governingCombo: jRec.governingCombo } : {}),
+                },
+              });
+              continue;
+            }
+            const jFix = jRec.type === 'weld'
               ? `Increase fillet weld legMm or weldGrade strength on joint "${gj}".`
               : jRec.type === 'pin'
                 ? `Increase pin diaMm, grade, shearPlanes, or bracket plateThickMm on joint "${gj}".`
-                : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`);
+                : (jRec.type === 'pocket_screw' || jRec.type === 'pocket_hole')
+                  ? `Pocket-hole joint "${gj}" failed — upgrade to straight wood_screw, lag_bolt, through-bolts, mortise/tenon, add cleats/bracing, or release end rotations if simply supported.`
+                  : (jRec.type === 'wood_screw' || jRec.type === 'lag_bolt')
+                    ? `Increase fastener diaMm, count, embedMm, or spacingMm on wood joint "${gj}", or upgrade to through-bolts.`
+                    : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`;
+            addDiag('JOINT_LOW_SF', {
+              severity: 'blocker',
+              target: gj,
+              actual: Number(jRec.safetyFactor.toFixed(2)),
+              expected: `>= ${minJointSF}`,
+              message: `Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`,
+              fix: jFix,
+              meta: {
+                mode: jRec.mode,
+                ...(jRec.governingCombo ? { governingCombo: jRec.governingCombo } : {}),
+              },
+            });
           }
         }
       }
@@ -985,7 +1768,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           unmappedHigh.sort((a, b) => b.util - a.util);
           const sample = unmappedHigh.slice(0, 4).map((x) => `${x.name} (${Math.round(x.util * 100)}%)`);
           const extra = unmappedHigh.length > 4 ? ` +${unmappedHigh.length - 4} more` : '';
-          hints.push(`High-stress FEA member(s) [${sample.join(', ')}${extra}] are unmapped to assembly solids; attach .withMeta({ feaMember: '...' }) or { feaMembers: [...] }.`);
+          const msg = `High-stress FEA member(s) [${sample.join(', ')}${extra}] are unmapped to assembly solids; attach .withMeta({ feaMember: '...' }) or { feaMembers: [...] }.`;
+          addDiag('FEA_UNMAPPED_HOTSPOT', {
+            severity: 'info',
+            message: msg,
+            fix: msg,
+          });
         }
       }
 
@@ -1001,13 +1789,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       // Pairwise 3D BVH + Moller interference detection across assembly parts.
       const interferences = [];
       const interferenceTolMm = thresholds.interferenceTolMm ?? 0.15;
-      if (activeEntries.length > 1 && (thresholds.checkInterference || thresholds.strictInterference)) {
+      const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
+      if (interferenceChecked) {
         for (let i = 0; i < activeEntries.length; i++) {
           if (activeEntries[i].allowOverlap) continue;
           for (let j = i + 1; j < activeEntries.length; j++) {
             if (activeEntries[j].allowOverlap) continue;
             if (activeEntries[i].role === 'keepout' && activeEntries[j].role === 'keepout') continue;
             if (baseSleevePairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
+            if (componentInternalPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
             const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, interferenceTolMm);
             if (hit.collides) {
               const keepoutTag = (activeEntries[i].role === 'keepout' || activeEntries[j].role === 'keepout') ? ' [keepout]' : '';
@@ -1019,10 +1809,32 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 samplePoint: hit.samplePoint,
                 maxPenetration: hit.maxPenetration,
               });
-              warnings.push(`Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`);
-              hints.push(`Separate "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`);
+              addDiag('GEOM_INTERFERENCE', {
+                severity: thresholds.strictInterference ? 'blocker' : 'warning',
+                target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
+                message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
+                fix: `Separate "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`,
+                meta: {
+                  partA: activeEntries[i].solid.name,
+                  partB: activeEntries[j].solid.name,
+                  intersectingTris: hit.intersectingTris,
+                  contained: hit.contained,
+                },
+              });
             }
           }
+        }
+      }
+      if (componentStrokeViolations.length > 0) {
+        for (const sv of componentStrokeViolations) {
+          addDiag('POSE_STROKE_LIMIT', {
+            severity: thresholds.strictInterference ? 'blocker' : 'warning',
+            target: sv.part,
+            actual: sv.actualLen,
+            expected: sv.limitLen,
+            message: `Component "${sv.component}" (${sv.part}) ${sv.kind} in base pose (len=${sv.actualLen} mm vs limit=${sv.limitLen} mm).`,
+            fix: 'Adjust mount anchor positions or select a component preset with a matching compressed/extended length range.',
+          });
         }
       }
 
@@ -1101,6 +1913,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         entryIndexByName.set(activeEntries[i].solid.name, i);
       }
       const resolveAnchor = makeResolveAnchor(baseCenterByPart);
+      for (const [pName, pRec] of assemblyPorts.entries()) {
+        if (pRec.partName && !entryIndexByName.has(pRec.partName)) {
+          warnings.push(`Port "${pName}" references missing assembly part "${pRec.partName}".`);
+        }
+      }
       const applyLinkageXform = (solid, A0, B0, A1, B1, mat9, u1, endMode, offsetA, offsetB) => {
         let pivot0, pivot1;
         if (endMode === 'b') {
@@ -1138,9 +1955,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
         return t;
       };
-      const evalPoseAt = (partOverrides, t, poseStages) => {
+      const evalPoseAt = (partOverrides, t, poseStages, includePorts = false) => {
         const rodPartNames = new Set();
         const pass2Names = new Set();
+        const compLinkPartNames = new Set();
+        for (const cl of componentLinks) {
+          for (const n of cl.fixedNames) compLinkPartNames.add(n);
+          for (const n of cl.movingNames) compLinkPartNames.add(n);
+          for (const n of cl.stretchKeepoutNames) compLinkPartNames.add(n);
+        }
         const hiddenIdx = new Set();
         for (let i = 0; i < activeEntries.length; i++) {
           const e = activeEntries[i];
@@ -1161,6 +1984,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         const slots = new Array(activeEntries.length).fill(null);
         const xformPtByPart = new Map();
         const rigidXfByPart = new Map();
+        const linkMat4ByPart = new Map();
         const sleevePairs = new Set();
         const linkSamples = [];
 
@@ -1169,7 +1993,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         const pass1Set = new Set();
         for (let i = 0; i < activeEntries.length; i++) {
           const name = activeEntries[i].solid.name;
-          if (hiddenIdx.has(i) || pass2Names.has(name) || rodPartNames.has(name)) {
+          if (hiddenIdx.has(i) || pass2Names.has(name) || rodPartNames.has(name) || compLinkPartNames.has(name)) {
             xformPtByPart.set(name, identityPt);
             continue;
           }
@@ -1191,8 +2015,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               throw new Error(`Pose part "${name}" references missing parent "${pName}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
             }
             const pIdx = entryIndexByName.get(pName);
-            if (pass2Names.has(pName) || rodPartNames.has(pName)) {
-              throw new Error(`Pose part "${name}" cannot parent to trackBetween linkage or rodPart "${pName}".`);
+            if (pass2Names.has(pName) || rodPartNames.has(pName) || compLinkPartNames.has(pName)) {
+              throw new Error(`Pose part "${name}" cannot parent to kinematic linkage or rodPart "${pName}".`);
             }
             if (pass1Set.has(pIdx)) {
               if (visitState[pIdx] === 1) {
@@ -1316,6 +2140,111 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           });
         }
 
+        // Pass 2b: re-solve 2-port kinematic component links across poses & sweepSteps.
+        for (const cl of componentLinks) {
+          const resA = _asResolvePointRef(cl.targetA, assemblyPorts, xformPtByPart, baseCenterByPart);
+          const resB = _asResolvePointRef(cl.targetB, assemblyPorts, xformPtByPart, baseCenterByPart);
+          const pA = resA.pt;
+          const pB = resB.pt;
+          const diff = _asSub(pB, pA);
+          const span = _asMag(diff);
+          const newDir = span > 1e-6 ? _asScale(diff, 1 / span) : cl.initialY0;
+
+          let z1 = null;
+          const upCand = cl.upHint || cl.initialZ0;
+          if (upCand) {
+            const upMag = _asMag(upCand);
+            const proj = _asSub(upCand, _asScale(newDir, _asDot(upCand, newDir)));
+            if (upMag > 1e-9 && _asMag(proj) > 1e-4 * Math.max(1, upMag)) {
+              z1 = _asVecNorm(proj);
+            }
+          }
+          if (!z1) {
+            const rMat = rodriguesMat(cl.initialY0, newDir);
+            const zRot = _asApplyMat3Vec(rMat, cl.initialZ0);
+            const proj = _asSub(zRot, _asScale(newDir, _asDot(zRot, newDir)));
+            z1 = _asMag(proj) > 1e-6 ? _asVecNorm(proj) : _asPickPerpUnit(newDir, cl.initialZ0);
+          }
+          const x1 = _asVecNorm(_asCross(newDir, z1), cl.initialX0);
+          const zOrtho = _asVecNorm(_asCross(x1, newDir), z1);
+
+          const srcFixed = new Frame3D(cl.initialP0, cl.initialX0, cl.initialY0, cl.initialZ0);
+          const dstFixed = new Frame3D(pA, x1, newDir, zOrtho);
+          const fixedMat4 = srcFixed.transformTo(dstFixed);
+
+          const srcMoving = new Frame3D(cl.initialP1, cl.initialX0, cl.initialY0, cl.initialZ0);
+          const dstMoving = new Frame3D(pB, x1, newDir, zOrtho);
+          const movingMat4 = srcMoving.transformTo(dstMoving);
+
+          const linkMoved = _asMag(_asSub(pA, cl.initialP0)) > 1e-6
+            || _asMag(_asSub(pB, cl.initialP1)) > 1e-6;
+          if (linkMoved) {
+            for (const fn of cl.fixedNames) linkMat4ByPart.set(fn, fixedMat4);
+            for (const mn of cl.movingNames) linkMat4ByPart.set(mn, movingMat4);
+          }
+
+          for (const fn of cl.fixedNames) {
+            const idx = entryIndexByName.get(fn);
+            if (idx === undefined || hiddenIdx.has(idx)) continue;
+            const entry = activeEntries[idx];
+            slots[idx] = {
+              solid: linkMoved ? entry.solid.transform(fixedMat4) : entry.solid,
+              role: entry.role,
+              allowOverlap: entry.allowOverlap,
+              moved: linkMoved,
+            };
+          }
+          for (const mn of cl.movingNames) {
+            const idx = entryIndexByName.get(mn);
+            if (idx === undefined || hiddenIdx.has(idx)) continue;
+            const entry = activeEntries[idx];
+            slots[idx] = {
+              solid: linkMoved ? entry.solid.transform(movingMat4) : entry.solid,
+              role: entry.role,
+              allowOverlap: entry.allowOverlap,
+              moved: linkMoved,
+            };
+          }
+          for (const kn of cl.stretchKeepoutNames) {
+            const idx = entryIndexByName.get(kn);
+            if (idx === undefined || hiddenIdx.has(idx)) continue;
+            const entry = activeEntries[idx];
+            let kSolid = linkMoved ? entry.solid.transform(fixedMat4) : entry.solid;
+            if (cl.initialLen > 1e-6 && span > 1e-6 && Math.abs(span - cl.initialLen) > 1e-4) {
+              const k = (span / cl.initialLen) - 1;
+              const S = [
+                1 + k * newDir[0] * newDir[0], k * newDir[0] * newDir[1], k * newDir[0] * newDir[2],
+                k * newDir[1] * newDir[0], 1 + k * newDir[1] * newDir[1], k * newDir[1] * newDir[2],
+                k * newDir[2] * newDir[0], k * newDir[2] * newDir[1], 1 + k * newDir[2] * newDir[2],
+              ];
+              kSolid = kSolid
+                .translate(-pA[0], -pA[1], -pA[2])
+                .transform3x3(S)
+                .translate(pA[0], pA[1], pA[2]);
+            }
+            slots[idx] = {
+              solid: kSolid,
+              role: entry.role,
+              allowOverlap: entry.allowOverlap,
+              moved: linkMoved,
+            };
+          }
+
+          linkSamples.push({
+            part: cl.as,
+            component: cl.as,
+            rodPart: cl.movingNames[0] || null,
+            mode: 'component',
+            anchorEnd: 'a',
+            L0: cl.initialLen,
+            L1: span,
+            minLen: cl.dof && Number.isFinite(cl.dof.compressedLen) ? cl.dof.compressedLen : null,
+            maxLen: cl.dof && Number.isFinite(cl.dof.extendedLen) ? cl.dof.extendedLen : null,
+            tol: 0.5,
+            t,
+          });
+        }
+
         const posedEntries = [];
         const posedSolids = [];
         for (let i = 0; i < slots.length; i++) {
@@ -1323,15 +2252,40 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           posedEntries.push(slots[i]);
           posedSolids.push(slots[i].solid);
         }
-        return { posedEntries, posedSolids, sleevePairs, linkSamples };
+        let posedPorts = null;
+        if (includePorts && assemblyPorts.size > 0) {
+          posedPorts = {};
+          for (const [pName, pRec] of assemblyPorts.entries()) {
+            if (pRec.partName && linkMat4ByPart.has(pRec.partName)) {
+              posedPorts[pName] = pRec.port.transform(linkMat4ByPart.get(pRec.partName)).toJSON();
+            } else if (pRec.partName && xformPtByPart.has(pRec.partName) && xformPtByPart.get(pRec.partName) !== identityPt) {
+              const xf = xformPtByPart.get(pRec.partName);
+              const f = pRec.port.frame;
+              const o = xf(f.origin);
+              const xAx = _asVecNorm(_asSub(xf(_asAdd(f.origin, f.xAxis)), o), f.xAxis);
+              const yAx = _asVecNorm(_asSub(xf(_asAdd(f.origin, f.yAxis)), o), f.yAxis);
+              const zAx = _asVecNorm(_asSub(xf(_asAdd(f.origin, f.zAxis)), o), f.zAxis);
+              const pOpts = {};
+              if (pRec.port.kind !== undefined) pOpts.kind = pRec.port.kind;
+              if (pRec.port.dia !== null && pRec.port.dia !== undefined) pOpts.dia = pRec.port.dia;
+              if (pRec.port.thread !== null && pRec.port.thread !== undefined) pOpts.thread = pRec.port.thread;
+              if (pRec.port.clearLen !== null && pRec.port.clearLen !== undefined) pOpts.clearLen = pRec.port.clearLen;
+              if (pRec.port.meta !== undefined) pOpts.meta = pRec.port.meta;
+              posedPorts[pName] = new Port(pRec.port.name, new Frame3D(o, xAx, yAx, zAx), pOpts).toJSON();
+            } else {
+              posedPorts[pName] = pRec.port.toJSON();
+            }
+          }
+        }
+        return { posedEntries, posedSolids, sleevePairs, linkSamples, posedPorts };
       };
 
       const poses = {};
       const poseSummary = {};
       let poseInterferences = 0;
       let totalSweepInterferences = 0;
-      let totalStrokeViolations = 0;
-      let anyStrokeViolation = false;
+      let totalStrokeViolations = componentStrokeViolations.length;
+      let anyStrokeViolation = componentStrokeViolations.length > 0;
       if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
         for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
           if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
@@ -1348,10 +2302,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const strokeViolMap = new Map();
           const recordLinkSamples = (samples, isEnd) => {
             for (const ls of samples) {
+              const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
               let rec = linkStatsMap.get(ls.part);
               if (!rec) {
                 rec = {
                   part: ls.part,
+                  ...(ls.component ? { component: ls.component } : {}),
                   ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
                   mode: ls.mode,
                   anchorEnd: ls.anchorEnd,
@@ -1361,6 +2317,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   maxObservedMm: ls.L1,
                   ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
                   ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
+                  _tol: lsTol,
                 };
                 linkStatsMap.set(ls.part, rec);
               } else {
@@ -1368,12 +2325,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 if (ls.L1 > rec.maxObservedMm) rec.maxObservedMm = ls.L1;
                 if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
               }
-              if (ls.minLen !== null && ls.L1 < ls.minLen - 1e-6) {
+              if (ls.minLen !== null && ls.L1 < ls.minLen - lsTol) {
                 const vk = `${ls.part}\0bottom_out`;
                 const prev = strokeViolMap.get(vk);
                 if (!prev || ls.L1 < prev.rawLen) {
                   strokeViolMap.set(vk, {
                     part: ls.part,
+                    ...(ls.component ? { component: ls.component } : {}),
                     ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
                     kind: 'bottom_out',
                     actualLen: Number(ls.L1.toFixed(2)),
@@ -1383,12 +2341,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   });
                 }
               }
-              if (ls.maxLen !== null && ls.L1 > ls.maxLen + 1e-6) {
+              if (ls.maxLen !== null && ls.L1 > ls.maxLen + lsTol) {
                 const vk = `${ls.part}\0over_stroke`;
                 const prev = strokeViolMap.get(vk);
                 if (!prev || ls.L1 > prev.rawLen) {
                   strokeViolMap.set(vk, {
                     part: ls.part,
+                    ...(ls.component ? { component: ls.component } : {}),
                     ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
                     kind: 'over_stroke',
                     actualLen: Number(ls.L1.toFixed(2)),
@@ -1414,7 +2373,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   if (!se[i].moved && !se[j].moved) continue;
                   if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
                   const pk = pairKey(se[i].solid.name, se[j].solid.name);
-                  if (stepRes.sleevePairs.has(pk)) continue;
+                  if (stepRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
                   const hit = se[i].solid.intersects(se[j].solid, interferenceTolMm);
                   if (hit.collides) {
                     const pen = Number(hit.maxPenetration ?? 0) || 0;
@@ -1443,7 +2402,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
           }
 
-          const endRes = evalPoseAt(partOverrides, 1, poseStages);
+          const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
           recordLinkSamples(endRes.linkSamples, true);
           const posedEntries = endRes.posedEntries;
           const posedSolids = endRes.posedSolids;
@@ -1455,7 +2414,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               if (posedEntries[j].allowOverlap) continue;
               if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
               const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
-              if (endRes.sleevePairs.has(pk)) continue;
+              if (endRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
               const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
               if (hit.collides) {
                 pInts.push({
@@ -1497,11 +2456,17 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             : '0 × 0 × 0';
 
           const sweepPairs = [...sweepMap.values()];
-          const linkages = [...linkStatsMap.values()].map((rec) => ({
-            ...rec,
-            minObservedMm: Number(rec.minObservedMm.toFixed(2)),
-            maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
-          }));
+          const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
+            const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
+            const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
+              && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
+            return {
+              ...rec,
+              minObservedMm: Number(rec.minObservedMm.toFixed(2)),
+              maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
+              ...(hasLimit ? { inRange } : {}),
+            };
+          });
           const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
 
           const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
@@ -1519,7 +2484,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             ...(linkages.length > 0 ? { linkages } : {}),
             ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
           };
-          poses[poseName] = { ...basePoseMeta, parts: posedSolids };
+          poses[poseName] = { ...basePoseMeta, parts: posedSolids, ...(endRes.posedPorts ? { ports: endRes.posedPorts } : {}) };
           poseSummary[poseName] = basePoseMeta;
           poseInterferences += pInts.length + sweepPairs.length;
           totalSweepInterferences += sweepPairs.length;
@@ -1528,21 +2493,38 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
 
           if (pInts.length > 0) {
             for (const pi of pInts) {
-              warnings.push(`Pose "${poseName}": parts "${pi.partA}" and "${pi.partB}" interfere (${pi.contained ? 'contained' : `${pi.intersectingTris} crossing tri pairs`}).`);
+              addDiag('POSE_COLLISION', {
+                severity: thresholds.strictInterference ? 'blocker' : 'warning',
+                target: `${poseName}:${pi.partA}<->${pi.partB}`,
+                message: `Pose "${poseName}": parts "${pi.partA}" and "${pi.partB}" interfere (${pi.contained ? 'contained' : `${pi.intersectingTris} crossing tri pairs`}).`,
+                fix: `Adjust pivot, rotate, translate, or part clearance in pose "${poseName}" (or set allowOverlap: true for intentional contact).`,
+                meta: { pose: poseName, partA: pi.partA, partB: pi.partB },
+              });
             }
-            hints.push(`Adjust pivot, rotate, translate, or part clearance in pose "${poseName}" (or set allowOverlap: true for intentional contact).`);
           }
           if (sweepPairs.length > 0) {
             for (const sw of sweepPairs) {
-              warnings.push(`Pose "${poseName}": swept collision between "${sw.partA}" and "${sw.partB}" (firstT=${sw.firstT}, worstT=${sw.worstT}, maxPen=${Number(sw.maxPenetration).toFixed(2)} mm, ${sw.hitSteps} step(s)).`);
+              addDiag('POSE_SWEEP_COLLISION', {
+                severity: thresholds.strictInterference ? 'blocker' : 'warning',
+                target: `${poseName}:${sw.partA}<->${sw.partB}`,
+                message: `Pose "${poseName}": swept collision between "${sw.partA}" and "${sw.partB}" (firstT=${sw.firstT}, worstT=${sw.worstT}, maxPen=${Number(sw.maxPenetration).toFixed(2)} mm, ${sw.hitSteps} step(s)).`,
+                fix: `Clear mid-travel interference in pose "${poseName}" by adjusting pivot, path, clearance, or staging motion.`,
+                meta: { pose: poseName, partA: sw.partA, partB: sw.partB, firstT: sw.firstT, worstT: sw.worstT },
+              });
             }
-            hints.push(`Clear mid-travel interference in pose "${poseName}" by adjusting pivot, path, clearance, or staging motion.`);
           }
           if (strokeViolations.length > 0) {
             for (const sv of strokeViolations) {
-              warnings.push(`Pose "${poseName}": linkage "${sv.part}"${sv.rodPart ? ` (rod "${sv.rodPart}")` : ''} ${sv.kind} at t=${sv.atT} (len=${sv.actualLen} mm vs limit=${sv.limitLen} mm).`);
+              addDiag('POSE_STROKE_LIMIT', {
+                severity: thresholds.strictInterference ? 'blocker' : 'warning',
+                target: `${poseName}:${sv.part}`,
+                actual: sv.actualLen,
+                expected: sv.limitLen,
+                message: `Pose "${poseName}": linkage "${sv.part}"${sv.rodPart ? ` (rod "${sv.rodPart}")` : ''} ${sv.kind} at t=${sv.atT} (len=${sv.actualLen} mm vs limit=${sv.limitLen} mm).`,
+                fix: `Adjust anchor locations, travel angle, or minLen/maxLen stroke limits in pose "${poseName}".`,
+                meta: { pose: poseName, kind: sv.kind, atT: sv.atT },
+              });
             }
-            hints.push(`Adjust anchor locations, travel angle, or minLen/maxLen stroke limits in pose "${poseName}".`);
           }
         }
       }
@@ -1554,8 +2536,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         : (sheetSpec ? forge.nestSheets(sheetSpec.items, sheetSpec.sheetW, sheetSpec.sheetH, sheetSpec.opts) : null);
       const balance = balSpec ? forge.analyzeTrailerBalance(balSpec.components, balSpec.hitchX, balSpec.axleX) : null;
       if (balance && !balance.inSafeBand) {
-        warnings.push(`Trailer tongue weight ${balance.tongueWeightPct.toFixed(1)}% is outside the 10-15% safe towing band.`);
-        hints.push('Shift axle position rearward to raise tongue weight, or forward to lower tongue weight.');
+        addDiag('BALANCE_TONGUE_WEIGHT', {
+          severity: 'blocker',
+          actual: Number(balance.tongueWeightPct.toFixed(1)),
+          expected: '10-15%',
+          message: `Trailer tongue weight ${balance.tongueWeightPct.toFixed(1)}% is outside the 10-15% safe towing band.`,
+          fix: 'Shift axle position rearward to raise tongue weight, or forward to lower tongue weight.',
+        });
       }
 
       const hasBounds = Number.isFinite(minX);
@@ -1667,8 +2654,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           cases,
         };
         if (!stabOk) {
-          warnings.push(`Stability tipping SF ${minTippingSF.toFixed(2)} below target ${minTippingSFTarget} (dir=[${governingDirection.join(', ')}]).`);
-          hints.push('Widen the floor footprint, lower the center of gravity, add ballast, or reduce lateral tipping force height.');
+          addDiag('BALANCE_LOW_TIPPING_SF', {
+            severity: 'blocker',
+            actual: Number(minTippingSF.toFixed(2)),
+            expected: `>= ${minTippingSFTarget}`,
+            message: `Stability tipping SF ${minTippingSF.toFixed(2)} below target ${minTippingSFTarget} (dir=[${governingDirection.join(', ')}]).`,
+            fix: 'Widen the floor footprint, lower the center of gravity, add ballast, or reduce lateral tipping force height.',
+            meta: { governingDirection },
+          });
         }
       }
 
@@ -1741,14 +2734,29 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         metrics.poseCount = poseCount;
         metrics.poseInterferences = poseInterferences;
         metrics.sweepInterferences = totalSweepInterferences;
-        if (anyStrokeViolation) metrics.strokeViolationCount = totalStrokeViolations;
       }
+      if (anyStrokeViolation) {
+        metrics.strokeViolationCount = totalStrokeViolations;
+      }
+
+      const portsJson = {};
+      for (const [pName, pRec] of assemblyPorts.entries()) {
+        portsJson[pName] = pRec.port.toJSON();
+      }
+      const componentsSummary = mountedComponents.slice();
+      const hwEntries = hardwareEntries.slice();
+      if (hwEntries.length === 0 && Array.isArray(bomItems)) {
+        for (const b of bomItems) {
+          if (b && b.sourcing) hwEntries.push(b);
+        }
+      }
+      const hardwareBom = computeHardwareBomRollup(hwEntries);
 
       const ok = allManifold
         && detachedParts.length === 0
         && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0 && !anyStrokeViolation))
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
-        && (!feaJoints || feaJoints.summary.minJointSF >= minJointSF)
+        && (!feaJoints || (feaJoints.ok !== false && feaJoints.summary.minJointSF >= minJointSF))
         && (!balance || balance.inSafeBand)
         && (!stability || stability.ok);
 
@@ -1763,7 +2771,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         partsSummary,
         detachedParts,
         interferences,
+        interferenceChecked,
         ...(poseCount > 0 ? { poses, poseSummary } : {}),
+        ...(componentStrokeViolations.length > 0 ? { strokeViolations: componentStrokeViolations.slice() } : {}),
+        ports: portsJson,
+        components: componentsSummary,
+        ...(standaloneComponentMeta ? { component: _asClonePlain(standaloneComponentMeta) } : {}),
+        hardwareBom,
         envelopeMm,
         metrics,
         dfm,
@@ -1779,6 +2793,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         cutList,
         sheetNest,
         bom: bomItems,
+        diagnostics,
         warnings,
         hints,
         camera,
@@ -1792,7 +2807,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
             interferences: report.interferences,
+            interferenceChecked: report.interferenceChecked,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
+            ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
+            ports: report.ports,
+            components: report.components,
+            ...(report.component ? { component: report.component } : {}),
+            hardwareBom: report.hardwareBom,
             dfm: report.dfm,
             feaOk: fea ? fea.ok : null,
             feaDiagnostic: fea && !fea.ok ? fea.diagnostic : null,
@@ -1847,6 +2868,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 }))
               : null,
             bom: report.bom,
+            diagnostics: report.diagnostics.map((d) => ({ ...d })),
             warnings: [...report.warnings],
             hints: [...report.hints],
           };

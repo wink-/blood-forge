@@ -7,7 +7,7 @@
  * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
  * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
  * - Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` booleans (`union`/`subtract`/`intersect`) run in zero-import `blood_poly.wasm`.
- * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), and R12 DXF emission (`writeDXF2D`) also run in `blood_poly.wasm` v104.
+ * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), R12 DXF emission (`writeDXF2D`), 3D path sweeping (`sweep`), and multi-station lofting (`loft`) also run in `blood_poly.wasm` v105.
  * - Euler buckling (`checkBuckling`), weld throat & bolt shear/tension/bearing checks (`checkJoints`), multi-combo LU load envelopes (`solveEnvelopes`), and batch parametric sweep (`sweep`) run in `blood_stiff.wasm` v101.
  * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
  */
@@ -18,9 +18,13 @@ export type MaterialId =
   | 'steel_4140'
   | 'al_6061_t6'
   | 'cedar_western_red'
+  | 'spf_pine'
   | 'douglas_fir'
   | 'pressure_treated'
   | 'baltic_birch_ply'
+  | 'white_oak'
+  | 'maple_hard'
+  | 'mdf'
   | 'pla'
   | 'petg'
   | 'asa'
@@ -46,16 +50,27 @@ export type SectionId =
   | 'solid_2x2'
   | 'cedar_picket'
   | 'lumber_1x2'
+  | 'lumber_1x3'
   | 'lumber_1x4'
   | 'lumber_1x6'
+  | 'lumber_1x8'
+  | 'lumber_1x10'
+  | 'lumber_1x12'
   | 'lumber_2x2'
+  | 'lumber_2x3'
   | 'lumber_2x4'
   | 'lumber_2x6'
-  | 'lumber_4x4';
+  | 'lumber_2x8'
+  | 'lumber_2x10'
+  | 'lumber_2x12'
+  | 'lumber_4x4'
+  | 'lumber_4x6'
+  | 'lumber_6x6';
 
 export type FastenerId =
-  | 'm2' | 'm2_5' | 'm3' | 'm4' | 'm5' | 'm6' | 'm8'
-  | 'sae_4' | 'sae_6' | 'sae_8' | 'sae_10' | 'sae_1_4';
+  | 'm2' | 'm2_5' | 'm3' | 'm4' | 'm5' | 'm6' | 'm8' | 'm10' | 'm12'
+  | 'sae_4' | 'sae_6' | 'sae_8' | 'sae_10' | 'sae_1_4' | 'sae_5_16' | 'sae_3_8' | 'sae_1_2'
+  | 'pocket_screw_coarse' | 'pocket_screw_fine' | 'deck_screw_8' | 'deck_screw_10';
 
 export interface FastenerSpec {
   name: string;
@@ -71,6 +86,13 @@ export interface FastenerSpec {
   hexNutThickMm: number;
   insertOdMm: number;
   insertDepthMm: number;
+  pocketAngleDeg?: number;
+  pocketBoreMm?: number;
+  pocketPilotMm?: number;
+  threadType?: 'coarse' | 'fine' | string;
+  drive?: string;
+  lengthByStockMm?: Record<string, number>;
+  note?: string;
 }
 
 export type UnitDisplayMode = 'mm' | 'in_frac' | 'both';
@@ -240,12 +262,442 @@ export interface CrossSection {
   extrude(height: number, opts?: { divisions?: number; twistDeg?: number; scaleX?: number; scaleY?: number }): Solid;
   /** Revolves 2D profile (x = radius >= 0, y = height) around +Y. */
   revolve(segs?: number, deg?: number): Solid;
+  /** Sweeps this 2D profile along a 3D polyline path using Bishop parallel transport frames in blood_poly.wasm v105. */
+  sweep(pathPoints: Array<[LengthInput, LengthInput, LengthInput]>, opts?: SweepOptions): Solid;
+  /** Creates `count` copies translated by `i * [dx, dy]` (unions overlapping copies, preserves disjoint rings). */
+  linearPattern(count: number, dx: LengthInput, dy?: LengthInput): CrossSection;
+  /** Creates `count` copies arrayed around `opts.center` (default `[0, 0]`) at `radius`. */
+  circularPattern(count: number, radius?: LengthInput, startDeg?: number, spanDeg?: number, opts?: { center?: [LengthInput, LengthInput]; rotate?: boolean }): CrossSection;
+  /** Mirrors this 2D profile across `'x'|'yz'` or `'y'|'xz'`, reversing ring order to preserve CCW outer / CW hole winding. */
+  mirror(axis?: 'x' | 'y' | 'xz' | 'yz'): CrossSection;
   isEmpty(): boolean;
   bbox(): { min: [number, number]; max: [number, number]; size: [number, number]; center: [number, number] };
   /** Exports 2D contours as 1:1 mm AutoCAD R12 (AC1009) DXF. */
   toDXF(opts?: DxfExportOptions): string;
   /** Exports 2D contours as 1:1 mm hairline laser/CNC SVG. */
   toSVG(opts?: DxfExportOptions): string;
+}
+
+export type FaceName = 'top' | 'bottom' | 'front' | 'back' | 'right' | 'left' | '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
+export type MirrorPlane = 'x' | 'y' | 'z' | 'yz' | 'xz' | 'xy' | { normal: [number, number, number]; origin?: [LengthInput, LengthInput, LengthInput] };
+export type PortKind = 'pin' | 'bolt_pattern' | 'shaft' | 'pipe' | 'face' | 'generic';
+
+export interface Frame3DLike {
+  origin: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number];
+  xAxis: [number, number, number] | readonly [number, number, number];
+  yAxis: [number, number, number] | readonly [number, number, number];
+  zAxis?: [number, number, number] | readonly [number, number, number];
+}
+
+export interface SweepOptions {
+  closed?: boolean;
+  twistDeg?: number;
+  scaleX?: number;
+  scaleY?: number;
+  miterLimit?: number;
+  bendRadius?: LengthInput;
+  bendSegs?: number;
+  meta?: SolidMeta;
+}
+
+export interface LoftStation {
+  section: CrossSection | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> };
+  frame?: Frame3D | Frame3DLike | { origin: [LengthInput, LengthInput, LengthInput]; normal: [number, number, number]; xHint?: [number, number, number] };
+  /** Convenience XY plane offset along +Z (`Frame3D.XY(z)`). */
+  z?: LengthInput;
+  /** Convenience Y-up XZ horizontal plane offset along +Y (`Frame3D.XZ(y)`). */
+  y?: LengthInput;
+  origin?: [LengthInput, LengthInput, LengthInput];
+  normal?: [number, number, number];
+  xHint?: [number, number, number];
+  translate?: [LengthInput, LengthInput];
+  rotateDeg?: number;
+  scale?: number | [number, number];
+}
+
+export interface LoftOptions {
+  closed?: boolean;
+  samplesPerRing?: number;
+  samples?: number;
+  meta?: SolidMeta;
+}
+
+export interface LinearPatternOptions {
+  asArray?: boolean;
+  meta?: SolidMeta;
+}
+
+export interface CircularPatternOptions {
+  radius?: LengthInput;
+  axis?: 'x' | 'y' | 'z' | [number, number, number];
+  center?: [LengthInput, LengthInput, LengthInput];
+  startDeg?: number;
+  spanDeg?: number;
+  rotate?: boolean;
+  asArray?: boolean;
+  meta?: SolidMeta;
+}
+
+export interface PortOptions {
+  kind?: PortKind;
+  dia?: LengthInput;
+  thread?: string;
+  clearLen?: LengthInput;
+  meta?: Record<string, unknown>;
+}
+
+export interface FrameDrillOptions {
+  isDiameter?: boolean;
+  segs?: number;
+  overshoot?: LengthInput;
+  teardrop?: boolean;
+  overhangDeg?: number;
+  CrossSection?: Forge['CrossSection'];
+  counterbore?: { radius?: LengthInput; dia?: LengthInput; isDiameter?: boolean; depth: LengthInput; segs?: number };
+  meta?: SolidMeta;
+}
+
+export interface Frame3DJSON {
+  origin: [number, number, number];
+  xAxis: [number, number, number];
+  yAxis: [number, number, number];
+  zAxis: [number, number, number];
+}
+
+export interface PortJSON {
+  name: string;
+  kind: PortKind;
+  frame: Frame3DJSON;
+  dia?: number;
+  thread?: string;
+  clearLen?: number;
+  meta?: Record<string, unknown>;
+}
+
+export declare class Frame3D {
+  readonly origin: readonly [number, number, number];
+  readonly xAxis: readonly [number, number, number];
+  readonly yAxis: readonly [number, number, number];
+  readonly zAxis: readonly [number, number, number];
+  constructor(
+    origin?: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number],
+    xAxis?: [number, number, number] | readonly [number, number, number],
+    yAxis?: [number, number, number] | readonly [number, number, number],
+    zAxis?: [number, number, number] | readonly [number, number, number] | null,
+  );
+  static world(): Frame3D;
+  static XY(z?: LengthInput): Frame3D;
+  static XZ(y?: LengthInput): Frame3D;
+  static YZ(x?: LengthInput): Frame3D;
+  static fromOriginNormal(
+    origin: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number],
+    normal: [number, number, number] | readonly [number, number, number],
+    xHint?: [number, number, number] | readonly [number, number, number] | null,
+  ): Frame3D;
+  static fromFace(solid: Solid, face?: FaceName | [number, number, number]): Frame3D;
+  static lookAt(
+    origin: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number],
+    target: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number],
+    upHint?: [number, number, number] | readonly [number, number, number],
+  ): Frame3D;
+  static fromMatrix4(m: ArrayLike<number>): Frame3D;
+  toMatrix4(): number[];
+  toFlat12(): number[];
+  translate(dx?: LengthInput, dy?: LengthInput, dz?: LengthInput): Frame3D;
+  offset(lx?: LengthInput, ly?: LengthInput, lz?: LengthInput): Frame3D;
+  rotateLocalX(deg: number): Frame3D;
+  rotateLocalY(deg: number): Frame3D;
+  rotateLocalZ(deg: number): Frame3D;
+  rotateAroundAxis(axis: [number, number, number] | readonly [number, number, number], deg: number): Frame3D;
+  flip(): Frame3D;
+  pointToWorld(p: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number]): [number, number, number];
+  pointToLocal(p: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number]): [number, number, number];
+  dirToWorld(d: [number, number, number] | readonly [number, number, number]): [number, number, number];
+  dirToLocal(d: [number, number, number] | readonly [number, number, number]): [number, number, number];
+  compose(childFrame: Frame3D | Frame3DLike | { origin: [LengthInput, LengthInput, LengthInput]; normal: [number, number, number]; xHint?: [number, number, number] }): Frame3D;
+  inverse(): Frame3D;
+  transformTo(targetFrame: Frame3D | Frame3DLike | { origin: [LengthInput, LengthInput, LengthInput]; normal: [number, number, number]; xHint?: [number, number, number] }): number[];
+  toJSON(): Frame3DJSON;
+  place(solid: Solid): Solid;
+  extrude(cs: CrossSection, height: LengthInput, opts?: { divisions?: number; twistDeg?: number; scaleX?: number; scaleY?: number; meta?: SolidMeta }): Solid;
+  revolve(cs: CrossSection, segs?: number, deg?: number, opts?: { meta?: SolidMeta }): Solid;
+  drill(targetSolid: Solid, radiusOrDia: LengthInput, depth: LengthInput | 'through', opts?: FrameDrillOptions): Solid;
+  port(name: string, opts?: PortOptions): Port;
+}
+
+export const Workplane: typeof Frame3D;
+
+export declare class Port {
+  readonly name: string;
+  readonly frame: Frame3D;
+  readonly kind: PortKind;
+  readonly dia: number | undefined;
+  readonly thread: string | undefined;
+  readonly clearLen: number | undefined;
+  readonly meta: Readonly<Record<string, unknown>>;
+  constructor(
+    name: string,
+    frame: Frame3D | Frame3DLike | { origin: [LengthInput, LengthInput, LengthInput]; normal: [number, number, number]; xHint?: [number, number, number] },
+    opts?: PortOptions,
+  );
+  get origin(): readonly [number, number, number];
+  get xAxis(): readonly [number, number, number];
+  get normal(): readonly [number, number, number];
+  get axis(): readonly [number, number, number];
+  transform(mat4: ArrayLike<number>): Port;
+  translate(dx?: LengthInput, dy?: LengthInput, dz?: LengthInput): Port;
+  rotateX(deg: number): Port;
+  rotateY(deg: number): Port;
+  rotateZ(deg: number): Port;
+  flipped(): Port;
+  toJSON(): PortJSON;
+}
+
+export function pathFillet3D(
+  points: Array<[LengthInput, LengthInput, LengthInput]>,
+  radius: LengthInput | Array<LengthInput>,
+  segs?: number,
+  opts?: { closed?: boolean },
+): Array<[number, number, number]>;
+
+export type ComponentRole = 'part' | 'cots' | 'hardware' | 'hybrid';
+export type SourcingKind = 'cots' | 'fabricated' | 'hybrid';
+export type ComponentParamType = 'length' | 'angle' | 'number' | 'int' | 'enum' | 'boolean' | 'string';
+
+export interface SourcingSpec {
+  kind?: SourcingKind;
+  vendor?: string | null;
+  brand?: string | null;
+  sku?: string | null;
+  asin?: string | null;
+  url?: string | null;
+  packQty?: number;
+  priceUsd?: number | null;
+  pricePer?: 'each' | 'pack';
+  weightEachG?: number | null;
+  loadRatingN?: number | null;
+  loadRatingLb?: number | null;
+  includedHardware?: string | null;
+  altSources?: ReadonlyArray<Record<string, unknown>>;
+  verifiedDate?: string | null;
+  notes?: string | null;
+}
+
+export interface HardwareBomItem {
+  key: string;
+  id: string | null;
+  presetId: string | null;
+  title: string;
+  neededQty: number;
+  packQty: number;
+  pricePer: 'each' | 'pack';
+  packsToBuy: number;
+  unitPriceUsd: number | null;
+  lineTotalUsd: number | null;
+  buySummary: string;
+  vendor: string | null;
+  brand: string | null;
+  sku: string | null;
+  asin: string | null;
+  url: string | null;
+  includedHardware: string | null;
+  note: string | null;
+}
+
+export interface HardwareBomRollup {
+  items: HardwareBomItem[];
+  totalUsd: number;
+  totalItems: number;
+}
+
+export interface ComponentParamDef {
+  type: ComponentParamType;
+  nullable?: boolean;
+  default?: unknown | ((params: Readonly<Record<string, unknown>>) => unknown);
+  min?: number | LengthInput | AngleInput | ((params: Readonly<Record<string, unknown>>) => number | LengthInput | AngleInput);
+  max?: number | LengthInput | AngleInput | ((params: Readonly<Record<string, unknown>>) => number | LengthInput | AngleInput);
+  step?: number;
+  options?: ReadonlyArray<string | number | boolean>;
+  label?: string;
+  description?: string;
+}
+
+export interface ComponentDofDef {
+  kind?: string;
+  param?: string;
+  axis?: [number, number, number];
+  min?: number;
+  max?: number;
+  minLen?: number;
+  maxLen?: number;
+  stroke?: number;
+  ports?: [string, string];
+  [key: string]: unknown;
+}
+
+export interface ComponentBuildOutput {
+  id?: string;
+  title?: string;
+  role?: ComponentRole;
+  parts?: Solid[];
+  keepouts?: Solid[];
+  ports?: Record<string, Port | { name?: string; frame: Frame3D | Frame3DLike; kind?: PortKind; dia?: LengthInput; thread?: string; clearLen?: LengthInput; meta?: Record<string, unknown> }>;
+  dof?: ComponentDofDef;
+  fea?: unknown;
+  joints?: Array<Record<string, unknown>>;
+  bom?: Array<Record<string, unknown>>;
+  cutList?: Array<Record<string, unknown>>;
+  polyNest?: Array<Record<string, unknown>>;
+  metrics?: Record<string, unknown>;
+  warnings?: string[];
+  hints?: string[];
+  fixedParts?: string[];
+  movingParts?: string[];
+  internalPairs?: Array<[string, string]>;
+}
+
+export interface ComponentInstance {
+  readonly id: string;
+  readonly componentId: string;
+  readonly presetId: string | null;
+  readonly title: string;
+  readonly role: ComponentRole;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly parts: ReadonlyArray<Solid>;
+  readonly keepouts: ReadonlyArray<Solid>;
+  readonly ports: Readonly<Record<string, Port>>;
+  readonly dof: ComponentDofDef;
+  readonly fea: unknown;
+  readonly joints: Array<Record<string, unknown>>;
+  readonly bom: Array<Record<string, unknown>>;
+  readonly sourcing: Readonly<SourcingSpec> | null;
+  readonly cutList: Array<Record<string, unknown>>;
+  readonly polyNest: Array<Record<string, unknown>>;
+  readonly metrics: Record<string, unknown>;
+  readonly warnings: string[];
+  readonly hints: string[];
+  readonly fixedParts: ReadonlyArray<string>;
+  readonly movingParts: ReadonlyArray<string>;
+  readonly internalPairs: ReadonlyArray<readonly [string, string]>;
+  readonly worldMatrix: ReadonlyArray<number>;
+  transform(mat4: ArrayLike<number>): ComponentInstance;
+  getPort(name: string): Port;
+  alignPort(portName: string, targetPortOrFrame: Port | Frame3D | Frame3DLike): ComponentInstance;
+  toAssembly(forge: Forge, asmTitle?: string): AssemblyBuilder;
+  toJSON(): Record<string, unknown>;
+}
+
+export interface ComponentDef {
+  readonly kind: 'component';
+  readonly id: string;
+  readonly version: string;
+  readonly title: string;
+  readonly description: string;
+  readonly domain: string;
+  readonly role: ComponentRole;
+  readonly tags: ReadonlyArray<string>;
+  readonly sourcing: Readonly<SourcingSpec> | null;
+  readonly dof: ComponentDofDef;
+  resolveParams(raw?: Record<string, unknown>): Readonly<Record<string, unknown>>;
+  describe(): Record<string, unknown>;
+  build(
+    forge: Forge,
+    rawParams?: Record<string, unknown>,
+    buildOpts?: { presetId?: string | null; title?: string; sourcing?: SourcingSpec | null },
+  ): ComponentInstance;
+}
+
+export interface PresetDef {
+  readonly kind: 'preset';
+  readonly id: string;
+  readonly component: string;
+  readonly title: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly sourcing: Readonly<SourcingSpec> | null;
+  readonly tags: ReadonlyArray<string>;
+  readonly notes: string | null;
+  resolveParams(overrides?: Record<string, unknown>, registry?: ComponentRegistry): Readonly<Record<string, unknown>>;
+  describe(registry?: ComponentRegistry): Record<string, unknown>;
+  build(
+    forge: Forge,
+    overrides?: Record<string, unknown>,
+    registryOrOpts?: ComponentRegistry | { registry?: ComponentRegistry; title?: string; sourcing?: SourcingSpec | null },
+  ): ComponentInstance;
+}
+
+export interface ComponentRegistry {
+  registerComponent(def: ComponentDef): ComponentDef;
+  registerPreset(preset: PresetDef): PresetDef;
+  get(id: string): ComponentDef | PresetDef | undefined;
+  has(id: string): boolean;
+  ids(): string[];
+  list(): Array<Record<string, unknown>>;
+  resolve(ref: string | ComponentDef | PresetDef | ComponentInstance): ComponentDef | PresetDef | ComponentInstance;
+}
+
+export interface AssemblyPortSpec {
+  name: string;
+  origin?: [LengthInput, LengthInput, LengthInput] | Frame3D;
+  axis?: [number, number, number];
+  normal?: [number, number, number];
+  xHint?: [number, number, number];
+  part?: string;
+  kind?: PortKind;
+  dia?: LengthInput;
+  thread?: string;
+  clearLen?: LengthInput;
+  meta?: Record<string, unknown>;
+}
+
+export type AssemblyComponentMountTarget =
+  | string
+  | Port
+  | Frame3D
+  | Frame3DLike
+  | [LengthInput, LengthInput, LengthInput]
+  | readonly [number, number, number]
+  | {
+      port: string | Port | Frame3D | Frame3DLike | [LengthInput, LengthInput, LengthInput] | readonly [number, number, number];
+      flip?: boolean;
+      spinDeg?: AngleInput;
+      offset?: LengthInput | [LengthInput, LengthInput, LengthInput];
+    }
+  | {
+      part: string;
+      point?: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number];
+      offset?: LengthInput | [LengthInput, LengthInput, LengthInput];
+      local?: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number];
+      axis?: [number, number, number];
+      normal?: [number, number, number];
+      xHint?: [number, number, number];
+      flip?: boolean;
+      spinDeg?: AngleInput;
+    }
+  | {
+      origin: [LengthInput, LengthInput, LengthInput] | readonly [number, number, number];
+      xAxis?: [number, number, number] | readonly [number, number, number];
+      yAxis?: [number, number, number] | readonly [number, number, number];
+      zAxis?: [number, number, number] | readonly [number, number, number];
+      axis?: [number, number, number];
+      normal?: [number, number, number];
+      xHint?: [number, number, number];
+      flip?: boolean;
+      spinDeg?: AngleInput;
+      offset?: LengthInput | [LengthInput, LengthInput, LengthInput];
+    };
+
+export interface AssemblyComponentSpec {
+  use: string;
+  as?: string;
+  params?: Record<string, unknown>;
+  at?: string | Port | Frame3D | Frame3DLike | [LengthInput, LengthInput, LengthInput] | { origin: [LengthInput, LengthInput, LengthInput]; axis?: [number, number, number]; normal?: [number, number, number]; xHint?: [number, number, number] };
+  mount?: string | Record<string, AssemblyComponentMountTarget>;
+  flip?: boolean;
+  spinDeg?: AngleInput;
+  offset?: LengthInput | [LengthInput, LengthInput, LengthInput];
+  upHint?: [number, number, number];
+  allowFloating?: boolean;
+  [key: string]: unknown;
 }
 
 export interface InterferenceResult {
@@ -678,6 +1130,9 @@ export interface SceneManifestPart {
   label: string;
   group: string;
   role: string;
+  component_alias: string | null;
+  component_id: string | null;
+  preset_id: string | null;
   material_tag: string;
   material_name: string;
   aabb_m: { min: [number, number, number]; max: [number, number, number] };
@@ -688,6 +1143,88 @@ export interface SceneManifestPart {
   cut_ref: SceneManifestCutRef | null;
   bom_ref: string | null;
   fea_peak_ratio: number | null;
+}
+
+export interface SceneManifestSourcingItem {
+  key: string;
+  id: string | null;
+  preset_id: string | null;
+  title: string;
+  needed_qty: number;
+  pack_qty: number;
+  price_per: string;
+  packs_to_buy: number;
+  unit_price_usd: number | null;
+  line_total_usd: number | null;
+  buy_summary: string;
+  vendor: string | null;
+  brand: string | null;
+  sku: string | null;
+  asin: string | null;
+  url: string | null;
+  included_hardware: string | null;
+  note: string | null;
+}
+
+export interface SceneManifestComponentSourcing {
+  kind: string;
+  vendor: string | null;
+  brand: string | null;
+  sku: string | null;
+  asin: string | null;
+  url: string | null;
+  pack_qty: number;
+  price_usd: number | null;
+  price_per: string;
+  weight_each_g: number | null;
+  load_rating_n: number | null;
+  load_rating_lb: number | null;
+  included_hardware: string | null;
+  alt_sources: Array<Record<string, unknown>>;
+  verified_date: string | null;
+  notes: string | null;
+}
+
+export interface SceneManifestComponent {
+  alias: string;
+  id: string;
+  component_id: string;
+  preset_id: string | null;
+  title: string;
+  role: string;
+  params: Record<string, unknown>;
+  part_ids: string[];
+  keepout_ids: string[];
+  port_names: string[];
+  dof: Record<string, unknown>;
+  metrics: Record<string, unknown>;
+  mount: unknown | null;
+  sourcing: SceneManifestComponentSourcing | null;
+}
+
+export interface SceneManifestPort {
+  name: string;
+  kind: string;
+  origin_m: [number, number, number];
+  origin_mm: [number, number, number];
+  axis_unit: [number, number, number];
+  x_axis_unit: [number, number, number];
+  y_axis_unit: [number, number, number];
+  dia_m: number | null;
+  dia_mm: number | null;
+  thread: string | null;
+  clear_len_m: number | null;
+  component_alias: string | null;
+  meta: Record<string, unknown>;
+}
+
+export interface SceneManifestKeepout {
+  part_id: string;
+  label: string;
+  component_alias: string | null;
+  aabb_m: { min: [number, number, number]; max: [number, number, number] };
+  centroid_m: [number, number, number];
+  size_m: [number, number, number];
 }
 
 export interface SceneManifestOptions extends ExportGLBOptions {
@@ -727,6 +1264,14 @@ export interface SceneManifest {
     metallic: number;
   }>;
   parts: SceneManifestPart[];
+  components: SceneManifestComponent[];
+  ports: Record<string, SceneManifestPort>;
+  sourcing: {
+    items: SceneManifestSourcingItem[];
+    total_usd: number;
+    total_items: number;
+  };
+  keepouts: SceneManifestKeepout[];
   poses: Record<string, {
     parts: Array<{
       part_id: string;
@@ -779,6 +1324,20 @@ export interface Solid {
   rotateZ(deg: number): Solid;
   scale(sx: number, sy?: number, sz?: number): Solid;
   transform3x3(mat9: ArrayLike<number>): Solid;
+  /** Transforms vertices by a row-major 4x4 affine matrix (`m[r*4+c]`), flipping winding when `det3(m) < 0`. */
+  transform(mat4: ArrayLike<number>): Solid;
+  /** Mirrors across `'x'|'yz'`, `'y'|'xz'`, `'z'|'xy'`, or `{ normal, origin? }`, flipping winding to keep manifold outward normals. */
+  mirror(plane?: MirrorPlane): Solid;
+  /** Repeats this solid `count` times with `[dx, dy, dz]` step (returns `Solid[]` when `opts.asArray === true`). */
+  linearPattern(count: number, step: [LengthInput, LengthInput, LengthInput], opts: LinearPatternOptions & { asArray: true }): Solid[];
+  linearPattern(count: number, step: [LengthInput, LengthInput, LengthInput], opts?: LinearPatternOptions & { asArray?: false }): Solid;
+  linearPattern(count: number, step: [LengthInput, LengthInput, LengthInput], opts?: LinearPatternOptions): Solid | Solid[];
+  /** Repeats this solid `count` times around `opts.axis` and `opts.center` (returns `Solid[]` when `opts.asArray === true`). */
+  circularPattern(count: number, opts: CircularPatternOptions & { asArray: true }): Solid[];
+  circularPattern(count: number, opts?: CircularPatternOptions & { asArray?: false }): Solid;
+  circularPattern(count: number, opts?: CircularPatternOptions): Solid | Solid[];
+  /** Returns a `Frame3D` centered on the extreme face of this solid along `face` with outward `zAxis`. */
+  faceFrame(face?: FaceName | [number, number, number]): Frame3D;
   /** Watertight, coplanar-safe 3D Solid Boolean CSG in zero-import blood_poly.wasm. */
   boolean(op: SolidBooleanOp | 0 | 1 | 2, other: Solid, meta?: SolidMeta | null): Solid;
   union(other: Solid, meta?: SolidMeta | null): Solid;
@@ -888,7 +1447,9 @@ export interface BucklingReport {
 export interface JointSpec {
   label?: string;
   name?: string;
-  type: 'weld' | 'bolt' | 'pin' | 'clevis' | 'shear_pin' | 'wood_screw' | 'lag_bolt';
+  type?: 'weld' | 'bolt' | 'pin' | 'clevis' | 'shear_pin' | 'wood_screw' | 'lag_bolt' | 'pocket_screw' | 'pocket_hole';
+  fastener?: FastenerId | string;
+  stockThickMm?: LengthInput;
   member?: string;
   end?: 'i' | 'j';
   forces?: [number, number, number, number, number, number];
@@ -920,13 +1481,19 @@ export interface JointSpec {
 
 export interface JointCheckItem {
   label: string;
-  type: 'weld' | 'bolt' | 'pin' | 'wood_screw' | 'lag_bolt' | string;
+  type: 'weld' | 'bolt' | 'pin' | 'wood_screw' | 'lag_bolt' | 'pocket_screw' | string;
   demandMpa: number;
   capacityMpa: number;
   utilization: number;
   safetyFactor: number;
-  mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | 'pin_shear' | 'pin_bearing' | 'wood_withdrawal' | 'wood_bearing' | string;
+  mode: 'weld_throat' | 'bolt_shear' | 'bolt_tension' | 'bolt_combined' | 'bolt_bearing' | 'pin_shear' | 'pin_bearing' | 'wood_withdrawal' | 'wood_bearing' | 'wood_combined' | 'prohibited_mdf' | 'prohibited_non_wood' | string;
   auxStressMpa?: number;
+  fastener?: string;
+  effectiveEmbedMm?: number;
+  compositeDerate?: { material: string; withdrawal: number; bearing: number };
+  pocketDerate?: { withdrawal: number; bearing: number };
+  prohibited?: boolean;
+  prohibitedReason?: string;
   throatMm?: number;
   legMm?: number;
   pattern?: string;
@@ -952,6 +1519,7 @@ export interface JointCheckItem {
 
 export interface JointCheckReport {
   ok: boolean;
+  prohibitedCount?: number;
   summary: {
     minJointSF: number;
     maxUtilization: number;
@@ -1317,6 +1885,51 @@ export interface GoalsFlipped {
   stillFailing: string[];
 }
 
+export type DiagnosticSeverity = 'input_error' | 'blocker' | 'warning' | 'info';
+export type DiagnosticDomain = 'input' | 'geometry' | 'pose' | 'fea' | 'joint' | 'dfm' | 'balance' | 'runtime';
+
+export interface DiagnosticCatalogEntry {
+  readonly code: string;
+  readonly domain: DiagnosticDomain;
+  readonly defaultSeverity: DiagnosticSeverity;
+  readonly defaultFix: string;
+}
+
+export interface Diagnostic {
+  code: string;
+  severity: DiagnosticSeverity;
+  domain: DiagnosticDomain;
+  message: string;
+  target?: string;
+  actual?: unknown;
+  expected?: unknown;
+  fix?: string;
+  validOptions?: string[];
+  meta?: Record<string, unknown>;
+}
+
+export interface DiagnosticDiffEntry {
+  code: string;
+  severity: DiagnosticSeverity;
+  domain: DiagnosticDomain;
+  target?: string;
+  message: string;
+}
+
+export interface ForgeErrorPayload {
+  ok: false;
+  error: string;
+  code: string;
+  severity: DiagnosticSeverity;
+  domain: DiagnosticDomain;
+  target?: string;
+  actual?: unknown;
+  expected?: unknown;
+  fix?: string;
+  validOptions?: string[];
+  meta?: Record<string, unknown>;
+}
+
 export interface BuildReview {
   readyToShip: boolean;
   status: 'READY' | 'NEEDS_CHANGES' | 'FAILED_BUILD';
@@ -1330,6 +1943,8 @@ export interface BuildReview {
   goalsFlipped: GoalsFlipped | null;
   recommendedViews: RecommendedView[];
   blockers?: string[];
+  blockerCodes?: string[];
+  diagnosticCounts?: { blocker: number; warning: number; info: number };
   nextAction: string;
 }
 
@@ -1408,6 +2023,8 @@ export interface ReportDiff {
   };
   warningsAdded: string[];
   warningsResolved: string[];
+  diagnosticsAdded: DiagnosticDiffEntry[];
+  diagnosticsResolved: DiagnosticDiffEntry[];
 }
 
 export interface AssemblyThresholds {
@@ -1512,9 +2129,14 @@ export interface AssemblyReport {
   printParts?: Solid[];
   sheetNest: SheetNestResult | null;
   bom: BomItem[];
+  ports?: Record<string, PortJSON>;
+  components?: Array<Record<string, unknown>>;
+  component?: Record<string, unknown> | null;
+  hardwareBom?: HardwareBomRollup | null;
   poses?: Record<string, AssemblyPoseEntry>;
   poseSummary?: Record<string, AssemblyPoseSummary>;
   envelopeMm?: [number, number, number];
+  diagnostics: Diagnostic[];
   warnings: string[];
   hints: string[];
   camera: { yaw: number; pitch: number; dist: number; target: [number, number, number] };
@@ -1624,6 +2246,7 @@ export interface WorkbenchSpec {
   plyThickness?: LengthInput;
   legSection?: SectionId | string;
   apronSection?: SectionId | string;
+  material?: MaterialId | string;
   lowerShelf?: boolean;
   shelfHeight?: LengthInput;
   effectiveLengthK?: number;
@@ -1792,7 +2415,7 @@ export interface FrameSpec {
 
 export interface AssemblyPartSpec {
   name?: string;
-  shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean' | 'counterbore' | 'countersink' | 'heatSetBoss' | 'hexNutPocket';
+  shape?: 'box' | 'cylinder' | 'sphere' | 'extrude' | 'revolve' | 'wallWithCutouts' | 'beam' | 'boolean' | 'counterbore' | 'countersink' | 'heatSetBoss' | 'hexNutPocket' | 'pocketHole';
   w?: LengthInput;
   h?: LengthInput;
   d?: LengthInput;
@@ -1905,6 +2528,8 @@ export interface AssemblySpec {
   domain?: DomainKind | string;
   vars?: Record<string, unknown>;
   sectionGroups?: Record<string, SectionId | InlineSectionSpec | string>;
+  ports?: AssemblyPortSpec[];
+  components?: AssemblyComponentSpec[];
   parts?: AssemblyPartSpec[];
   fea?: AssemblyFeaSpec | null;
   trailerBalance?: AssemblyTrailerBalanceSpec | null;
@@ -2026,6 +2651,18 @@ export interface AssemblyBuilder {
   withPolyNest(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, polyOpts?: PolyNestOptions): this;
   withTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): this;
   withBom(items: BomItem[]): this;
+  exemptPair(partA: string, partB: string): this;
+  addPort(
+    name: string,
+    specOrPort?: Port | Frame3D | Frame3DLike | Omit<AssemblyPortSpec, 'name'>,
+  ): this;
+  getPort(name: string): Port;
+  addComponent(
+    ref: string | ComponentDef | PresetDef | ComponentInstance,
+    params?: Record<string, unknown>,
+    opts?: Omit<AssemblyComponentSpec, 'use' | 'params'>,
+  ): this;
+  withComponentMeta(meta: Record<string, unknown> | null): AssemblyBuilder;
   verify(domain?: DomainKind | string, thresholds?: AssemblyThresholds): AssemblyReport;
 }
 
@@ -2046,6 +2683,7 @@ export interface BlueprintSvgOptions {
   explode?: number;
   explodePct?: number;
   callouts?: boolean;
+  showPorts?: boolean;
   units?: UnitDisplayMode;
   fractionDenom?: 8 | 16 | 32 | 64 | number;
   pose?: string;
@@ -2111,6 +2749,10 @@ export interface Forge {
     formatDimPair(w: number, h: number, opts?: UnitFormatOptions): string;
     formatMmImperial(mm: number): string;
   };
+  DIAGNOSTIC_CATALOG: Readonly<Record<string, DiagnosticCatalogEntry>>;
+  ForgeError: typeof ForgeError;
+  createDiagnostic: typeof createDiagnostic;
+  serializeForgeError: typeof serializeForgeError;
   BUILDER_SCHEMAS: { version: string; unitsNote: string; builders: Record<string, BuilderSchemaEntry> };
   earcut(coords: ArrayLike<number>, holes?: ArrayLike<number> | null, dim?: number): number[];
   deviation(coords: ArrayLike<number>, holes: ArrayLike<number> | null, dim: number, tris: ArrayLike<number>): number;
@@ -2132,6 +2774,7 @@ export interface Forge {
     counterboreHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; headDia?: number; headDepth?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     countersinkHole(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth: number, opts?: { shaftDia?: number; cskDia?: number; cskAngleDeg?: number; extraTop?: number; extraBot?: number; segs?: number }, meta?: SolidMeta): Solid;
     heatSetBoss(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, height: number, opts?: { od?: number; id?: number; wallThick?: number; boreDepth?: number; through?: boolean; segs?: number }, meta?: SolidMeta): Solid;
+    pocketHole(fastenerOrOpts?: FastenerId | string | Partial<FastenerSpec>, stockThickMm?: number | string, opts?: { pilotDia?: number | string; boreDia?: number | string; angleDeg?: number; pilotLen?: number | string; boreLen?: number | string; extraBot?: number | string; tilt?: boolean; segs?: number }, meta?: SolidMeta): Solid;
     hexNutPocket(fastenerOrOpts: FastenerId | string | Partial<FastenerSpec>, depth?: number, opts?: { af?: number; rotDeg?: number; blind?: boolean; ceilingConeDeg?: number; clearanceDia?: number }, meta?: SolidMeta): Solid;
     beamBetween(p0: [number, number, number], p1: [number, number, number], w: number, h: number, wallT?: number, startDeg?: number, endDeg?: number, meta?: SolidMeta, rotationDeg?: number): Solid;
     /** Vertical wall in XY (Y ∈ [0, height], Z ∈ [-t/2, +t/2]) with arbitrary 2D through-cutouts. */
@@ -2141,7 +2784,24 @@ export interface Forge {
     unionAll(solids: Solid[], meta?: SolidMeta): Solid;
     /** Sequentially subtracts cutter solids from base, skipping AABB-disjoint cutters. */
     subtractAll(base: Solid, cutters: Solid[], meta?: SolidMeta | null): Solid;
+    /** Sweeps a 2D CrossSection or raw ring array along a 3D polyline path in blood_poly.wasm v105. */
+    sweep(cs: CrossSection | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> }, pathPoints: Array<[LengthInput, LengthInput, LengthInput]>, opts?: SweepOptions): Solid;
+    /** Lofts across K >= 2 (K >= 3 if closed) positioned 2D stations in blood_poly.wasm v105. */
+    loft(stations: LoftStation[], opts?: LoftOptions): Solid;
   };
+  Frame3D: typeof Frame3D;
+  Workplane: typeof Frame3D;
+  Port: typeof Port;
+  pathFillet3D: typeof pathFillet3D;
+  defineComponent: typeof defineComponent;
+  definePreset: typeof definePreset;
+  components: ComponentRegistry;
+  verifyComponent(
+    compOrPreset: string | ComponentDef | PresetDef,
+    opts?: { registry?: ComponentRegistry; maxCases?: number; tolMm?: number; overrides?: Array<Record<string, unknown>> },
+  ): ComponentVerifyResult;
+  computeHardwareBomRollup: typeof computeHardwareBomRollup;
+  normalizeSourcing: typeof normalizeSourcing;
   FrameModel: new () => FrameModel;
   Catalog: {
     materials: Record<MaterialId, MaterialProps>;
@@ -2157,6 +2817,10 @@ export interface Forge {
     deviation: Forge['deviation'];
     CrossSection: Forge['CrossSection'];
     Solid: Forge['Solid'];
+    Frame3D: typeof Frame3D;
+    Workplane: typeof Frame3D;
+    Port: typeof Port;
+    pathFillet3D: typeof pathFillet3D;
     /** Emits AutoCAD R12 DXF. Each sheetRect tuple is `[x, y, width, height]` in mm. */
     writeDXF2D(polylines: Array<{ layer?: string; pts: Array<[number, number]> }>, sheetRects?: Array<[number, number, number, number]>): string;
     nestPolygons(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: PolyNestOptions): PolygonNestResult;
@@ -2306,3 +2970,143 @@ export function buildSceneManifest(
   input: AssemblyReport | Solid | Array<Solid | { solid: Solid; name?: string; role?: string }>,
   opts?: SceneManifestOptions,
 ): SceneManifest;
+
+export interface ComponentDefSpec {
+  id: string;
+  version?: string;
+  title?: string;
+  description?: string;
+  domain?: DomainKind | string;
+  role?: ComponentRole;
+  tags?: string[];
+  sourcing?: SourcingSpec | null;
+  dof?: ComponentDofDef;
+  params?: Record<string, ComponentParamDef>;
+  build(
+    forge: Forge,
+    params: Readonly<Record<string, unknown>>,
+    ctx: { componentId: string; presetId: string | null; sourcing: Readonly<SourcingSpec> | null },
+  ): ComponentBuildOutput;
+}
+
+export interface PresetDefSpec {
+  id: string;
+  component: string | ComponentDef;
+  title?: string;
+  params?: Record<string, unknown>;
+  sourcing?: SourcingSpec | null;
+  tags?: string[];
+  notes?: string | null;
+}
+
+export interface ComponentVerifyFailure {
+  caseName: string;
+  kind: 'build_error' | 'part_invalid' | 'keepout_invalid' | 'internal_interference' | 'port_invalid' | 'dof_invalid';
+  part: string | null;
+  params: Record<string, unknown>;
+  overrides: Record<string, unknown>;
+  message: string;
+  maxPenetrationMm?: number;
+  contained?: boolean;
+}
+
+export interface ComponentVerifyResult {
+  ok: boolean;
+  verified: boolean;
+  componentId: string | null;
+  presetId: string | null;
+  casesRun: number;
+  passedCases: number;
+  failedCases: number;
+  skippedCases: number;
+  elapsedMs: number;
+  testedCorners: string[];
+  failures: ComponentVerifyFailure[];
+  warnings: string[];
+  summary: string;
+}
+
+export function verifyComponent(
+  forge: Forge,
+  compOrPreset: string | ComponentDef | PresetDef,
+  opts?: { registry?: ComponentRegistry; maxCases?: number; tolMm?: number; overrides?: Array<Record<string, unknown>> },
+): ComponentVerifyResult;
+
+export function formatVerifyFailures(result: ComponentVerifyResult | null | undefined): string;
+
+export function normalizeSourcing(raw: SourcingSpec | null | undefined): Readonly<SourcingSpec> | null;
+export function computeHardwareBomRollup(entries?: Array<Record<string, unknown>>): HardwareBomRollup;
+export function defineComponent(spec: ComponentDefSpec): ComponentDef;
+export function definePreset(presetSpec: PresetDefSpec): PresetDef;
+export function createComponentRegistry(): ComponentRegistry;
+export const defaultComponentRegistry: ComponentRegistry;
+export const gasStrutComponent: ComponentDef;
+export const hydraulicCylinderComponent: ComponentDef;
+export const clevisBracketComponent: ComponentDef;
+export const casterWheelComponent: ComponentDef;
+export const nemaStepperComponent: ComponentDef;
+export const mahiong100nGasStrutPreset: PresetDef;
+
+export const DIAGNOSTIC_CATALOG: Readonly<Record<string, DiagnosticCatalogEntry>>;
+export declare class ForgeError extends Error {
+  code: string;
+  severity: DiagnosticSeverity;
+  domain: DiagnosticDomain;
+  target?: string;
+  actual?: unknown;
+  expected?: unknown;
+  validOptions?: string[];
+  fix?: string;
+  meta?: Record<string, unknown>;
+  constructor(
+    code: string,
+    message: string,
+    opts?: {
+      severity?: DiagnosticSeverity;
+      domain?: DiagnosticDomain;
+      target?: string;
+      actual?: unknown;
+      expected?: unknown;
+      validOptions?: string[];
+      fix?: string | null;
+      meta?: Record<string, unknown>;
+    },
+  );
+  toJSON(): ForgeErrorPayload;
+}
+export function createDiagnostic(
+  code: string,
+  opts?: {
+    severity?: DiagnosticSeverity;
+    domain?: DiagnosticDomain;
+    message?: string;
+    target?: string;
+    actual?: unknown;
+    expected?: unknown;
+    fix?: string | null;
+    validOptions?: string[];
+    meta?: Record<string, unknown>;
+  },
+): Diagnostic;
+export function pushDiagnostic(
+  diagnostics: Diagnostic[] | null | undefined,
+  diag: Diagnostic,
+  warnings?: string[] | null,
+  hints?: string[] | null,
+): Diagnostic;
+export function appendReportDiagnostic(
+  report: { diagnostics?: Diagnostic[]; warnings?: string[]; hints?: string[] } | null | undefined,
+  code: string,
+  opts?: {
+    severity?: DiagnosticSeverity;
+    domain?: DiagnosticDomain;
+    message?: string;
+    target?: string;
+    actual?: unknown;
+    expected?: unknown;
+    fix?: string | null;
+    validOptions?: string[];
+    meta?: Record<string, unknown>;
+  },
+): Diagnostic;
+export function serializeForgeError(err: unknown, opts?: { fallbackHint?: string }): ForgeErrorPayload;

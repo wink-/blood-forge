@@ -4,18 +4,148 @@ import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
 import { parseLengthMm } from './units.mjs';
+import { ForgeError } from './diagnostics.mjs';
+import {
+  Frame3D,
+  Workplane,
+  Port,
+  pathFillet3D,
+  mat4Det3,
+  mat4Mul,
+  mat4Translation,
+  mat4RotationAxisAngle,
+} from './frame3d.mjs';
 
 function _poParseLen(val, label, { allowZero = false } = {}) {
   let mm;
   try {
     mm = parseLengthMm(val, NaN);
   } catch (err) {
-    throw new Error(`${label}: ${err.message}`);
+    throw new ForgeError(err?.code || 'INPUT_UNIT_PARSE', `${label}: ${err.message}`, { fix: err?.fix });
   }
   if (!Number.isFinite(mm) || (allowZero ? mm < 0 : mm <= 0)) {
-    throw new Error(`${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
   }
   return mm;
+}
+
+function _poParseSignedLen(val, label) {
+  let mm;
+  try {
+    const input = typeof val === 'string'
+      ? val.trim().replace(/^([+-]?\d+)-(\d+\s*\/\s*\d+)/, '$1 $2')
+      : val;
+    mm = parseLengthMm(input, NaN);
+  } catch (err) {
+    throw new Error(`${label}: ${err.message}`);
+  }
+  if (!Number.isFinite(mm)) {
+    throw new Error(`${label} must be a finite number (mm) or valid length string (got ${JSON.stringify(val)}).`);
+  }
+  return mm === 0 ? 0 : mm;
+}
+
+function _poParsePt3(pt, label = 'point') {
+  if (!(Array.isArray(pt) || ArrayBuffer.isView(pt)) || pt.length !== 3) {
+    throw new Error(`${label} must be a 3-element [x, y, z] array (got ${JSON.stringify(pt)}).`);
+  }
+  return [
+    _poParseSignedLen(pt[0], `${label}[0]`),
+    _poParseSignedLen(pt[1], `${label}[1]`),
+    _poParseSignedLen(pt[2], `${label}[2]`),
+  ];
+}
+
+function _poParseAxis3(axis, label = 'axis') {
+  if (typeof axis === 'string') {
+    const k = axis.trim().toLowerCase();
+    if (k === 'x') return [1, 0, 0];
+    if (k === 'y') return [0, 1, 0];
+    if (k === 'z') return [0, 0, 1];
+    throw new Error(`Invalid ${label} "${axis}". Use 'x', 'y', 'z', or [ax, ay, az].`);
+  }
+  if (!(Array.isArray(axis) || ArrayBuffer.isView(axis)) || axis.length !== 3) {
+    throw new Error(`Invalid ${label}: expected 'x'|'y'|'z' or a 3-element vector.`);
+  }
+  const x = Number(axis[0]), y = Number(axis[1]), z = Number(axis[2]);
+  const len = Math.hypot(x, y, z);
+  if (!Number.isFinite(len) || len <= 1e-12) {
+    throw new Error(`Invalid ${label}: must be a non-zero finite vector.`);
+  }
+  return [x / len, y / len, z / len];
+}
+
+function _poCheckCount(count, label) {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`${label} must be an integer >= 1 (got ${JSON.stringify(count)}).`);
+  }
+}
+
+function _poMirrorMatrix(plane = 'x') {
+  let normal;
+  let origin = [0, 0, 0];
+  if (typeof plane === 'string') {
+    const k = plane.trim().toLowerCase();
+    if (k === 'x' || k === 'yz') normal = [1, 0, 0];
+    else if (k === 'y' || k === 'xz') normal = [0, 1, 0];
+    else if (k === 'z' || k === 'xy') normal = [0, 0, 1];
+    else throw new Error(`Unknown mirror plane "${plane}". Use 'x'|'yz', 'y'|'xz', 'z'|'xy', or { normal, origin? }.`);
+  } else if (plane && typeof plane === 'object' && plane.normal !== undefined) {
+    normal = _poParseAxis3(plane.normal, 'mirror plane normal');
+    if (plane.origin !== undefined && plane.origin !== null) {
+      origin = _poParsePt3(plane.origin, 'mirror plane origin');
+    }
+  } else {
+    throw new Error(`Invalid mirror plane "${String(plane)}". Use 'x'|'yz', 'y'|'xz', 'z'|'xy', or { normal, origin? }.`);
+  }
+  const nx = normal[0], ny = normal[1], nz = normal[2];
+  const d = 2 * (nx * origin[0] + ny * origin[1] + nz * origin[2]);
+  return [
+    1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz, d * nx,
+    -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz, d * ny,
+    -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz, d * nz,
+    0, 0, 0, 1,
+  ];
+}
+
+function _poCsBboxDisjoint(a, b, tol = 1e-6) {
+  return (
+    a.max[0] < b.min[0] - tol || b.max[0] < a.min[0] - tol ||
+    a.max[1] < b.min[1] - tol || b.max[1] < a.min[1] - tol
+  );
+}
+
+function _poScaleCs(cs, scaleSpec, CsCtor, label) {
+  let sx, sy;
+  if (Array.isArray(scaleSpec) || ArrayBuffer.isView(scaleSpec)) {
+    if (scaleSpec.length < 2) throw new Error(`${label} scale array must have 2 elements [sx, sy].`);
+    sx = Number(scaleSpec[0]);
+    sy = Number(scaleSpec[1]);
+  } else {
+    sx = Number(scaleSpec);
+    sy = sx;
+  }
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx === 0 || sy === 0) {
+    throw new Error(`${label} scale must be non-zero finite number(s) (got ${JSON.stringify(scaleSpec)}).`);
+  }
+  const xy = cs.xy.slice();
+  for (let i = 0; i < xy.length; i += 2) {
+    xy[i] *= sx;
+    xy[i + 1] *= sy;
+  }
+  if (sx * sy < 0) {
+    const nv = Math.floor(xy.length / 2);
+    for (let r = 0; r < cs.offsets.length; r++) {
+      const s = cs.offsets[r];
+      const e = r + 1 < cs.offsets.length ? cs.offsets[r + 1] : nv;
+      for (let i = s, j = e - 1; i < j; i++, j--) {
+        const tx = xy[i * 2], ty = xy[i * 2 + 1];
+        xy[i * 2] = xy[j * 2]; xy[i * 2 + 1] = xy[j * 2 + 1];
+        xy[j * 2] = tx; xy[j * 2 + 1] = ty;
+      }
+    }
+  }
+  return new CsCtor(xy, cs.offsets.slice());
 }
 
 function _poCloneMetaVal(val) {
@@ -361,6 +491,165 @@ export function createPolyApi(ex, Catalog = null) {
         );
       }, Math.max(1024, this.xy.length * (segs + 2) * 3), Math.max(1024, this.xy.length * (segs + 2) * 6));
     }
+    sweep(pathPoints, opts = {}) {
+      if (this.isEmpty()) {
+        throw new Error('CrossSection.sweep called on an empty CrossSection.');
+      }
+      if (!Array.isArray(pathPoints)) {
+        throw new Error('CrossSection.sweep pathPoints must be an array of [x, y, z] points.');
+      }
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const closed = Boolean(o.closed);
+      const minPts = closed ? 3 : 2;
+      let pts = pathPoints.map((p, i) => _poParsePt3(p, `pathPoints[${i}]`));
+      if (pts.length < minPts) {
+        throw new Error(`CrossSection.sweep requires at least ${minPts} path points${closed ? ' for a closed loop' : ''} (got ${pts.length}).`);
+      }
+      const bendR = o.bendRadius !== undefined && o.bendRadius !== null && o.bendRadius !== ''
+        ? _poParseLen(o.bendRadius, 'CrossSection.sweep bendRadius', { allowZero: true })
+        : 0;
+      if (bendR > 0) {
+        pts = pathFillet3D(pts, bendR, o.bendSegs ?? 8, { closed });
+      }
+      if (pts.length < minPts) {
+        throw new Error(`CrossSection.sweep requires at least ${minPts} distinct path points after filtering/filleting (got ${pts.length}).`);
+      }
+      const twistDeg = Number(o.twistDeg ?? 0);
+      const scaleX = Number(o.scaleX ?? 1);
+      const scaleY = Number(o.scaleY ?? 1);
+      const miterLimit = Number(o.miterLimit ?? 2.5);
+      if (!Number.isFinite(twistDeg) || !Number.isFinite(scaleX) || !Number.isFinite(scaleY) || !Number.isFinite(miterLimit)) {
+        throw new Error('CrossSection.sweep options twistDeg, scaleX, scaleY, and miterLimit must be finite numbers.');
+      }
+      const flatPath = new Float64Array(pts.length * 3);
+      for (let i = 0; i < pts.length; i++) {
+        flatPath[i * 3] = pts[i][0];
+        flatPath[i * 3 + 1] = pts[i][1];
+        flatPath[i * 3 + 2] = pts[i][2];
+      }
+      const flags = closed ? 1 : 0;
+      const out = callMeshOut((a, outV, outT, counts) => {
+        const xIn = a.f64In(this.xy);
+        const oIn = a.u32In(this.offsets);
+        const pIn = a.f64In(flatPath);
+        return ex.poly_sweep_3d(
+          xIn.ptr, xIn.len, oIn.ptr, oIn.len, pIn.ptr, pIn.len,
+          flags >>> 0, twistDeg, scaleX, scaleY, miterLimit,
+          outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+        );
+      }, Math.max(1024, this.xy.length * (pts.length + 2) * 3), Math.max(1024, this.xy.length * (pts.length + 2) * 6));
+      if (out.isEmpty()) {
+        throw new Error('CrossSection.sweep produced an empty mesh (check path points, twist/scale, and bendRadius).');
+      }
+      return o.meta ? out.withMeta(o.meta) : out;
+    }
+    linearPattern(count, dx, dy = 0) {
+      _poCheckCount(count, 'CrossSection.linearPattern count');
+      const sx = _poParseSignedLen(dx, 'CrossSection.linearPattern dx');
+      const sy = _poParseSignedLen(dy, 'CrossSection.linearPattern dy');
+      if (this.isEmpty()) return new CrossSection(new Float64Array(0), new Uint32Array(0));
+      const copies = [];
+      for (let i = 0; i < count; i++) {
+        copies.push(this.translate(sx * i, sy * i));
+      }
+      return _poCombineCrossSections(copies);
+    }
+    circularPattern(count, radius = 0, startDeg = 0, spanDeg = 360, opts = {}) {
+      _poCheckCount(count, 'CrossSection.circularPattern count');
+      const r = _poParseSignedLen(radius, 'CrossSection.circularPattern radius');
+      const start = Number(startDeg);
+      const span = Number(spanDeg);
+      if (!Number.isFinite(start) || !Number.isFinite(span)) {
+        throw new Error('CrossSection.circularPattern startDeg and spanDeg must be finite numbers.');
+      }
+      if (this.isEmpty()) return new CrossSection(new Float64Array(0), new Uint32Array(0));
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const cx = o.center ? _poParseSignedLen(o.center[0], 'center[0]') : 0;
+      const cy = o.center ? _poParseSignedLen(o.center[1], 'center[1]') : 0;
+      const rotate = o.rotate !== false;
+      const step = Math.abs(span - 360) < 1e-6 ? 360 / count : (count > 1 ? span / (count - 1) : 0);
+      const copies = [];
+      for (let i = 0; i < count; i++) {
+        const deg = start + step * i;
+        if (r !== 0) {
+          if (rotate) {
+            copies.push(this.translate(r, 0).rotate(deg).translate(cx, cy));
+          } else {
+            const rad = (deg * Math.PI) / 180;
+            copies.push(this.translate(cx + r * Math.cos(rad), cy + r * Math.sin(rad)));
+          }
+        } else if (rotate) {
+          copies.push(cx === 0 && cy === 0 ? this.rotate(deg) : this.translate(-cx, -cy).rotate(deg).translate(cx, cy));
+        } else {
+          copies.push(new CrossSection(this.xy.slice(), this.offsets.slice()));
+        }
+      }
+      return _poCombineCrossSections(copies);
+    }
+    mirror(axis = 'x') {
+      const key = String(axis ?? 'x').trim().toLowerCase();
+      let flipX = false;
+      if (key === 'x' || key === 'yz') flipX = true;
+      else if (key === 'y' || key === 'xz') flipX = false;
+      else throw new Error(`Unknown CrossSection.mirror axis "${axis}". Use 'x'|'yz' or 'y'|'xz'.`);
+      const xy = this.xy.slice();
+      for (let i = 0; i < xy.length; i += 2) {
+        if (flipX) xy[i] = xy[i] === 0 ? 0 : -xy[i];
+        else xy[i + 1] = xy[i + 1] === 0 ? 0 : -xy[i + 1];
+      }
+      const nv = Math.floor(xy.length / 2);
+      for (let r = 0; r < this.offsets.length; r++) {
+        const s = this.offsets[r];
+        const e = r + 1 < this.offsets.length ? this.offsets[r + 1] : nv;
+        for (let i = s, j = e - 1; i < j; i++, j--) {
+          const tx = xy[i * 2], ty = xy[i * 2 + 1];
+          xy[i * 2] = xy[j * 2]; xy[i * 2 + 1] = xy[j * 2 + 1];
+          xy[j * 2] = tx; xy[j * 2 + 1] = ty;
+        }
+      }
+      return new CrossSection(xy, this.offsets.slice());
+    }
+  }
+
+  function _poCombineCrossSections(list) {
+    if (list.length === 0) return new CrossSection(new Float64Array(0), new Uint32Array(0));
+    if (list.length === 1) return list[0];
+    const items = list.map((cs) => ({ cs, bb: cs.bbox() }));
+    let anyOverlap = false;
+    for (let i = 0; i < items.length && !anyOverlap; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        if (!_poCsBboxDisjoint(items[i].bb, items[j].bb, 1e-6)) {
+          anyOverlap = true;
+          break;
+        }
+      }
+    }
+    if (!anyOverlap) {
+      let xyLen = 0;
+      let offLen = 0;
+      for (const { cs } of items) {
+        xyLen += cs.xy.length;
+        offLen += cs.offsets.length;
+      }
+      const xy = new Float64Array(xyLen);
+      const offsets = new Uint32Array(offLen);
+      let xPos = 0, oPos = 0, vBase = 0;
+      for (const { cs } of items) {
+        xy.set(cs.xy, xPos);
+        for (let r = 0; r < cs.offsets.length; r++) {
+          offsets[oPos + r] = cs.offsets[r] + vBase;
+        }
+        xPos += cs.xy.length;
+        oPos += cs.offsets.length;
+        vBase += Math.floor(cs.xy.length / 2);
+      }
+      return new CrossSection(xy, offsets);
+    }
+    let acc = list[0];
+    for (let i = 1; i < list.length; i++) {
+      acc = acc.union(list[i]);
+    }
+    return acc;
   }
 
   function normalizeFeaMembers(value) {
@@ -503,6 +792,166 @@ export function createPolyApi(ex, Catalog = null) {
         outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
       ), 256, 256).withMeta(meta);
     }
+    static sweep(cs, pathPoints, opts = {}) {
+      const profile = cs instanceof CrossSection ? cs : CrossSection.from(cs);
+      return profile.sweep(pathPoints, opts);
+    }
+    static loft(stations, opts = {}) {
+      if (!Array.isArray(stations)) {
+        throw new Error('Solid.loft stations must be an array of station descriptors.');
+      }
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const closed = Boolean(o.closed);
+      const minK = closed ? 3 : 2;
+      if (stations.length < minK) {
+        throw new Error(`Solid.loft requires at least ${minK} stations${closed ? ' for a closed loop' : ''} (got ${stations.length}).`);
+      }
+      const stationsXy = [];
+      const ringOff = [];
+      const stRingOff = [];
+      const framesF64 = [];
+      let expectedRingCount = -1;
+      for (let k = 0; k < stations.length; k++) {
+        const st = stations[k];
+        if (!st || typeof st !== 'object') {
+          throw new Error(`Solid.loft station[${k}] must be an object with section and frame/z/y or origin+normal.`);
+        }
+        let cs = st.section instanceof CrossSection ? st.section : CrossSection.from(st.section);
+        if (cs.isEmpty()) {
+          throw new Error(`Solid.loft station[${k}] section is empty.`);
+        }
+        if (st.scale !== undefined && st.scale !== null) {
+          cs = _poScaleCs(cs, st.scale, CrossSection, `Solid.loft station[${k}]`);
+        }
+        const hasOriginNormalFrame = (st.frame === undefined || st.frame === null)
+          && st.origin !== undefined && st.normal !== undefined;
+        const rotDeg = st.rotateDeg !== undefined && st.rotateDeg !== null ? Number(st.rotateDeg) : 0;
+        if (!Number.isFinite(rotDeg)) {
+          throw new Error(`Solid.loft station[${k}] rotateDeg must be a finite number.`);
+        }
+        if (!hasOriginNormalFrame && rotDeg !== 0) {
+          cs = cs.rotate(rotDeg);
+        }
+        if (st.translate !== undefined && st.translate !== null) {
+          if (!(Array.isArray(st.translate) || ArrayBuffer.isView(st.translate)) || st.translate.length < 2) {
+            throw new Error(`Solid.loft station[${k}] translate must be [dx, dy].`);
+          }
+          cs = cs.translate(
+            _poParseSignedLen(st.translate[0], `station[${k}].translate[0]`),
+            _poParseSignedLen(st.translate[1], `station[${k}].translate[1]`),
+          );
+        }
+        let frame;
+        if (st.frame !== undefined && st.frame !== null) {
+          if (st.frame instanceof Frame3D) {
+            frame = st.frame;
+          } else if (typeof st.frame === 'object' && st.frame.origin !== undefined && st.frame.xAxis !== undefined && st.frame.yAxis !== undefined) {
+            frame = new Frame3D(st.frame.origin, st.frame.xAxis, st.frame.yAxis, st.frame.zAxis ?? null);
+          } else if (typeof st.frame === 'object' && st.frame.origin !== undefined && st.frame.normal !== undefined) {
+            frame = Frame3D.fromOriginNormal(st.frame.origin, st.frame.normal, st.frame.xHint ?? null);
+          } else {
+            throw new Error(`Solid.loft station[${k}] has invalid frame (expected Frame3D or { origin, xAxis, yAxis[, zAxis] }).`);
+          }
+        } else if (hasOriginNormalFrame) {
+          frame = Frame3D.fromOriginNormal(st.origin, st.normal, st.xHint ?? null);
+          if (rotDeg !== 0) frame = frame.rotateLocalZ(rotDeg);
+        } else if (st.z !== undefined && st.z !== null) {
+          frame = Frame3D.XY(st.z);
+        } else if (st.y !== undefined && st.y !== null) {
+          frame = Frame3D.XZ(st.y);
+        } else {
+          throw new Error(`Solid.loft station[${k}] must specify frame, z, y, or { origin, normal }.`);
+        }
+        const rCnt = cs.offsets.length;
+        if (rCnt < 1) {
+          throw new Error(`Solid.loft station[${k}] must contain at least 1 ring.`);
+        }
+        if (expectedRingCount < 0) {
+          expectedRingCount = rCnt;
+        } else if (rCnt !== expectedRingCount) {
+          throw new Error(`Solid.loft station[${k}] has ${rCnt} rings, expected ${expectedRingCount} to match station[0].`);
+        }
+        stRingOff.push(ringOff.length);
+        const vBase = stationsXy.length / 2;
+        const nv = Math.floor(cs.xy.length / 2);
+        for (let r = 0; r < rCnt; r++) {
+          const rs = cs.offsets[r];
+          const re = r + 1 < rCnt ? cs.offsets[r + 1] : nv;
+          if (re - rs < 3) {
+            throw new Error(`Solid.loft station[${k}] ring[${r}] has fewer than 3 vertices.`);
+          }
+          ringOff.push(vBase + rs);
+        }
+        for (let i = 0; i < nv * 2; i++) {
+          stationsXy.push(cs.xy[i]);
+        }
+        const f12 = frame.toFlat12();
+        for (let i = 0; i < 12; i++) {
+          framesF64.push(f12[i]);
+        }
+      }
+      const samplesPerRing = Number(o.samplesPerRing ?? o.samples ?? 0);
+      if (!Number.isFinite(samplesPerRing) || samplesPerRing < 0) {
+        throw new Error(`Solid.loft samplesPerRing must be a finite integer >= 0 (got ${String(o.samplesPerRing ?? o.samples)}).`);
+      }
+      const flags = closed ? 1 : 0;
+      const out = callMeshOut((a, outV, outT, counts) => {
+        const sXyIn = a.f64In(stationsXy);
+        const roIn = a.u32In(ringOff);
+        const sroIn = a.u32In(stRingOff);
+        const frIn = a.f64In(framesF64);
+        return ex.poly_loft_3d(
+          sXyIn.ptr, sXyIn.len, roIn.ptr, roIn.len, sroIn.ptr, sroIn.len, frIn.ptr, frIn.len,
+          samplesPerRing >>> 0, flags >>> 0,
+          outV.ptr, outV.len, outT.ptr, outT.len, counts.ptr, counts.len,
+        );
+      }, Math.max(1024, stationsXy.length * 3), Math.max(1024, stationsXy.length * 6));
+      if (out.isEmpty()) {
+        throw new Error('Solid.loft produced an empty mesh (check station profiles and frames).');
+      }
+      return o.meta ? out.withMeta(o.meta) : out;
+    }
+    static pocketHole(fastenerOrOpts = 'pocket_screw_coarse', stockThickMm = 19.05, opts = {}, meta = {}) {
+      const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      const rawT = (stockThickMm === undefined || stockThickMm === null || stockThickMm === '')
+        ? 19.05
+        : _poParseLen(stockThickMm, 'Solid.pocketHole stockThickMm', { allowZero: false });
+      const t = Math.max(6, rawT);
+      const optLen = (val, fallback, label, allowZero = false) => {
+        if (val === undefined || val === null || val === '') return fallback;
+        if (typeof val === 'string') return _poParseLen(val, `Solid.pocketHole ${label}`, { allowZero });
+        return Number(val);
+      };
+      const pilotDia = optLen(opts.pilotDia, f.pocketPilotMm ?? 4.37, 'pilotDia', false);
+      const boreDia = optLen(opts.boreDia, f.pocketBoreMm ?? 9.525, 'boreDia', false);
+      const angleDeg = Math.max(5, Math.min(45, Number(opts.angleDeg ?? f.pocketAngleDeg ?? 15)));
+      if (!(Number.isFinite(pilotDia) && pilotDia > 0)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.pocketHole pilotDia must be finite and > 0 (got ${JSON.stringify(pilotDia)}).`);
+      }
+      if (!(Number.isFinite(boreDia) && boreDia > pilotDia)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.pocketHole boreDia (${boreDia}) must be > pilotDia (${pilotDia}).`);
+      }
+      const rPilot = pilotDia * 0.5;
+      const rBore = boreDia * 0.5;
+      const pilotLen = Math.max(2, optLen(opts.pilotLen, Math.max(10, t * 0.65), 'pilotLen', false));
+      const boreLen = Math.max(10, optLen(opts.boreLen, Math.max(45, t * 2.8), 'boreLen', false));
+      const extraBot = Math.max(0, optLen(opts.extraBot, 2.0, 'extraBot', true));
+      const segs = Math.max(12, Math.round(Number(opts.segs ?? 24)));
+      const pts = [
+        [0, -extraBot],
+        [rPilot, -extraBot],
+        [rPilot, pilotLen],
+        [rBore, pilotLen],
+        [rBore, pilotLen + boreLen],
+        [0, pilotLen + boreLen],
+      ];
+      let cutter = CrossSection.from(pts).revolve(segs, 360);
+      if (opts.tilt !== false) {
+        // Revolve builds along +Y; tilt -(90 - angleDeg) around Z so bore rises along (+cos a, +sin a, 0) and pilot exits toward -X.
+        cutter = cutter.rotateZ(-(90 - angleDeg));
+      }
+      return cutter.withMeta(meta);
+    }
     static counterboreHole(fastenerOrOpts, depth, opts = {}, meta = {}) {
       const f = _polyResolveFastener(Catalog, fastenerOrOpts);
       const d = Math.max(0.5, Number(depth) || 10);
@@ -520,6 +969,9 @@ export function createPolyApi(ex, Catalog = null) {
     }
     static countersinkHole(fastenerOrOpts, depth, opts = {}, meta = {}) {
       const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      if (opts.cskAngleDeg === undefined && Number(f.cskAngleDeg) >= 170) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Fastener "${f.name || fastenerOrOpts}" has a flat washer head (cskAngleDeg=${f.cskAngleDeg}) — use Solid.counterboreHole() or Solid.pocketHole() instead of countersinkHole().`);
+      }
       const d = Math.max(0.5, Number(depth) || 10);
       const rShaft = Math.max(0.2, Number(opts.shaftDia ?? f.clearanceMm ?? (f.nominalMm * 1.12)) * 0.5);
       const rCsk = Math.max(rShaft + 0.15, Number(opts.cskDia ?? f.cskDiaMm ?? (rShaft * 3.6)) * 0.5);
@@ -539,6 +991,9 @@ export function createPolyApi(ex, Catalog = null) {
     }
     static heatSetBoss(fastenerOrOpts, height, opts = {}, meta = {}) {
       const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      if (opts.id === undefined && !(Number(f.insertOdMm) > 0)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Fastener "${f.name || fastenerOrOpts}" has no heat-set insert dimensions (insertOdMm=${f.insertOdMm ?? 0}). Pass explicit opts.id or use a metric/SAE threaded insert fastener.`);
+      }
       const h = Math.max(1.0, Number(height) || 6);
       const rIn = Math.max(0.4, Number(opts.id ?? f.insertOdMm ?? 4.6) * 0.5);
       const wallT = Math.max(0.8, Number(opts.wallThick ?? 1.8));
@@ -560,6 +1015,9 @@ export function createPolyApi(ex, Catalog = null) {
     }
     static hexNutPocket(fastenerOrOpts, depth, opts = {}, meta = {}) {
       const f = _polyResolveFastener(Catalog, fastenerOrOpts);
+      if (opts.af === undefined && !(Number(f.hexNutAfMm) > 0)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Fastener "${f.name || fastenerOrOpts}" has no hex nut dimensions (hexNutAfMm=${f.hexNutAfMm ?? 0}). Pass explicit opts.af or use a machine bolt/nut fastener.`);
+      }
       const af = Math.max(1.0, Number(opts.af ?? f.hexNutAfMm ?? 5.7));
       const d = Math.max(0.4, Number(depth ?? f.hexNutThickMm ?? 2.6));
       const rCorner = af / Math.sqrt(3);
@@ -745,7 +1203,7 @@ export function createPolyApi(ex, Catalog = null) {
       const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
       const len = Math.hypot(dx, dy, dz);
       if (!(Number.isFinite(len) && len > 1e-6)) {
-        throw new Error(`Solid.beamBetween requires distinct endpoints (len=${len}, p0=[${p0}], p1=[${p1}]).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.beamBetween requires distinct endpoints (len=${len}, p0=[${p0}], p1=[${p1}]).`);
       }
       const s = Solid.miteredPrism(w, h, wallT, len, startDeg, endDeg, meta);
       const ux = dx / len, uy = dy / len, uz = dz / len;
@@ -786,40 +1244,40 @@ export function createPolyApi(ex, Catalog = null) {
     }
     static wallWithCutouts(width, height, thickness, cutouts = [], meta = {}) {
       if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 && Number.isFinite(thickness) && thickness > 0)) {
-        throw new Error(`Solid.wallWithCutouts requires positive width, height, and thickness (got ${width}, ${height}, ${thickness}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts requires positive width, height, and thickness (got ${width}, ${height}, ${thickness}).`);
       }
       let profile = CrossSection.rect(width, height, true).translate(0, height * 0.5);
       for (let i = 0; i < cutouts.length; i++) {
         const c = cutouts[i];
         if (!c || typeof c !== 'object') {
-          throw new Error(`Solid.wallWithCutouts cutout[${i}] must be an object.`);
+          throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] must be an object.`);
         }
         let hole;
         if (c.type === 'circle') {
           if (!(Number.isFinite(c.r) && c.r > 0)) {
-            throw new Error(`Solid.wallWithCutouts cutout[${i}] (circle) requires r > 0 (got ${c.r}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] (circle) requires r > 0 (got ${c.r}).`);
           }
           hole = CrossSection.circle(c.r, c.segs || 24);
         } else if (c.type === 'teardrop') {
           if (!(Number.isFinite(c.r) && c.r > 0)) {
-            throw new Error(`Solid.wallWithCutouts cutout[${i}] (teardrop) requires r > 0 (got ${c.r}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] (teardrop) requires r > 0 (got ${c.r}).`);
           }
           hole = CrossSection.teardrop(c.r, c.overhangDeg ?? 45, c.segs || 24);
         } else if (c.type === 'roundedRect') {
           if (!(Number.isFinite(c.w) && c.w > 0 && Number.isFinite(c.h) && c.h > 0)) {
-            throw new Error(`Solid.wallWithCutouts cutout[${i}] (roundedRect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] (roundedRect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
           }
           hole = CrossSection.roundedRect(c.w, c.h, c.r ?? Math.min(c.w, c.h) * 0.2, c.segs || 5, true);
         } else if (c.type === 'slot') {
           const slen = c.len ?? c.w;
           const swid = c.width ?? c.h;
           if (!(Number.isFinite(slen) && slen > 0 && Number.isFinite(swid) && swid > 0)) {
-            throw new Error(`Solid.wallWithCutouts cutout[${i}] (slot) requires positive len/w and width/h (got len=${slen}, width=${swid}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] (slot) requires positive len/w and width/h (got len=${slen}, width=${swid}).`);
           }
           hole = CrossSection.slot(slen, swid, c.segs || 8);
         } else {
           if (!(Number.isFinite(c.w) && c.w > 0 && Number.isFinite(c.h) && c.h > 0)) {
-            throw new Error(`Solid.wallWithCutouts cutout[${i}] (rect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts cutout[${i}] (rect) requires w > 0 and h > 0 (got w=${c.w}, h=${c.h}).`);
           }
           hole = CrossSection.rect(c.w, c.h, true);
         }
@@ -930,18 +1388,124 @@ export function createPolyApi(ex, Catalog = null) {
       }
       return new Solid(v, t, this);
     }
+    transform(mat4) {
+      if (!(Array.isArray(mat4) || ArrayBuffer.isView(mat4)) || mat4.length !== 16) {
+        throw new Error('Solid.transform expects a 16-element row-major affine matrix.');
+      }
+      for (let i = 0; i < 16; i++) {
+        if (typeof mat4[i] !== 'number' || !Number.isFinite(mat4[i])) {
+          throw new Error(`Solid.transform: matrix entry [${i}] must be a finite number.`);
+        }
+      }
+      const v = this.verts.slice();
+      const m0 = mat4[0], m1 = mat4[1], m2 = mat4[2], m3 = mat4[3];
+      const m4 = mat4[4], m5 = mat4[5], m6 = mat4[6], m7 = mat4[7];
+      const m8 = mat4[8], m9 = mat4[9], m10 = mat4[10], m11 = mat4[11];
+      for (let i = 0; i < v.length; i += 3) {
+        const x = v[i], y = v[i + 1], z = v[i + 2];
+        v[i] = m0 * x + m1 * y + m2 * z + m3;
+        v[i + 1] = m4 * x + m5 * y + m6 * z + m7;
+        v[i + 2] = m8 * x + m9 * y + m10 * z + m11;
+      }
+      const t = this.tris.slice();
+      if (mat4Det3(mat4) < 0) {
+        for (let i = 0; i < t.length; i += 3) {
+          const tmp = t[i + 1];
+          t[i + 1] = t[i + 2];
+          t[i + 2] = tmp;
+        }
+      }
+      return new Solid(v, t, this);
+    }
+    mirror(plane = 'x') {
+      return this.transform(_poMirrorMatrix(plane));
+    }
+    linearPattern(count, step, opts = {}) {
+      _poCheckCount(count, 'Solid.linearPattern count');
+      const [dx, dy, dz] = _poParsePt3(step, 'Solid.linearPattern step');
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const copies = [];
+      for (let i = 0; i < count; i++) {
+        copies.push(this.translate(dx * i, dy * i, dz * i));
+      }
+      if (o.asArray === true) return copies;
+      return Solid.unionAll(copies, mergeSolidMeta(this, o.meta));
+    }
+    circularPattern(count, opts = {}) {
+      _poCheckCount(count, 'Solid.circularPattern count');
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const radius = o.radius !== undefined && o.radius !== null && o.radius !== ''
+        ? _poParseSignedLen(o.radius, 'Solid.circularPattern radius')
+        : 0;
+      const axis = _poParseAxis3(o.axis ?? 'y', 'Solid.circularPattern axis');
+      const center = o.center !== undefined && o.center !== null
+        ? _poParsePt3(o.center, 'Solid.circularPattern center')
+        : [0, 0, 0];
+      const startDeg = Number(o.startDeg ?? 0);
+      const spanDeg = Number(o.spanDeg ?? 360);
+      if (!Number.isFinite(startDeg) || !Number.isFinite(spanDeg)) {
+        throw new Error('Solid.circularPattern startDeg and spanDeg must be finite numbers.');
+      }
+      const rotate = o.rotate !== false;
+      const angleStep = Math.abs(spanDeg - 360) < 1e-6
+        ? 360 / count
+        : (count > 1 ? spanDeg / (count - 1) : 0);
+      const ref = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1];
+      const rDot = ref[0] * axis[0] + ref[1] * axis[1] + ref[2] * axis[2];
+      const rvx = ref[0] - rDot * axis[0];
+      const rvy = ref[1] - rDot * axis[1];
+      const rvz = ref[2] - rDot * axis[2];
+      const rvLen = Math.hypot(rvx, rvy, rvz);
+      const rv = [rvx / rvLen, rvy / rvLen, rvz / rvLen];
+      const bbCenter = (!rotate && radius === 0) ? this.bbox().center : [0, 0, 0];
+      const tToCenter = mat4Translation(center[0], center[1], center[2]);
+      const tFromCenter = mat4Translation(-center[0], -center[1], -center[2]);
+      const tRadius = radius !== 0 ? mat4Translation(radius * rv[0], radius * rv[1], radius * rv[2]) : null;
+      const copies = [];
+      for (let i = 0; i < count; i++) {
+        const deg = startDeg + angleStep * i;
+        const rotMat = mat4RotationAxisAngle(axis, deg);
+        if (rotate) {
+          const mat = tRadius
+            ? mat4Mul(tToCenter, mat4Mul(rotMat, tRadius))
+            : mat4Mul(tToCenter, mat4Mul(rotMat, tFromCenter));
+          copies.push(this.transform(mat));
+        } else {
+          const ox = radius !== 0 ? radius * rv[0] : bbCenter[0] - center[0];
+          const oy = radius !== 0 ? radius * rv[1] : bbCenter[1] - center[1];
+          const oz = radius !== 0 ? radius * rv[2] : bbCenter[2] - center[2];
+          const rdx = rotMat[0] * ox + rotMat[1] * oy + rotMat[2] * oz;
+          const rdy = rotMat[4] * ox + rotMat[5] * oy + rotMat[6] * oz;
+          const rdz = rotMat[8] * ox + rotMat[9] * oy + rotMat[10] * oz;
+          if (radius !== 0) {
+            copies.push(this.translate(center[0] + rdx, center[1] + rdy, center[2] + rdz));
+          } else {
+            copies.push(this.translate(
+              center[0] + rdx - bbCenter[0],
+              center[1] + rdy - bbCenter[1],
+              center[2] + rdz - bbCenter[2],
+            ));
+          }
+        }
+      }
+      if (o.asArray === true) return copies;
+      return Solid.unionAll(copies, mergeSolidMeta(this, o.meta));
+    }
+    faceFrame(face = 'top') {
+      return Frame3D.fromFace(this, face);
+    }
     isEmpty() {
       return !this.tris || this.tris.length === 0;
     }
     boolean(op, other, meta = null) {
       if (!other || !other.verts || !other.tris) {
-        throw new Error('Solid.boolean expects another Solid instance.');
+        throw new ForgeError('INPUT_INVALID_PARAM', 'Solid.boolean expects another Solid instance.');
       }
       let opCode;
       if (op === 0 || op === 'union') opCode = 0;
       else if (op === 1 || op === 'subtract' || op === 'difference') opCode = 1;
       else if (op === 2 || op === 'intersect' || op === 'intersection') opCode = 2;
-      else throw new Error(`Unknown Solid boolean op "${op}". Use union, subtract, or intersect.`);
+      else throw new ForgeError('INPUT_INVALID_PARAM', `Unknown Solid boolean op "${op}". Use union, subtract, or intersect.`, { validOptions: ['union', 'subtract', 'intersect'] });
       const initV = Math.max(4096 * 3, (this.verts.length + other.verts.length) * 2);
       const initT = Math.max(8192 * 3, (this.tris.length + other.tris.length) * 2);
       const out = callMeshOut((a, outV, outT, counts) => {
@@ -980,7 +1544,7 @@ export function createPolyApi(ex, Catalog = null) {
     chamfer(distance, opts = {}) {
       const dist = Number(distance);
       if (!Number.isFinite(dist) || dist < 0) {
-        throw new Error(`Solid.chamfer requires a finite non-negative distance (got ${distance}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.chamfer requires a finite non-negative distance (got ${distance}).`);
       }
       if (this.isEmpty() || dist <= 1e-9) {
         const cloned = new Solid(this.verts.slice(), this.tris.slice(), mergeSolidMeta(this, opts.meta));
@@ -995,7 +1559,7 @@ export function createPolyApi(ex, Catalog = null) {
       const filtStr = String(opts.edgeFilter || 'all').toLowerCase();
       const filtMap = { all: 0, convex: 1, concave: 2, top: 3, bottom: 4, vertical: 5, horizontal: 6 };
       if (!Object.prototype.hasOwnProperty.call(filtMap, filtStr)) {
-        throw new Error(`Unknown Solid.chamfer edgeFilter "${opts.edgeFilter}". Valid filters: ${Object.keys(filtMap).join(', ')}.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Unknown Solid.chamfer edgeFilter "${opts.edgeFilter}". Valid filters: ${Object.keys(filtMap).join(', ')}.`, { validOptions: Object.keys(filtMap) });
       }
       const filtCode = filtMap[filtStr];
       const flags = opts.clamp === false ? 0 : 1;
@@ -1048,7 +1612,7 @@ export function createPolyApi(ex, Catalog = null) {
     shell(thickness, opts = {}) {
       const rawT = Number(thickness);
       if (!Number.isFinite(rawT)) {
-        throw new Error(`Solid.shell requires a finite thickness (got ${thickness}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Solid.shell requires a finite thickness (got ${thickness}).`);
       }
       const outward = opts.outward !== undefined ? Boolean(opts.outward) : rawT < 0;
       const signedT = outward ? -Math.abs(rawT) : Math.abs(rawT);
@@ -1692,7 +2256,7 @@ export function createPolyApi(ex, Catalog = null) {
     const allowHoles = opts.allowHoles ?? true;
     const title = opts.title ?? 'Polygon Nesting Cut Map';
     if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
-      throw new Error(`nestPolygons usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `nestPolygons usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
     }
 
     const toCsWithHoles = (rawShape, holes) => {
@@ -1712,8 +2276,10 @@ export function createPolyApi(ex, Catalog = null) {
     for (let i = 0; i < (items || []).length; i++) {
       const it = items[i];
       const lbl = (it && typeof it === 'object') ? (it.label ?? it.name ?? `Part ${i + 1}`) : `Part ${i + 1}`;
-      const geomErr = () => new Error(
+      const geomErr = () => new ForgeError(
+        'INPUT_INVALID_PARAM',
         `nestPolygons item[${i}] ("${lbl}") has no valid geometry (expected rings, outer/polygon/profile [+ holes], crossSection, or w/h).`,
+        { target: lbl },
       );
       if (!it || typeof it !== 'object') {
         throw geomErr();
@@ -1741,7 +2307,7 @@ export function createPolyApi(ex, Catalog = null) {
       const rawQty = it.qty ?? it.count ?? 1;
       const qty = Number(rawQty);
       if (!Number.isInteger(qty) || qty < 1) {
-        throw new Error(`nestPolygons item[${i}] ("${lbl}") qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `nestPolygons item[${i}] ("${lbl}") qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`, { target: lbl });
       }
       const rSteps = Math.max(1, Math.min(36, Math.round(it.rotationSteps ?? (it.allowRotate === false ? 1 : defaultRotSteps))));
       for (let q = 0; q < qty; q++) {
@@ -1787,7 +2353,7 @@ export function createPolyApi(ex, Catalog = null) {
         }
       }
       if (ringOff.length === partRingOff[partRingOff.length - 1]) {
-        throw new Error(`nestPolygons item "${expanded[i].label}" has no valid polygon rings.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `nestPolygons item "${expanded[i].label}" has no valid polygon rings.`, { target: expanded[i].label });
       }
       void vBase;
     }
@@ -1805,7 +2371,7 @@ export function createPolyApi(ex, Catalog = null) {
         sheetW, sheetH, kerf, margin, modeFlags >>> 0,
         outP.ptr, outP.len, outS.ptr, outS.len,
       ) >>> 0;
-      if (ok !== 1) throw new Error('nestPolygons failed (check polygon dimensions against usable sheet size).');
+      if (ok !== 1) throw new ForgeError('INPUT_INVALID_PARAM', 'nestPolygons failed (check polygon dimensions against usable sheet size).');
       const pl = outP.read();
       const s = outS.read();
       const sheetsUsed = Math.round(s[0]);
@@ -1898,6 +2464,10 @@ export function createPolyApi(ex, Catalog = null) {
     deviation,
     CrossSection,
     Solid,
+    Frame3D,
+    Workplane,
+    Port,
+    pathFillet3D,
     writeDXF2D,
     nestPolygons,
   };

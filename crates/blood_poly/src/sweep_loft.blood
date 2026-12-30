@@ -1,0 +1,1192 @@
+// 3D watertight manifold sweep (Bishop parallel transport + miter corners) and multi-station loft builders.
+// All meshes are right-handed Y-up with CCW outward triangle winding (positive signed volume).
+namespace blood_poly
+
+priv fn sl_push_v3(mut verts: Vec<f64>, x: f64, y: f64, z: f64) -> u32 {
+    let id: u32 = (verts.len() / 3).to_u32()
+    verts.push(x)
+    verts.push(y)
+    verts.push(z)
+    id
+}
+
+priv fn sl_push_tri(mut tris: Vec<u32>, a: u32, b: u32, c: u32) {
+    if a == b || b == c || c == a { return }
+    tris.push(a)
+    tris.push(b)
+    tris.push(c)
+}
+
+priv fn sl_edge_key(u: u32, v: u32) -> u64 {
+    (u.to_u64() << 32u64) | v.to_u64()
+}
+
+priv fn sl_dc_inc(mut dc: Map<u64, u32>, u: u32, v: u32) {
+    let k: u64 = sl_edge_key(u, v)
+    dc.insert(k, (dc.lookup(k) ?? 0u32) + 1u32)
+}
+
+priv fn sl_dc_dec(mut dc: Map<u64, u32>, u: u32, v: u32) {
+    let k: u64 = sl_edge_key(u, v)
+    let c: u32 = dc.lookup(k) ?? 0u32
+    if c > 1u32 {
+        dc.insert(k, c - 1u32)
+    } else if c == 1u32 {
+        let _ = dc.remove(k)
+    }
+}
+
+priv fn sl_dot(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64 {
+    ax * bx + ay * by + az * bz
+}
+
+priv fn sl_cross(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> (f64, f64, f64) {
+    (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+}
+
+priv fn sl_len(x: f64, y: f64, z: f64) -> f64 {
+    std.f64.sqrt(x * x + y * y + z * z)
+}
+
+priv fn sl_norm(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let l: f64 = sl_len(x, y, z)
+    if l <= 1e-12 { return (0.0, 0.0, 0.0) }
+    (x / l, y / l, z / l)
+}
+
+// Rotates v around unit axis k by angle (radians) via Rodrigues formula.
+priv fn sl_rot_axis(
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    kx: f64,
+    ky: f64,
+    kz: f64,
+    cos_a: f64,
+    sin_a: f64,
+) -> (f64, f64, f64) {
+    let (kvx, kvy, kvz) = sl_cross(kx, ky, kz, vx, vy, vz)
+    let kv: f64 = sl_dot(kx, ky, kz, vx, vy, vz)
+    let omc: f64 = 1.0 - cos_a
+    (
+        vx * cos_a + kvx * sin_a + kx * kv * omc,
+        vy * cos_a + kvy * sin_a + ky * kv * omc,
+        vz * cos_a + kvz * sin_a + kz * kv * omc,
+    )
+}
+
+// Minimal-rotation parallel transport of vector v from unit tangent t0 to unit tangent t1.
+priv fn sl_transport(
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    t0x: f64,
+    t0y: f64,
+    t0z: f64,
+    t1x: f64,
+    t1y: f64,
+    t1z: f64,
+) -> (f64, f64, f64) {
+    let (cx, cy, cz) = sl_cross(t0x, t0y, t0z, t1x, t1y, t1z)
+    let sin_a: f64 = sl_len(cx, cy, cz)
+    let cos_a: f64 = std.f64.clamp(sl_dot(t0x, t0y, t0z, t1x, t1y, t1z), -1.0, 1.0)
+    if sin_a < 1e-10 {
+        if cos_a < 0.0 {
+            let rx: f64 = if std.f64.abs(t0x) < 0.9 { 1.0 } else { 0.0 }
+            let ry: f64 = if std.f64.abs(t0x) < 0.9 { 0.0 } else { 1.0 }
+            let d: f64 = rx * t0x + ry * t0y
+            let (ax, ay, az) = sl_norm(rx - d * t0x, ry - d * t0y, -d * t0z)
+            return sl_rot_axis(vx, vy, vz, ax, ay, az, -1.0, 0.0)
+        }
+        return (vx, vy, vz)
+    }
+    sl_rot_axis(vx, vy, vz, cx / sin_a, cy / sin_a, cz / sin_a, cos_a, sin_a)
+}
+
+// Re-orthonormalizes frame V against unit tangent T and returns right-handed (U, V) with U x V = +T.
+priv fn sl_ortho_uv(
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    tx: f64,
+    ty: f64,
+    tz: f64,
+) -> (f64, f64, f64, f64, f64, f64) {
+    let d: f64 = sl_dot(vx, vy, vz, tx, ty, tz)
+    let (nvx, nvy, nvz) = sl_norm(vx - d * tx, vy - d * ty, vz - d * tz)
+    let (ux0, uy0, uz0) = sl_cross(nvx, nvy, nvz, tx, ty, tz)
+    let (nux, nuy, nuz) = sl_norm(ux0, uy0, uz0)
+    (nux, nuy, nuz, nvx, nvy, nvz)
+}
+
+priv fn sl_init_frame(tx: f64, ty: f64, tz: f64) -> (f64, f64, f64, f64, f64, f64) {
+    let ry: f64 = if std.f64.abs(ty) < 0.9 { 1.0 } else { 0.0 }
+    let rx: f64 = if std.f64.abs(ty) < 0.9 { 0.0 } else { 1.0 }
+    sl_ortho_uv(rx, ry, 0.0, tx, ty, tz)
+}
+
+// Splits unmatched cap triangle edges passing through collinear boundary/hole vertices dropped by earcut.
+priv fn sl_split_cap_tjunctions(coords: [f64], holes: [u32], mut cap_tris: Vec<u32>) {
+    let nv: u64 = coords.len() / 2
+    if nv < 4 || cap_tris.len() < 3 { return }
+
+    let dc: Map<u64, u32> = Map.new()
+    let nr: u64 = 1 + holes.len()
+    for r in 0..nr {
+        let s: u64 = if r == 0 { 0 } else { holes[r - 1].to_u64() }
+        let e: u64 = if r < holes.len() { holes[r].to_u64() } else { nv }
+        let rlen: u64 = e - s
+        if rlen < 3 { continue }
+        for k in 0..rlen {
+            let a: u32 = (s + k).to_u32()
+            let b: u32 = (s + ((k + 1) % rlen)).to_u32()
+            sl_dc_inc(mut dc, b, a)
+        }
+    }
+
+    let init_tris: u64 = cap_tris.len() / 3
+    for ti in 0..init_tris {
+        let base: u64 = ti * 3
+        let i0: u32 = cap_tris[base]
+        let i1: u32 = cap_tris[base + 1]
+        let i2: u32 = cap_tris[base + 2]
+        let ax: f64 = coords[i0.to_u64() * 2]
+        let ay: f64 = coords[i0.to_u64() * 2 + 1]
+        let bx: f64 = coords[i1.to_u64() * 2]
+        let by: f64 = coords[i1.to_u64() * 2 + 1]
+        let cx: f64 = coords[i2.to_u64() * 2]
+        let cy: f64 = coords[i2.to_u64() * 2 + 1]
+        let cr: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if cr < 0.0 {
+            cap_tris[base + 1] = i2
+            cap_tris[base + 2] = i1
+            sl_dc_inc(mut dc, i0, i2)
+            sl_dc_inc(mut dc, i2, i1)
+            sl_dc_inc(mut dc, i1, i0)
+        } else if cr > 0.0 {
+            sl_dc_inc(mut dc, i0, i1)
+            sl_dc_inc(mut dc, i1, i2)
+            sl_dc_inc(mut dc, i2, i0)
+        }
+    }
+
+    let pass: u64 = 0
+    while pass < 256 && cap_tris.len() < 100000 {
+        let changed: bool = false
+        let n_tris: u64 = cap_tris.len() / 3
+        let tri_idx: u64 = 0
+        while tri_idx < n_tris && cap_tris.len() < 100000 {
+            let base: u64 = tri_idx * 3
+            let i0: u32 = cap_tris[base]
+            let i1: u32 = cap_tris[base + 1]
+            let i2: u32 = cap_tris[base + 2]
+            let ax0: f64 = coords[i0.to_u64() * 2]
+            let ay0: f64 = coords[i0.to_u64() * 2 + 1]
+            let bx0: f64 = coords[i1.to_u64() * 2]
+            let by0: f64 = coords[i1.to_u64() * 2 + 1]
+            let cx0: f64 = coords[i2.to_u64() * 2]
+            let cy0: f64 = coords[i2.to_u64() * 2 + 1]
+            if (bx0 - ax0) * (cy0 - ay0) - (by0 - ay0) * (cx0 - ax0) <= 0.0 {
+                tri_idx += 1
+                continue
+            }
+            let split_done: bool = false
+            for edge in 0..3 {
+                if split_done { break }
+                let u: u32 = if edge == 0 { i0 } else if edge == 1 { i1 } else { i2 }
+                let v: u32 = if edge == 0 { i1 } else if edge == 1 { i2 } else { i0 }
+                let opp: u32 = if edge == 0 { i2 } else if edge == 1 { i0 } else { i1 }
+                if (dc.lookup(sl_edge_key(v, u)) ?? 0u32) > 0u32 { continue }
+                let ux: f64 = coords[u.to_u64() * 2]
+                let uy: f64 = coords[u.to_u64() * 2 + 1]
+                let vx: f64 = coords[v.to_u64() * 2]
+                let vy: f64 = coords[v.to_u64() * 2 + 1]
+                let ox: f64 = coords[opp.to_u64() * 2]
+                let oy: f64 = coords[opp.to_u64() * 2 + 1]
+                let dx: f64 = vx - ux
+                let dy: f64 = vy - uy
+                let len2: f64 = dx * dx + dy * dy
+                if len2 <= 1e-12 { continue }
+                let tol2: f64 = 1e-10 * std.f64.max(1.0, len2)
+                for w_i in 0..nv {
+                    let w: u32 = w_i.to_u32()
+                    if w == u || w == v || w == opp { continue }
+                    let wx: f64 = coords[w_i * 2]
+                    let wy: f64 = coords[w_i * 2 + 1]
+                    let t: f64 = ((wx - ux) * dx + (wy - uy) * dy) / len2
+                    if t <= 1e-6 || t >= 1.0 - 1e-6 { continue }
+                    let ex: f64 = wx - (ux + t * dx)
+                    let ey: f64 = wy - (uy + t * dy)
+                    if ex * ex + ey * ey <= tol2 {
+                        let cr1: f64 = (wx - ux) * (oy - uy) - (wy - uy) * (ox - ux)
+                        let cr2: f64 = (vx - wx) * (oy - wy) - (vy - wy) * (ox - wx)
+                        if cr1 <= 0.0 || cr2 <= 0.0 { continue }
+                        sl_dc_dec(mut dc, u, v)
+                        sl_dc_inc(mut dc, u, w)
+                        sl_dc_inc(mut dc, w, v)
+                        sl_dc_inc(mut dc, w, opp)
+                        sl_dc_inc(mut dc, opp, w)
+                        cap_tris[base] = u
+                        cap_tris[base + 1] = w
+                        cap_tris[base + 2] = opp
+                        cap_tris.push(w)
+                        cap_tris.push(v)
+                        cap_tris.push(opp)
+                        changed = true
+                        split_done = true
+                        break
+                    }
+                }
+            }
+            tri_idx += 1
+        }
+        if !changed { break }
+        pass += 1
+    }
+}
+
+priv fn sl_group_rings(cs: CrossSection) -> (Vec<bool>, Vec<u64>) {
+    let nr: u64 = cs.offsets.len()
+    let is_outer: Vec<bool> = []
+    let owner: Vec<u64> = []
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        is_outer.push(ring_area_ccw(cs.xy.view_of(), s, e) > 0.0)
+        owner.push(r)
+    }
+    for r in 0..nr {
+        if is_outer[r] { continue }
+        let (s, _e) = cs_ring_bounds(cs, r)
+        let px: f64 = cs.xy[s * 2]
+        let py: f64 = cs.xy[s * 2 + 1]
+        let best_outer: u64 = r
+        let best_area: f64 = std.f64.INFINITY
+        for o in 0..nr {
+            if !is_outer[o] { continue }
+            let (os, oe) = cs_ring_bounds(cs, o)
+            if cs_point_in_ring(cs.xy.view_of(), os, oe, px, py) {
+                let oa: f64 = ring_area_ccw(cs.xy.view_of(), os, oe)
+                if oa < best_area {
+                    best_area = oa
+                    best_outer = o
+                }
+            }
+        }
+        owner[r] = best_outer
+    }
+    (is_outer, owner)
+}
+
+priv fn sl_pt_on_chord(
+    ax: f64, ay: f64,
+    bx: f64, by: f64,
+    px: f64, py: f64,
+    eps2: f64,
+    prev_t: f64,
+) -> (bool, f64) {
+    let dx: f64 = bx - ax
+    let dy: f64 = by - ay
+    let len2: f64 = dx * dx + dy * dy
+    if len2 <= eps2 {
+        let ex: f64 = px - ax
+        let ey: f64 = py - ay
+        return (ex * ex + ey * ey <= eps2, prev_t)
+    }
+    let t: f64 = ((px - ax) * dx + (py - ay) * dy) / len2
+    if t < -1e-9 || t > 1.0 + 1e-9 || t + 1e-9 < prev_t {
+        return (false, prev_t)
+    }
+    let ex: f64 = px - (ax + t * dx)
+    let ey: f64 = py - (ay + t * dy)
+    (ex * ex + ey * ey <= eps2, t)
+}
+
+priv fn sl_cap_col_eps2(coords: [f64]) -> f64 {
+    let nv: u64 = coords.len() / 2
+    if nv == 0 { return 0.0 }
+    let min_x: f64 = coords[0]
+    let max_x: f64 = min_x
+    let min_y: f64 = coords[1]
+    let max_y: f64 = min_y
+    let max_abs: f64 = 0.0
+    for i in 0..nv {
+        let x: f64 = coords[i * 2]
+        let y: f64 = coords[i * 2 + 1]
+        if x < min_x { min_x = x }
+        if x > max_x { max_x = x }
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        let ax: f64 = std.f64.abs(x)
+        let ay: f64 = std.f64.abs(y)
+        if ax > max_abs { max_abs = ax }
+        if ay > max_abs { max_abs = ay }
+    }
+    let span: f64 = std.f64.max(max_x - min_x, max_y - min_y)
+    let eps: f64 = std.f64.max(1e-10 * span, 1e-12 * max_abs)
+    eps * eps
+}
+
+// Collapses near-collinear runs per ring before earcut so floating-point noise on resampled
+// straight edges never emits sliver fans; records skipped vertices per directed edge for exact expansion.
+priv fn sl_simplify_cap_rings(
+    coords: [f64],
+    holes: [u32],
+) -> (Vec<f64>, Vec<u32>, Vec<u32>, Map<u64, u64>, Vec<u32>) {
+    let nv: u64 = coords.len() / 2
+    let eps2: f64 = sl_cap_col_eps2(coords)
+    let simp_coords: Vec<f64> = []
+    let simp_holes: Vec<u32> = []
+    let simp_map: Vec<u32> = []
+    let skip_map: Map<u64, u64> = Map.new()
+    let skip_verts: Vec<u32> = []
+    let nr: u64 = 1 + holes.len()
+
+    for r in 0..nr {
+        let s: u64 = if r == 0 { 0 } else { holes[r - 1].to_u64() }
+        let e: u64 = if r < holes.len() { holes[r].to_u64() } else { nv }
+        let rlen: u64 = e - s
+        if r > 0 { simp_holes.push((simp_coords.len() / 2).to_u32()) }
+        if rlen < 4 {
+            for v in s..e {
+                simp_coords.push(coords[v * 2])
+                simp_coords.push(coords[v * 2 + 1])
+                simp_map.push(v.to_u32())
+            }
+            continue
+        }
+        // Lexicographically smallest (x, y) is guaranteed to be a true non-collinear corner.
+        let start_k: u64 = 0
+        let sx0: f64 = coords[s * 2]
+        let sy0: f64 = coords[s * 2 + 1]
+        for k in 1..rlen {
+            let x: f64 = coords[(s + k) * 2]
+            let y: f64 = coords[(s + k) * 2 + 1]
+            if x < sx0 || (x == sx0 && y < sy0) {
+                start_k = k
+                sx0 = x
+                sy0 = y
+            }
+        }
+        let kept: Vec<u32> = [(s + start_k).to_u32()]
+        let anchor_off: u64 = 0
+        let last_ok: bool = true
+        let local_edges: Vec<u64> = []
+        let local_vals: Vec<u64> = []
+        let local_skips: Vec<u32> = []
+        for off in 2..=rlen {
+            let a_idx: u64 = s + ((start_k + anchor_off) % rlen)
+            let b_idx: u64 = s + ((start_k + off) % rlen)
+            let ax: f64 = coords[a_idx * 2]
+            let ay: f64 = coords[a_idx * 2 + 1]
+            let bx: f64 = coords[b_idx * 2]
+            let by: f64 = coords[b_idx * 2 + 1]
+            let prev_t: f64 = 0.0
+            let all_ok: bool = for m_off in (anchor_off + 1)..off {
+                let m_idx: u64 = s + ((start_k + m_off) % rlen)
+                let (ok, nt) = sl_pt_on_chord(
+                    ax, ay, bx, by,
+                    coords[m_idx * 2], coords[m_idx * 2 + 1],
+                    eps2, prev_t,
+                )
+                if !ok { break false }
+                prev_t = nt
+            } else {
+                true
+            }
+            last_ok = all_ok
+            if !all_ok {
+                let p_off: u64 = off - 1
+                let p_idx: u64 = s + ((start_k + p_off) % rlen)
+                let n_skip: u64 = p_off - (anchor_off + 1)
+                if n_skip > 0 {
+                    let sk_s: u64 = skip_verts.len() + local_skips.len()
+                    for m_off in (anchor_off + 1)..p_off {
+                        local_skips.push((s + ((start_k + m_off) % rlen)).to_u32())
+                    }
+                    local_edges.push(sl_edge_key(a_idx.to_u32(), p_idx.to_u32()))
+                    local_vals.push((sk_s << 32u64) | n_skip)
+                }
+                kept.push(p_idx.to_u32())
+                anchor_off = p_off
+            }
+        }
+        if last_ok {
+            let a_idx: u64 = s + ((start_k + anchor_off) % rlen)
+            let b_idx: u64 = s + start_k
+            let n_skip: u64 = rlen - (anchor_off + 1)
+            if n_skip > 0 {
+                let sk_s: u64 = skip_verts.len() + local_skips.len()
+                for m_off in (anchor_off + 1)..rlen {
+                    local_skips.push((s + ((start_k + m_off) % rlen)).to_u32())
+                }
+                local_edges.push(sl_edge_key(a_idx.to_u32(), b_idx.to_u32()))
+                local_vals.push((sk_s << 32u64) | n_skip)
+            }
+        }
+        if kept.len() >= 3 {
+            for j in 0..kept.len() {
+                let v: u64 = kept[j].to_u64()
+                simp_coords.push(coords[v * 2])
+                simp_coords.push(coords[v * 2 + 1])
+                simp_map.push(kept[j])
+            }
+            for j in 0..local_skips.len() { skip_verts.push(local_skips[j]) }
+            for j in 0..local_edges.len() { skip_map.insert(local_edges[j], local_vals[j]) }
+        } else {
+            for v in s..e {
+                simp_coords.push(coords[v * 2])
+                simp_coords.push(coords[v * 2 + 1])
+                simp_map.push(v.to_u32())
+            }
+        }
+    }
+    (simp_coords, simp_holes, simp_map, skip_map, skip_verts)
+}
+
+priv fn sl_expand_skipped_edges(skip_map: Map<u64, u64>, skip_verts: [u32], mut cap: Vec<u32>) {
+    let ti: u64 = 0
+    while ti < cap.len() / 3 {
+        let base: u64 = ti * 3
+        let i0: u32 = cap[base]
+        let i1: u32 = cap[base + 1]
+        let i2: u32 = cap[base + 2]
+        let split_done: bool = for edge in 0..3 {
+            let u: u32 = if edge == 0 { i0 } else if edge == 1 { i1 } else { i2 }
+            let v: u32 = if edge == 0 { i1 } else if edge == 1 { i2 } else { i0 }
+            let opp: u32 = if edge == 0 { i2 } else if edge == 1 { i0 } else { i1 }
+            let .Some(packed) = skip_map.lookup(sl_edge_key(u, v)) else { continue }
+            let sk_s: u64 = packed >> 32u64
+            let sk_n: u64 = packed & 0xFFFF_FFFFu64
+            let prev: u32 = u
+            for j in 0..sk_n {
+                let w: u32 = skip_verts[sk_s + j]
+                if j == 0 {
+                    cap[base] = prev
+                    cap[base + 1] = w
+                    cap[base + 2] = opp
+                } else {
+                    cap.push(prev)
+                    cap.push(w)
+                    cap.push(opp)
+                }
+                prev = w
+            }
+            cap.push(prev)
+            cap.push(v)
+            cap.push(opp)
+            break true
+        } else {
+            false
+        }
+        if !split_done {
+            ti += 1
+        }
+    }
+}
+
+// Emits start cap (reversed -> -T0) and/or end cap (CCW -> +T_end) for a 2D CrossSection.
+priv fn sl_emit_cs_caps(
+    cs: CrossSection,
+    start_base: u32,
+    end_base: u32,
+    emit_start: bool,
+    emit_end: bool,
+    mut tris: Vec<u32>,
+) {
+    let nr: u64 = cs.offsets.len()
+    let (is_outer, owner) = sl_group_rings(cs)
+    for o in 0..nr {
+        if !is_outer[o] { continue }
+        let coords: Vec<f64> = []
+        let holes: Vec<u32> = []
+        let map_idx: Vec<u32> = []
+        let (os, oe) = cs_ring_bounds(cs, o)
+        for v in os..oe {
+            coords.push(cs.xy[v * 2])
+            coords.push(cs.xy[v * 2 + 1])
+            map_idx.push(v.to_u32())
+        }
+        for r in 0..nr {
+            if is_outer[r] || owner[r] != o { continue }
+            holes.push((coords.len() / 2).to_u32())
+            let (hs, he) = cs_ring_bounds(cs, r)
+            for v in hs..he {
+                coords.push(cs.xy[v * 2])
+                coords.push(cs.xy[v * 2 + 1])
+                map_idx.push(v.to_u32())
+            }
+        }
+        let (simp_coords, simp_holes, simp_map, skip_map, skip_verts) = sl_simplify_cap_rings(coords.view_of(), holes.view_of())
+        let cap: Vec<u32> = earcut(simp_coords.view_of(), simp_holes.view_of(), 2u32)
+        sl_split_cap_tjunctions(simp_coords.view_of(), simp_holes.view_of(), mut cap)
+        if skip_map.len() > 0 {
+            let nt: u64 = cap.len() / 3
+            for t in 0..nt {
+                let b: u64 = t * 3
+                let i0: u32 = cap[b]
+                let i1: u32 = cap[b + 1]
+                let i2: u32 = cap[b + 2]
+                let ax: f64 = simp_coords[i0.to_u64() * 2]
+                let ay: f64 = simp_coords[i0.to_u64() * 2 + 1]
+                let bx: f64 = simp_coords[i1.to_u64() * 2]
+                let by: f64 = simp_coords[i1.to_u64() * 2 + 1]
+                let cx: f64 = simp_coords[i2.to_u64() * 2]
+                let cy: f64 = simp_coords[i2.to_u64() * 2 + 1]
+                if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0.0 {
+                    cap[b + 1] = i2
+                    cap[b + 2] = i1
+                }
+            }
+            for i in 0..cap.len() { cap[i] = simp_map[cap[i].to_u64()] }
+            sl_expand_skipped_edges(skip_map, skip_verts.view_of(), mut cap)
+            sl_split_cap_tjunctions(coords.view_of(), holes.view_of(), mut cap)
+        } else {
+            for i in 0..cap.len() { cap[i] = simp_map[cap[i].to_u64()] }
+        }
+        let k: u64 = 0
+        while k + 2 < cap.len() {
+            let a: u32 = map_idx[cap[k].to_u64()]
+            let b: u32 = map_idx[cap[k + 1].to_u64()]
+            let c: u32 = map_idx[cap[k + 2].to_u64()]
+            let ax: f64 = cs.xy[a.to_u64() * 2]
+            let ay: f64 = cs.xy[a.to_u64() * 2 + 1]
+            let bx: f64 = cs.xy[b.to_u64() * 2]
+            let by: f64 = cs.xy[b.to_u64() * 2 + 1]
+            let cx: f64 = cs.xy[c.to_u64() * 2]
+            let cy: f64 = cs.xy[c.to_u64() * 2 + 1]
+            let cr: f64 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+            if cr > 0.0 {
+                if emit_end { sl_push_tri(mut tris, end_base + a, end_base + b, end_base + c) }
+                if emit_start { sl_push_tri(mut tris, start_base + a, start_base + c, start_base + b) }
+            } else if cr < 0.0 {
+                if emit_end { sl_push_tri(mut tris, end_base + a, end_base + c, end_base + b) }
+                if emit_start { sl_push_tri(mut tris, start_base + a, start_base + b, start_base + c) }
+            }
+            k += 3
+        }
+    }
+}
+
+priv fn sl_dist2_v3(verts: [f64], a: u32, b: u32) -> f64 {
+    let ai: u64 = a.to_u64() * 3
+    let bi: u64 = b.to_u64() * 3
+    let dx: f64 = verts[ai] - verts[bi]
+    let dy: f64 = verts[ai + 1] - verts[bi + 1]
+    let dz: f64 = verts[ai + 2] - verts[bi + 2]
+    dx * dx + dy * dy + dz * dz
+}
+
+priv fn sl_stitch_ring(verts: [f64], base0: u32, base1: u32, r_start: u64, r_len: u64, mut tris: Vec<u32>) {
+    if r_len < 3 { return }
+    for k in 0..r_len {
+        let i0: u32 = (r_start + k).to_u32()
+        let i1: u32 = (r_start + ((k + 1) % r_len)).to_u32()
+        let b0: u32 = base0 + i0
+        let b1: u32 = base0 + i1
+        let t0: u32 = base1 + i0
+        let t1: u32 = base1 + i1
+        if sl_dist2_v3(verts, b0, t1) <= sl_dist2_v3(verts, b1, t0) {
+            sl_push_tri(mut tris, b0, b1, t1)
+            sl_push_tri(mut tris, b0, t1, t0)
+        } else {
+            sl_push_tri(mut tris, b0, b1, t0)
+            sl_push_tri(mut tris, b1, t1, t0)
+        }
+    }
+}
+
+priv fn sl_ensure_positive_volume(verts: [f64], mut tris: Vec<u32>) {
+    let nt: u64 = tris.len() / 3
+    let vol6: f64 = 0.0
+    for t in 0..nt {
+        let a: u64 = tris[t * 3].to_u64() * 3
+        let b: u64 = tris[t * 3 + 1].to_u64() * 3
+        let c: u64 = tris[t * 3 + 2].to_u64() * 3
+        let (bcx, bcy, bcz) = sl_cross(
+            verts[b], verts[b + 1], verts[b + 2],
+            verts[c], verts[c + 1], verts[c + 2],
+        )
+        vol6 += sl_dot(verts[a], verts[a + 1], verts[a + 2], bcx, bcy, bcz)
+    }
+    if vol6 < 0.0 {
+        for t in 0..nt {
+            let tmp: u32 = tris[t * 3 + 1]
+            tris[t * 3 + 1] = tris[t * 3 + 2]
+            tris[t * 3 + 2] = tmp
+        }
+    }
+}
+
+// Sweeps a 2D CrossSection along a 3D polyline path using Bishop parallel transport frames,
+// bisector-plane miter corners, linear twist/scale interpolation, and closed-loop holonomy correction.
+// flags bit 0: closed_loop (no end caps, stitches last station back to station 0).
+pub fn solid_sweep(
+    cs_in: CrossSection,
+    path_xyz: [f64],
+    flags: u32,
+    twist_deg: f64,
+    scale_x: f64,
+    scale_y: f64,
+    miter_limit: f64,
+) -> Mesh {
+    let cs: CrossSection = cs_ensure_winding(cs_in)
+    let nv2: u64 = cs.xy.len() / 2
+    let raw_np: u64 = path_xyz.len() / 3
+    if cs.offsets.len() == 0 || nv2 < 3 || raw_np < 2 { return mesh_empty() }
+
+    let closed_loop: bool = (flags & 1u32) != 0u32
+    let px_arr: Vec<f64> = []
+    let py_arr: Vec<f64> = []
+    let pz_arr: Vec<f64> = []
+    for i in 0..raw_np {
+        let x: f64 = path_xyz[i * 3]
+        let y: f64 = path_xyz[i * 3 + 1]
+        let z: f64 = path_xyz[i * 3 + 2]
+        let keep: bool = true
+        if px_arr.len() > 0 {
+            let prev: u64 = px_arr.len() - 1
+            if sl_len(x - px_arr[prev], y - py_arr[prev], z - pz_arr[prev]) < 1e-9 {
+                keep = false
+            }
+        }
+        if keep {
+            px_arr.push(x)
+            py_arr.push(y)
+            pz_arr.push(z)
+        }
+    }
+    let np: u64 = px_arr.len()
+    if closed_loop {
+        while np >= 2 {
+            let last: u64 = np - 1
+            if sl_len(px_arr[last] - px_arr[0], py_arr[last] - py_arr[0], pz_arr[last] - pz_arr[0]) < 1e-9 {
+                np -= 1
+            } else {
+                break
+            }
+        }
+        if np < 3 { return mesh_empty() }
+    } else if np < 2 {
+        return mesh_empty()
+    }
+
+    let n_seg: u64 = if closed_loop { np } else { np - 1 }
+    let seg_tx: Vec<f64> = []
+    let seg_ty: Vec<f64> = []
+    let seg_tz: Vec<f64> = []
+    let cum_s: Vec<f64> = [0.0]
+    for i in 0..n_seg {
+        let j: u64 = if i + 1 < np { i + 1 } else { 0 }
+        let dx: f64 = px_arr[j] - px_arr[i]
+        let dy: f64 = py_arr[j] - py_arr[i]
+        let dz: f64 = pz_arr[j] - pz_arr[i]
+        let l: f64 = sl_len(dx, dy, dz)
+        if l <= 1e-12 { return mesh_empty() }
+        seg_tx.push(dx / l)
+        seg_ty.push(dy / l)
+        seg_tz.push(dz / l)
+        cum_s.push(cum_s[i] + l)
+    }
+    let total_len: f64 = cum_s[n_seg]
+    if total_len <= 1e-12 { return mesh_empty() }
+
+    // Parallel-transport (Bishop) orthonormal frame (U, V, T) across all segment tangents.
+    let seg_ux: Vec<f64> = []
+    let seg_uy: Vec<f64> = []
+    let seg_uz: Vec<f64> = []
+    let seg_vx: Vec<f64> = []
+    let seg_vy: Vec<f64> = []
+    let seg_vz: Vec<f64> = []
+    let (u0x, u0y, u0z, v0x, v0y, v0z) = sl_init_frame(seg_tx[0], seg_ty[0], seg_tz[0])
+    seg_ux.push(u0x)
+    seg_uy.push(u0y)
+    seg_uz.push(u0z)
+    seg_vx.push(v0x)
+    seg_vy.push(v0y)
+    seg_vz.push(v0z)
+    for i in 1..n_seg {
+        let (tvx, tvy, tvz) = sl_transport(
+            seg_vx[i - 1], seg_vy[i - 1], seg_vz[i - 1],
+            seg_tx[i - 1], seg_ty[i - 1], seg_tz[i - 1],
+            seg_tx[i], seg_ty[i], seg_tz[i],
+        )
+        let (nux, nuy, nuz, nvx, nvy, nvz) = sl_ortho_uv(tvx, tvy, tvz, seg_tx[i], seg_ty[i], seg_tz[i])
+        seg_ux.push(nux)
+        seg_uy.push(nuy)
+        seg_uz.push(nuz)
+        seg_vx.push(nvx)
+        seg_vy.push(nvy)
+        seg_vz.push(nvz)
+    }
+
+    // Closed-loop holonomy angle so end frame aligns smoothly back onto (U0, V0).
+    let hol_rad: f64 = 0.0
+    if closed_loop {
+        let last_s: u64 = n_seg - 1
+        let (tvx, tvy, tvz) = sl_transport(
+            seg_vx[last_s], seg_vy[last_s], seg_vz[last_s],
+            seg_tx[last_s], seg_ty[last_s], seg_tz[last_s],
+            seg_tx[0], seg_ty[0], seg_tz[0],
+        )
+        let (uex, uey, uez, _vex, _vey, _vez) = sl_ortho_uv(tvx, tvy, tvz, seg_tx[0], seg_ty[0], seg_tz[0])
+        hol_rad = std.f64.atan2(
+            sl_dot(uex, uey, uez, v0x, v0y, v0z),
+            sl_dot(uex, uey, uez, u0x, u0y, u0z),
+        )
+    }
+
+    let twist_rad: f64 = twist_deg * std.f64.PI / 180.0
+    let sx_end: f64 = if scale_x <= 0.0 { 1.0 } else { scale_x }
+    let sy_end: f64 = if scale_y <= 0.0 { 1.0 } else { scale_y }
+    let ml_eff: f64 = if miter_limit <= 0.0 { 2.5 } else { std.f64.max(1.0, miter_limit) }
+
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    for i in 0..np {
+        let t: f64 = cum_s[i] / total_len
+        let sx_t: f64 = 1.0 + (sx_end - 1.0) * t
+        let sy_t: f64 = 1.0 + (sy_end - 1.0) * t
+        let ang: f64 = twist_rad * t - hol_rad * t
+        let ca: f64 = if ang == 0.0 { 1.0 } else { std.f64.cos(ang) }
+        let sa: f64 = if ang == 0.0 { 0.0 } else { std.f64.sin(ang) }
+
+        let ox: f64 = px_arr[i]
+        let oy: f64 = py_arr[i]
+        let oz: f64 = pz_arr[i]
+
+        let has_miter: bool = closed_loop || (i > 0 && i + 1 < np)
+        let ux: f64 = 0.0
+        let uy: f64 = 0.0
+        let uz: f64 = 0.0
+        let vx: f64 = 0.0
+        let vy: f64 = 0.0
+        let vz: f64 = 0.0
+        let use_miter_scale: bool = false
+        let bx: f64 = 0.0
+        let by: f64 = 0.0
+        let bz: f64 = 0.0
+        let nx: f64 = 0.0
+        let ny: f64 = 0.0
+        let nz: f64 = 0.0
+        let mscale: f64 = 1.0
+
+        if !has_miter {
+            let si: u64 = if i == 0 { 0 } else { n_seg - 1 }
+            ux = seg_ux[si]
+            uy = seg_uy[si]
+            uz = seg_uz[si]
+            vx = seg_vx[si]
+            vy = seg_vy[si]
+            vz = seg_vz[si]
+        } else {
+            let prev_s: u64 = if i == 0 { n_seg - 1 } else { i - 1 }
+            let next_s: u64 = i
+            let tpx: f64 = seg_tx[prev_s]
+            let tpy: f64 = seg_ty[prev_s]
+            let tpz: f64 = seg_tz[prev_s]
+            let tnx: f64 = seg_tx[next_s]
+            let tny: f64 = seg_ty[next_s]
+            let tnz: f64 = seg_tz[next_s]
+            let sum_l: f64 = sl_len(tpx + tnx, tpy + tny, tpz + tnz)
+            if sum_l < 1e-6 {
+                ux = seg_ux[prev_s]
+                uy = seg_uy[prev_s]
+                uz = seg_uz[prev_s]
+                vx = seg_vx[prev_s]
+                vy = seg_vy[prev_s]
+                vz = seg_vz[prev_s]
+            } else {
+                let tbx: f64 = (tpx + tnx) / sum_l
+                let tby: f64 = (tpy + tny) / sum_l
+                let tbz: f64 = (tpz + tnz) / sum_l
+                let (tvx, tvy, tvz) = sl_transport(
+                    seg_vx[next_s], seg_vy[next_s], seg_vz[next_s],
+                    tnx, tny, tnz,
+                    tbx, tby, tbz,
+                )
+                let (fux, fuy, fuz, fvx, fvy, fvz) = sl_ortho_uv(tvx, tvy, tvz, tbx, tby, tbz)
+                ux = fux
+                uy = fuy
+                uz = fuz
+                vx = fvx
+                vy = fvy
+                vz = fvz
+                let (bcx, bcy, bcz) = sl_cross(tpx, tpy, tpz, tnx, tny, tnz)
+                let bl: f64 = sl_len(bcx, bcy, bcz)
+                if bl >= 1e-8 {
+                    bx = bcx / bl
+                    by = bcy / bl
+                    bz = bcz / bl
+                    let (nix, niy, niz) = sl_cross(bx, by, bz, tbx, tby, tbz)
+                    let (unx, uny, unz) = sl_norm(nix, niy, niz)
+                    nx = unx
+                    ny = uny
+                    nz = unz
+                    let cos_h: f64 = sl_dot(tpx, tpy, tpz, tbx, tby, tbz)
+                    mscale = std.f64.min(ml_eff, 1.0 / std.f64.max(cos_h, 1e-3))
+                    use_miter_scale = true
+                }
+            }
+        }
+
+        let rux: f64 = ux * ca + vx * sa
+        let ruy: f64 = uy * ca + vy * sa
+        let ruz: f64 = uz * ca + vz * sa
+        let rvx: f64 = -ux * sa + vx * ca
+        let rvy: f64 = -uy * sa + vy * ca
+        let rvz: f64 = -uz * sa + vz * ca
+
+        for v in 0..nv2 {
+            let px: f64 = cs.xy[v * 2] * sx_t
+            let py: f64 = cs.xy[v * 2 + 1] * sy_t
+            let wx: f64 = px * rux + py * rvx
+            let wy: f64 = px * ruy + py * rvy
+            let wz: f64 = px * ruz + py * rvz
+            if use_miter_scale {
+                let wb: f64 = sl_dot(wx, wy, wz, bx, by, bz)
+                let wn: f64 = sl_dot(wx, wy, wz, nx, ny, nz) * mscale
+                wx = wb * bx + wn * nx
+                wy = wb * by + wn * ny
+                wz = wb * bz + wn * nz
+            }
+            let _ = sl_push_v3(mut verts, ox + wx, oy + wy, oz + wz)
+        }
+    }
+
+    let nr: u64 = cs.offsets.len()
+    for r in 0..nr {
+        let (s, e) = cs_ring_bounds(cs, r)
+        let rlen: u64 = e - s
+        for i in 0..n_seg {
+            let j: u64 = if i + 1 < np { i + 1 } else { 0 }
+            sl_stitch_ring(verts.view_of(), (i * nv2).to_u32(), (j * nv2).to_u32(), s, rlen, mut tris)
+        }
+    }
+
+    if !closed_loop {
+        sl_emit_cs_caps(cs, 0u32, ((np - 1) * nv2).to_u32(), true, true, mut tris)
+    }
+
+    sl_ensure_positive_volume(verts.view_of(), mut tris)
+    Mesh { verts: verts, tris: tris }
+}
+
+priv fn sl_ring_bounds_flat(ring_off: [u32], total_verts: u64, r: u64) -> (u64, u64) {
+    let s: u64 = ring_off[r].to_u64()
+    let e: u64 = if r + 1 < ring_off.len() { ring_off[r + 1].to_u64() } else { total_verts }
+    (s, e)
+}
+
+priv fn sl_reverse_xy_inplace(mut xy: Vec<f64>, s: u64, e: u64) {
+    if e <= s + 1 { return }
+    let lo: u64 = s
+    let hi: u64 = e - 1
+    while lo < hi {
+        let tx: f64 = xy[lo * 2]
+        let ty: f64 = xy[lo * 2 + 1]
+        xy[lo * 2] = xy[hi * 2]
+        xy[lo * 2 + 1] = xy[hi * 2 + 1]
+        xy[hi * 2] = tx
+        xy[hi * 2 + 1] = ty
+        lo += 1
+        hi -= 1
+    }
+}
+
+priv fn sl_resample_ring_xy(src: [f64], s: u64, e: u64, n_out: u64) -> Vec<f64> {
+    let m: u64 = e - s
+    let out: Vec<f64> = []
+    if m < 3 || n_out < 3 { return out }
+    let cum: Vec<f64> = [0.0]
+    for i in 0..m {
+        let j: u64 = if i + 1 < m { i + 1 } else { 0 }
+        let dx: f64 = src[(s + j) * 2] - src[(s + i) * 2]
+        let dy: f64 = src[(s + j) * 2 + 1] - src[(s + i) * 2 + 1]
+        cum.push(cum[i] + std.f64.hypot(dx, dy))
+    }
+    let perim: f64 = cum[m]
+    if perim <= 1e-12 {
+        let x0: f64 = src[s * 2]
+        let y0: f64 = src[s * 2 + 1]
+        for _k in 0..n_out {
+            out.push(x0)
+            out.push(y0)
+        }
+        return out
+    }
+    let seg: u64 = 0
+    for k in 0..n_out {
+        let dist: f64 = perim * k.to_f64() / n_out.to_f64()
+        while seg + 1 < m && cum[seg + 1] < dist {
+            seg += 1
+        }
+        let j: u64 = if seg + 1 < m { seg + 1 } else { 0 }
+        let seg_len: f64 = cum[seg + 1] - cum[seg]
+        let u: f64 = if seg_len > 1e-12 {
+            std.f64.clamp((dist - cum[seg]) / seg_len, 0.0, 1.0)
+        } else {
+            0.0
+        }
+        let ax: f64 = src[(s + seg) * 2]
+        let ay: f64 = src[(s + seg) * 2 + 1]
+        out.push(ax + u * (src[(s + j) * 2] - ax))
+        out.push(ay + u * (src[(s + j) * 2 + 1] - ay))
+    }
+    out
+}
+
+priv fn sl_best_cyclic_shift(
+    prev_xy: [f64],
+    cur_xy: [f64],
+    frames: [f64],
+    prev_k: u64,
+    cur_k: u64,
+    n_pts: u64,
+) -> u64 {
+    let fb0: u64 = prev_k * 12
+    let p_ux: f64 = frames[fb0 + 3]
+    let p_uy: f64 = frames[fb0 + 4]
+    let p_uz: f64 = frames[fb0 + 5]
+    let p_vx: f64 = frames[fb0 + 6]
+    let p_vy: f64 = frames[fb0 + 7]
+    let p_vz: f64 = frames[fb0 + 8]
+
+    let fb1: u64 = cur_k * 12
+    let c_ux: f64 = frames[fb1 + 3]
+    let c_uy: f64 = frames[fb1 + 4]
+    let c_uz: f64 = frames[fb1 + 5]
+    let c_vx: f64 = frames[fb1 + 6]
+    let c_vy: f64 = frames[fb1 + 7]
+    let c_vz: f64 = frames[fb1 + 8]
+
+    let p3x: Vec<f64> = []
+    let p3y: Vec<f64> = []
+    let p3z: Vec<f64> = []
+    let c3x: Vec<f64> = []
+    let c3y: Vec<f64> = []
+    let c3z: Vec<f64> = []
+    for j in 0..n_pts {
+        let px: f64 = prev_xy[j * 2]
+        let py: f64 = prev_xy[j * 2 + 1]
+        p3x.push(px * p_ux + py * p_vx)
+        p3y.push(px * p_uy + py * p_vy)
+        p3z.push(px * p_uz + py * p_vz)
+        let cx: f64 = cur_xy[j * 2]
+        let cy: f64 = cur_xy[j * 2 + 1]
+        c3x.push(cx * c_ux + cy * c_vx)
+        c3y.push(cx * c_uy + cy * c_vy)
+        c3z.push(cx * c_uz + cy * c_vz)
+    }
+
+    let best_shift: u64 = 0
+    let best_cost: f64 = std.f64.INFINITY
+    for sh in 0..n_pts {
+        let cost: f64 = 0.0
+        for j in 0..n_pts {
+            let idx: u64 = (j + sh) % n_pts
+            let dx: f64 = p3x[j] - c3x[idx]
+            let dy: f64 = p3y[j] - c3y[idx]
+            let dz: f64 = p3z[j] - c3z[idx]
+            cost += dx * dx + dy * dy + dz * dz
+        }
+        if cost < best_cost {
+            best_cost = cost
+            best_shift = sh
+        }
+    }
+    best_shift
+}
+
+// Lofts across K 2D stations positioned by K orthonormal 3D frames [ox,oy,oz, ux,uy,uz, vx,vy,vz, tx,ty,tz].
+// Every station must share the same ring count R >= 1. Resamples mismatched rings uniformly by arc length
+// and aligns consecutive rings by cyclic shift minimizing 3D squared distance to eliminate bowtie twisting.
+// flags bit 0: closed_loop (no end caps, stitches station K-1 back to station 0).
+pub fn solid_loft(
+    stations_xy: [f64],
+    ring_off: [u32],
+    station_ring_off: [u32],
+    frames_f64: [f64],
+    samples_per_ring: u32,
+    flags: u32,
+) -> Mesh {
+    let closed_loop: bool = (flags & 1u32) != 0u32
+    let k_cnt: u64 = station_ring_off.len()
+    let min_k: u64 = if closed_loop { 3 } else { 2 }
+    if k_cnt < min_k || frames_f64.len() < k_cnt * 12 { return mesh_empty() }
+
+    let nr_total: u64 = ring_off.len()
+    let total_verts: u64 = stations_xy.len() / 2
+    if nr_total == 0 || total_verts < 3 { return mesh_empty() }
+
+    let rs0: u64 = station_ring_off[0].to_u64()
+    let re0: u64 = if k_cnt > 1 { station_ring_off[1].to_u64() } else { nr_total }
+    if rs0 > re0 || re0 > nr_total { return mesh_empty() }
+    let r_cnt: u64 = re0 - rs0
+    if r_cnt == 0 { return mesh_empty() }
+
+    for k in 0..k_cnt {
+        let rs: u64 = station_ring_off[k].to_u64()
+        let re: u64 = if k + 1 < k_cnt { station_ring_off[k + 1].to_u64() } else { nr_total }
+        if rs > re || re > nr_total || (re - rs) != r_cnt { return mesh_empty() }
+        for r in 0..r_cnt {
+            let ri: u64 = rs + r
+            let (vs, ve) = sl_ring_bounds_flat(ring_off, total_verts, ri)
+            if vs > ve || ve > total_verts || (ve - vs) < 3 { return mesh_empty() }
+        }
+    }
+
+    // Copy stations_xy so we can enforce even-odd outer CCW / hole CW winding per station in place.
+    let norm_xy: Vec<f64> = []
+    for i in 0..(total_verts * 2) { norm_xy.push(stations_xy[i]) }
+    for k in 0..k_cnt {
+        let rs: u64 = station_ring_off[k].to_u64()
+        let abs_areas: Vec<f64> = []
+        for r in 0..r_cnt {
+            let (vs, ve) = sl_ring_bounds_flat(ring_off, total_verts, rs + r)
+            abs_areas.push(std.f64.abs(ring_area_ccw(norm_xy.view_of(), vs, ve)))
+        }
+        for r in 0..r_cnt {
+            let (vs, ve) = sl_ring_bounds_flat(ring_off, total_verts, rs + r)
+            let (ix, iy) = cs_strict_interior_pt(norm_xy.view_of(), vs, ve)
+            let depth: u32 = 0u32
+            for other in 0..r_cnt {
+                if other == r || abs_areas[other] <= abs_areas[r] + 1e-9 { continue }
+                let (os, oe) = sl_ring_bounds_flat(ring_off, total_verts, rs + other)
+                if cs_point_in_ring(norm_xy.view_of(), os, oe, ix, iy) {
+                    depth += 1u32
+                }
+            }
+            let area: f64 = ring_area_ccw(norm_xy.view_of(), vs, ve)
+            let want_ccw: bool = (depth % 2u32) == 0u32
+            if (want_ccw && area < 0.0) || (!want_ccw && area > 0.0) {
+                sl_reverse_xy_inplace(mut norm_xy, vs, ve)
+            }
+        }
+    }
+
+    // Determine target vertex count per ring index r in 0..r_cnt.
+    let ring_n: Vec<u64> = []
+    let ring_local_off: Vec<u32> = []
+    let nv_station: u64 = 0
+    for r in 0..r_cnt {
+        let (vs0, ve0) = sl_ring_bounds_flat(ring_off, total_verts, station_ring_off[0].to_u64() + r)
+        let first_len: u64 = ve0 - vs0
+        let max_len: u64 = first_len
+        let all_equal: bool = true
+        for k in 1..k_cnt {
+            let (vs, ve) = sl_ring_bounds_flat(ring_off, total_verts, station_ring_off[k].to_u64() + r)
+            let l: u64 = ve - vs
+            if l != first_len { all_equal = false }
+            if l > max_len { max_len = l }
+        }
+        let n_targ: u64 = if samples_per_ring >= 3u32 {
+            samples_per_ring.to_u64()
+        } else if all_equal {
+            first_len
+        } else {
+            let base: u64 = if max_len > 32 { max_len } else { 32 }
+            let rem: u64 = base % 4
+            if rem == 0 { base } else { base + (4 - rem) }
+        }
+        ring_local_off.push(nv_station.to_u32())
+        ring_n.push(n_targ)
+        nv_station += n_targ
+    }
+
+    // Build resampled and cyclically aligned 2D vertex buffer for all K stations.
+    let station_xy_aligned: Vec<f64> = Vec.filled(k_cnt * nv_station * 2, 0.0)
+    for r in 0..r_cnt {
+        let n_pts: u64 = ring_n[r]
+        let roff: u64 = ring_local_off[r].to_u64()
+        let prev_xy: Vec<f64> = []
+        for k in 0..k_cnt {
+            let (vs, ve) = sl_ring_bounds_flat(ring_off, total_verts, station_ring_off[k].to_u64() + r)
+            let cur_xy: Vec<f64> = []
+            if (ve - vs) == n_pts {
+                for j in 0..n_pts {
+                    cur_xy.push(norm_xy[(vs + j) * 2])
+                    cur_xy.push(norm_xy[(vs + j) * 2 + 1])
+                }
+            } else {
+                cur_xy = sl_resample_ring_xy(norm_xy.view_of(), vs, ve, n_pts)
+            }
+            let shift: u64 = if k == 0 {
+                0
+            } else {
+                sl_best_cyclic_shift(prev_xy.view_of(), cur_xy.view_of(), frames_f64, k - 1, k, n_pts)
+            }
+            let shifted_xy: Vec<f64> = []
+            let dst_base: u64 = (k * nv_station + roff) * 2
+            for j in 0..n_pts {
+                let src_j: u64 = (j + shift) % n_pts
+                let x: f64 = cur_xy[src_j * 2]
+                let y: f64 = cur_xy[src_j * 2 + 1]
+                shifted_xy.push(x)
+                shifted_xy.push(y)
+                station_xy_aligned[dst_base + j * 2] = x
+                station_xy_aligned[dst_base + j * 2 + 1] = y
+            }
+            prev_xy = shifted_xy
+        }
+    }
+
+    // Lift aligned 2D stations into 3D world space using each station's frame [O, U, V, T].
+    let verts: Vec<f64> = []
+    let tris: Vec<u32> = []
+    for k in 0..k_cnt {
+        let fb: u64 = k * 12
+        let ox: f64 = frames_f64[fb]
+        let oy: f64 = frames_f64[fb + 1]
+        let oz: f64 = frames_f64[fb + 2]
+        let ux: f64 = frames_f64[fb + 3]
+        let uy: f64 = frames_f64[fb + 4]
+        let uz: f64 = frames_f64[fb + 5]
+        let vx: f64 = frames_f64[fb + 6]
+        let vy: f64 = frames_f64[fb + 7]
+        let vz: f64 = frames_f64[fb + 8]
+        let sbase: u64 = k * nv_station * 2
+        for i in 0..nv_station {
+            let px: f64 = station_xy_aligned[sbase + i * 2]
+            let py: f64 = station_xy_aligned[sbase + i * 2 + 1]
+            let _ = sl_push_v3(
+                mut verts,
+                ox + px * ux + py * vx,
+                oy + px * uy + py * vy,
+                oz + px * uz + py * vz,
+            )
+        }
+    }
+
+    let n_seg: u64 = if closed_loop { k_cnt } else { k_cnt - 1 }
+    for r in 0..r_cnt {
+        let roff: u64 = ring_local_off[r].to_u64()
+        let rlen: u64 = ring_n[r]
+        for k in 0..n_seg {
+            let k1: u64 = if k + 1 < k_cnt { k + 1 } else { 0 }
+            sl_stitch_ring(verts.view_of(), (k * nv_station).to_u32(), (k1 * nv_station).to_u32(), roff, rlen, mut tris)
+        }
+    }
+
+    if !closed_loop {
+        let xy0: Vec<f64> = []
+        let xy_end: Vec<f64> = []
+        let end_off: u64 = (k_cnt - 1) * nv_station * 2
+        for i in 0..(nv_station * 2) {
+            xy0.push(station_xy_aligned[i])
+            xy_end.push(station_xy_aligned[end_off + i])
+        }
+        let off_copy0: Vec<u32> = []
+        let off_copy1: Vec<u32> = []
+        for r in 0..r_cnt {
+            off_copy0.push(ring_local_off[r])
+            off_copy1.push(ring_local_off[r])
+        }
+        let cs0: CrossSection = CrossSection { xy: xy0, offsets: off_copy0 }
+        let cs_end: CrossSection = CrossSection { xy: xy_end, offsets: off_copy1 }
+        sl_emit_cs_caps(cs0, 0u32, 0u32, true, false, mut tris)
+        sl_emit_cs_caps(cs_end, 0u32, ((k_cnt - 1) * nv_station).to_u32(), false, true, mut tris)
+    }
+
+    sl_ensure_positive_volume(verts.view_of(), mut tris)
+    Mesh { verts: verts, tris: tris }
+}

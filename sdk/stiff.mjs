@@ -4,16 +4,17 @@ import { withArena } from './wasm_loader.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { exportDXF } from './export_dxf.mjs';
 import { parseLengthMm } from './units.mjs';
+import { ForgeError, createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
 
 function _stParseLen(val, label, { allowZero = false } = {}) {
   let mm;
   try {
     mm = parseLengthMm(val, NaN);
   } catch (err) {
-    throw new Error(`${label}: ${err.message}`);
+    throw new ForgeError(err?.code || 'INPUT_UNIT_PARSE', `${label}: ${err.message}`, { fix: err?.fix });
   }
   if (!Number.isFinite(mm) || (allowZero ? mm < 0 : mm <= 0)) {
-    throw new Error(`${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `${label} must be ${allowZero ? '>= 0' : '> 0'} mm or a valid length string (got ${JSON.stringify(val)}).`);
   }
   return mm;
 }
@@ -83,52 +84,156 @@ function _stBucklingAxisInfo(m, sec, len, kEffFromWasm) {
   };
 }
 
-function _stInferWoodSg(sp, mr, solveRes, modelMembers, modelMaterials) {
+function _stClassifyWoodOrNonWood(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s.includes('cedar')) return { isWood: true, sg: 0.36, kind: 'softwood', isMdf: false, isExterior: true, raw };
+  if (s.includes('spf') || s.includes('pine')) return { isWood: true, sg: 0.42, kind: 'softwood', isMdf: false, isExterior: false, raw };
+  if (s.includes('douglas_fir') || s.includes('fir')) return { isWood: true, sg: 0.50, kind: 'softwood', isMdf: false, isExterior: false, raw };
+  if (s.includes('syp') || s.includes('pressure_treated')) return { isWood: true, sg: 0.55, kind: 'softwood', isMdf: false, isExterior: true, raw };
+  if (s.includes('birch') || s.includes('ply')) return { isWood: true, sg: 0.62, kind: 'plywood', isMdf: false, isExterior: false, raw };
+  if (s.includes('maple')) return { isWood: true, sg: 0.63, kind: 'hardwood', isMdf: false, isExterior: false, raw };
+  if (s.includes('mdf') || s.includes('particleboard') || s.includes('particle_board') || s.includes('melamine')) {
+    return { isWood: true, sg: 0.65, kind: 'mdf', isMdf: true, isExterior: false, raw };
+  }
+  if (s.includes('white_oak') || s.includes('oak')) return { isWood: true, sg: 0.68, kind: 'hardwood', isMdf: false, isExterior: false, raw };
+  if (/\b(wood|timber|lumber|ash|walnut|cherry|poplar|hickory|beech|mahogany|teak|redwood|cypress|hemlock|spruce|osb)\b/.test(s)) {
+    return { isWood: true, sg: 0.50, kind: 'softwood', isMdf: false, isExterior: /\b(redwood|cypress|teak)\b/.test(s), raw };
+  }
+  if (/(steel|a36|a500|4140|stainless|iron|\bal_|alum|6061|7075|brass|copper|titanium)/.test(s)) {
+    return { isWood: false, nonWoodKind: 'metal', raw };
+  }
+  if (/\b(pla|petg|abs|asa|tpu|nylon|polycarb|acrylic|delrin|hdpe|pvc|silicone|plastic|polymer)\b/.test(s) || s.includes('silicone_mold')) {
+    return { isWood: false, nonWoodKind: 'plastic', raw };
+  }
+  if (/(concrete|masonry|brick|stone|mortar|glass)/.test(s)) {
+    return { isWood: false, nonWoodKind: 'masonry', raw };
+  }
+  return null;
+}
+
+function _stInferWoodProps(sp, mr, solveRes, modelMembers, modelMaterials) {
+  let explicitSg = null;
   if (sp.woodSg !== undefined && sp.woodSg !== null && sp.woodSg !== '') {
     const sg = Number(sp.woodSg);
     if (!Number.isFinite(sg) || sg <= 0) {
-      throw new Error(`checkJoints woodSg must be finite and > 0 (got ${JSON.stringify(sp.woodSg)}).`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints woodSg must be finite and > 0 (got ${JSON.stringify(sp.woodSg)}).`);
     }
-    return sg;
+    explicitSg = sg;
   }
-  const candidates = [];
-  if (mr?.material) candidates.push(String(mr.material));
-  if (mr && Array.isArray(solveRes?.members)) {
-    const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
-    for (const cm of solveRes.members) {
-      if ((cm.ni === jointNode || cm.nj === jointNode) && cm.material) {
-        candidates.push(String(cm.material));
+  const hasExplicitConn = sp.connectedMember !== undefined && sp.connectedMember !== null && sp.connectedMember !== '';
+  const explicitConnSet = hasExplicitConn
+    ? new Set(Array.isArray(sp.connectedMember) ? sp.connectedMember : [sp.connectedMember])
+    : null;
+  const entries = [];
+  const seenMembers = new Set();
+  const pushMemberStrings = (memName, solveMat) => {
+    const key = memName || '__anon__';
+    if (seenMembers.has(key)) return;
+    seenMembers.add(key);
+    const strs = [];
+    if (Array.isArray(modelMembers) && Array.isArray(modelMaterials) && memName) {
+      const mm = modelMembers.find((m) => m.name === memName);
+      if (mm) {
+        const mObj = modelMaterials[mm.matIdx];
+        if (mObj?.catalogKey) strs.push(String(mObj.catalogKey));
+        if (mObj?.catalogName) strs.push(String(mObj.catalogName));
+        if (mObj?.name) strs.push(String(mObj.name));
       }
     }
+    if (solveMat) strs.push(String(solveMat));
+    if (strs.length > 0) entries.push({ member: memName || '', strs });
+  };
+
+  if (sp.member) {
+    pushMemberStrings(sp.member, mr?.material);
   }
-  if (Array.isArray(modelMembers) && Array.isArray(modelMaterials) && sp.member) {
-    const mm = modelMembers.find((m) => m.name === sp.member);
-    if (mm) {
-      const mObj = modelMaterials[mm.matIdx];
-      if (mObj?.catalogKey) candidates.push(String(mObj.catalogKey));
-      if (mObj?.catalogName) candidates.push(String(mObj.catalogName));
-      if (mObj?.name) candidates.push(String(mObj.name));
+  // Scan connected mating members only when solveRes is valid (so unrelated members sharing dummy nodes in null-solve tests are ignored) or when connectedMember is explicitly specified.
+  if (hasExplicitConn) {
+    for (const cmName of explicitConnSet) {
+      const sm = Array.isArray(solveRes?.members) ? solveRes.members.find((m) => m.name === cmName) : null;
+      pushMemberStrings(cmName, sm?.material);
     }
-    if (mr && Array.isArray(solveRes?.members)) {
-      const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+  } else if (solveRes?.ok && mr && Array.isArray(solveRes.members)) {
+    const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+    for (const cm of solveRes.members) {
+      if (cm.ni === jointNode || cm.nj === jointNode) {
+        pushMemberStrings(cm.name, cm.material);
+      }
+    }
+    if (Array.isArray(modelMembers)) {
       for (const cm of modelMembers) {
         if (cm.niName === jointNode || cm.njName === jointNode) {
-          const mObj = modelMaterials[cm.matIdx];
-          if (mObj?.catalogKey) candidates.push(String(mObj.catalogKey));
-          if (mObj?.catalogName) candidates.push(String(mObj.catalogName));
-          if (mObj?.name) candidates.push(String(mObj.name));
+          pushMemberStrings(cm.name, '');
         }
       }
     }
   }
-  for (const raw of candidates) {
-    const s = raw.toLowerCase();
-    if (s.includes('cedar')) return 0.36;
-    if (s.includes('douglas_fir') || s.includes('fir')) return 0.50;
-    if (s.includes('syp') || s.includes('pressure_treated')) return 0.55;
-    if (s.includes('birch') || s.includes('ply')) return 0.62;
+
+  let isMdf = false;
+  let mdfMaterialRaw = '';
+  let isExterior = false;
+  let exteriorMaterialRaw = '';
+  const woodMatches = [];
+  const nonWood = [];
+  for (const ent of entries) {
+    let cls = null;
+    for (const raw of ent.strs) {
+      cls = _stClassifyWoodOrNonWood(raw);
+      if (cls) break;
+    }
+    if (!cls) continue;
+    if (cls.isWood) {
+      if (cls.isMdf && !isMdf) {
+        isMdf = true;
+        mdfMaterialRaw = ent.member && ent.member !== sp.member ? `${ent.member} (${cls.raw})` : cls.raw;
+      }
+      if (cls.isExterior && !isExterior) {
+        isExterior = true;
+        exteriorMaterialRaw = ent.member && ent.member !== sp.member ? `${ent.member} (${cls.raw})` : cls.raw;
+      }
+      woodMatches.push({ ...cls, member: ent.member });
+    } else {
+      nonWood.push({ member: ent.member, material: cls.raw, kind: cls.nonWoodKind });
+    }
   }
-  return 0.50;
+
+  let sg = 0.50;
+  let kind = 'softwood';
+  let materialRaw = entries[0]?.strs?.[0] || '';
+  if (woodMatches.length > 0) {
+    const nonMdfWood = woodMatches.filter((w) => !w.isMdf);
+    const pool = nonMdfWood.length > 0 ? nonMdfWood : woodMatches;
+    let weakest = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].sg < weakest.sg) weakest = pool[i];
+    }
+    sg = weakest.sg;
+    kind = weakest.kind;
+    materialRaw = weakest.raw;
+  }
+  const hasNonWood = nonWood.length > 0;
+  const allNonWood = woodMatches.length === 0 && nonWood.length > 0;
+  const nonWoodSummary = [...new Set(nonWood.map((n) => (n.member && n.member !== sp.member ? `${n.member} (${n.material})` : n.material)))].join(', ');
+  if (explicitSg !== null) sg = explicitSg;
+  return {
+    sg,
+    kind,
+    isMdf,
+    mdfMaterialRaw,
+    isExterior,
+    exteriorMaterialRaw,
+    hasNonWood,
+    allNonWood,
+    nonWood,
+    nonWoodSummary,
+    explicitSg: explicitSg !== null,
+    materialRaw,
+  };
+}
+
+function _stInferWoodSg(sp, mr, solveRes, modelMembers, modelMaterials) {
+  return _stInferWoodProps(sp, mr, solveRes, modelMembers, modelMaterials).sg;
 }
 
 const NODAL_DIR = { FX: 0, FY: 1, FZ: 2, MX: 3, MY: 4, MZ: 5 };
@@ -165,9 +270,13 @@ export const Catalog = {
     steel_4140: { name: '4140 Chromoly Steel', e: 205000, g: 80000, rho: 7.85e-6, fy: 655, color: [0.32, 0.35, 0.42], metalness: 0.88, roughness: 0.28 },
     al_6061_t6: { name: '6061-T6 Aluminum', e: 68900, g: 26000, rho: 2.70e-6, fy: 276, color: [0.76, 0.79, 0.82], metalness: 0.90, roughness: 0.25 },
     cedar_western_red: { name: 'Western Red Cedar', e: 7700, g: 550, rho: 0.37e-6, fy: 20.0, color: [0.66, 0.40, 0.24], metalness: 0.0, roughness: 0.78 },
+    spf_pine: { name: 'SPF Softwood Lumber (#2)', e: 9700, g: 610, rho: 0.42e-6, fy: 21.0, color: [0.84, 0.72, 0.52], metalness: 0.0, roughness: 0.74 },
     douglas_fir: { name: 'Douglas Fir (#2)', e: 11000, g: 700, rho: 0.53e-6, fy: 25.0, color: [0.76, 0.57, 0.35], metalness: 0.0, roughness: 0.72 },
     pressure_treated: { name: 'Pressure-Treated SYP Lumber', e: 11700, g: 730, rho: 0.59e-6, fy: 26.0, color: [0.56, 0.52, 0.36], metalness: 0.0, roughness: 0.78 },
     baltic_birch_ply: { name: 'Baltic Birch Plywood', e: 9500, g: 650, rho: 0.68e-6, fy: 28.0, color: [0.85, 0.74, 0.55], metalness: 0.0, roughness: 0.60 },
+    white_oak: { name: 'White Oak Hardwood', e: 12300, g: 770, rho: 0.72e-6, fy: 35.0, color: [0.68, 0.54, 0.36], metalness: 0.0, roughness: 0.64 },
+    maple_hard: { name: 'Hard Maple', e: 12600, g: 790, rho: 0.68e-6, fy: 38.0, color: [0.86, 0.76, 0.58], metalness: 0.0, roughness: 0.58 },
+    mdf: { name: 'MDF Sheet (Medium Density Fiberboard)', e: 3800, g: 1500, rho: 0.74e-6, fy: 18.0, color: [0.72, 0.60, 0.45], metalness: 0.0, roughness: 0.78 },
     pla: { name: 'PLA (3D Printed)', e: 3200, g: 1180, rho: 1.24e-6, fy: 45.0, color: [0.22, 0.60, 0.88], metalness: 0.0, roughness: 0.36 },
     petg: { name: 'PETG (3D Printed)', e: 2100, g: 760, rho: 1.27e-6, fy: 38.0, color: [0.16, 0.72, 0.58], metalness: 0.0, roughness: 0.30 },
     asa: { name: 'ASA (3D Printed)', e: 2100, g: 760, rho: 1.07e-6, fy: 42.0, color: [0.30, 0.34, 0.40], metalness: 0.0, roughness: 0.38 },
@@ -192,15 +301,25 @@ export const Catalog = {
     rhs_2x6x0188: rectTube(50.8, 152.4, 4.76),
     rhs_3x5x0188: rectTube(76.2, 127.0, 4.76),
     solid_2x2: rectTube(50.8, 50.8, 0),
-    // Dimensional lumber (actual dressed mm)
+    // Dimensional S4S lumber (actual dressed mm)
     cedar_picket: rectTube(15.875, 139.7, 0),
     lumber_1x2: rectTube(19.05, 38.1, 0),
+    lumber_1x3: rectTube(19.05, 63.5, 0),
     lumber_1x4: rectTube(19.05, 88.9, 0),
     lumber_1x6: rectTube(19.05, 139.7, 0),
+    lumber_1x8: rectTube(19.05, 184.15, 0),
+    lumber_1x10: rectTube(19.05, 234.95, 0),
+    lumber_1x12: rectTube(19.05, 285.75, 0),
     lumber_2x2: rectTube(38.1, 38.1, 0),
+    lumber_2x3: rectTube(38.1, 63.5, 0),
     lumber_2x4: rectTube(38.1, 88.9, 0),
     lumber_2x6: rectTube(38.1, 139.7, 0),
+    lumber_2x8: rectTube(38.1, 184.15, 0),
+    lumber_2x10: rectTube(38.1, 234.95, 0),
+    lumber_2x12: rectTube(38.1, 285.75, 0),
     lumber_4x4: rectTube(88.9, 88.9, 0),
+    lumber_4x6: rectTube(88.9, 139.7, 0),
+    lumber_6x6: rectTube(139.7, 139.7, 0),
     customRect: rectTube,
   },
   welds: {
@@ -228,11 +347,20 @@ export const Catalog = {
     m5: { name: 'M5 ISO Metric', nominalMm: 5.0, clearanceMm: 5.5, closeClearanceMm: 5.3, tapDrillMm: 4.2, headDiaMm: 9.0, headHeightMm: 5.2, cskDiaMm: 10.6, cskAngleDeg: 90, hexNutAfMm: 8.2, hexNutThickMm: 4.2, insertOdMm: 6.4, insertDepthMm: 9.5 },
     m6: { name: 'M6 ISO Metric', nominalMm: 6.0, clearanceMm: 6.6, closeClearanceMm: 6.4, tapDrillMm: 5.0, headDiaMm: 10.6, headHeightMm: 6.2, cskDiaMm: 12.8, cskAngleDeg: 90, hexNutAfMm: 10.2, hexNutThickMm: 5.2, insertOdMm: 8.0, insertDepthMm: 12.7 },
     m8: { name: 'M8 ISO Metric', nominalMm: 8.0, clearanceMm: 9.0, closeClearanceMm: 8.4, tapDrillMm: 6.8, headDiaMm: 13.6, headHeightMm: 8.2, cskDiaMm: 16.8, cskAngleDeg: 90, hexNutAfMm: 13.2, hexNutThickMm: 6.8, insertOdMm: 10.2, insertDepthMm: 12.7 },
+    m10: { name: 'M10 ISO Metric', nominalMm: 10.0, clearanceMm: 11.0, closeClearanceMm: 10.5, tapDrillMm: 8.5, headDiaMm: 16.6, headHeightMm: 10.2, cskDiaMm: 20.8, cskAngleDeg: 90, hexNutAfMm: 16.4, hexNutThickMm: 8.4, insertOdMm: 12.5, insertDepthMm: 14.0 },
+    m12: { name: 'M12 ISO Metric', nominalMm: 12.0, clearanceMm: 13.5, closeClearanceMm: 13.0, tapDrillMm: 10.2, headDiaMm: 18.6, headHeightMm: 12.2, cskDiaMm: 24.8, cskAngleDeg: 90, hexNutAfMm: 18.5, hexNutThickMm: 10.8, insertOdMm: 15.0, insertDepthMm: 16.0 },
     sae_4: { name: '#4-40 UNC', nominalMm: 2.84, clearanceMm: 3.26, closeClearanceMm: 3.05, tapDrillMm: 2.26, headDiaMm: 5.1, headHeightMm: 3.0, cskDiaMm: 6.0, cskAngleDeg: 82, hexNutAfMm: 6.55, hexNutThickMm: 2.5, insertOdMm: 4.0, insertDepthMm: 4.8 },
     sae_6: { name: '#6-32 UNC', nominalMm: 3.51, clearanceMm: 3.9, closeClearanceMm: 3.7, tapDrillMm: 2.71, headDiaMm: 6.1, headHeightMm: 3.7, cskDiaMm: 7.4, cskAngleDeg: 82, hexNutAfMm: 8.15, hexNutThickMm: 2.9, insertOdMm: 4.8, insertDepthMm: 5.7 },
     sae_8: { name: '#8-32 UNC', nominalMm: 4.17, clearanceMm: 4.6, closeClearanceMm: 4.4, tapDrillMm: 3.45, headDiaMm: 7.2, headHeightMm: 4.4, cskDiaMm: 8.8, cskAngleDeg: 82, hexNutAfMm: 8.95, hexNutThickMm: 3.5, insertOdMm: 5.6, insertDepthMm: 7.6 },
     sae_10: { name: '#10-24 / #10-32 UNC', nominalMm: 4.83, clearanceMm: 5.3, closeClearanceMm: 5.05, tapDrillMm: 3.8, headDiaMm: 8.3, headHeightMm: 5.0, cskDiaMm: 10.1, cskAngleDeg: 82, hexNutAfMm: 9.75, hexNutThickMm: 3.5, insertOdMm: 6.4, insertDepthMm: 9.5 },
     sae_1_4: { name: '1/4"-20 UNC', nominalMm: 6.35, clearanceMm: 6.9, closeClearanceMm: 6.6, tapDrillMm: 5.1, headDiaMm: 10.1, headHeightMm: 6.5, cskDiaMm: 13.0, cskAngleDeg: 82, hexNutAfMm: 11.35, hexNutThickMm: 5.7, insertOdMm: 8.2, insertDepthMm: 12.7 },
+    sae_5_16: { name: '5/16"-18 UNC', nominalMm: 7.94, clearanceMm: 8.73, closeClearanceMm: 8.33, tapDrillMm: 6.53, headDiaMm: 12.5, headHeightMm: 8.0, cskDiaMm: 16.5, cskAngleDeg: 82, hexNutAfMm: 12.9, hexNutThickMm: 6.9, insertOdMm: 10.2, insertDepthMm: 12.7 },
+    sae_3_8: { name: '3/8"-16 UNC', nominalMm: 9.525, clearanceMm: 10.32, closeClearanceMm: 9.92, tapDrillMm: 7.94, headDiaMm: 14.8, headHeightMm: 9.6, cskDiaMm: 19.6, cskAngleDeg: 82, hexNutAfMm: 14.5, hexNutThickMm: 8.5, insertOdMm: 12.0, insertDepthMm: 14.0 },
+    sae_1_2: { name: '1/2"-13 UNC', nominalMm: 12.7, clearanceMm: 13.5, closeClearanceMm: 13.1, tapDrillMm: 10.72, headDiaMm: 19.6, headHeightMm: 12.8, cskDiaMm: 25.4, cskAngleDeg: 82, hexNutAfMm: 19.3, hexNutThickMm: 11.4, insertOdMm: 15.5, insertDepthMm: 16.0 },
+    pocket_screw_coarse: { name: '#8 Coarse Pocket-Hole Screw (Softwood/Ply)', nominalMm: 4.17, clearanceMm: 4.5, closeClearanceMm: 4.2, tapDrillMm: 3.18, headDiaMm: 9.5, headHeightMm: 2.5, cskDiaMm: 9.5, cskAngleDeg: 180, hexNutAfMm: 0, hexNutThickMm: 0, insertOdMm: 0, insertDepthMm: 0, pocketAngleDeg: 15, pocketBoreMm: 9.525, pocketPilotMm: 4.37, threadType: 'coarse', drive: 'SQ2', lengthByStockMm: { '12.7': 25.4, '19.05': 31.75, '38.1': 63.5 }, note: 'Kreg-style #8 coarse washer-head pocket screw for softwood/plywood (prohibited in MDF; 15° 3/8" stepped bore). Non-structural cabinet/face-frame/furniture joinery (~0.55× withdrawal vs straight wood_screw).' },
+    pocket_screw_fine: { name: '#7 Fine Pocket-Hole Screw (Hardwood)', nominalMm: 3.81, clearanceMm: 4.2, closeClearanceMm: 3.9, tapDrillMm: 2.8, headDiaMm: 8.5, headHeightMm: 2.3, cskDiaMm: 8.5, cskAngleDeg: 180, hexNutAfMm: 0, hexNutThickMm: 0, insertOdMm: 0, insertDepthMm: 0, pocketAngleDeg: 15, pocketBoreMm: 9.525, pocketPilotMm: 4.37, threadType: 'fine', drive: 'SQ2', lengthByStockMm: { '12.7': 25.4, '19.05': 31.75, '38.1': 63.5 }, note: 'Kreg-style #7 fine washer-head pocket screw for oak/maple hardwood (prohibited in MDF; 15° 3/8" stepped bore). Non-structural joinery.' },
+    deck_screw_8: { name: '#8 Exterior Deck Screw', nominalMm: 4.17, clearanceMm: 4.6, closeClearanceMm: 4.3, tapDrillMm: 3.0, headDiaMm: 8.4, headHeightMm: 3.2, cskDiaMm: 8.6, cskAngleDeg: 82, hexNutAfMm: 0, hexNutThickMm: 0, insertOdMm: 0, insertDepthMm: 0, drive: 'T20/SQ2', note: 'Standard #8 exterior bugle-head wood/deck screw (1-5/8" to 3" common lengths).' },
+    deck_screw_10: { name: '#10 Exterior Structural/Deck Screw', nominalMm: 4.83, clearanceMm: 5.3, closeClearanceMm: 5.0, tapDrillMm: 3.5, headDiaMm: 9.5, headHeightMm: 3.6, cskDiaMm: 9.8, cskAngleDeg: 82, hexNutAfMm: 0, hexNutThickMm: 0, insertOdMm: 0, insertDepthMm: 0, drive: 'T25', note: 'Standard #10 heavy exterior deck/framing screw (2-1/2" to 4" common lengths).' },
   },
 };
 
@@ -258,7 +386,7 @@ export function createStiffApi(ex) {
     }
     addNode(name, x, y, z) {
       if (this.nodeMap.has(name)) {
-        throw new Error(`Duplicate node "${name}". Choose a unique node ID.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Duplicate node "${name}". Choose a unique node ID.`, { target: name });
       }
       const idx = this.nodes.length;
       this.nodes.push({ name, x, y, z, sup: [0, 0, 0, 0, 0, 0] });
@@ -267,7 +395,7 @@ export function createStiffApi(ex) {
     }
     defSupport(name, dx, dy, dz, rx = false, ry = false, rz = false) {
       const idx = this.nodeMap.get(name);
-      if (idx === undefined) throw new Error(`Unknown node "${name}"`);
+      if (idx === undefined) throw new ForgeError('INPUT_UNKNOWN_NODE', `Unknown node "${name}"`, { target: name, validOptions: this.nodes.map((n) => n.name) });
       this.nodes[idx].sup = [dx ? 1 : 0, dy ? 1 : 0, dz ? 1 : 0, rx ? 1 : 0, ry ? 1 : 0, rz ? 1 : 0];
       return this;
     }
@@ -275,8 +403,9 @@ export function createStiffApi(ex) {
       const ref = (props === undefined && typeof name === 'string') ? name : props;
       const mat = typeof ref === 'string' ? Catalog.materials[ref] : ref;
       if (!mat) {
-        const valid = Object.keys(Catalog.materials).join(', ');
-        throw new Error(`Unknown material "${ref}". Valid materials: ${valid}`);
+        const validKeys = Object.keys(Catalog.materials);
+        const valid = validKeys.join(', ');
+        throw new ForgeError('INPUT_UNKNOWN_MATERIAL', `Unknown material "${ref}". Valid materials: ${valid}`, { target: String(ref), validOptions: validKeys });
       }
       const idx = this.materials.length;
       this.materials.push({
@@ -293,11 +422,12 @@ export function createStiffApi(ex) {
     }
     setMaterial(name, props) {
       const idx = this.matMap.get(name);
-      if (idx === undefined) throw new Error(`Unknown material alias "${name}". Call addMaterial('${name}', ...) first.`);
+      if (idx === undefined) throw new ForgeError('INPUT_UNKNOWN_MATERIAL', `Unknown material alias "${name}". Call addMaterial('${name}', ...) first.`, { target: name, validOptions: this.materials.map((m) => m.name) });
       const mat = typeof props === 'string' ? Catalog.materials[props] : props;
       if (!mat) {
-        const valid = Object.keys(Catalog.materials).join(', ');
-        throw new Error(`Unknown material "${props}". Valid materials: ${valid}`);
+        const validKeys = Object.keys(Catalog.materials);
+        const valid = validKeys.join(', ');
+        throw new ForgeError('INPUT_UNKNOWN_MATERIAL', `Unknown material "${props}". Valid materials: ${valid}`, { target: String(props), validOptions: validKeys });
       }
       this.materials[idx] = {
         name,
@@ -316,8 +446,9 @@ export function createStiffApi(ex) {
         ? (ref === 'customRect' ? null : Catalog.sections[ref])
         : ref;
       if (!sec || typeof sec !== 'object') {
-        const valid = Object.keys(Catalog.sections).filter((k) => k !== 'customRect').join(', ');
-        throw new Error(`Unknown section "${ref}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`);
+        const validKeys = Object.keys(Catalog.sections).filter((k) => k !== 'customRect');
+        const valid = validKeys.join(', ');
+        throw new ForgeError('INPUT_UNKNOWN_SECTION', `Unknown section "${ref}". Valid sections: ${valid} (or Catalog.sections.customRect(b, h, t))`, { target: String(ref), validOptions: validKeys });
       }
       let bVal = sec.b ?? 0;
       let hVal = sec.h ?? 0;
@@ -355,11 +486,11 @@ export function createStiffApi(ex) {
       for (const prop of ['a', 'iy', 'iz', 'j']) {
         const raw = sec[prop];
         if (raw === undefined || raw === null || raw === '') {
-          throw new Error(`Invalid section "${name}": missing required property "${prop}". Provide a Catalog section, { b, h, t }, or finite non-negative { a, iy, iz, j }.`);
+          throw new ForgeError('INPUT_INVALID_PARAM', `Invalid section "${name}": missing required property "${prop}". Provide a Catalog section, { b, h, t }, or finite non-negative { a, iy, iz, j }.`, { target: name });
         }
         const v = Number(raw);
         if (!Number.isFinite(v) || v < 0) {
-          throw new Error(`Invalid section "${name}": property "${prop}" must be finite and >= 0 (got ${JSON.stringify(raw)}). Provide a Catalog section, { b, h, t }, or valid { a, iy, iz, j }.`);
+          throw new ForgeError('INPUT_INVALID_PARAM', `Invalid section "${name}": property "${prop}" must be finite and >= 0 (got ${JSON.stringify(raw)}). Provide a Catalog section, { b, h, t }, or valid { a, iy, iz, j }.`, { target: name });
         }
       }
       return {
@@ -377,23 +508,23 @@ export function createStiffApi(ex) {
     }
     setSection(name, props) {
       const idx = this.secMap.get(name);
-      if (idx === undefined) throw new Error(`Unknown section alias "${name}". Call addSection('${name}', ...) first.`);
+      if (idx === undefined) throw new ForgeError('INPUT_UNKNOWN_SECTION', `Unknown section alias "${name}". Call addSection('${name}', ...) first.`, { target: name, validOptions: this.sections.map((s) => s.name) });
       this.sections[idx] = this._resolveSection(name, props, false);
       return this;
     }
     addMember(name, niName, njName, matName, secName, rotationDeg = 0, releases = null, effectiveK = 0, effectiveKy = 0, effectiveKz = 0) {
       if (this.memberMap.has(name)) {
-        throw new Error(`Duplicate member "${name}". Choose a unique member ID.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Duplicate member "${name}". Choose a unique member ID.`, { target: name });
       }
       const ni = this.nodeMap.get(niName);
       const nj = this.nodeMap.get(njName);
       const mi = this.matMap.get(matName);
       const si = this.secMap.get(secName);
       if (ni === undefined || nj === undefined || mi === undefined || si === undefined) {
-        throw new Error(`Invalid member "${name}" refs (${niName}, ${njName}, ${matName}, ${secName})`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Invalid member "${name}" refs (${niName}, ${njName}, ${matName}, ${secName})`, { target: name });
       }
       if (releases && (!Array.isArray(releases) || releases.length !== 12)) {
-        throw new Error(`Member "${name}" releases must be an array of 12 booleans (got length ${releases?.length}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Member "${name}" releases must be an array of 12 booleans (got length ${releases?.length}).`, { target: name });
       }
       const rel = releases ? releases.map((v) => (v ? 1 : 0)) : new Array(12).fill(0);
       const kSpec = _stNormalizeKSpec(effectiveK, effectiveKy, effectiveKz);
@@ -417,7 +548,7 @@ export function createStiffApi(ex) {
     }
     setMemberK(memberName, k) {
       const mi = this.memberMap.get(memberName);
-      if (mi === undefined) throw new Error(`Unknown member "${memberName}"`);
+      if (mi === undefined) throw new ForgeError('INPUT_UNKNOWN_MEMBER', `Unknown member "${memberName}"`, { target: memberName, validOptions: this.members.map((m) => m.name) });
       const kSpec = _stNormalizeKSpec(k);
       this.members[mi].effectiveK = kSpec.effectiveK;
       this.members[mi].effectiveKy = kSpec.effectiveKy;
@@ -429,17 +560,17 @@ export function createStiffApi(ex) {
     }
     setMemberSection(memberName, secName) {
       const mi = this.memberMap.get(memberName);
-      if (mi === undefined) throw new Error(`Unknown member "${memberName}"`);
+      if (mi === undefined) throw new ForgeError('INPUT_UNKNOWN_MEMBER', `Unknown member "${memberName}"`, { target: memberName, validOptions: this.members.map((m) => m.name) });
       const si = this.secMap.get(secName);
-      if (si === undefined) throw new Error(`Unknown section alias "${secName}". Call addSection('${secName}', ...) first.`);
+      if (si === undefined) throw new ForgeError('INPUT_UNKNOWN_SECTION', `Unknown section alias "${secName}". Call addSection('${secName}', ...) first.`, { target: secName, validOptions: this.sections.map((s) => s.name) });
       this.members[mi].secIdx = si;
       return this;
     }
     defReleases(name, r) {
       const idx = this.memberMap.get(name);
-      if (idx === undefined) throw new Error(`Unknown member "${name}"`);
+      if (idx === undefined) throw new ForgeError('INPUT_UNKNOWN_MEMBER', `Unknown member "${name}"`, { target: name, validOptions: this.members.map((m) => m.name) });
       if (!Array.isArray(r) || r.length !== 12) {
-        throw new Error(`defReleases("${name}", r) requires an array of 12 booleans (got length ${r?.length}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `defReleases("${name}", r) requires an array of 12 booleans (got length ${r?.length}).`, { target: name });
       }
       this.members[idx].releases = r.map((v) => (v ? 1 : 0));
       return this;
@@ -447,21 +578,21 @@ export function createStiffApi(ex) {
     addNodalLoad(nodeName, dir, mag, caseName = 'Default') {
       const ni = this.nodeMap.get(nodeName);
       const d = NODAL_DIR[dir];
-      if (ni === undefined || d === undefined) throw new Error(`Invalid nodal load (${nodeName}, ${dir}). Valid dirs: ${Object.keys(NODAL_DIR).join(', ')}`);
+      if (ni === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid nodal load (${nodeName}, ${dir}). Valid dirs: ${Object.keys(NODAL_DIR).join(', ')}`, { target: nodeName, validOptions: Object.keys(NODAL_DIR) });
       this.nodalLoads.push({ ni, dir: d, mag, caseId: this._caseId(caseName) });
       return this;
     }
     addMemberPtLoad(memName, dir, mag, x, caseName = 'Default') {
       const mi = this.memberMap.get(memName);
       const d = PT_DIR[dir];
-      if (mi === undefined || d === undefined) throw new Error(`Invalid pt load (${memName}, ${dir}). Valid dirs: ${Object.keys(PT_DIR).join(', ')}`);
+      if (mi === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid pt load (${memName}, ${dir}). Valid dirs: ${Object.keys(PT_DIR).join(', ')}`, { target: memName, validOptions: Object.keys(PT_DIR) });
       this.ptLoads.push({ mi, dir: d, mag, x, caseId: this._caseId(caseName) });
       return this;
     }
     addMemberDistLoad(memName, dir, w1, w2, x1 = 0, x2 = null, caseName = 'Default') {
       const mi = this.memberMap.get(memName);
       const d = DIST_DIR[dir];
-      if (mi === undefined || d === undefined) throw new Error(`Invalid dist load (${memName}, ${dir}). Valid dirs: ${Object.keys(DIST_DIR).join(', ')}`);
+      if (mi === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid dist load (${memName}, ${dir}). Valid dirs: ${Object.keys(DIST_DIR).join(', ')}`, { target: memName, validOptions: Object.keys(DIST_DIR) });
       const m = this.members[mi];
       const ni = this.nodes[m.ni], nj = this.nodes[m.nj];
       const L = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
@@ -903,12 +1034,73 @@ export function createStiffApi(ex) {
       const labels = [];
       const types = [];
       const jMeta = [];
+      const preWarningsAll = [];
+      const preDiagnosticsAll = [];
+      const availMembers = (solveRes?.ok && Array.isArray(solveRes.members) && solveRes.members.length > 0)
+        ? solveRes.members
+        : (Array.isArray(this.members) && this.members.length > 0 ? this.members : null);
       for (let i = 0; i < specs.length; i++) {
         const sp = specs[i];
         const lbl = sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`);
-        const rawType = String(sp.type || 'weld').toLowerCase();
+        if (sp.member !== undefined && sp.member !== null && sp.member !== '') {
+          if (availMembers && !availMembers.some((m) => m.name === sp.member)) {
+            const namesList = availMembers.map((m) => m.name);
+            throw new ForgeError('INPUT_UNKNOWN_MEMBER', `checkJoints "${lbl}": unknown member "${sp.member}". Available members: ${namesList.slice(0, 24).join(', ')}${namesList.length > 24 ? ', ...' : ''}.`, { target: lbl, validOptions: namesList.slice(0, 24) });
+          }
+          if (!Array.isArray(sp.forces) && !solveRes?.ok) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}": member "${sp.member}" specified without forces[] and without a solved FrameModel result.`, { target: lbl });
+          }
+        }
+        if (sp.connectedMember !== undefined && sp.connectedMember !== null && sp.connectedMember !== '' && availMembers) {
+          const cmList = Array.isArray(sp.connectedMember) ? sp.connectedMember : [sp.connectedMember];
+          for (const cmName of cmList) {
+            if (!availMembers.some((m) => m.name === cmName)) {
+              const namesList = availMembers.map((m) => m.name);
+              throw new ForgeError('INPUT_UNKNOWN_MEMBER', `checkJoints "${lbl}": unknown connectedMember "${cmName}". Available members: ${namesList.slice(0, 24).join(', ')}${namesList.length > 24 ? ', ...' : ''}.`, { target: lbl, validOptions: namesList.slice(0, 24) });
+            }
+          }
+        }
+        const fastenerId = (sp.fastener !== undefined && sp.fastener !== null && sp.fastener !== '') ? String(sp.fastener) : null;
+        const fPreset = fastenerId ? (Catalog.fasteners?.[fastenerId] || null) : null;
+        if (fastenerId && !fPreset) {
+          const validFasteners = Object.keys(Catalog.fasteners || {});
+          throw new ForgeError('INPUT_UNKNOWN_FASTENER', `checkJoints "${lbl}" unknown fastener "${fastenerId}". Valid fasteners: ${validFasteners.join(', ')}`, { target: lbl, validOptions: validFasteners });
+        }
+        const preTypeWarnings = [];
+        const preTypeDiagnostics = [];
+        let rawType = (sp.type !== undefined && sp.type !== null && sp.type !== '') ? String(sp.type).toLowerCase() : '';
+        if (fastenerId && fastenerId.startsWith('pocket_screw')) {
+          if (rawType && rawType !== 'pocket_screw' && rawType !== 'pocket_hole') {
+            const msg = `Joint "${lbl}" specified type "${sp.type}" with pocket-hole fastener "${fastenerId}" — enforcing "pocket_screw" (0.55×/0.65× pocket derate and MDF/non-wood rules apply).`;
+            preTypeWarnings.push(msg);
+            preTypeDiagnostics.push(createDiagnostic('JOINT_TYPE_CONFLICT', {
+              target: lbl,
+              actual: String(sp.type),
+              expected: 'pocket_screw',
+              message: msg,
+            }));
+          }
+          rawType = 'pocket_screw';
+        } else if (fastenerId && fastenerId.startsWith('deck_screw')) {
+          if (rawType && rawType !== 'wood_screw' && rawType !== 'lag_bolt') {
+            const msg = `Joint "${lbl}" specified type "${sp.type}" with wood fastener "${fastenerId}" — enforcing "wood_screw".`;
+            preTypeWarnings.push(msg);
+            preTypeDiagnostics.push(createDiagnostic('JOINT_TYPE_CONFLICT', {
+              target: lbl,
+              actual: String(sp.type),
+              expected: 'wood_screw',
+              message: msg,
+            }));
+          }
+          rawType = 'wood_screw';
+        } else if (!rawType) {
+          rawType = 'weld';
+        }
+        preWarningsAll.push(preTypeWarnings);
+        preDiagnosticsAll.push(preTypeDiagnostics);
         const isPin = rawType === 'pin' || rawType === 'clevis' || rawType === 'shear_pin';
-        const isWoodType = rawType === 'wood_screw' || rawType === 'lag_bolt';
+        const isPocketScrew = rawType === 'pocket_screw' || rawType === 'pocket_hole';
+        const isWoodType = rawType === 'wood_screw' || rawType === 'lag_bolt' || isPocketScrew;
         const isWood = isWoodType || Boolean(sp.woodCheck) || sp.embedMm !== undefined;
         const jType = (rawType === 'bolt' || isPin || isWood) ? 1 : 0;
         const axialInShear = jType === 1 && (isPin || Boolean(sp.axialInShear || sp.clevis));
@@ -926,7 +1118,7 @@ export function createStiffApi(ex) {
         }
         const [P = 0, Vy = 0, Vz = 0, T = 0, My = 0, Mz = 0] = f6 || [0, 0, 0, 0, 0, 0];
         if (!Number.isFinite(P) || !Number.isFinite(Vy) || !Number.isFinite(Vz) || !Number.isFinite(T) || !Number.isFinite(My) || !Number.isFinite(Mz)) {
-          throw new Error(`checkJoints "${lbl}" has non-finite force components.`);
+          throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" has non-finite force components.`, { target: lbl });
         }
         const b = i * 16;
         arr[b] = jType;
@@ -978,7 +1170,7 @@ export function createStiffApi(ex) {
             for (const cm of solveRes.members) {
               if ((cm.ni === jointNode || cm.nj === jointNode) && cm.sectionDims?.[2] > 0) {
                 if (isThroughMember && cm.name !== mr.name) {
-                  const cmMaxDim = Math.max(cm.sectionDims[0] || 0, cm.sectionDims[1] || 0);
+                  const cmMaxDim = Math.max(cm.sectionDims?.[0] || 0, cm.sectionDims?.[1] || 0);
                   const cDir = memberDir(cm);
                   const dot = (mrDir && cDir)
                     ? Math.abs(mrDir[0] * cDir[0] + mrDir[1] * cDir[1] + mrDir[2] * cDir[2])
@@ -996,7 +1188,7 @@ export function createStiffApi(ex) {
           const legMm = _stParseLen(sp.legMm ?? preset?.defaultLegMm ?? 4.8, `checkJoints "${lbl}" legMm`, { allowZero: false });
           const fExx = Number(sp.fExx ?? preset?.fExx ?? 482.6);
           if (!Number.isFinite(fExx) || fExx <= 0) {
-            throw new Error(`checkJoints "${lbl}" fExx must be finite and > 0 (got ${JSON.stringify(sp.fExx)}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" fExx must be finite and > 0 (got ${JSON.stringify(sp.fExx)}).`, { target: lbl });
           }
           const bMm = _stParseLen(sp.b ?? defB, `checkJoints "${lbl}" b`, { allowZero: false });
           const hMm = _stParseLen(sp.h ?? defH, `checkJoints "${lbl}" h`, { allowZero: false });
@@ -1017,38 +1209,85 @@ export function createStiffApi(ex) {
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
           const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
+          const modelMem = sp.member && Array.isArray(this.members) ? this.members.find((m) => m.name === sp.member) : null;
+          const modelSec = modelMem && Array.isArray(this.sections) ? this.sections[modelMem.secIdx] : null;
+          const memberDims = mr?.sectionDims || (modelSec ? [modelSec.b, modelSec.h, modelSec.t || 0] : null);
+          const memberMinDim = memberDims ? Math.min(memberDims[0] || 0, memberDims[1] || 0) : 0;
+          let connectedMinDim = 0;
+          if (sp.connectedMember !== undefined && sp.connectedMember !== null && sp.connectedMember !== '') {
+            const cmSet = new Set(Array.isArray(sp.connectedMember) ? sp.connectedMember : [sp.connectedMember]);
+            const scanList = (solveRes?.ok && Array.isArray(solveRes.members)) ? solveRes.members : [];
+            for (const cm of scanList) {
+              if (!cmSet.has(cm.name) || cm.name === sp.member || !cm.sectionDims) continue;
+              const dMin = Math.min(cm.sectionDims[0] || 0, cm.sectionDims[1] || 0);
+              if (dMin > 0 && (connectedMinDim === 0 || dMin < connectedMinDim)) connectedMinDim = dMin;
+            }
+          } else if (solveRes?.ok && mr && Array.isArray(solveRes.members)) {
+            const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+            for (const cm of solveRes.members) {
+              if (cm.name === mr.name || (cm.ni !== jointNode && cm.nj !== jointNode) || !cm.sectionDims) continue;
+              const dMin = Math.min(cm.sectionDims[0] || 0, cm.sectionDims[1] || 0);
+              if (dMin > 0 && (connectedMinDim === 0 || dMin < connectedMinDim)) connectedMinDim = dMin;
+            }
+          }
           const rawCount = sp.count ?? sp.nBolts ?? (isPin ? 1 : 2);
           const count = Number(rawCount);
-          if (!Number.isFinite(count) || count < 1) {
-            throw new Error(`checkJoints "${lbl}" count must be finite and >= 1 (got ${JSON.stringify(rawCount)}).`);
+          if (!Number.isInteger(count) || count < 1) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" count must be a finite integer >= 1 (got ${JSON.stringify(rawCount)}).`, { target: lbl });
           }
           const rawShearPlanes = sp.shearPlanes ?? (isPin ? 2 : 1);
           const shearPlanes = Number(rawShearPlanes);
-          if (!Number.isFinite(shearPlanes) || shearPlanes < 1) {
-            throw new Error(`checkJoints "${lbl}" shearPlanes must be finite and >= 1 (got ${JSON.stringify(rawShearPlanes)}).`);
+          if (!Number.isInteger(shearPlanes) || shearPlanes < 1) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" shearPlanes must be a finite integer >= 1 (got ${JSON.stringify(rawShearPlanes)}).`, { target: lbl });
           }
           const threadsInShear = isPin
             ? Boolean(sp.threadsInShear ?? false)
             : Boolean(sp.threadsInShear ?? preset?.threadsInShear ?? true);
-          const defaultDia = rawType === 'lag_bolt' ? 9.525 : (rawType === 'wood_screw' ? 4.83 : 12);
-          const diaMm = _stParseLen(sp.diaMm ?? defaultDia, `checkJoints "${lbl}" diaMm`, { allowZero: false });
+          const defaultDia = rawType === 'lag_bolt' ? 9.525 : (isPocketScrew ? 4.17 : (rawType === 'wood_screw' ? 4.83 : 12));
+          const diaMm = _stParseLen(sp.diaMm ?? fPreset?.nominalMm ?? defaultDia, `checkJoints "${lbl}" diaMm`, { allowZero: false });
           const plateThickMm = _stParseLen(sp.plateThickMm ?? 0, `checkJoints "${lbl}" plateThickMm`, { allowZero: true });
+          const stockThickMm = _stParseLen(sp.stockThickMm ?? 0, `checkJoints "${lbl}" stockThickMm`, { allowZero: true });
+          const explicitMatingThickMm = stockThickMm > 0 ? stockThickMm : plateThickMm;
+          let matingThickMm = explicitMatingThickMm;
+          let thickInferredFromSection = false;
+          if (isPocketScrew && explicitMatingThickMm <= 0) {
+            const inferredThick = connectedMinDim > 0 ? connectedMinDim : memberMinDim;
+            if (inferredThick > 0) {
+              matingThickMm = inferredThick;
+              thickInferredFromSection = true;
+            }
+          }
           const spacingMm = _stParseLen(sp.spacingMm ?? 0, `checkJoints "${lbl}" spacingMm`, { allowZero: true });
           const fUb = Number(sp.fUb ?? preset?.fUb ?? (isWoodType ? 414 : 827));
           if (!Number.isFinite(fUb) || fUb <= 0) {
-            throw new Error(`checkJoints "${lbl}" fUb must be finite and > 0 (got ${JSON.stringify(sp.fUb)}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" fUb must be finite and > 0 (got ${JSON.stringify(sp.fUb)}).`, { target: lbl });
           }
           const plateFu = Number(sp.plateFu ?? 400);
           if (!Number.isFinite(plateFu) || plateFu <= 0) {
-            throw new Error(`checkJoints "${lbl}" plateFu must be finite and > 0 (got ${JSON.stringify(sp.plateFu)}).`);
+            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" plateFu must be finite and > 0 (got ${JSON.stringify(sp.plateFu)}).`, { target: lbl });
           }
           let embedMm = 0;
+          let effEmbedMm = 0;
+          let blowThrough = false;
+          let woodProps = null;
           let woodSg = 0;
           if (isWood) {
-            embedMm = _stParseLen(sp.embedMm ?? Math.max(25, diaMm * 4), `checkJoints "${lbl}" embedMm`, { allowZero: false });
-            woodSg = _stInferWoodSg(sp, mr, solveRes, this.members, this.materials);
+            let defaultEmbed = Math.max(25, diaMm * 4);
+            if (isPocketScrew) {
+              const refThick = matingThickMm > 0 ? matingThickMm : (memberMinDim > 0 ? memberMinDim : 0);
+              defaultEmbed = refThick > 0
+                ? Math.min(Math.max(10, refThick * 0.85), 32)
+                : Math.max(16, diaMm * 4);
+            }
+            embedMm = _stParseLen(sp.embedMm ?? defaultEmbed, `checkJoints "${lbl}" embedMm`, { allowZero: false });
+            blowThrough = matingThickMm > 0 && embedMm > matingThickMm + 0.5;
+            effEmbedMm = blowThrough ? matingThickMm : embedMm;
+            woodProps = _stInferWoodProps(sp, mr, solveRes, this.members, this.materials);
+            woodSg = woodProps.sg;
           }
-          arr[b + 7] = diaMm;
+          // Pass threaded root diameter to WASM steel bolt shear/tension check for wood fasteners.
+          const wasmDiaMm = isWoodType ? (rawType === 'lag_bolt' ? diaMm * 0.72 : diaMm * 0.75) : diaMm;
+          arr[b + 7] = wasmDiaMm;
           arr[b + 8] = count;
           arr[b + 9] = shearPlanes;
           arr[b + 10] = fUb;
@@ -1057,26 +1296,43 @@ export function createStiffApi(ex) {
           arr[b + 13] = plateFu;
           arr[b + 14] = spacingMm;
           jMeta.push({
+            rawType,
             isPin,
             isWood,
             isWoodType,
+            isPocketScrew,
             axialInShear,
             P,
             Vy,
             Vz,
+            T,
+            My,
+            Mz,
+            spacingMm,
+            fastenerId,
+            fPreset,
+            pocketAngleDeg: fPreset?.pocketAngleDeg ?? 15,
             diaMmRaw: diaMm,
             diaMm: Number(diaMm.toFixed(2)),
-            count: Math.round(count),
+            count,
             countRaw: count,
-            shearPlanes: Math.round(shearPlanes),
+            shearPlanes,
             grade: sp.grade || null,
             plateThickMm,
+            stockThickMm,
+            matingThickMm,
+            thickInferredFromSection,
             embedMm,
+            effEmbedMm,
+            blowThrough,
+            woodProps,
             woodSg,
+            memberDims,
+            memberMinDim,
           });
         }
         labels.push(lbl);
-        types.push(jType === 0 ? 'weld' : (isWood ? rawType : (isPin ? 'pin' : 'bolt')));
+        types.push(jType === 0 ? 'weld' : (isPocketScrew ? 'pocket_screw' : (isWood ? rawType : (isPin ? 'pin' : 'bolt'))));
       }
       return withArena(ex, (a) => {
         const jIn = a.f64In(arr);
@@ -1087,6 +1343,10 @@ export function createStiffApi(ex) {
         const rj = outJ.read();
         const rs = outS.read();
         const jointWarnings = [];
+        const jointDiagnostics = [];
+        const emitJointDiag = (code, opts = {}) => {
+          pushDiagnostic(jointDiagnostics, createDiagnostic(code, opts), jointWarnings);
+        };
         const pinModeMap = {
           bolt_shear: 'pin_shear',
           bolt_tension: 'pin_tension',
@@ -1094,9 +1354,14 @@ export function createStiffApi(ex) {
           bolt_bearing: 'pin_bearing',
         };
         const joints = specs.map((_, i) => {
+          if (preDiagnosticsAll[i]?.length) {
+            for (const pd of preDiagnosticsAll[i]) pushDiagnostic(jointDiagnostics, pd, jointWarnings);
+          } else if (preWarningsAll[i]?.length) {
+            for (const pw of preWarningsAll[i]) jointWarnings.push(pw);
+          }
           const b = i * 6;
           if (!Number.isFinite(rj[b]) || !Number.isFinite(rj[b + 2]) || !Number.isFinite(rj[b + 3])) {
-            throw new Error(`checkJoints "${labels[i]}" produced non-finite WASM output (demand=${rj[b]}, util=${rj[b + 2]}, safetyFactor=${rj[b + 3]}).`);
+            throw new ForgeError('RUNTIME_ERROR', `checkJoints "${labels[i]}" produced non-finite WASM output (demand=${rj[b]}, util=${rj[b + 2]}, safetyFactor=${rj[b + 3]}).`, { target: labels[i] });
           }
           const isWeld = types[i] === 'weld';
           const base = {
@@ -1114,7 +1379,13 @@ export function createStiffApi(ex) {
             let wallWarning = null;
             if (mcw > 0 && jMeta[i].legMm > mcw + 0.05) {
               wallWarning = `Fillet weld "${labels[i]}" legMm (${jMeta[i].legMm.toFixed(2)} mm) exceeds HSS tube wall thickness (${mcw.toFixed(2)} mm) — base-metal shear/burn-through may govern; cap legMm <= ${mcw.toFixed(2)} mm or upsize tube wall.`;
-              jointWarnings.push(wallWarning);
+              emitJointDiag('JOINT_WELD_EXCEEDS_WALL', {
+                target: labels[i],
+                actual: jMeta[i].legMm,
+                expected: `<= ${mcw.toFixed(2)} mm`,
+                message: wallWarning,
+                fix: 'Cap fillet weld legMm <= member wall thickness (e.g. 3.0 mm on 0.120" wall, 4.76 mm on 0.188" wall) or upsize the HSS section.',
+              });
             }
             return {
               ...base,
@@ -1135,44 +1406,249 @@ export function createStiffApi(ex) {
           let capacityMpa = base.capacityMpa;
           let utilization = base.utilization;
           let safetyFactor = base.safetyFactor;
+          let auxStressMpa = rj[b + 5];
           let woodFields = null;
           if (jm.isWood) {
-            const wN = jm.countRaw * (1800 * Math.pow(jm.woodSg, 1.5) * Math.pow(jm.diaMmRaw / 25.4, 0.75)) * (jm.embedMm / 25.4) * 4.44822;
-            const feMpa = 11200 * jm.woodSg * 0.00689476;
-            const bearingLenMm = Math.min(jm.embedMm, jm.plateThickMm > 0 ? jm.plateThickMm : jm.embedMm);
-            const vCapN = jm.countRaw * jm.diaMmRaw * bearingLenMm * feMpa;
-            const tDem = jm.axialInShear ? 0 : Math.max(0, -jm.P);
-            const vDem = jm.axialInShear ? Math.hypot(jm.P, jm.Vy, jm.Vz) : Math.hypot(jm.Vy, jm.Vz);
-            const uWithdraw = wN > 1e-12 ? tDem / wN : 0;
-            const uWoodBear = vCapN > 1e-12 ? vDem / vCapN : 0;
-            if (uWithdraw > utilization) {
-              const areaW = jm.countRaw * Math.PI * jm.diaMmRaw * jm.embedMm;
-              utilization = uWithdraw;
-              demandMpa = areaW > 1e-12 ? tDem / areaW : 0;
-              capacityMpa = areaW > 1e-12 ? wN / areaW : 0;
-              mode = 'wood_withdrawal';
+            const dMm = jm.diaMmRaw;
+            const dIn = dMm / 25.4;
+            const lm = jm.effEmbedMm;
+            const lmIn = lm / 25.4;
+            const G = jm.woodSg;
+            const wp = jm.woodProps || { sg: G, kind: 'softwood', isMdf: false, mdfMaterialRaw: '', isExterior: false, exteriorMaterialRaw: '', hasNonWood: false, allNonWood: false, nonWoodSummary: '', explicitSg: false, materialRaw: '' };
+            const isProhibitedMdfPocket = jm.isPocketScrew && wp.isMdf;
+            const isProhibitedNonWood = (jm.isPocketScrew && wp.hasNonWood) || (!jm.isPocketScrew && wp.allNonWood && !wp.explicitSg);
+            if (isProhibitedMdfPocket) {
+              mode = 'prohibited_mdf';
+              demandMpa = 0;
+              capacityMpa = 0;
+              utilization = 1;
+              safetyFactor = 0;
+              auxStressMpa = 0;
+              const mdfNote = wp.mdfMaterialRaw ? ` (${wp.mdfMaterialRaw})` : '';
+              emitJointDiag('JOINT_PROHIBITED_MDF', {
+                severity: 'blocker',
+                target: labels[i],
+                actual: wp.mdfMaterialRaw || 'mdf',
+                expected: 'baltic_birch_ply | solid wood',
+                message: `PROHIBITED: Pocket-hole joint "${labels[i]}" is not allowed in MDF${mdfNote} — MDF delaminates and strips under angled pocket screws. Switch material to baltic_birch_ply or solid wood, or use dadoes, glue + cleats, or straight wood/confirmat screws.`,
+                fix: 'Do not use pocket screws in MDF — switch panels to baltic_birch_ply or solid wood, or use dadoes, cleats, or straight wood/confirmat screws.',
+              });
+              woodFields = {
+                withdrawalCapN: 0,
+                bearingCapN: 0,
+                woodSg: jm.woodSg,
+                embedMm: Number(jm.embedMm.toFixed(2)),
+                ...(jm.fastenerId ? { fastener: jm.fastenerId } : {}),
+                prohibited: true,
+                prohibitedReason: `Pocket screws are prohibited in MDF${mdfNote}`,
+              };
+            } else if (isProhibitedNonWood) {
+              mode = 'prohibited_non_wood';
+              demandMpa = 0;
+              capacityMpa = 0;
+              utilization = 1;
+              safetyFactor = 0;
+              auxStressMpa = 0;
+              const nwLbl = wp.nonWoodSummary || wp.materialRaw || 'non-wood';
+              const kindTxt = jm.isPocketScrew ? 'Pocket-hole joint' : 'Wood fastener joint';
+              emitJointDiag('JOINT_PROHIBITED_NON_WOOD', {
+                severity: 'blocker',
+                target: labels[i],
+                actual: nwLbl,
+                expected: 'type: "bolt" | "weld" | "pin"',
+                message: `PROHIBITED: ${kindTxt} "${labels[i]}" cannot be used on non-wood material (${nwLbl}) — use type: "bolt", "weld", "pin", or material-appropriate inserts/anchors.`,
+                fix: 'Do not use wood/pocket screws in non-wood materials — use type: "bolt", "weld", "pin", or material-appropriate inserts/anchors.',
+              });
+              woodFields = {
+                withdrawalCapN: 0,
+                bearingCapN: 0,
+                woodSg: 0,
+                embedMm: Number(jm.embedMm.toFixed(2)),
+                ...(jm.fastenerId ? { fastener: jm.fastenerId } : {}),
+                prohibited: true,
+                prohibitedReason: `${jm.isPocketScrew ? 'Pocket screws' : 'Wood fasteners'} are prohibited in non-wood material (${nwLbl})`,
+              };
+            } else {
+              if (!jm.isPocketScrew && wp.allNonWood && wp.explicitSg) {
+                emitJointDiag('JOINT_NON_WOOD_OVERRIDE', {
+                  target: labels[i],
+                  actual: wp.nonWoodSummary,
+                  message: `Wood fastener joint "${labels[i]}" targets non-wood material (${wp.nonWoodSummary}) with explicit woodSg=${jm.woodSg} override — verify fastener compatibility.`,
+                });
+              }
+              const isLag = jm.rawType === 'lag_bolt';
+              // NDS Table 12.2A (lag screws) vs Table 12.2B (wood screws / pocket screws).
+              let wN = isLag
+                ? jm.countRaw * (1800 * Math.pow(G, 1.5) * Math.pow(dIn, 0.75)) * lmIn * 4.44822
+                : jm.countRaw * (2850 * G * G * dIn) * lmIn * 4.44822;
+              // NDS Section 12.3.1 Yield Limit single-shear lateral capacity Z.
+              const drMm = isLag ? dMm * 0.72 : dMm * 0.75;
+              const fePsi = dIn < 0.25 ? 16600 * Math.pow(G, 1.84) : 11200 * G;
+              const feMpa = fePsi * 0.00689476;
+              const fybMpa = isLag ? 310 : 690;
+              const kD = dIn <= 0.17 ? 2.2 : (dIn < 0.25 ? 10 * dIn + 0.5 : 3.2);
+              const ls = jm.matingThickMm > 0
+                ? jm.matingThickMm
+                : Math.max(12.7, Math.min(lm, jm.memberMinDim > 0 ? jm.memberMinDim : lm));
+              const modeIm = (drMm * lm * feMpa) / kD;
+              const modeIs = (drMm * ls * feMpa) / kD;
+              const k3 = -1 + Math.sqrt(4 + (2 * fybMpa * drMm * drMm) / Math.max(1e-9, feMpa * lm * lm));
+              const modeIIIs = (k3 * drMm * lm * feMpa) / (3 * kD);
+              const k2 = -1 + Math.sqrt(4 + (2 * fybMpa * drMm * drMm) / Math.max(1e-9, feMpa * ls * ls));
+              const modeIIIm = (k2 * drMm * ls * feMpa) / (3 * kD);
+              const modeIV = ((drMm * drMm) / kD) * Math.sqrt((feMpa * fybMpa) / 3);
+              const zOneN = Math.min(modeIm, modeIs, modeIIIs, modeIIIm, modeIV);
+              let vCapN = jm.countRaw * zOneN;
+              if (wp.isMdf) {
+                wN *= 0.30;
+                vCapN *= 0.40;
+              }
+              if (jm.isPocketScrew) {
+                wN *= 0.55;
+                vCapN *= 0.65;
+              }
+              // Moment prying (My, Mz), torsion (T), and 15° pocket-screw shear-to-withdrawal coupling.
+              const secB = jm.memberDims?.[0] || 0;
+              const secH = jm.memberDims?.[1] || 0;
+              const maxArmZ = secH > 0 ? Math.max(8, 0.75 * secH) : 300;
+              const maxArmY = secB > 0 ? Math.max(8, 0.75 * secB) : 300;
+              if (secH === 0 && secB === 0 && jm.spacingMm > 300) {
+                emitJointDiag('JOINT_SPACING_CAPPED', {
+                  target: labels[i],
+                  actual: Number(jm.spacingMm.toFixed(0)),
+                  expected: '<= 300 mm or pass member',
+                  message: `Wood joint "${labels[i]}" spacingMm (${jm.spacingMm.toFixed(0)} mm) exceeds 300 mm without a member section — lever arm capped at 300 mm; pass member to derive section bounds.`,
+                });
+              }
+              const armZ = jm.spacingMm > 0
+                ? Math.min(jm.spacingMm, maxArmZ)
+                : (secH > 0 ? Math.max(8, 0.60 * secH) : 38);
+              const armY = jm.spacingMm > 0
+                ? Math.min(jm.spacingMm, maxArmY)
+                : (secB > 0 ? Math.max(8, 0.60 * secB) : 38);
+              const nEff = Math.max(1, jm.countRaw * 0.5);
+              const tAxPerScrew = jm.axialInShear ? 0 : Math.max(0, -jm.P) / jm.countRaw;
+              const tBendPerScrew = Math.hypot(Math.abs(jm.Mz) / armZ, Math.abs(jm.My) / armY) / nEff;
+              const vDirPerScrew = (jm.axialInShear ? Math.hypot(jm.P, jm.Vy, jm.Vz) : Math.hypot(jm.Vy, jm.Vz)) / jm.countRaw;
+              let vTorsPerScrew = 0;
+              if (Math.abs(jm.T) > 1e-6) {
+                if (jm.countRaw >= 2) {
+                  vTorsPerScrew = Math.abs(jm.T) / (jm.countRaw * 0.5 * Math.max(armZ, armY));
+                } else {
+                  vTorsPerScrew = Math.abs(jm.T) / Math.max(2, dMm * 0.5);
+                  emitJointDiag('JOINT_SINGLE_SCREW_TORSION', {
+                    target: labels[i],
+                    actual: 1,
+                    expected: '>= 2 fasteners',
+                    message: `Single-fastener wood joint "${labels[i]}" (count=1) carries torsion (T=${Math.abs(jm.T).toFixed(0)} N·mm) — a single screw cannot resist twist; use count >= 2 spaced fasteners or a keyed joint.`,
+                  });
+                }
+              }
+              const vPerScrew = vDirPerScrew + vTorsPerScrew;
+              const tAnglePerScrew = jm.isPocketScrew
+                ? vPerScrew * Math.sin((jm.pocketAngleDeg * Math.PI) / 180)
+                : 0;
+              const tPerScrew = tAxPerScrew + tBendPerScrew + tAnglePerScrew;
+              const w1 = wN / jm.countRaw;
+              const z1 = vCapN / jm.countRaw;
+              const uWithdraw = w1 > 1e-12 ? tPerScrew / w1 : 0;
+              const uWoodBear = z1 > 1e-12 ? vPerScrew / z1 : 0;
+              const uWoodComb = Math.hypot(uWithdraw, uWoodBear);
+              if (uWoodComb >= utilization) {
+                const areaW = Math.PI * dMm * lm;
+                const areaB = dMm * lm;
+                utilization = uWoodComb;
+                auxStressMpa = 0;
+                if (uWoodComb === 0) {
+                  demandMpa = 0;
+                  if (w1 <= z1) {
+                    mode = 'wood_withdrawal';
+                    capacityMpa = areaW > 1e-12 ? w1 / areaW : 0;
+                  } else {
+                    mode = 'wood_bearing';
+                    capacityMpa = areaB > 1e-12 ? z1 / areaB : 0;
+                  }
+                } else if (uWithdraw > 0.1 * uWoodComb && uWoodBear > 0.1 * uWoodComb) {
+                  mode = 'wood_combined';
+                  capacityMpa = uWithdraw >= uWoodBear
+                    ? (areaW > 1e-12 ? w1 / areaW : 0)
+                    : (areaB > 1e-12 ? z1 / areaB : 0);
+                  demandMpa = capacityMpa * uWoodComb;
+                } else if (uWithdraw >= uWoodBear) {
+                  mode = 'wood_withdrawal';
+                  demandMpa = areaW > 1e-12 ? tPerScrew / areaW : 0;
+                  capacityMpa = areaW > 1e-12 ? w1 / areaW : 0;
+                } else {
+                  mode = 'wood_bearing';
+                  demandMpa = areaB > 1e-12 ? vPerScrew / areaB : 0;
+                  capacityMpa = areaB > 1e-12 ? z1 / areaB : 0;
+                }
+              }
+              safetyFactor = utilization > 1e-12 ? Math.min(999, 1 / utilization) : 999;
+              if (!Number.isFinite(demandMpa) || !Number.isFinite(capacityMpa) || !Number.isFinite(utilization) || !Number.isFinite(safetyFactor)) {
+                throw new ForgeError('RUNTIME_ERROR', `checkJoints "${labels[i]}" produced non-finite wood check output.`, { target: labels[i] });
+              }
+              if (jm.blowThrough) {
+                const infNote = jm.thickInferredFromSection ? ' (inferred from member section — set stockThickMm if mating stock differs)' : '';
+                emitJointDiag('JOINT_BLOW_THROUGH', {
+                  target: labels[i],
+                  actual: Number(jm.embedMm.toFixed(1)),
+                  expected: `<= ${jm.matingThickMm.toFixed(1)} mm`,
+                  message: `Wood joint "${labels[i]}" embedMm (${jm.embedMm.toFixed(1)} mm) exceeds stock thickness (${jm.matingThickMm.toFixed(1)} mm)${infNote} — screw will blow through the opposite face; capacity clamped to stock thickness.`,
+                  fix: 'Reduce embedMm below stockThickMm/plateThickMm (e.g. ~85% of mating stock thickness) or use thicker stock.',
+                });
+              }
+              if (jm.fastenerId === 'pocket_screw_coarse' && wp.kind === 'hardwood') {
+                emitJointDiag('JOINT_FASTENER_MISMATCH', {
+                  target: labels[i],
+                  actual: jm.fastenerId,
+                  expected: 'pocket_screw_fine',
+                  message: `Fastener mismatch on "${labels[i]}": coarse-thread pocket_screw_coarse in hardwood risks splitting — use pocket_screw_fine (#7 fine).`,
+                });
+              } else if (jm.fastenerId === 'pocket_screw_fine' && (wp.kind === 'softwood' || wp.kind === 'plywood')) {
+                emitJointDiag('JOINT_FASTENER_MISMATCH', {
+                  target: labels[i],
+                  actual: jm.fastenerId,
+                  expected: 'pocket_screw_coarse',
+                  message: `Fastener mismatch on "${labels[i]}": fine-thread pocket_screw_fine in ${wp.kind} reduces pullout resistance — use pocket_screw_coarse (#8 coarse).`,
+                });
+              }
+              if (jm.isPocketScrew && wp.isExterior) {
+                emitJointDiag('JOINT_EXTERIOR_POCKET', {
+                  target: labels[i],
+                  actual: wp.exteriorMaterialRaw || wp.materialRaw || 'exterior',
+                  message: `Pocket-hole joint "${labels[i]}" in exterior/wet wood (${wp.exteriorMaterialRaw || wp.materialRaw || 'exterior'}) traps moisture in angled bores and degrades quickly; use coated deck_screw, lag_bolt, or through-bolts.`,
+                });
+              }
+              if (jm.isPocketScrew && (safetyFactor < 3.0 || Math.hypot(jm.P, jm.Vy, jm.Vz) > 1000 || (tBendPerScrew > 0 && tBendPerScrew / Math.max(1e-9, w1) > 0.35))) {
+                emitJointDiag('JOINT_NON_STRUCTURAL_POCKET', {
+                  target: labels[i],
+                  actual: Number(safetyFactor.toFixed(2)),
+                  message: `Pocket-hole joint "${labels[i]}" is non-structural angled joinery (derated 0.55× withdrawal / 0.65× lateral); for heavy framing or primary load paths, use straight wood_screw, lag_bolt, or through-bolts.`,
+                  fix: 'Upgrade primary or moment-resisting pocket_screw joints to straight wood_screw, lag_bolt, through-bolts, mortise/tenon, or add cleats/diagonal bracing.',
+                });
+              }
+              woodFields = {
+                withdrawalCapN: Number(wN.toFixed(1)),
+                bearingCapN: Number(vCapN.toFixed(1)),
+                woodSg: jm.woodSg,
+                embedMm: Number(jm.embedMm.toFixed(2)),
+                ...(jm.blowThrough ? { effectiveEmbedMm: Number(jm.effEmbedMm.toFixed(2)) } : {}),
+                ...(jm.fastenerId ? { fastener: jm.fastenerId } : {}),
+                ...(wp.isMdf ? { compositeDerate: { material: 'mdf', withdrawal: 0.30, bearing: 0.40 } } : {}),
+                ...(jm.isPocketScrew ? { pocketDerate: { withdrawal: 0.55, bearing: 0.65 } } : {}),
+              };
             }
-            if (uWoodBear > utilization) {
-              const areaB = jm.countRaw * jm.diaMmRaw * bearingLenMm;
-              utilization = uWoodBear;
-              demandMpa = areaB > 1e-12 ? vDem / areaB : 0;
-              capacityMpa = areaB > 1e-12 ? vCapN / areaB : 0;
-              mode = 'wood_bearing';
-            }
-            safetyFactor = utilization > 1e-12 ? Math.min(999, 1 / utilization) : 999;
-            if (!Number.isFinite(demandMpa) || !Number.isFinite(capacityMpa) || !Number.isFinite(utilization) || !Number.isFinite(safetyFactor)) {
-              throw new Error(`checkJoints "${labels[i]}" produced non-finite wood check output.`);
-            }
-            woodFields = {
-              withdrawalCapN: Number(wN.toFixed(1)),
-              bearingCapN: Number(vCapN.toFixed(1)),
-              woodSg: jm.woodSg,
-              embedMm: Number(jm.embedMm.toFixed(2)),
-            };
           }
           // In blood_stiff check_joints, P > 0 is compression and produces zero bolt tension (max(0, -P)).
           if (!jm.isWood && !jm.isPin && !jm.axialInShear && jm.P > 10 && Math.hypot(jm.Vy, jm.Vz) < Math.abs(jm.P) * 0.05 && demandMpa < 0.05) {
-            jointWarnings.push(`Bolt joint "${labels[i]}" carries axial compression (P=${jm.P.toFixed(1)} N) with negligible shear (V=${Math.hypot(jm.Vy, jm.Vz).toFixed(1)} N) and near-zero reported stress (${demandMpa.toFixed(3)} MPa). For pinned compression struts or clevises where axial load loads the pin in shear, use type: "pin" or axialInShear: true.`);
+            emitJointDiag('JOINT_PIN_COMPRESSION', {
+              target: labels[i],
+              actual: Number(jm.P.toFixed(1)),
+              expected: 'type: "pin" or axialInShear: true',
+              message: `Bolt joint "${labels[i]}" carries axial compression (P=${jm.P.toFixed(1)} N) with negligible shear (V=${Math.hypot(jm.Vy, jm.Vz).toFixed(1)} N) and near-zero reported stress (${demandMpa.toFixed(3)} MPa). For pinned compression struts or clevises where axial load loads the pin in shear, use type: "pin" or axialInShear: true.`,
+              fix: 'Use type: "pin" (or axialInShear: true on bolt joints) for clevis/pinned struts carrying axial load in shear.',
+            });
           }
           return {
             ...base,
@@ -1181,7 +1657,7 @@ export function createStiffApi(ex) {
             utilization,
             safetyFactor,
             mode,
-            auxStressMpa: rj[b + 5],
+            auxStressMpa,
             ...(isBearing && mode === 'bolt_bearing' ? {
               bearingStressMpa: Number(rj[b].toFixed(2)),
               shearStressMpa: Number(rj[b + 5].toFixed(2)),
@@ -1197,6 +1673,7 @@ export function createStiffApi(ex) {
             ...(woodFields || {}),
           };
         });
+        const prohibitedCount = joints.filter((j) => j.prohibited).length;
         let minJointSF = rs[0];
         let maxUtilization = rs[1];
         let govIdx = Math.round(rs[2]);
@@ -1205,7 +1682,15 @@ export function createStiffApi(ex) {
           maxUtilization = 0;
           govIdx = 0;
           for (let i = 0; i < joints.length; i++) {
-            if (joints[i].utilization > maxUtilization) {
+            if (joints[i].prohibited) {
+              if (minJointSF > 0) {
+                minJointSF = 0;
+                govIdx = i;
+              }
+              if (joints[i].utilization > maxUtilization) maxUtilization = joints[i].utilization;
+              continue;
+            }
+            if (minJointSF > 0 && joints[i].utilization > maxUtilization) {
               maxUtilization = joints[i].utilization;
               govIdx = i;
             }
@@ -1215,7 +1700,8 @@ export function createStiffApi(ex) {
           }
         }
         return {
-          ok: true,
+          ok: prohibitedCount === 0,
+          ...(prohibitedCount > 0 ? { prohibitedCount } : {}),
           summary: {
             minJointSF,
             maxUtilization,
@@ -1223,6 +1709,7 @@ export function createStiffApi(ex) {
           },
           joints,
           warnings: jointWarnings,
+          diagnostics: jointDiagnostics,
         };
       });
     }
@@ -1498,7 +1985,7 @@ export function createStiffApi(ex) {
     const endTrim = _stParseLen(opts?.endTrim ?? 0, 'optimizeCutList endTrim', { allowZero: true });
     const effectiveStockLen = stockLen - endTrim;
     if (!(effectiveStockLen > 0)) {
-      throw new Error(`optimizeCutList usable stockLen (stockLen=${stockLen} - endTrim=${endTrim} = ${effectiveStockLen}) must be > 0.`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `optimizeCutList usable stockLen (stockLen=${stockLen} - endTrim=${endTrim} = ${effectiveStockLen}) must be > 0.`);
     }
     const expandedItems = [];
     const lens = [];
@@ -1506,21 +1993,21 @@ export function createStiffApi(ex) {
       const x = items[i];
       const isPrimitive = typeof x === 'number' || typeof x === 'string';
       if (!isPrimitive && (!x || typeof x !== 'object')) {
-        throw new Error(`optimizeCutList item[${i}] must be a length (number/string) or object (got ${JSON.stringify(x)}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `optimizeCutList item[${i}] must be a length (number/string) or object (got ${JSON.stringify(x)}).`);
       }
       const lbl = isPrimitive ? `Part ${i + 1}` : (x.label ?? x.name ?? `Part ${i + 1}`);
       const rawLen = isPrimitive ? x : (x.length ?? x.len);
       const len = _stParseLen(rawLen, `optimizeCutList item "${lbl}" length`, { allowZero: false });
       if (len > effectiveStockLen) {
         if (endTrim > 0) {
-          throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds usable stockLen=${effectiveStockLen} mm (stockLen=${stockLen} mm - endTrim=${endTrim} mm). Split the member or use longer stock.`);
+          throw new ForgeError('INPUT_INVALID_PARAM', `optimizeCutList item "${lbl}" (length=${len} mm) exceeds usable stockLen=${effectiveStockLen} mm (stockLen=${stockLen} mm - endTrim=${endTrim} mm). Split the member or use longer stock.`, { target: lbl });
         }
-        throw new Error(`optimizeCutList item "${lbl}" (length=${len} mm) exceeds stockLen=${stockLen} mm. Split the member or use longer stock.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `optimizeCutList item "${lbl}" (length=${len} mm) exceeds stockLen=${stockLen} mm. Split the member or use longer stock.`, { target: lbl });
       }
       const rawQty = isPrimitive ? 1 : (x.qty ?? x.count ?? 1);
       const qty = Number(rawQty);
       if (!Number.isInteger(qty) || qty < 1) {
-        throw new Error(`optimizeCutList item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `optimizeCutList item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`, { target: lbl });
       }
       const baseEntry = isPrimitive
         ? { label: lbl, length: len, miterStart: 0, miterEnd: 0 }
@@ -1552,7 +2039,7 @@ export function createStiffApi(ex) {
       const sum = a.f64Out(4);
       const ok = ex.stiff_optimize_cutlist(cIn.ptr, cIn.len, effectiveStockLen, kerf, sticks.ptr, sticks.len, sum.ptr, sum.len) >>> 0;
       if (!ok) {
-        throw new Error(endTrim > 0 ? 'optimizeCutList failed (check cut lengths <= stockLen - endTrim)' : 'optimizeCutList failed (check cut lengths <= stockLen)');
+        throw new ForgeError('INPUT_INVALID_PARAM', endTrim > 0 ? 'optimizeCutList failed (check cut lengths <= stockLen - endTrim)' : 'optimizeCutList failed (check cut lengths <= stockLen)');
       }
       const sIdx = sticks.read();
       const s = sum.read();
@@ -1596,12 +2083,12 @@ export function createStiffApi(ex) {
 
   const analyzeTrailerBalance = (components, hitchX, axleX) => {
     if (!(Math.abs(axleX - hitchX) > 1e-6)) {
-      throw new Error(`analyzeTrailerBalance requires distinct hitchX (${hitchX}) and axleX (${axleX}).`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `analyzeTrailerBalance requires distinct hitchX (${hitchX}) and axleX (${axleX}).`);
     }
     const masses = components.map((c) => c.massKg);
     const totalMass = masses.reduce((a, b) => a + b, 0);
     if (!(Number.isFinite(totalMass) && totalMass > 0)) {
-      throw new Error(`analyzeTrailerBalance requires positive total mass (got ${totalMass}).`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `analyzeTrailerBalance requires positive total mass (got ${totalMass}).`);
     }
     const xs = components.map((c) => c.x);
     return withArena(ex, (a) => {
@@ -1609,7 +2096,7 @@ export function createStiffApi(ex) {
       const xIn = a.f64In(xs);
       const sum = a.f64Out(6);
       const ok = ex.stiff_trailer_balance(mIn.ptr, mIn.len, xIn.ptr, xIn.len, hitchX, axleX, sum.ptr, sum.len) >>> 0;
-      if (!ok) throw new Error('analyzeTrailerBalance failed');
+      if (!ok) throw new ForgeError('RUNTIME_ERROR', 'analyzeTrailerBalance failed');
       const s = sum.read();
       return {
         totalMassKg: s[0],
@@ -1631,14 +2118,14 @@ export function createStiffApi(ex) {
     const margin = _stParseLen(opts.margin ?? 5, 'nestSheets margin', { allowZero: true });
     const defaultAllowRotate = opts.allowRotate !== false;
     if (sheetW <= 2 * margin || sheetH <= 2 * margin) {
-      throw new Error(`nestSheets usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `nestSheets usable sheet size must be positive after margin=${margin} (sheet=${sheetW}x${sheetH}).`);
     }
 
     const expanded = [];
     for (let i = 0; i < (items || []).length; i++) {
       const it = items[i];
       if (!it || typeof it !== 'object') {
-        throw new Error(`nestSheets item[${i}] must be an object with width and height (got ${JSON.stringify(it)}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `nestSheets item[${i}] must be an object with width and height (got ${JSON.stringify(it)}).`);
       }
       const lbl = it.label ?? it.name ?? `Part ${i + 1}`;
       const w = _stParseLen(it.width ?? it.w, `nestSheets item "${lbl}" width`, { allowZero: false });
@@ -1646,13 +2133,13 @@ export function createStiffApi(ex) {
       const rawQty = it.qty ?? it.count ?? 1;
       const qty = Number(rawQty);
       if (!Number.isInteger(qty) || qty < 1) {
-        throw new Error(`nestSheets item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `nestSheets item "${lbl}" qty must be a finite integer >= 1 (got ${JSON.stringify(rawQty)}).`, { target: lbl });
       }
       const allowRot = it.allowRotate ?? defaultAllowRotate;
       const fitsNormal = w <= sheetW - 2 * margin + 1e-6 && h <= sheetH - 2 * margin + 1e-6;
       const fitsRot = allowRot && h <= sheetW - 2 * margin + 1e-6 && w <= sheetH - 2 * margin + 1e-6;
       if (!fitsNormal && !fitsRot) {
-        throw new Error(`nestSheets item "${lbl}" (${w}x${h} mm) does not fit inside usable sheet ${sheetW - 2 * margin}x${sheetH - 2 * margin} mm.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `nestSheets item "${lbl}" (${w}x${h} mm) does not fit inside usable sheet ${sheetW - 2 * margin}x${sheetH - 2 * margin} mm.`, { target: lbl });
       }
       for (let q = 0; q < qty; q++) {
         expanded.push({

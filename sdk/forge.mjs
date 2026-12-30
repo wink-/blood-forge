@@ -17,7 +17,33 @@ import { renderShopMarkdown } from './packet.mjs';
 import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
 import { optimizeDesign, validateGoals, evaluateGoals, recommendViews, buildReview } from './optimize.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
+import { Frame3D, Workplane, Port, pathFillet3D } from './frame3d.mjs';
+import {
+  defineComponent,
+  definePreset,
+  normalizeSourcing,
+  computeHardwareBomRollup,
+  createComponentRegistry,
+  defaultComponentRegistry,
+} from './component.mjs';
+import { verifyComponent, formatVerifyFailures } from './component_verify.mjs';
+import {
+  gasStrutComponent,
+  hydraulicCylinderComponent,
+  clevisBracketComponent,
+  casterWheelComponent,
+  nemaStepperComponent,
+  mahiong100nGasStrutPreset,
+} from './components/index.mjs';
 import { VERSION } from './version.mjs';
+import {
+  DIAGNOSTIC_CATALOG,
+  ForgeError,
+  createDiagnostic,
+  pushDiagnostic,
+  appendReportDiagnostic,
+  serializeForgeError,
+} from './diagnostics.mjs';
 
 export async function createForge(opts = {}) {
   const polyBytes = opts.polyWasm ?? await loadDefaultWasmBytes('blood_poly.wasm');
@@ -35,11 +61,25 @@ export async function createForge(opts = {}) {
     version: VERSION,
     versions: { poly: poly.version, stiff: stiff.version, render: render.version },
     units,
+    DIAGNOSTIC_CATALOG,
+    ForgeError,
+    createDiagnostic,
+    serializeForgeError,
     BUILDER_SCHEMAS,
     earcut: poly.earcut,
     deviation: poly.deviation,
     CrossSection: poly.CrossSection,
     Solid: poly.Solid,
+    Frame3D,
+    Workplane,
+    Port,
+    pathFillet3D,
+    defineComponent,
+    definePreset,
+    components: defaultComponentRegistry,
+    verifyComponent: (compOrPreset, vOpts) => verifyComponent(forge, compOrPreset, vOpts),
+    computeHardwareBomRollup,
+    normalizeSourcing,
     FrameModel: stiff.FrameModel,
     Catalog,
     poly,
@@ -88,6 +128,30 @@ export {
   VERSION,
   Catalog,
   units,
+  DIAGNOSTIC_CATALOG,
+  ForgeError,
+  createDiagnostic,
+  pushDiagnostic,
+  appendReportDiagnostic,
+  serializeForgeError,
+  Frame3D,
+  Workplane,
+  Port,
+  pathFillet3D,
+  defineComponent,
+  definePreset,
+  normalizeSourcing,
+  computeHardwareBomRollup,
+  createComponentRegistry,
+  defaultComponentRegistry,
+  verifyComponent,
+  formatVerifyFailures,
+  gasStrutComponent,
+  hydraulicCylinderComponent,
+  clevisBracketComponent,
+  casterWheelComponent,
+  nemaStepperComponent,
+  mahiong100nGasStrutPreset,
   BUILDER_SCHEMAS,
   buildDesign,
   patchSpec,

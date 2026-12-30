@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BUILDER_SCHEMAS,
   Catalog,
+  ForgeError,
   VERSION,
   buildReview,
   checkDxfClearance,
@@ -21,8 +22,10 @@ import {
   renderBlueprintSVG,
   renderCutListSVG,
   renderShopMarkdown,
+  serializeForgeError,
   specToCodemode,
 } from '../sdk/index.mjs';
+import { createComponentLibrary } from '../sdk/library.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 let PKG_VERSION = VERSION;
@@ -68,7 +71,7 @@ const RESOURCES = [
 const PROMPTS = [
   {
     name: 'design-physical-object',
-    description: `Guide an AI agent through the closed-loop blood-forge v${PKG_VERSION} workflow: Human request → Spec + Measurable Goals → Build & Review (readyToShip, recommendedViews) → Surgical Patch / Optimize → Re-review until readyToShip: true → Export Shop Packet.`,
+    description: `Guide an AI agent through the closed-loop blood-forge v${PKG_VERSION} workflow: Human request → search_components (reuse or invent) → save_component/save_preset → compose (Spec + Measurable Goals) → Build & Review (readyToShip, recommendedViews) → Surgical Patch / Optimize → Re-review until readyToShip: true → Export Shop Packet.`,
     arguments: [
       { name: 'goal', description: 'What physical object to build and key requirements (units, loads, cutouts, constraints).', required: true },
     ],
@@ -107,6 +110,7 @@ const TOOLS = [
         spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
         goals: { type: 'object', description: 'Optional measurable acceptance goals (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, maxFilamentG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance). When provided, returns review and stores goals for patch_design/optimize_design inheritance.', additionalProperties: true },
         buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
@@ -114,6 +118,7 @@ const TOOLS = [
         sectionPct: { type: 'number', description: 'Optional Y-axis section-cut height percentage (1..99.9).' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -162,6 +167,7 @@ const TOOLS = [
         sectionPct: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -221,6 +227,7 @@ const TOOLS = [
         sectionY: { type: 'number', description: 'World Y-axis section-cut height in mm.' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -260,6 +267,7 @@ const TOOLS = [
         buildId: { type: 'string' },
         prevBuildId: { type: 'string', description: 'Cached build ID to compare goalsFlipped and diff against.' },
         goals: { type: 'object', description: 'Optional measurable acceptance goals (merged with prevBuildId goals).', additionalProperties: true },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -268,6 +276,7 @@ const TOOLS = [
         sectionPct: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -362,6 +371,7 @@ const TOOLS = [
         sectionY: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
+        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -372,18 +382,130 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'search_components',
+    description: 'Search or list parametric components and COTS presets across layered libraries (project > global > builtin).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional search query matching id, title, tags, domain, ports, brand, vendor, SKU, or ASIN.' },
+        scope: { type: 'string', enum: ['all', 'project', 'global', 'builtin'], default: 'all' },
+        kind: { type: 'string', enum: ['all', 'component', 'preset'], default: 'all' },
+        verifiedOnly: { type: 'boolean', default: false },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'inspect_component',
+    description: 'Inspect a component or preset manifest, metadata, source, live default ports, and optional blueprint PNG preview (with port markers shown by default).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Component or preset ID (or .bf.mjs / .part.json file path).' },
+        params: { type: 'object', additionalProperties: true, description: 'Optional parameter overrides when inspecting live ports/metrics/preview (e.g. { size: "nema23" }).' },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        includePreviewPng: { type: 'boolean', default: false },
+        outPngPath: { type: 'string', description: 'Write preview PNG to disk instead of inline base64.' },
+        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_component',
+    description: 'Validate, corner-fuzz verify, and save a parametric .bf.mjs component source into the project or global library. Returns structured JSON on verification rejection instead of throwing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Full .bf.mjs source exporting defineComponent(...).' },
+        scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        draft: { type: 'boolean', default: false, description: 'Save even if corner-fuzz verification fails (marked draft: true, verified: false).' },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        includePreviewPng: { type: 'boolean', default: false },
+        outPngPath: { type: 'string', description: 'Write preview PNG to disk instead of inline base64.' },
+        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_preset',
+    description: 'Validate, verify, and save a COTS/configured .part.json preset referencing an existing component into the project or global library catalog. Returns structured JSON on verification rejection instead of throwing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        preset: { description: 'Preset object or JSON string matching definePreset() schema ({ id, component, title, params, sourcing?, tags?, notes? }).' },
+        scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        draft: { type: 'boolean', default: false, description: 'Save even if verification fails (marked draft: true, verified: false).' },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+      },
+      required: ['preset'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'build_component',
+    description: 'Build and verify a single component or preset by ID or path, optionally evaluate measurable goals, cache the build report, and return JSON report plus optional blueprint PNG (with port markers shown by default).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Component or preset ID (or .bf.mjs / .part.json file path).' },
+        params: { type: 'object', description: 'Optional parameter overrides (human units supported).', additionalProperties: true },
+        buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
+        goals: { type: 'object', description: 'Optional measurable acceptance goals.', additionalProperties: true },
+        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
+        fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
+        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        includeBlueprintPng: { type: 'boolean', default: true },
+        colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
+        view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
+        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 let forgePromise = null;
 let importSeq = 0;
 const buildCache = new Map();
 
+function getLibrary(args = {}) {
+  return createComponentLibrary(args && args.projectDir ? { projectDir: resolve(process.cwd(), args.projectDir) } : {});
+}
+
+async function withLibraryComponents(forge, args, fn) {
+  const prev = forge.components;
+  forge.components = getLibrary(args).asRegistry();
+  try {
+    return await fn();
+  } finally {
+    forge.components = prev;
+  }
+}
+
 function getForge() {
   if (!forgePromise) {
-    forgePromise = createForge().catch((err) => {
-      forgePromise = null;
-      throw err;
-    });
+    forgePromise = createForge()
+      .then((forge) => {
+        forge.components = createComponentLibrary().asRegistry();
+        return forge;
+      })
+      .catch((err) => {
+        forgePromise = null;
+        throw err;
+      });
   }
   return forgePromise;
 }
@@ -453,20 +575,54 @@ function serializeReport(res) {
       : null,
     bom: res.bom || [],
     ...(res.poseSummary ? { poseSummary: res.poseSummary } : {}),
+    diagnostics: res.diagnostics || [],
     warnings: res.warnings || [],
     hints: res.hints || [],
     ...(res.review ? { review: res.review } : {}),
   };
 }
 
-function findSolidInterferences(solids, tolMm) {
+function solidPairKey(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa < sb ? `${sa}\0${sb}` : `${sb}\0${sa}`;
+}
+
+function extractExemptPairs(report) {
+  const exempt = new Set();
+  if (!report || typeof report !== 'object') return exempt;
+  const addPairs = (pairs, prefix = '') => {
+    if (!Array.isArray(pairs)) return;
+    for (const pair of pairs) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        exempt.add(solidPairKey(`${prefix}${pair[0]}`, `${prefix}${pair[1]}`));
+      }
+    }
+  };
+  if (Array.isArray(report.components)) {
+    for (const comp of report.components) {
+      const prefix = comp?.as ? `${comp.as}.` : '';
+      addPairs(comp?.internalPairs, prefix);
+    }
+  }
+  if (report.component && typeof report.component === 'object') {
+    addPairs(report.component.internalPairs, '');
+  }
+  return exempt;
+}
+
+function findSolidInterferences(solids, tolMm, exemptPairs = null) {
   const hits = [];
   for (let i = 0; i < solids.length; i++) {
+    if (solids[i]?.role === 'keepout') continue;
     for (let j = i + 1; j < solids.length; j++) {
-      if (solids[i]?.role === 'keepout' && solids[j]?.role === 'keepout') continue;
+      if (solids[j]?.role === 'keepout') continue;
+      const nameA = solids[i]?.name || `part_${i}`;
+      const nameB = solids[j]?.name || `part_${j}`;
+      if (exemptPairs && exemptPairs.has(solidPairKey(nameA, nameB))) continue;
       const res = solids[i].intersects(solids[j], tolMm);
       if (res && res.collides) {
-        hits.push({ partA: solids[i].name || `part_${i}`, partB: solids[j].name || `part_${j}`, ...res });
+        hits.push({ partA: nameA, partB: nameB, ...res });
       }
     }
   }
@@ -612,6 +768,7 @@ function buildPngOpts(args, defaultView = undefined) {
   if (args.sectionPct !== undefined) opts.sectionPct = args.sectionPct;
   if (args.explodePct !== undefined) opts.explodePct = args.explodePct;
   if (args.callouts !== undefined) opts.callouts = Boolean(args.callouts);
+  if (args.showPorts !== undefined) opts.showPorts = Boolean(args.showPorts);
   if (args.units !== undefined) opts.units = args.units;
   if (args.fractionDenom !== undefined) opts.fractionDenom = args.fractionDenom;
   if (args.pose !== undefined) opts.pose = args.pose;
@@ -655,20 +812,24 @@ async function callTool(name, rawArgs) {
 
   if (name === 'design') {
     const forge = await getForge();
-    const report = forge.design(args.spec);
-    const json = serializeReport(report);
-    const goals = hasGoals(args.goals) ? args.goals : null;
-    let review = null;
-    if (goals) {
-      review = buildReview(report, goals);
-      report.review = review;
-      json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
-      json.review = review;
-    }
-    const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
-    const code = report.toCodemode();
-    const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId);
-    return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
+    return await withLibraryComponents(forge, args, async () => {
+      const report = forge.design(args.spec);
+      const json = serializeReport(report);
+      const goals = hasGoals(args.goals) ? args.goals : null;
+      let review = null;
+      if (goals) {
+        review = buildReview(report, goals);
+        report.review = review;
+        json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
+        json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
+        json.review = review;
+      }
+      const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
+      const code = report.toCodemode();
+      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId);
+      return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
+    });
   }
 
   if (name === 'patch_design') {
@@ -684,7 +845,9 @@ async function callTool(name, rawArgs) {
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, prev.review);
       report.review = review;
+      json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
       json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+      json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
       json.review = review;
     }
     const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
@@ -723,7 +886,9 @@ async function callTool(name, rawArgs) {
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, cached?.review || null);
       report.review = review;
+      json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
       json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+      json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
       json.review = review;
     }
     const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
@@ -861,28 +1026,32 @@ async function callTool(name, rawArgs) {
 
   if (name === 'build_and_verify') {
     const forge = await getForge();
-    const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
-    const entry = await executeBuild(forge, args);
-    const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
-    const goals = hasGoals(rawMerged) ? rawMerged : null;
-    let review = null;
-    if (goals) {
-      review = buildReview(entry.report, goals, prevEntry?.review || null);
-      entry.report.review = review;
-      entry.json.warnings = Array.isArray(entry.report.warnings) ? [...entry.report.warnings] : [];
-      entry.json.review = review;
-    }
-    entry.goals = goals;
-    entry.review = review;
-    const diff = prevEntry
-      ? diffReports(
-          withDiffExtras(prevEntry.json, prevEntry.slice, prevEntry.review),
-          withDiffExtras(entry.json, entry.slice, review),
-        )
-      : null;
-    const buildId = cacheEntry(entry, args.buildId);
-    const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
-    return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
+    return await withLibraryComponents(forge, args, async () => {
+      const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
+      const entry = await executeBuild(forge, args);
+      const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
+      const goals = hasGoals(rawMerged) ? rawMerged : null;
+      let review = null;
+      if (goals) {
+        review = buildReview(entry.report, goals, prevEntry?.review || null);
+        entry.report.review = review;
+        entry.json.diagnostics = Array.isArray(entry.report.diagnostics) ? entry.report.diagnostics.map((d) => ({ ...d })) : [];
+        entry.json.warnings = Array.isArray(entry.report.warnings) ? [...entry.report.warnings] : [];
+        entry.json.hints = Array.isArray(entry.report.hints) ? [...entry.report.hints] : [];
+        entry.json.review = review;
+      }
+      entry.goals = goals;
+      entry.review = review;
+      const diff = prevEntry
+        ? diffReports(
+            withDiffExtras(prevEntry.json, prevEntry.slice, prevEntry.review),
+            withDiffExtras(entry.json, entry.slice, review),
+          )
+        : null;
+      const buildId = cacheEntry(entry, args.buildId);
+      const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
+      return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
+    });
   }
 
   if (name === 'diff_builds') {
@@ -905,6 +1074,7 @@ async function callTool(name, rawArgs) {
     const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
     const tolMm = args.tolMm ?? 0.15;
     const hasCustomTol = args.tolMm !== undefined;
+    const exemptPairs = extractExemptPairs(entry.report);
     const extractPoseExtras = (posed) => {
       const sweepCount = posed?.sweepInterferenceCount ?? (Array.isArray(posed?.sweepInterferences) ? posed.sweepInterferences.length : 0);
       const out = {};
@@ -931,7 +1101,7 @@ async function callTool(name, rawArgs) {
       const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
       const interferences = (!hasCustomTol && Array.isArray(posed?.interferences))
         ? posed.interferences
-        : findSolidInterferences(pSolids, tolMm);
+        : findSolidInterferences(pSolids, tolMm, exemptPairs);
       const extras = extractPoseExtras(posed);
       const sweepCount = extras.sweepInterferenceCount || 0;
       const strokeCount = extras.strokeViolations?.length || 0;
@@ -944,9 +1114,25 @@ async function callTool(name, rawArgs) {
       });
     }
     const solids = extractSolids(entry.report);
-    const interferences = (!hasCustomTol && Array.isArray(entry.report?.interferences) && entry.report.interferences.some((it) => it?.partA || it?.partB))
+    const spec = entry.report?.spec;
+    const specChecksInterference = Boolean(spec && (
+      (spec.kind === 'assembly' && (spec.checkInterference !== false || spec.strictInterference === true))
+      || spec.kind === 'enclosure'
+      || spec.kind === 'workbench'
+      || spec.kind === 'planter'
+    ));
+    const reportInterferenceChecked = entry.report?.interferenceChecked === true
+      || (entry.report?.interferenceChecked !== false && (
+        specChecksInterference
+        || (Array.isArray(entry.report?.components) && entry.report.components.length > 0 && spec?.checkInterference !== false)
+      ));
+    const hasReportedInterferences = Array.isArray(entry.report?.interferences) && (
+      entry.report.interferences.some((it) => it?.partA || it?.partB)
+      || (entry.report.interferences.length === 0 && reportInterferenceChecked)
+    );
+    const interferences = (!hasCustomTol && hasReportedInterferences)
       ? entry.report.interferences
-      : findSolidInterferences(solids, tolMm);
+      : findSolidInterferences(solids, tolMm, exemptPairs);
     if (entry.report.poses && typeof entry.report.poses === 'object' && Object.keys(entry.report.poses).length > 0) {
       const poses = {};
       let poseInterferenceCount = 0;
@@ -955,7 +1141,7 @@ async function callTool(name, rawArgs) {
         const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
         const pHits = (!hasCustomTol && Array.isArray(posed?.interferences))
           ? posed.interferences
-          : findSolidInterferences(pSolids, tolMm);
+          : findSolidInterferences(pSolids, tolMm, exemptPairs);
         const extras = extractPoseExtras(posed);
         const sweepCount = extras.sweepInterferenceCount || 0;
         const strokeCount = extras.strokeViolations?.length || 0;
@@ -1340,6 +1526,111 @@ async function callTool(name, rawArgs) {
     return jsonResult(out);
   }
 
+  if (name === 'search_components') {
+    const lib = getLibrary(args);
+    const filterOpts = {
+      scope: args.scope || 'all',
+      kind: args.kind || 'all',
+      verifiedOnly: Boolean(args.verifiedOnly),
+    };
+    const items = (typeof args.query === 'string' && args.query.trim().length > 0)
+      ? lib.search(args.query, filterOpts)
+      : lib.list(filterOpts);
+    return jsonResult({ count: items.length, paths: lib.paths, items });
+  }
+
+  if (name === 'inspect_component') {
+    const forge = await getForge();
+    const lib = getLibrary(args);
+    return await withLibraryComponents(forge, args, async () => {
+      const safeParams = args.params && typeof args.params === 'object' && !Array.isArray(args.params) ? args.params : {};
+      const info = lib.inspect(args.id, forge, safeParams);
+      const payload = {
+        id: info.id,
+        kind: info.kind,
+        scope: info.scope,
+        file: info.file,
+        verified: info.verified,
+        draft: info.draft,
+        sha256: info.sha256,
+        manifest: info.manifest,
+        meta: info.meta,
+        source: info.source,
+        ports: info.ports,
+        ...(info.params !== undefined ? { params: info.params } : {}),
+        ...(info.metrics !== undefined ? { metrics: info.metrics } : {}),
+        ...(info.buildError ? { buildError: info.buildError } : {}),
+      };
+      const wantPng = Boolean(args.includePreviewPng) || (typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0);
+      if (!wantPng) return jsonResult(payload);
+      try {
+        const built = lib.build(forge, args.id, safeParams);
+        const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
+        return buildPngResponse(payload, forge, built.report, Boolean(args.includePreviewPng), pngOpts, args.outPngPath);
+      } catch (err) {
+        return jsonResult({ ...payload, previewWarning: `Preview render failed: ${err?.message || String(err)}` });
+      }
+    });
+  }
+
+  if (name === 'save_component') {
+    const forge = await getForge();
+    const lib = getLibrary(args);
+    return await withLibraryComponents(forge, args, async () => {
+      const res = lib.saveComponent(forge, args.source, {
+        scope: args.scope || 'project',
+        draft: Boolean(args.draft),
+      });
+      const wantPng = res.saved && (Boolean(args.includePreviewPng) || (typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0));
+      if (!wantPng) return jsonResult(res);
+      try {
+        const built = lib.build(forge, res.id, {});
+        const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
+        return buildPngResponse(res, forge, built.report, Boolean(args.includePreviewPng), pngOpts, args.outPngPath);
+      } catch (err) {
+        return jsonResult({ ...res, previewWarning: `Saved, but default preview render failed: ${err?.message || String(err)}` });
+      }
+    });
+  }
+
+  if (name === 'save_preset') {
+    const forge = await getForge();
+    const lib = getLibrary(args);
+    return await withLibraryComponents(forge, args, async () => {
+      const res = lib.savePreset(forge, args.preset, {
+        scope: args.scope || 'project',
+        draft: Boolean(args.draft),
+      });
+      return jsonResult(res);
+    });
+  }
+
+  if (name === 'build_component') {
+    const forge = await getForge();
+    const lib = getLibrary(args);
+    return await withLibraryComponents(forge, args, async () => {
+      const safeParams = args.params && typeof args.params === 'object' && !Array.isArray(args.params) ? args.params : {};
+      const built = lib.build(forge, args.id, safeParams);
+      const report = built.report;
+      const json = serializeReport(report);
+      const goals = hasGoals(args.goals) ? args.goals : null;
+      let review = null;
+      if (goals) {
+        review = buildReview(report, goals);
+        report.review = review;
+        json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
+        json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
+        json.review = review;
+      }
+      const component = report.component || built.instance.toJSON();
+      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId);
+      const payload = { buildId, component, ...json };
+      const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
+      return buildPngResponse(payload, forge, report, args.includeBlueprintPng !== false, pngOpts, args.outPngPath);
+    });
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -1395,7 +1686,7 @@ async function handleMessage(msg) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Use blood-forge v${PKG_VERSION} closed-loop workflow for: ${goal}\n1. Human request → Spec + Measurable Goals: read blood-forge://builders.json (or get_docs({kind:"builders"})) and get_catalog() for exact MaterialId/SectionId/weld/bolt keys and human-unit schemas. Translate requirements into a declarative \`spec\` plus measurable \`goals\` (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance).\n2. Build & Review: call design({ spec, goals, buildId: "v1" }) (or build_and_verify for custom codemode JS). Inspect \`review\` (\`readyToShip\`, \`status\`, \`goalChecks\`, \`failedGoals\`, \`recommendedViews\`, \`nextAction\`), plus warnings, interferences, and detachedParts. Call inspect_build({ buildId, section: "review" }) anytime, inspect_build({ buildId, section: "fea" }) for structural builds, inspect_build({ buildId, section: "slice" | "layer" }) for 2.5D print checks (also caches slice data for diffing), and visually check every entry in \`review.recommendedViews\` via inspect_build({ buildId, section: "view", ... }).\n3. Surgical Patch / Optimize: amend with patch_design({ buildId, newBuildId, patch }) using surgical helpers (addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts [deep-merges slicerMeta], removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes) — inherits \`goals\` automatically — OR run optimize_design({ buildId, lock, objective }) (inherits \`goals\`; PNG is opt-in to save tokens). Eject via inspect_build({ section: "codemode" }) if custom geometry is needed.\n4. Re-review until readyToShip: true: check \`review.readyToShip\`, \`review.goalsFlipped\`, and diff_builds({ beforeId, afterId }) (\`goalsFlipped\`, \`sliceDelta\`, \`slicerMetaDelta\`, \`feaConfigDelta\`). Repeat step 3 until \`readyToShip: true\` and recommended views/slices are verified.\n5. Export Shop Packet: call export_artifacts({ buildId, outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }) to generate README_SHOP.md (with Goal Acceptance Review, weld grade, DXF toolpath, Sheet Gap, per-part slicer overrides), blueprints, DXF, STL, slicer-native 3MF, and report JSON.`,
+            text: `Use blood-forge v${PKG_VERSION} closed-loop workflow for: ${goal}\n1. Component Library First (search_components → reuse or invent → save_component / save_preset): call search_components() to reuse existing builtin/global/project components or COTS presets before inventing new geometry. Use inspect_component({ id, includePreviewPng: true }) to inspect live ports (showPorts defaults true). When inventing a reusable part, validate & persist via save_component({ source }) or save_preset({ preset }) (corner-fuzz verified automatically).\n2. Compose (Spec/Codemode + Measurable Goals): read blood-forge://builders.json (or get_docs({kind:"builders"})) and get_catalog() for exact MaterialId/SectionId/weld/bolt keys and human-unit schemas. Translate requirements into a declarative \`spec\` (or codemode script) plus measurable \`goals\` (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance).\n3. Build & Review: call design({ spec, goals, buildId: "v1" }) (or build_and_verify for custom codemode JS, or build_component for a single part). Inspect \`review\` (\`readyToShip\`, \`status\`, \`goalChecks\`, \`failedGoals\`, \`recommendedViews\`, \`nextAction\`), plus warnings, interferences, and detachedParts. Call inspect_build({ buildId, section: "review" }) anytime, inspect_build({ buildId, section: "fea" }) for structural builds, inspect_build({ buildId, section: "slice" | "layer" }) for 2.5D print checks (also caches slice data for diffing), and visually check every entry in \`review.recommendedViews\` via inspect_build({ buildId, section: "view", ... }).\n4. Surgical Patch / Optimize: amend with patch_design({ buildId, newBuildId, patch }) using surgical helpers (addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts [deep-merges slicerMeta], removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes) — inherits \`goals\` automatically — OR run optimize_design({ buildId, lock, objective }) (inherits \`goals\`; PNG is opt-in to save tokens). Eject via inspect_build({ section: "codemode" }) if custom geometry is needed.\n5. Re-review until readyToShip: true: check \`review.readyToShip\`, \`review.goalsFlipped\`, and diff_builds({ beforeId, afterId }) (\`goalsFlipped\`, \`sliceDelta\`, \`slicerMetaDelta\`, \`feaConfigDelta\`). Repeat step 4 until \`readyToShip: true\` and recommended views/slices are verified.\n6. Export Shop Packet: call export_artifacts({ buildId, outDir, packet: true, dxf: true, kerf, toolRadius, dogbone, slicer: "all" }) to generate README_SHOP.md (with Goal Acceptance Review, weld grade, DXF toolpath, Sheet Gap, per-part slicer overrides), blueprints, DXF, STL, slicer-native 3MF, and report JSON.`,
           },
         }],
       });
@@ -1405,13 +1696,13 @@ async function handleMessage(msg) {
     if (method === 'tools/call') {
       const toolName = params.name;
       if (typeof toolName !== 'string' || !toolName) {
-        sendResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Missing tool name' }) }], isError: true });
+        sendResult(id, { content: [{ type: 'text', text: JSON.stringify(serializeForgeError(new ForgeError('INPUT_INVALID_SPEC', 'Missing tool name'))) }], isError: true });
         return;
       }
       try {
         sendResult(id, await callTool(toolName, params.arguments));
       } catch (err) {
-        sendResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }], isError: true });
+        sendResult(id, { content: [{ type: 'text', text: JSON.stringify(serializeForgeError(err)) }], isError: true });
       }
       return;
     }

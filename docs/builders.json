@@ -1,5 +1,5 @@
 {
-  "version": "0.16.1",
+  "version": "0.17.0",
   "unitsNote": "All lengths accept mm numbers or strings like \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses accept kg or \"3000 lb\". Forces accept N or \"400 lbf\". Angles accept deg or \"0.2 rad\".",
   "builders": {
     "enclosure": {
@@ -227,6 +227,11 @@
           "type": "SectionId",
           "default": "lumber_2x4"
         },
+        "material": {
+          "type": "MaterialId",
+          "default": "douglas_fir",
+          "note": "Framing wood (default douglas_fir)."
+        },
         "lowerShelf": {
           "type": "boolean",
           "default": true
@@ -281,7 +286,8 @@
         },
         "joints": {
           "type": "Array<JointSpec>",
-          "default": "2 leg-apron carriage bolt checks"
+          "default": "2 leg-apron carriage bolt checks",
+          "note": "Members: L1a..L4b, AF1/AF2, AB1/AB2, AL/AR, CM, SF/SB (SF1..3/SB1..3 knee), SL/SR, KB_*."
         },
         "minSafetyFactor": {
           "type": "number",
@@ -699,9 +705,9 @@
           "default": null
         },
         "joints": {
-          "type": "Array<{label?, type:\"weld\"|\"bolt\"|\"pin\"|\"wood_screw\"|\"lag_bolt\", member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", connectedMember?, matingWallMm?, b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?, embedMm?, woodSg?, woodCheck?}>",
+          "type": "Array<{label?, type?:\"weld\"|\"bolt\"|\"pin\"|\"wood_screw\"|\"lag_bolt\"|\"pocket_screw\"|\"pocket_hole\", fastener?, stockThickMm?, member, end?:\"i\"|\"j\", forces?, legMm?, weldGrade?, fExx?, pattern?:\"all_around\"|\"two_parallel\"|\"single\", connectedMember?, matingWallMm?, b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?, embedMm?, woodSg?, woodCheck?}>",
           "default": null,
-          "note": "b/h auto-derive from member section. Welds use AWS D1.1 0.6*FEXX (supports connectedMember/matingWallMm scoping). For clevis/pinned struts, use type:\"pin\" or axialInShear:true. Wood fasteners support type:\"wood_screw\"|\"lag_bolt\" or embedMm."
+          "note": "Welds: AWS D1.1 0.6*FEXX. Pins: type:\"pin\". Wood/pocket: fastener, stockThickMm, NDS withdrawal/Z/prying/15°."
         },
         "stockLen": {
           "type": "length",
@@ -812,7 +818,7 @@
       }
     },
     "assembly": {
-      "description": "General declarative multi-part CAD assembly supporting $vars, sectionGroups, boxes, cylinders, spheres, extrusions (incl. teardrop & pre-extrude CNC dogbones), revolves, wallWithCutouts, beams, hardware/fastener primitives, 3D boolean CSG, chamfer/fillet/shell modifiers, slicer/DFM/explode metadata (pullAxis, printOrient, explodeDir), slicer-native 3MF metadata, placement helpers, optional fea/poses (multi-stage & parent-child)/cutList (incl. fromBeams)/sheetNest/polyNest (incl. fromParts)/trailerBalance/stability.",
+      "description": "General declarative multi-part CAD assembly supporting $vars, sectionGroups, boxes, cylinders, spheres, extrusions (incl. teardrop & pre-extrude CNC dogbones), revolves, wallWithCutouts, beams, hardware/fastener primitives, 3D boolean CSG, chamfer/fillet/shell modifiers, slicer/DFM/explode metadata (pullAxis, printOrient, explodeDir), slicer-native 3MF metadata, placement helpers, named ports, reusable parametric/COTS components (via components[] or parts[] {use}), optional fea/poses (multi-stage & parent-child)/cutList (incl. fromBeams)/sheetNest/polyNest (incl. fromParts)/trailerBalance/stability.",
       "params": {
         "title": {
           "type": "string",
@@ -825,17 +831,27 @@
         "vars": {
           "type": "Record<string, any>",
           "default": null,
-          "note": "Optional parametric variables; exact string \"$varName\" anywhere inside parts/fea/cutList/sheetNest/polyNest/poses/stability/trailerBalance is recursively substituted."
+          "note": "Optional parametric variables; exact string \"$varName\" anywhere inside parts/ports/components/fea/cutList/sheetNest/polyNest/poses/stability/trailerBalance is recursively substituted."
         },
         "sectionGroups": {
           "type": "Record<string, SectionId | {b,h,t?}>",
           "default": null,
           "note": "Named section groups inherited by parts and FEA members specifying sectionGroup. Also automatically swept by optimizeDesign()."
         },
-        "parts": {
-          "type": "Array<{name, shape, sectionGroup?, sx?|sy?|sz?|w?|h?|d?|r?|rBot?|rTop?|radius?|segs?|stacks?|profile?|rings?|height?|depth?|deg?|t?|thickness?|dogbone?|toolRadius?|cutouts?|section?|p0?|p1?|b?|rotationDeg?|rotDeg?|centered?, fastener?|overhangDeg?|headDepth?|wallThick?|boreDepth?|through?|af?|ceilingConeDeg?|clearanceDia?|blind?|extraTop?|extraBot?|od?|id?, toolOnly?, op?, base?, tools?, a?, b?, subtract?, unionWith?, intersectWith?, chamfer?, fillet?, shell?, pullAxis?, printOrient?, explodeDir?, extruder?, plate?, wallLoops?, infillPct?, support?, filamentType?, slicerMeta?, feaMember?, feaMembers?, restOnFloor?, placeOnTopOf?, gap?, align?, rotate?, translate?, color?, material?, roughness?, metalness?, role?, allowFloating?, allowOverlap?, exportable?, dfm?}>",
+        "ports": {
+          "type": "Array<{name, origin, axis?, normal?, xHint?, part?, kind?, dia?, thread?, clearLen?, meta?}>",
           "default": [],
-          "note": "shape:\"extrude\" extrudes along +Y and supports dogbone (\"dogbone\"|\"tbone_x\"|\"tbone_y\"|{mode,toolRadius}) + toolRadius applied before extrude. shape:\"revolve\" requires rings (or profile) as [[r,y],...]. sectionGroup inherits from top-level sectionGroups. Forwarded metadata: pullAxis, printOrient, explodeDir. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans -> slicerMeta."
+          "note": "Optional named 3D attachment ports registered via asm.addPort(name, spec); origin/dia/clearLen accept mm numbers or length strings."
+        },
+        "components": {
+          "type": "Array<{use, as?, params?, at?, mount?, flip?, spinDeg?, offset?, upHint?, allowFloating?}>",
+          "default": [],
+          "note": "Optional registered parametric/COTS component or preset instances placed via asm.addComponent(use, params, opts)."
+        },
+        "parts": {
+          "type": "Array<{name, shape, sectionGroup?, ...} | {use, as?, params?, at?, mount?, flip?, spinDeg?, offset?, upHint?, allowFloating?}>",
+          "default": [],
+          "note": "Entries with {use: \"<componentOrPresetId>\", ...} delegate to asm.addComponent(). shape:\"extrude\" extrudes along +Y and supports dogbone (\"dogbone\"|\"tbone_x\"|\"tbone_y\"|{mode,toolRadius}) + toolRadius applied before extrude. shape:\"revolve\" requires rings (or profile) as [[r,y],...]. sectionGroup inherits from top-level sectionGroups. Forwarded metadata: pullAxis, printOrient, explodeDir. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans -> slicerMeta."
         },
         "fea": {
           "type": "{nodes, supports, material?, section?, sections?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}",

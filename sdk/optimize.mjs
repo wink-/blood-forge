@@ -5,6 +5,7 @@ import { compileCodemodeScript, diffReports } from './codemode.mjs';
 import { parseLengthMm, parseMassKg, parseForceN } from './units.mjs';
 import { Catalog } from './stiff.mjs';
 import { checkDxfClearance } from './export_dxf.mjs';
+import { appendReportDiagnostic } from './diagnostics.mjs';
 
 function _opExpandRange(spec) {
   if (Array.isArray(spec)) return spec;
@@ -333,13 +334,21 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     checks.push({ name, pass: ok, actual, target, hint: ok ? null : (hint || null) });
   };
 
+  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
+  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const prohibitedHint = prohibitedJoints.length > 0
+    ? `Prohibited joint(s): ${prohibitedJoints.map((j) => `${j.label} (${j.prohibitedReason || j.mode})`).join('; ')}.${Array.isArray(report?.hints) && report.hints.length > 0 ? ` ${report.hints.find((h) => /prohibited|pocket|non-wood|mdf/i.test(h)) || report.hints[0]}` : ''}`
+    : null;
+
   if (constraints.ok !== false) {
     add(
       'ok',
       Boolean(report?.ok),
       Boolean(report?.ok),
       true,
-      'Fix build errors, geometry failures, or interferences in report.warnings before shipping.',
+      prohibitedHint || (Array.isArray(report?.hints) && report.hints.length > 0
+        ? `Fix build errors before shipping: ${report.hints[0]}`
+        : 'Fix build errors, geometry failures, or interferences in report.warnings before shipping.'),
     );
   }
   if (constraints.minSafetyFactor !== undefined) {
@@ -366,10 +375,10 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     const jsf = report?.feaJoints?.ok ? report.feaJoints.summary.minJointSF : (report?.metrics?.minJointSF ?? 0);
     add(
       'minJointSF',
-      jsf >= constraints.minJointSF,
+      prohibitedJoints.length === 0 && jsf >= constraints.minJointSF,
       Number(Number(jsf).toFixed(2)),
       `>= ${constraints.minJointSF}`,
-      `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${constraints.minJointSF}.`,
+      prohibitedHint || `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${constraints.minJointSF}.`,
     );
   }
   if (constraints.minTippingSF !== undefined) {
@@ -580,8 +589,12 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
       : (opts?.dxfOpts || {});
     const clr = checkDxfClearance(report?.sheetNest, dxfOpts);
     if (!clr.ok && clr.warning && report && typeof report === 'object') {
-      if (!Array.isArray(report.warnings)) report.warnings = [];
-      if (!report.warnings.includes(clr.warning)) report.warnings.push(clr.warning);
+      appendReportDiagnostic(report, 'DFM_DXF_CLEARANCE', {
+        actual: clr.clearGapMm ?? undefined,
+        expected: clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm` : 'clear',
+        message: clr.warning,
+        fix: 'Increase sheetGap/kerf or reduce toolDiameterMm so nested parts have >= toolDiameter clearance.',
+      });
     }
     add(
       'dxfClearance',
@@ -686,11 +699,24 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     if (ev.totalCount > 0 || Object.keys(ev.goals).length > 0) goalEval = ev;
   }
   const { poseCnt: poseInts, strokeCnt: strokeViols } = _opCountPoseIssues(report);
-  const poseBlockers = [];
-  if (poseInts > 0) poseBlockers.push(`${poseInts} pose/sweep collision(s)`);
-  if (strokeViols > 0) poseBlockers.push(`${strokeViols} linkage stroke violation(s)`);
+  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
+  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const diags = Array.isArray(report?.diagnostics) ? report.diagnostics : [];
+  const blockerDiags = diags.filter((d) => d && d.severity === 'blocker');
+  const blockerCodes = [...new Set(blockerDiags.map((d) => d.code))];
+  const diagnosticCounts = diags.length > 0 ? {
+    blocker: blockerDiags.length,
+    warning: diags.filter((d) => d && d.severity === 'warning').length,
+    info: diags.filter((d) => d && d.severity === 'info').length,
+  } : null;
+  const blockers = [];
+  if (prohibitedJoints.length > 0) {
+    blockers.push(`${prohibitedJoints.length} prohibited joint(s): ${prohibitedJoints.map((j) => `${j.label} (${j.mode})`).join(', ')}`);
+  }
+  if (poseInts > 0) blockers.push(`${poseInts} pose/sweep collision(s)`);
+  if (strokeViols > 0) blockers.push(`${strokeViols} linkage stroke violation(s)`);
   const poseClear = poseInts === 0 && strokeViols === 0;
-  const readyToShip = Boolean(report?.ok) && poseClear && (goalEval ? goalEval.metAllGoals : true);
+  const readyToShip = Boolean(report?.ok) && poseClear && prohibitedJoints.length === 0 && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
   const thresholdChanged = [];
@@ -730,14 +756,21 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   const warningCount = Array.isArray(report?.warnings) ? report.warnings.length : 0;
   let nextAction;
   if (!report?.ok) {
-    nextAction = 'Fix build errors/warnings in report.warnings and rebuild before re-evaluating goals.';
+    const topHint = (
+      blockerDiags.find((d) => typeof d.code === 'string' && d.code.startsWith('JOINT_PROHIBITED_') && d.fix)?.fix
+      || blockerDiags.find((d) => d.fix)?.fix
+      || (Array.isArray(report?.hints) && report.hints.length > 0 ? report.hints[0] : null)
+    );
+    nextAction = topHint
+      ? `Fix build errors and rebuild before re-evaluating goals. Next fix: ${topHint}`
+      : 'Fix build errors/warnings in report.warnings and rebuild before re-evaluating goals.';
   } else if (!readyToShip) {
     const parts = [];
     if (goalEval && goalEval.failedGoals.length > 0) {
       parts.push(`Address failed goal(s) [${goalEval.failedGoals.join(', ')}] via patch or optimize`);
     }
-    if (poseBlockers.length > 0) {
-      parts.push(`Resolve ${poseBlockers.join(' and ')} (adjust pivots, travel paths, clearances, or stroke limits)`);
+    if (blockers.length > 0) {
+      parts.push(`Resolve ${blockers.join(' and ')} (adjust pivots, travel paths, clearances, stroke limits, or prohibited joints)`);
     }
     nextAction = parts.length > 0
       ? `${parts.join('; ')}, then re-review.`
@@ -760,7 +793,9 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     goalsFlipped,
     thresholdChanged,
     recommendedViews,
-    ...(poseBlockers.length > 0 ? { blockers: poseBlockers } : {}),
+    ...(blockers.length > 0 ? { blockers } : {}),
+    ...(blockerCodes.length > 0 ? { blockerCodes } : {}),
+    ...(diagnosticCounts ? { diagnosticCounts } : {}),
     nextAction,
   };
 }
@@ -1065,7 +1100,9 @@ const _OP_RHS_LADDER = [
   'rhs_2x3x0120', 'rhs_2x4x0120', 'rhs_2x6x0188', 'rhs_3x5x0188',
 ];
 const _OP_LUMBER_LADDER = [
-  'lumber_1x2', 'lumber_1x4', 'lumber_1x6', 'lumber_2x2', 'lumber_2x4', 'lumber_2x6', 'lumber_4x4',
+  'lumber_1x2', 'lumber_1x3', 'lumber_1x4', 'lumber_1x6', 'lumber_1x8', 'lumber_1x10', 'lumber_1x12',
+  'lumber_2x2', 'lumber_2x3', 'lumber_2x4', 'lumber_2x6', 'lumber_2x8', 'lumber_2x10', 'lumber_2x12',
+  'lumber_4x4', 'lumber_4x6', 'lumber_6x6',
 ];
 
 function _opSectionLadderFor(secId) {

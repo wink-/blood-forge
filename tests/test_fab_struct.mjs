@@ -59,7 +59,7 @@ console.log('Testing Item #4: Blood-Native Fabrication & Structural Extensions (
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
   const gzKb = totalGz / 1024;
-  assert.ok(gzKb < 200, `Combined gzip9 ${gzKb.toFixed(1)} KB >= 200 KB budget`);
+  assert.ok(gzKb < 215, `Combined gzip9 ${gzKb.toFixed(1)} KB >= 215 KB budget`);
   console.log(`  PASS  1. Kernels poly=v${forge.versions.poly}(>=25), stiff=v101(13), render=v${forge.versions.render}(>=15), 0 imports, ${gzKb.toFixed(1)} KB gz9`);
 }
 

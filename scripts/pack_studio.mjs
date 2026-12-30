@@ -52,6 +52,7 @@ const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
 
 const sdkCode = [
   stripModule(read('sdk/version.mjs')),
+  stripModule(read('sdk/diagnostics.mjs')),
   stripModule(read('sdk/wasm_loader.mjs')),
   stripModule(read('sdk/render.mjs')),
   stripModule(read('sdk/slicer.mjs')),
@@ -65,6 +66,15 @@ const sdkCode = [
   stripModule(read('sdk/blueprint.mjs')),
   stripModule(read('sdk/packet.mjs')),
   stripModule(read('sdk/codemode.mjs')),
+  stripModule(read('sdk/frame3d.mjs')),
+  stripModule(read('sdk/component.mjs')),
+  stripModule(read('sdk/components/gas_strut.mjs')),
+  stripModule(read('sdk/components/hydraulic_cylinder.mjs')),
+  stripModule(read('sdk/component_verify.mjs')),
+  stripModule(read('sdk/components/clevis_bracket.mjs')),
+  stripModule(read('sdk/components/caster_wheel.mjs')),
+  stripModule(read('sdk/components/nema_stepper.mjs')),
+  stripModule(read('sdk/components/index.mjs')),
   stripModule(read('sdk/builders.mjs')),
   stripModule(read('sdk/optimize.mjs')),
   stripModule(read('sdk/assembly.mjs')),
@@ -88,7 +98,9 @@ const recipeBundles = recipeFiles.map((rel, i) => {
   return `(() => {\n${stripped}\nreturn { meta, build, source: ${JSON.stringify(editable)} };\n})()`;
 });
 
-const studioCode = stripModule(read('web/webgpu_studio.js'));
+// web/webgpu_studio.js defines a column-major mat4Mul for WebGPU projection/view matrices,
+// while sdk/frame3d.mjs defines a row-major mat4Mul for affine CAD transforms.
+const studioCode = stripModule(read('web/webgpu_studio.js')).replace(/\bmat4Mul\b/g, '_wsMat4Mul');
 
 const html = `<!doctype html>
 <html lang="en">

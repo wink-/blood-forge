@@ -509,26 +509,30 @@ async function run() {
     fm.addMaterial('cedar', 'cedar_western_red');
     fm.addMaterial('fir', 'douglas_fir');
     fm.addSection('lumber_2x4');
-    fm.addNode('A', 0, 0, 0).addNode('B', 0, 1000, 0).addNode('C', 1000, 1000, 0);
+    fm.addNode('A', 0, 0, 0).addNode('B', 0, 1000, 0).addNode('C', 1000, 1000, 0).addNode('D', 2000, 1000, 0);
     fm.defSupport('A', true, true, true, true, true, true);
     fm.addMember('post_cedar', 'A', 'B', 'cedar', 'lumber_2x4');
     fm.addMember('beam_fir', 'B', 'C', 'fir', 'lumber_2x4');
-    fm.addNodalLoad('C', 'FY', -1200);
+    fm.addMember('tail_fir', 'C', 'D', 'fir', 'lumber_2x4');
+    fm.addNodalLoad('D', 'FY', -1200);
     const s = fm.solve();
     const jr = fm.checkJoints(s, [
       { label: 'lag_cedar', type: 'lag_bolt', member: 'post_cedar', end: 'j', diaMm: '3/8 in', embedMm: '3 in', count: 2 },
-      { label: 'screw_fir', type: 'wood_screw', member: 'beam_fir', end: 'i', diaMm: 4.83, embedMm: '2 in', count: 4 },
+      { label: 'screw_fir_mixed', type: 'wood_screw', member: 'beam_fir', end: 'i', diaMm: 4.83, embedMm: '2 in', count: 4 },
+      { label: 'screw_fir_only', type: 'wood_screw', member: 'tail_fir', end: 'j', diaMm: 4.83, embedMm: '2 in', count: 4 },
     ]);
     const jCedar = jr.joints.find((j) => j.label === 'lag_cedar');
-    const jFir = jr.joints.find((j) => j.label === 'screw_fir');
+    const jFirMixed = jr.joints.find((j) => j.label === 'screw_fir_mixed');
+    const jFirOnly = jr.joints.find((j) => j.label === 'screw_fir_only');
     assert.equal(jCedar.woodSg, 0.36, `Expected cedar woodSg=0.36, got ${jCedar.woodSg}`);
-    assert.equal(jFir.woodSg, 0.5, `Expected douglas_fir woodSg=0.50, got ${jFir.woodSg}`);
-    for (const j of [jCedar, jFir]) {
+    assert.equal(jFirMixed.woodSg, 0.36, `Expected mixed fir->cedar joint to govern on weaker cedar woodSg=0.36, got ${jFirMixed.woodSg}`);
+    assert.equal(jFirOnly.woodSg, 0.5, `Expected isolated douglas_fir woodSg=0.50, got ${jFirOnly.woodSg}`);
+    for (const j of [jCedar, jFirMixed, jFirOnly]) {
       assert.ok(Number.isFinite(j.withdrawalCapN) && j.withdrawalCapN > 0, `${j.label} withdrawalCapN must be > 0`);
       assert.ok(Number.isFinite(j.bearingCapN) && j.bearingCapN > 0, `${j.label} bearingCapN must be > 0`);
       assert.ok(Number.isFinite(j.safetyFactor) && j.safetyFactor > 0, `${j.label} safetyFactor must be finite > 0`);
     }
-    pass('9. P04 NDS wood lag_bolt / wood_screw checks (auto woodSg cedar=0.36, fir=0.50, finite caps/SF)');
+    pass('9. P04 NDS wood lag_bolt / wood_screw checks (auto woodSg cedar=0.36, mixed fir->cedar=0.36, isolated fir=0.50)');
   }
 
   // -------------------------------------------------------------------------

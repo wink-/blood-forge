@@ -367,15 +367,28 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       if (joints && Array.isArray(joints.joints) && joints.joints.length > 0) {
         const hasComboCol = joints.joints.some((jt) => Boolean(jt.governingCombo));
         const hasSpecCol = joints.joints.some((jt) => (
-          jt.legMm !== undefined || jt.diaMm !== undefined || _pkIsNum(jt.plateThickMm) || _pkIsNum(jt.minConnectedWallMm)
+          jt.legMm !== undefined || jt.diaMm !== undefined || _pkIsNum(jt.plateThickMm) || _pkIsNum(jt.minConnectedWallMm) || _pkIsNum(jt.embedMm)
         ));
         const hasShearCol = joints.joints.some((jt) => _pkIsNum(jt.shearStressMpa));
         const hasPlateThick = joints.joints.some((jt) => _pkIsNum(jt.plateThickMm));
         const hasMinWall = joints.joints.some((jt) => _pkIsNum(jt.minConnectedWallMm));
         const hasWeld = joints.joints.some((jt) => jt.type === 'weld');
         const hasPin = joints.joints.some((jt) => jt.type === 'pin');
+        const hasWood = joints.joints.some((jt) => jt.type === 'wood_screw' || jt.type === 'lag_bolt' || jt.type === 'pocket_screw' || jt.type === 'pocket_hole');
+        const hasPocket = joints.joints.some((jt) => jt.type === 'pocket_screw' || jt.type === 'pocket_hole');
+        const hasMdf = joints.joints.some((jt) => jt.compositeDerate?.material === 'mdf');
+        const hasProhibited = joints.joints.some((jt) => Boolean(jt.prohibited));
+        const fmtStress = (v) => {
+          const n = Number(v);
+          if (!Number.isFinite(n)) return '—';
+          if (Math.abs(n) > 0 && Math.abs(n) < 0.05) return n.toFixed(3);
+          if (Math.abs(n) > 0 && Math.abs(n) < 1.0) return n.toFixed(2);
+          return n.toFixed(1);
+        };
         lines.push('');
-        lines.push('### Joint Checks (Weld Throat / Bolt & Pin Shear / Bearing)');
+        lines.push(hasWood
+          ? '### Joint Checks (Weld Throat / Bolt, Pin & Wood/Pocket Fasteners)'
+          : '### Joint Checks (Weld Throat / Bolt & Pin Shear / Bearing)');
         lines.push('');
         const cols = ['Joint', 'Type', 'Mode'];
         const align = ['---', '---', '---'];
@@ -399,20 +412,47 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
             } else if (jt.type === 'pin' && jt.diaMm !== undefined) {
               const spTxt = _pkIsNum(jt.shearPlanes) ? ` (${jt.shearPlanes}-shear)` : '';
               specParts.push(`${jt.count || 1}×Ø${fmtSmallDim(jt.diaMm)} pin${spTxt}${jt.grade ? ` ${jt.grade}` : ''}`.trim());
+            } else if ((jt.type === 'pocket_screw' || jt.type === 'pocket_hole' || jt.type === 'wood_screw' || jt.type === 'lag_bolt') && jt.diaMm !== undefined) {
+              const kindLbl = (jt.type === 'pocket_screw' || jt.type === 'pocket_hole')
+                ? 'pocket'
+                : (jt.type === 'lag_bolt' ? 'lag' : 'screw');
+              specParts.push(`${jt.count || 1}×Ø${fmtSmallDim(jt.diaMm)} ${kindLbl}`);
+              if (_pkIsNum(jt.embedMm)) {
+                const effNote = _pkIsNum(jt.effectiveEmbedMm) ? ` (clamped ${fmtSmallDim(jt.effectiveEmbedMm)})` : '';
+                specParts.push(`embed ${fmtSmallDim(jt.embedMm)}${effNote}`);
+              }
+              if (_pkIsNum(jt.woodSg)) specParts.push(`SG ${Number(jt.woodSg).toFixed(2)}`);
+              if (jt.prohibited) specParts.push(jt.mode === 'prohibited_non_wood' ? 'PROHIBITED (NON-WOOD)' : 'PROHIBITED (MDF)');
+              else if (jt.compositeDerate?.material === 'mdf') specParts.push('MDF derate');
             }
             if (_pkIsNum(jt.plateThickMm)) specParts.push(`plate ${fmtSmallDim(Number(jt.plateThickMm))}`);
             if (_pkIsNum(jt.minConnectedWallMm)) specParts.push(`min wall ${fmtWallDim(jt.minConnectedWallMm)}`);
             row.push(_pkEsc(specParts.length > 0 ? specParts.join(', ') : '—'));
           }
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
-          row.push(jt.demandMpa.toFixed(1), jt.capacityMpa.toFixed(1));
-          if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? Number(jt.shearStressMpa).toFixed(1) : '—');
-          row.push(`${(jt.utilization * 100).toFixed(1)}%`, jt.safetyFactor.toFixed(2));
+          row.push(fmtStress(jt.demandMpa), fmtStress(jt.capacityMpa));
+          if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? fmtStress(jt.shearStressMpa) : '—');
+          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : jt.safetyFactor.toFixed(2));
           lines.push(`| ${row.join(' | ')} |`);
         }
         const notes = [];
         if (hasWeld) {
           notes.push('Weld capacity uses AWS D1.1 nominal throat strength (`0.6·FEXX`) without LRFD φ; `minJointSF` acts as the ASD safety factor Ω.');
+        }
+        if (hasWood) {
+          notes.push('Wood fasteners use NDS Table 12.2B withdrawal (Table 12.2A for `lag_bolt`), NDS Section 12.3.1 Yield Limit lateral `Z`, bending-moment prying, and combined tension+shear interaction.');
+        }
+        if (hasPocket) {
+          notes.push('Pocket-hole joints (`pocket_screw`) are derated `0.55×` withdrawal / `0.65×` lateral with `15°` shear-to-withdrawal coupling; treat as non-structural angled joinery.');
+        }
+        if (hasProhibited && joints.joints.some((jt) => jt.prohibited && jt.mode !== 'prohibited_non_wood')) {
+          notes.push('Pocket screws are prohibited in MDF (`prohibited_mdf`, SF = 0); switch material to Baltic birch plywood / solid wood or use dadoes, cleats, or straight screws.');
+        }
+        if (joints.joints.some((jt) => jt.prohibited && jt.mode === 'prohibited_non_wood')) {
+          notes.push('Wood/pocket screws are prohibited in non-wood materials (`prohibited_non_wood`, SF = 0); use bolts, welds, pins, or material-appropriate inserts/anchors.');
+        }
+        if (hasMdf) {
+          notes.push('MDF applies an additional composite fastener derate (`0.30×` withdrawal / `0.40×` lateral).');
         }
         if (hasPlateThick || hasMinWall) {
           notes.push('Connected member minimum wall thickness (`minConnectedWallMm`) and plate thickness (`plateThickMm`) are listed in Spec when present.');
@@ -857,6 +897,45 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     lines.push('| --- | --- | --- |');
     for (const b of r.bom) {
       lines.push(`| ${_pkEsc(b.item)} | ${_pkEsc(b.qty)} | ${_pkEsc(b.note || '')} |`);
+    }
+    lines.push('');
+  }
+
+  // Hardware & Purchased Parts BOM (COTS / component pack rollup)
+  if (Array.isArray(r.hardwareBom?.items) && r.hardwareBom.items.length > 0) {
+    lines.push('## Hardware & Purchased Parts BOM');
+    lines.push('');
+    lines.push('| Part | Needed | Buy | Est. Cost | Vendor / SKU | Notes |');
+    lines.push('| --- | ---: | --- | ---: | --- | --- |');
+    let hasAnyPrice = false;
+    for (const item of r.hardwareBom.items) {
+      if (!item || typeof item !== 'object') continue;
+      const partName = _pkEsc(item.title || item.presetId || item.id || item.key || 'Part');
+      const needed = _pkEsc(item.neededQty ?? 1);
+      const buy = _pkEsc(item.buySummary || `${item.neededQty ?? 1} ea`);
+      const hasLinePrice = item.lineTotalUsd !== null && item.lineTotalUsd !== undefined && Number.isFinite(Number(item.lineTotalUsd));
+      if (hasLinePrice) hasAnyPrice = true;
+      const cost = hasLinePrice ? `$${Number(item.lineTotalUsd).toFixed(2)}` : '—';
+      const rawUrl = (typeof item.url === 'string' && item.url.trim())
+        ? item.url.trim().replace(/\|/g, '%7C').replace(/\)/g, '%29').replace(/\r?\n/g, '')
+        : '';
+      const vendorLabel = item.vendor && item.sku
+        ? `${item.vendor} (${item.sku})`
+        : (item.vendor || item.sku || '');
+      const vendorCell = vendorLabel
+        ? (rawUrl ? `[${_pkEsc(vendorLabel)}](${rawUrl})` : _pkEsc(vendorLabel))
+        : (rawUrl ? `[Link](${rawUrl})` : '—');
+      const noteParts = [];
+      if (item.includedHardware) noteParts.push(`Includes: ${item.includedHardware}`);
+      if (item.note) noteParts.push(item.note);
+      const notesCell = noteParts.length > 0 ? _pkEsc(noteParts.join(' · ')) : '—';
+      lines.push(`| ${partName} | ${needed} | ${buy} | ${cost} | ${vendorCell} | ${notesCell} |`);
+    }
+    lines.push('');
+    if (hasAnyPrice && r.hardwareBom.totalUsd !== null && r.hardwareBom.totalUsd !== undefined && Number.isFinite(Number(r.hardwareBom.totalUsd))) {
+      lines.push(`**Estimated Purchased Hardware Subtotal:** $${Number(r.hardwareBom.totalUsd).toFixed(2)}`);
+    } else {
+      lines.push('**Estimated Purchased Hardware Subtotal:** —');
     }
     lines.push('');
   }

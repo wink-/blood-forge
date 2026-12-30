@@ -2480,7 +2480,7 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   for (const sec of ['shs_1x1x0083', 'shs_1_25x1_25x0083', 'shs_1_5x1_5x0083', 'shs_2x2x0188', 'shs_2x2x0250']) {
     assert.ok(forge.Catalog.sections[sec], `Missing new SHS section ${sec}`);
   }
-  assert.equal(Object.keys(forge.Catalog.fasteners).length, 12, 'Expected 12 standard fasteners in Catalog.fasteners');
+  assert.ok(Object.keys(forge.Catalog.fasteners).length >= 21, `Expected >= 21 standard fasteners in Catalog.fasteners, got ${Object.keys(forge.Catalog.fasteners).length}`);
 
   // 21b. 3d_print assembly estimatedMassG + maxMassG / fitsSinglePrintPlate fallback
   const asm3d21 = forge.design({

@@ -1416,6 +1416,399 @@ function _bpRenderKeepoutSvg(keepoutParts, allParts, box, pad = 42, edgeCache = 
   return chunks.join('');
 }
 
+function _bpExtractPorts(input, opts = {}) {
+  const raw = (opts?.ports !== undefined && opts?.ports !== null) ? opts.ports : input?.ports;
+  if (!raw || typeof raw !== 'object') return [];
+  const entries = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      entries.push([`PORT_${i + 1}`, raw[i]]);
+    }
+  } else {
+    const proto = Object.getPrototypeOf(raw);
+    if (proto !== Object.prototype && proto !== null) return [];
+    for (const [k, v] of Object.entries(raw)) {
+      entries.push([k, v]);
+    }
+  }
+  const readVec3 = (v) => {
+    if (!v || (!Array.isArray(v) && !ArrayBuffer.isView(v)) || v.length < 3) return null;
+    const x = Number(v[0]);
+    const y = Number(v[1]);
+    const z = Number(v[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    return [x, y, z];
+  };
+  const pickUnit = (cands) => {
+    for (let i = 0; i < cands.length; i++) {
+      const v = readVec3(cands[i]);
+      if (!v) continue;
+      const len = Math.hypot(v[0], v[1], v[2]);
+      if (len > 1e-9 && Number.isFinite(len)) {
+        return [v[0] / len, v[1] / len, v[2] / len];
+      }
+    }
+    return [0, 1, 0];
+  };
+  const out = [];
+  for (let i = 0; i < entries.length; i++) {
+    const [fallbackName, p] = entries[i];
+    if (!p || typeof p !== 'object') continue;
+    const origin = readVec3(p.origin) || readVec3(p.frame?.origin);
+    if (!origin) continue;
+    const axis = pickUnit([p.axis, p.frame?.zAxis, p.normal, p.frame?.yAxis]);
+    const name = (typeof p.name === 'string' && p.name.trim()) ? p.name.trim() : String(fallbackName || `PORT_${i + 1}`);
+    const key = String(fallbackName || name);
+    const kind = (typeof p.kind === 'string' && p.kind.trim()) ? p.kind.trim() : 'generic';
+    out.push({ name, key, origin, axis, kind });
+  }
+  return out;
+}
+
+function _bpRectOverlaps(a, b, pad = 2) {
+  return (
+    a.x < b.x + b.w + pad
+    && a.x + a.w + pad > b.x
+    && a.y < b.y + b.h + pad
+    && a.y + a.h + pad > b.y
+  );
+}
+
+function _bpPortLabelText(name, extraCount = 0, isPng = false) {
+  const raw = String(name || 'PORT').toUpperCase();
+  const suffix = extraCount > 0 ? ` (+${extraCount})` : '';
+  const maxTotal = 20;
+  const maxBase = Math.max(4, maxTotal - suffix.length);
+  const ell = isPng ? '.' : '…';
+  const base = raw.length > maxBase ? `${raw.slice(0, maxBase - 1)}${ell}` : raw;
+  return `${base}${suffix}`;
+}
+
+function _bpPortLabelPriority(entry) {
+  const key = String(entry?.key ?? entry ?? '');
+  const name = String(entry?.name ?? entry ?? '');
+  const hasDot = key.includes('.');
+  return [hasDot ? 1 : 0, name.length, name];
+}
+
+function _bpComparePortPriority(a, b) {
+  const pa = _bpPortLabelPriority(a);
+  const pb = _bpPortLabelPriority(b);
+  if (pa[0] !== pb[0]) return pa[0] - pb[0];
+  if (pa[1] !== pb[1]) return pa[1] - pb[1];
+  return pa[2] < pb[2] ? -1 : (pa[2] > pb[2] ? 1 : 0);
+}
+
+function _bpLayoutPortLabels(ports, proj, arrowLen, box, layoutOpts = {}) {
+  const isPng = Boolean(layoutOpts.isPng);
+  const pillH = isPng ? 11 : 12;
+  const minX = box.x + (isPng ? 4 : 4);
+  const maxX = box.x + box.w - (isPng ? 4 : 4);
+  const minY = box.y + 20;
+  const maxY = box.y + box.h - 22 - (Number(layoutOpts.bottomLift) || 0);
+
+  const measureW = (txt) => (isPng ? (_bpTextWidth(txt, 1) + 6) : Math.max(24, txt.length * 5.4 + 8));
+
+  const occupied = [];
+  if (layoutOpts.panelLabel) {
+    const lbl = String(layoutOpts.panelLabel);
+    const hw = (isPng ? _bpTextWidth(lbl, 1) : lbl.length * 6.4) + 14;
+    occupied.push({ x: box.x + 4, y: box.y + 4, w: hw, h: 16 });
+  }
+  if (layoutOpts.legend) {
+    const lift = Number(layoutOpts.bottomLift) || 0;
+    const ly = box.y + box.h - 24 - lift;
+    if (layoutOpts.hasKeepouts) {
+      occupied.push({ x: box.x + 4, y: ly, w: 78, h: 18 });
+    }
+    const px = layoutOpts.hasKeepouts ? box.x + 82 : box.x + 4;
+    occupied.push({ x: px, y: ly, w: 62, h: 18 });
+    if (layoutOpts.rightLegendW > 0) {
+      occupied.push({ x: box.x + box.w - layoutOpts.rightLegendW - 6, y: ly - 4, w: layoutOpts.rightLegendW + 6, h: 22 });
+    }
+  }
+  if (layoutOpts.dims && layoutOpts.dimRect) {
+    const dr = layoutOpts.dimRect;
+    const hStr = String(layoutOpts.dims[0] || '');
+    const vStr = String(layoutOpts.dims[1] || '');
+    if (hStr) {
+      const dw = (isPng ? _bpTextWidth(hStr, 1) : hStr.length * 5.8) + 16;
+      const hy = Math.max(box.y + 28, dr.y0 - 16);
+      occupied.push({ x: (dr.x0 + dr.x1) * 0.5 - dw * 0.5, y: hy - 8, w: dw, h: 16 });
+    }
+    if (vStr) {
+      const dw = (isPng ? _bpTextWidth(vStr, 1) : vStr.length * 5.8) + 16;
+      const vx = isPng
+        ? Math.round(dr.x1 + 24)
+        : Math.min(box.x + box.w - 16, dr.x1 + 18);
+      occupied.push({ x: vx - dw * 0.5, y: (dr.y0 + dr.y1) * 0.5 - 8, w: dw, h: 16 });
+    }
+  }
+
+  // Project every port (arrows/crosshairs are always drawn for every port).
+  const projected = [];
+  for (let i = 0; i < ports.length; i++) {
+    const p = ports[i];
+    const [ox, oy] = proj.projectPt(p.origin[0], p.origin[1], p.origin[2]);
+    const [tx, ty] = proj.projectPt(
+      p.origin[0] + p.axis[0] * arrowLen,
+      p.origin[1] + p.axis[1] * arrowLen,
+      p.origin[2] + p.axis[2] * arrowLen,
+    );
+    if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+    const dx = tx - ox;
+    const dy = ty - oy;
+    const len = Math.hypot(dx, dy);
+    const ux = len > 2.5 ? dx / len : 1;
+    const uy = len > 2.5 ? dy / len : 0;
+    projected.push({ p, ox, oy, tx, ty, dx, dy, len, ux, uy });
+  }
+
+  // Collapse co-located anchors (within 6 px) into a single label cluster.
+  const clusters = [];
+  for (let i = 0; i < projected.length; i++) {
+    const item = projected[i];
+    let target = null;
+    for (let c = 0; c < clusters.length; c++) {
+      if (Math.hypot(item.ox - clusters[c].ox, item.oy - clusters[c].oy) <= 6) {
+        target = clusters[c];
+        break;
+      }
+    }
+    if (!target) {
+      target = {
+        ox: item.ox,
+        oy: item.oy,
+        tx: item.tx,
+        ty: item.ty,
+        len: item.len,
+        ux: item.ux,
+        uy: item.uy,
+        names: [{ name: item.p.name || 'PORT', key: item.p.key || item.p.name || 'PORT' }],
+      };
+      clusters.push(target);
+    } else {
+      target.names.push({ name: item.p.name || 'PORT', key: item.p.key || item.p.name || 'PORT' });
+      if (item.len > target.len) {
+        target.tx = item.tx;
+        target.ty = item.ty;
+        target.len = item.len;
+        target.ux = item.ux;
+        target.uy = item.uy;
+      }
+    }
+  }
+
+  const labels = [];
+  for (let c = 0; c < clusters.length; c++) {
+    const cl = clusters[c];
+    const uniq = [];
+    const seen = new Set();
+    for (let k = 0; k < cl.names.length; k++) {
+      const entry = cl.names[k];
+      const nm = String(entry.name || 'PORT');
+      const ky = `${String(entry.key || nm).toUpperCase()}`;
+      if (seen.has(ky)) continue;
+      seen.add(ky);
+      uniq.push({ name: nm, key: String(entry.key || nm) });
+    }
+    uniq.sort(_bpComparePortPriority);
+    const chosen = uniq[0].name;
+    const shortOf = (s) => {
+      const dot = s.lastIndexOf('.');
+      return (dot >= 0 ? s.slice(dot + 1) : s).toUpperCase();
+    };
+    const distinctShorts = new Set(uniq.map((u) => shortOf(u.name)));
+    const extraCount = distinctShorts.size > 1 ? distinctShorts.size - 1 : 0;
+    const text = _bpPortLabelText(chosen, extraCount, isPng);
+    const pillW = measureW(text);
+    if (pillW > (maxX - minX) || pillH > (maxY - minY)) continue;
+
+    const anchorX = cl.len > 2.5 ? cl.tx : cl.ox;
+    const anchorY = cl.len > 2.5 ? cl.ty : cl.oy;
+    const prefRight = cl.len > 2.5 ? (cl.ux >= -0.2) : true;
+    const baseY = cl.len > 2.5
+      ? (anchorY - pillH * 0.5 + cl.uy * 4)
+      : (anchorY - pillH * 0.5);
+
+    const candidates = [];
+    const pushCand = (lx, ly) => {
+      const x = Math.max(minX, Math.min(maxX - pillW, Math.round(lx)));
+      const y = Math.max(minY, Math.min(maxY - pillH, Math.round(ly)));
+      candidates.push({ x, y, w: pillW, h: pillH });
+    };
+    // Preferred arrow-tip side, opposite side, above, below, and 4 diagonals.
+    pushCand(prefRight ? anchorX + 6 : anchorX - pillW - 6, baseY);
+    pushCand(prefRight ? anchorX - pillW - 6 : anchorX + 6, baseY);
+    pushCand(anchorX - pillW * 0.5, anchorY - pillH - 6);
+    pushCand(anchorX - pillW * 0.5, anchorY + 7);
+    pushCand(anchorX + 6, anchorY - pillH - 6);
+    pushCand(anchorX - pillW - 6, anchorY - pillH - 6);
+    pushCand(anchorX + 6, anchorY + 7);
+    pushCand(anchorX - pillW - 6, anchorY + 7);
+    // Stepped radial offsets for crowded areas.
+    const rings = [18, 30, 44];
+    for (let r = 0; r < rings.length; r++) {
+      const rad = rings[r];
+      pushCand(anchorX + rad, anchorY - pillH * 0.5);
+      pushCand(anchorX - pillW - rad, anchorY - pillH * 0.5);
+      pushCand(anchorX - pillW * 0.5, anchorY - pillH - rad);
+      pushCand(anchorX - pillW * 0.5, anchorY + rad);
+      pushCand(anchorX + rad * 0.75, anchorY - pillH - rad * 0.65);
+      pushCand(anchorX - pillW - rad * 0.75, anchorY - pillH - rad * 0.65);
+      pushCand(anchorX + rad * 0.75, anchorY + rad * 0.65);
+      pushCand(anchorX - pillW - rad * 0.75, anchorY + rad * 0.65);
+    }
+
+    let placed = null;
+    for (let k = 0; k < candidates.length; k++) {
+      const cand = candidates[k];
+      let hits = false;
+      for (let o = 0; o < occupied.length; o++) {
+        if (_bpRectOverlaps(cand, occupied[o], 2)) {
+          hits = true;
+          break;
+        }
+      }
+      if (!hits) {
+        placed = cand;
+        break;
+      }
+    }
+    if (!placed) continue;
+    occupied.push(placed);
+
+    const cx = Math.max(placed.x, Math.min(placed.x + placed.w, cl.ox));
+    const cy = Math.max(placed.y, Math.min(placed.y + placed.h, cl.oy));
+    const shiftDist = Math.hypot(cx - cl.ox, cy - cl.oy);
+    labels.push({
+      text,
+      x: placed.x,
+      y: placed.y,
+      w: placed.w,
+      h: placed.h,
+      ox: cl.ox,
+      oy: cl.oy,
+      lx: cx,
+      ly: cy,
+      leader: shiftDist > 14,
+    });
+  }
+
+  return { projected, labels };
+}
+
+function _bpRenderPortsSvg(ports, allParts, box, pad = 42, bboxDiag = 100, layoutOpts = {}) {
+  if (!ports || ports.length === 0) return '';
+  const diag = (Number.isFinite(bboxDiag) && bboxDiag > 0) ? bboxDiag : 100;
+  const arrowLen = Math.max(12, Math.min(80, diag * 0.08));
+  const proj = _bpPanelProjector(allParts, box, pad);
+  const { projected, labels } = _bpLayoutPortLabels(ports, proj, arrowLen, box, { ...layoutOpts, isPng: false });
+  const chunks = ['<g class="bf-ports">'];
+  for (let i = 0; i < projected.length; i++) {
+    const { ox, oy, tx, ty, len, ux, uy } = projected[i];
+    if (len > 2.5) {
+      const px = -uy;
+      const py = ux;
+      const headLen = Math.min(7, Math.max(4, len * 0.4));
+      const headHalfW = headLen * 0.45;
+      const sx1 = tx - ux * headLen * 0.6;
+      const sy1 = ty - uy * headLen * 0.6;
+      const b1x = tx - ux * headLen + px * headHalfW;
+      const b1y = ty - uy * headLen + py * headHalfW;
+      const b2x = tx - ux * headLen - px * headHalfW;
+      const b2y = ty - uy * headLen - py * headHalfW;
+      chunks.push(
+        `<line x1="${_bpFmt(ox)}" y1="${_bpFmt(oy)}" x2="${_bpFmt(sx1)}" y2="${_bpFmt(sy1)}" stroke="#0b0e14" stroke-width="2.8" stroke-linecap="round" stroke-opacity="0.78"/>`,
+        `<line x1="${_bpFmt(ox)}" y1="${_bpFmt(oy)}" x2="${_bpFmt(sx1)}" y2="${_bpFmt(sy1)}" stroke="#ec4899" stroke-width="1.4" stroke-linecap="round"/>`,
+        `<polygon points="${_bpFmt(tx)},${_bpFmt(ty)} ${_bpFmt(b1x)},${_bpFmt(b1y)} ${_bpFmt(b2x)},${_bpFmt(b2y)}" fill="#ec4899" stroke="#0b0e14" stroke-width="0.7"/>`,
+      );
+    } else {
+      chunks.push(`<circle cx="${_bpFmt(ox)}" cy="${_bpFmt(oy)}" r="5" fill="none" stroke="#ec4899" stroke-width="1.1" stroke-opacity="0.85"/>`);
+    }
+    chunks.push(
+      `<line x1="${_bpFmt(ox - 5)}" y1="${_bpFmt(oy)}" x2="${_bpFmt(ox + 5)}" y2="${_bpFmt(oy)}" stroke="#0b0e14" stroke-width="2.4"/>`,
+      `<line x1="${_bpFmt(ox)}" y1="${_bpFmt(oy - 5)}" x2="${_bpFmt(ox)}" y2="${_bpFmt(oy + 5)}" stroke="#0b0e14" stroke-width="2.4"/>`,
+      `<line x1="${_bpFmt(ox - 5)}" y1="${_bpFmt(oy)}" x2="${_bpFmt(ox + 5)}" y2="${_bpFmt(oy)}" stroke="#ec4899" stroke-width="1.1"/>`,
+      `<line x1="${_bpFmt(ox)}" y1="${_bpFmt(oy - 5)}" x2="${_bpFmt(ox)}" y2="${_bpFmt(oy + 5)}" stroke="#ec4899" stroke-width="1.1"/>`,
+      `<circle cx="${_bpFmt(ox)}" cy="${_bpFmt(oy)}" r="2.2" fill="#ec4899" stroke="#0b0e14" stroke-width="0.8"/>`,
+    );
+  }
+  for (let i = 0; i < labels.length; i++) {
+    const lb = labels[i];
+    if (lb.leader) {
+      chunks.push(
+        `<line x1="${_bpFmt(lb.ox)}" y1="${_bpFmt(lb.oy)}" x2="${_bpFmt(lb.lx)}" y2="${_bpFmt(lb.ly)}" stroke="#ec4899" stroke-opacity="0.5" stroke-width="0.8" stroke-dasharray="2,2"/>`,
+      );
+    }
+    chunks.push(
+      `<rect x="${_bpFmt(lb.x)}" y="${_bpFmt(lb.y)}" width="${_bpFmt(lb.w)}" height="${lb.h}" rx="2" fill="#0b0e14" fill-opacity="0.88" stroke="#ec4899" stroke-opacity="0.7" stroke-width="0.7"/>`,
+      `<text x="${_bpFmt(lb.x + lb.w * 0.5)}" y="${_bpFmt(lb.y + 8.8)}" fill="#f9a8d4" font-family="ui-monospace,monospace" font-size="8" font-weight="700" text-anchor="middle">${_bpEscXml(lb.text)}</text>`,
+    );
+  }
+  chunks.push('</g>');
+  return chunks.join('');
+}
+
+function _bpRenderPortsPng(ports, allParts, box, pad, bboxDiag, drawLine, drawText, drawRect, layoutOpts = {}) {
+  if (!ports || ports.length === 0) return;
+  const diag = (Number.isFinite(bboxDiag) && bboxDiag > 0) ? bboxDiag : 100;
+  const arrowLen = Math.max(12, Math.min(80, diag * 0.08));
+  const proj = _bpPanelProjector(allParts, box, pad === undefined ? 42 : pad);
+  const clip = [box.x + 2, box.y + 2, box.x + box.w - 2, box.y + box.h - 2];
+  const portRgb = [236, 72, 153];
+  const leaderRgb = [157, 56, 108];
+  const darkRgb = [11, 14, 20];
+  const drawClippedLine = (x0, y0, x1, y1, rgb) => {
+    const seg = _bpClipSegment2D(x0, y0, x1, y1, clip[0], clip[1], clip[2], clip[3]);
+    if (seg) drawLine(seg[0], seg[1], seg[2], seg[3], rgb);
+  };
+  const { projected, labels } = _bpLayoutPortLabels(ports, proj, arrowLen, box, { ...layoutOpts, isPng: true });
+  for (let i = 0; i < projected.length; i++) {
+    const { ox, oy, tx, ty, len, ux, uy } = projected[i];
+    if (len > 2.5) {
+      const px = -uy;
+      const py = ux;
+      const headLen = Math.min(7, Math.max(4, len * 0.4));
+      const headHalfW = headLen * 0.45;
+      drawClippedLine(ox, oy, tx, ty, portRgb);
+      const b1x = tx - ux * headLen + px * headHalfW;
+      const b1y = ty - uy * headLen + py * headHalfW;
+      const b2x = tx - ux * headLen - px * headHalfW;
+      const b2y = ty - uy * headLen - py * headHalfW;
+      for (let s = 0; s <= 4; s++) {
+        const f = s / 4;
+        const bx = b1x + (b2x - b1x) * f;
+        const by = b1y + (b2y - b1y) * f;
+        drawClippedLine(bx, by, tx, ty, portRgb);
+      }
+    } else {
+      const segs = 8;
+      for (let s = 0; s < segs; s++) {
+        const a0 = (s / segs) * Math.PI * 2;
+        const a1 = ((s + 1) / segs) * Math.PI * 2;
+        drawClippedLine(ox + Math.cos(a0) * 5, oy + Math.sin(a0) * 5, ox + Math.cos(a1) * 5, oy + Math.sin(a1) * 5, portRgb);
+      }
+    }
+    if (typeof drawRect === 'function' && ox >= clip[0] + 2 && ox <= clip[2] - 2 && oy >= clip[1] + 2 && oy <= clip[3] - 2) {
+      drawRect(ox - 2, oy - 2, 5, 5, darkRgb);
+      drawRect(ox - 1, oy - 1, 3, 3, portRgb);
+    }
+    drawClippedLine(ox - 5, oy, ox + 5, oy, portRgb);
+    drawClippedLine(ox, oy - 5, ox, oy + 5, portRgb);
+  }
+  for (let i = 0; i < labels.length; i++) {
+    const lb = labels[i];
+    if (lb.leader) {
+      drawClippedLine(lb.ox, lb.oy, lb.lx, lb.ly, leaderRgb);
+    }
+    if (typeof drawRect === 'function') {
+      drawRect(lb.x, lb.y, lb.w, lb.h, darkRgb);
+    }
+    drawText(lb.x + 3, lb.y + 2, lb.text, portRgb, 1, 0);
+  }
+}
+
 export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
   const rawEntries = _bpExtractPartEntries(input, opts);
@@ -1423,7 +1816,11 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const realRawParts = rawParts.filter((s) => s?.role !== 'keepout');
   const keepoutRawParts = rawParts.filter((s) => s?.role === 'keepout');
   const hasKeepouts = keepoutRawParts.length > 0;
+  const showPorts = Boolean(opts.showPorts);
+  const ports = showPorts ? _bpExtractPorts(input, opts) : [];
+  const hasPorts = showPorts && ports.length > 0;
   const b = realRawParts.length > 0 ? _bpComputeBounds(realRawParts) : _bpComputeBounds(rawParts);
+  const bboxDiag = Math.hypot(b.sx, b.sy, b.sz);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
@@ -1491,8 +1888,24 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     const dimRect = (hasKeepouts && realRenderParts.length > 0)
       ? (_bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || p.rect)
       : p.rect;
+    const panelDims = (!exp.exploded && idx !== 1)
+      ? (idx === 0
+        ? [_bpFmtDim(b.sx, units, denom, false), _bpFmtDim(b.sz, units, denom, false)]
+        : idx === 2
+          ? [_bpFmtDim(b.sx, units, denom, false), _bpFmtDim(b.sy, units, denom, false)]
+          : [_bpFmtDim(b.sz, units, denom, false), _bpFmtDim(b.sy, units, denom, false)])
+      : null;
+    const portsSvg = hasPorts
+      ? _bpRenderPortsSvg(ports, renderParts, box, 42, bboxDiag, {
+          panelLabel: box.label,
+          dims: panelDims,
+          dimRect,
+          legend: idx === 1,
+          hasKeepouts,
+        })
+      : '';
     return {
-      svg: `<image x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${p.pw}" height="${p.ph}" href="data:image/png;base64,${b64}" />${keepoutSvg}`,
+      svg: `<image x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${p.pw}" height="${p.ph}" href="data:image/png;base64,${b64}" />${keepoutSvg}${portsSvg}`,
       rect: dimRect,
     };
   });
@@ -1524,6 +1937,14 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     isoCalloutsSvg += `<rect x="${_bpFmt(kx)}" y="${_bpFmt(ky)}" width="74" height="16" rx="2" fill="#0b0e14" fill-opacity="0.92" stroke="#253145" stroke-width="0.8"/>`
       + `<line x1="${_bpFmt(kx + 6)}" y1="${_bpFmt(ky + 8)}" x2="${_bpFmt(kx + 22)}" y2="${_bpFmt(ky + 8)}" stroke="#38bdf8" stroke-dasharray="4,2" stroke-width="1.2"/>`
       + `<text x="${_bpFmt(kx + 27)}" y="${_bpFmt(ky + 11)}" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">KEEPOUT</text>`;
+  }
+  if (hasPorts) {
+    const px = hasKeepouts ? boxes[1].x + 84 : boxes[1].x + 6;
+    const py = boxes[1].y + boxes[1].h - 22 - isoBottomLift;
+    isoCalloutsSvg += `<rect x="${_bpFmt(px)}" y="${_bpFmt(py)}" width="58" height="16" rx="2" fill="#0b0e14" fill-opacity="0.92" stroke="#253145" stroke-width="0.8"/>`
+      + `<line x1="${_bpFmt(px + 6)}" y1="${_bpFmt(py + 8)}" x2="${_bpFmt(px + 14)}" y2="${_bpFmt(py + 8)}" stroke="#ec4899" stroke-width="1.2"/>`
+      + `<line x1="${_bpFmt(px + 10)}" y1="${_bpFmt(py + 4)}" x2="${_bpFmt(px + 10)}" y2="${_bpFmt(py + 12)}" stroke="#ec4899" stroke-width="1.2"/>`
+      + `<text x="${_bpFmt(px + 19)}" y="${_bpFmt(py + 11)}" fill="#f9a8d4" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">PORTS</text>`;
   }
 
   const viewSvg = (box, content, dims = '') => `
@@ -1657,7 +2078,11 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
   const realRawParts = rawParts.filter((s) => s?.role !== 'keepout');
   const keepoutRawParts = rawParts.filter((s) => s?.role === 'keepout');
   const hasKeepouts = keepoutRawParts.length > 0;
+  const showPorts = Boolean(opts.showPorts);
+  const ports = showPorts ? _bpExtractPorts(input, opts) : [];
+  const hasPorts = showPorts && ports.length > 0;
   const b = realRawParts.length > 0 ? _bpComputeBounds(realRawParts) : _bpComputeBounds(rawParts);
+  const bboxDiag = Math.hypot(b.sx, b.sy, b.sz);
   const exp = _bpApplyExplode(rawEntries, opts);
   const entries = exp.entries;
   const parts = entries.map((e) => e.solid);
@@ -1775,6 +2200,21 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
           dimRect = _bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || rect;
         }
       }
+      if (hasPorts) {
+        const rightLegendW = (box.legend && colorMode === 0 && box.fea)
+          ? Math.max(162, 124 + _bpTextWidth(feaLegendRight, 1))
+          : ((box.legend && (colorMode === 1 || colorMode === 2 || colorMode === 3))
+            ? (colorMode === 2 ? 204 : 186)
+            : 0);
+        _bpRenderPortsPng(ports, renderParts, box, 42, bboxDiag, drawLine, drawText, fillRect, {
+          panelLabel: box.label,
+          dims: box.dims || null,
+          dimRect,
+          legend: Boolean(box.legend),
+          hasKeepouts,
+          rightLegendW,
+        });
+      }
       strokeRect(box.x, box.y, box.w, box.h, borderCol);
       if (box.dims) {
         const [offH, lenH] = pushStr(box.dims[0]);
@@ -1801,6 +2241,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         drawLine(kx + 5, ky + 8, kx + 10, ky + 8, [56, 189, 248]);
         drawLine(kx + 13, ky + 8, kx + 18, ky + 8, [56, 189, 248]);
         drawText(kx + 22, ky + 5, 'KEEPOUT', [125, 211, 252], 1, 0);
+      }
+      if (box.legend && hasPorts) {
+        const px = hasKeepouts ? box.x + 78 : box.x + 6;
+        const py = box.y + box.h - 22;
+        fillRect(px, py, 58, 16, [11, 14, 20]);
+        strokeRect(px, py, 58, 16, borderCol);
+        drawLine(px + 6, py + 8, px + 14, py + 8, [236, 72, 153]);
+        drawLine(px + 10, py + 4, px + 10, py + 12, [236, 72, 153]);
+        drawText(px + 19, py + 5, 'PORTS', [249, 168, 212], 1, 0);
       }
       if (box.legend && colorMode === 0 && box.fea) {
         const rightW = _bpTextWidth(feaLegendRight, 1);
@@ -1951,29 +2400,47 @@ function _bpPoseStatusInfo(input, poseKey, isBase) {
 
 function _bpPoseSweepLinkSummary(infoA, infoB, units, denom) {
   const parts = [];
-  const collect = (tag, info) => {
-    if (info.nSweep > 0) {
-      const tTxt = info.sweepFirstT !== null ? ` @ T=${info.sweepFirstT.toFixed(2)}` : '';
-      parts.push(`${tag}: ${info.nSweep} SWEEP HIT${info.nSweep === 1 ? '' : 'S'}${tTxt}`);
-    } else if (info.nStroke > 0) {
-      parts.push(`${tag}: ${info.nStroke} STROKE LIMIT`);
-    } else if (info.sweepSteps >= 2) {
-      parts.push(`${tag}: ${info.sweepSteps}-STEP SWEEP CLR`);
-    }
-    if (info.linkages.length > 0) {
-      const lk = info.linkages[0];
+  const hasIssueA = infoA.nSweep > 0 || infoA.nStroke > 0;
+  const hasIssueB = infoB.nSweep > 0 || infoB.nStroke > 0;
+  if (hasIssueA || hasIssueB) {
+    const pushIssue = (tag, info) => {
+      if (info.nSweep > 0) {
+        const tTxt = info.sweepFirstT !== null ? ` @ T=${info.sweepFirstT.toFixed(2)}` : '';
+        parts.push(`${tag}: ${info.nSweep} SWEEP HIT${info.nSweep === 1 ? '' : 'S'}${tTxt}`);
+      } else if (info.nStroke > 0) {
+        parts.push(`${tag}: ${info.nStroke} STROKE LIMIT`);
+      } else if (info.sweepSteps >= 2) {
+        parts.push(`${tag}: ${info.sweepSteps}-STEP CLR`);
+      }
+    };
+    pushIssue('A', infoA);
+    pushIssue('B', infoB);
+  } else if (infoA.sweepSteps >= 2 && infoB.sweepSteps >= 2 && infoA.sweepSteps === infoB.sweepSteps) {
+    parts.push(`A/B: ${infoA.sweepSteps}-STEP CLR`);
+  } else {
+    if (infoA.sweepSteps >= 2) parts.push(`A: ${infoA.sweepSteps}-STEP CLR`);
+    if (infoB.sweepSteps >= 2) parts.push(`B: ${infoB.sweepSteps}-STEP CLR`);
+  }
+
+  const allLinks = [...(infoA.linkages || []), ...(infoB.linkages || [])];
+  if (allLinks.length > 0) {
+    let minLo = Infinity;
+    let maxHi = -Infinity;
+    let allOk = infoA.nStroke === 0 && infoB.nStroke === 0;
+    for (let i = 0; i < allLinks.length; i++) {
+      const lk = allLinks[i];
+      if (lk.ok === false || lk.inRange === false) allOk = false;
       const lo = Number(lk.minObservedMm ?? lk.minLenMm);
       const hi = Number(lk.maxObservedMm ?? lk.maxLenMm);
-      const lkOk = lk.ok !== false && info.nStroke === 0;
-      if (Number.isFinite(lo) && Number.isFinite(hi)) {
-        parts.push(`${_bpFmtDim(lo, units, denom, true)}-${_bpFmtDim(hi, units, denom, true)} ${lkOk ? 'OK' : 'LIM'}`);
-      } else {
-        parts.push(`LINK ${lkOk ? 'OK' : 'LIM'}`);
-      }
+      if (Number.isFinite(lo) && lo < minLo) minLo = lo;
+      if (Number.isFinite(hi) && hi > maxHi) maxHi = hi;
     }
-  };
-  collect('A', infoA);
-  collect('B', infoB);
+    if (Number.isFinite(minLo) && Number.isFinite(maxHi)) {
+      parts.push(`${_bpFmtDim(minLo, units, denom, true)}-${_bpFmtDim(maxHi, units, denom, true)} ${allOk ? 'OK' : 'LIM'}`);
+    } else {
+      parts.push(`LINK ${allOk ? 'OK' : 'LIM'}`);
+    }
+  }
   if (parts.length > 0) return parts.join(' | ');
   if (infoA.ok && infoB.ok) return 'CLEAR (STATIC)';
   return `CHECK (${infoA.nInter + infoB.nInter} OVERLAP${infoA.nInter + infoB.nInter === 1 ? '' : 'S'})`;

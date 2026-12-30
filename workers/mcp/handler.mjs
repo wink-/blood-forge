@@ -70,6 +70,7 @@ function _wmSerializeReport(res) {
     sheetNestSheets: res.sheetNest?.sheets || null,
     bom: res.bom || [],
     ...(res.poseSummary ? { poseSummary: res.poseSummary } : {}),
+    diagnostics: res.diagnostics || [],
     warnings: res.warnings || [],
     hints: res.hints || [],
     ...(res.review ? { review: res.review } : {}),
@@ -364,7 +365,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.16.1',
+  version = '0.17.0',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,
@@ -383,7 +384,11 @@ export function createMcpWorkerHandler({
     renderBlueprintSVG,
     renderCutListSVG,
     renderShopMarkdown,
+    serializeForgeError: sdkSerializeForgeError,
   } = sdk;
+  const _wmSerializeError = typeof sdkSerializeForgeError === 'function'
+    ? sdkSerializeForgeError
+    : ((err) => ({ ok: false, error: err?.message || String(err), code: err?.code || 'RUNTIME_ERROR', severity: 'input_error', domain: err?.domain || 'runtime' }));
 
   const serverInfo = { name: 'blood-forge', version };
   const tools = _wmTools({ defaultIncludeBlueprintPng, defaultDetail, workerFreeTier });
@@ -449,7 +454,9 @@ export function createMcpWorkerHandler({
         const evalOpts = _wmEvalOpts(args);
         const review = buildReview(report, args.goals, null, evalOpts);
         report.review = review;
+        json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
         json.review = review;
         _wmAttachSliceSummary(report, json);
       }
@@ -478,7 +485,9 @@ export function createMcpWorkerHandler({
         }
         const review = buildReview(report, args.goals, prevReview, evalOpts);
         report.review = review;
+        json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
         json.review = review;
         _wmAttachSliceSummary(report, json);
       }
@@ -531,7 +540,9 @@ export function createMcpWorkerHandler({
       if (_wmHasGoals(goals)) {
         review = buildReview(report, goals, null, evalOpts);
         report.review = review;
+        json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
+        json.hints = Array.isArray(report.hints) ? [...report.hints] : [];
         json.review = review;
       }
       _wmAttachSliceSummary(report, json);
@@ -854,7 +865,7 @@ export function createMcpWorkerHandler({
       if (method === 'tools/list') return { response: { jsonrpc: '2.0', id, result: { tools } }, proto: reqProto };
       if (method === 'tools/call') {
         if (typeof params.name !== 'string' || !params.name) {
-          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'Missing tool name' }) }], isError: true } }, proto: reqProto };
+          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(_wmSerializeError({ code: 'INPUT_INVALID_SPEC', domain: 'input', message: 'Missing tool name' })) }], isError: true } }, proto: reqProto };
         }
         try {
           return { response: { jsonrpc: '2.0', id, result: await callTool(params.name, params.arguments) }, proto: reqProto };
@@ -862,7 +873,7 @@ export function createMcpWorkerHandler({
           if (err instanceof WebAssembly.RuntimeError || /wasm|unreachable|out of bounds/i.test(String(err?.message || ''))) {
             cachedForgePromise = null;
           }
-          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err?.message || String(err) }) }], isError: true } }, proto: reqProto };
+          return { response: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(_wmSerializeError(err)) }], isError: true } }, proto: reqProto };
         }
       }
       return { response: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }, proto: reqProto };
