@@ -1014,6 +1014,18 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     return forge.export3MF(state.res.exportParts, arg);
   }
 
+  function exportGLBBytes(opts = {}) {
+    if (!state.res) return new Uint8Array(0);
+    if (typeof state.res.toGLB === 'function') return state.res.toGLB(opts);
+    return forge.exportGLB(state.res, opts);
+  }
+
+  function getSceneManifestObj(opts = {}) {
+    if (!state.res) return null;
+    if (typeof state.res.toSceneManifest === 'function') return state.res.toSceneManifest(opts);
+    return forge.buildSceneManifest(state.res, opts);
+  }
+
   function getBlueprintSVG(opts = {}) {
     if (!state.res) return '';
     if (typeof state.res.toBlueprintSVG === 'function') return state.res.toBlueprintSVG(opts);
@@ -1138,6 +1150,8 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     nestPolygons: forge.nestPolygons,
     exportSTL: exportSTLBytes,
     export3MF: export3MFBytes,
+    exportGLB: exportGLBBytes,
+    getSceneManifest: getSceneManifestObj,
     async design(spec, opts = {}) {
       const code = forge.specToCodemode(spec);
       return await api.setCode(code, opts);
@@ -1237,6 +1251,8 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       else if (action === 'nestPolygons') data = api.nestPolygons(payload?.items || [], payload?.sheetW, payload?.sheetH, payload?.opts || {});
       else if (action === 'exportSTL') data = Array.from(api.exportSTL());
       else if (action === 'export3MF') data = Array.from(api.export3MF(payload?.opts || payload));
+      else if (action === 'exportGLB') data = Array.from(api.exportGLB(payload?.opts || payload));
+      else if (action === 'getSceneManifest') data = api.getSceneManifest(payload?.opts || payload);
       else if (action === 'getVersions') data = api.getVersions();
       else if (action === 'getCatalog') data = api.getCatalog();
       else if (action === 'listRecipes') data = api.listRecipes();

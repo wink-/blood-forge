@@ -653,6 +653,98 @@ export interface Export3MFOptions {
   coordsAlreadyZUp?: boolean;
 }
 
+export interface ExportGLBOptions {
+  title?: string;
+  domain?: string;
+  centerFloor?: boolean;
+  usePrintParts?: boolean;
+  includeProxies?: boolean;
+  pose?: string;
+  creaseAngleDeg?: number;
+}
+
+export interface SceneManifestCutRef {
+  section: string;
+  stick: number;
+  label: string;
+  length_mm: number;
+  miter_start_deg: number;
+  miter_end_deg: number;
+  display: string;
+}
+
+export interface SceneManifestPart {
+  part_id: string;
+  label: string;
+  group: string;
+  role: string;
+  material_tag: string;
+  material_name: string;
+  aabb_m: { min: [number, number, number]; max: [number, number, number] };
+  centroid_m: [number, number, number];
+  size_m: [number, number, number];
+  insert_axis_unit: [number, number, number];
+  explode_dist_m: number;
+  cut_ref: SceneManifestCutRef | null;
+  bom_ref: string | null;
+  fea_peak_ratio: number | null;
+}
+
+export interface SceneManifestOptions extends ExportGLBOptions {
+  glbBytes?: Uint8Array | ArrayBuffer;
+  glbPath?: string;
+  reportPath?: string;
+  units?: 'mm' | 'in_frac' | 'both';
+  fractionDenom?: number;
+  artifacts?: {
+    cut_list_svg?: string | null;
+    sheet_nest_svg?: string | null;
+    shop_md?: string | null;
+    threemf?: string | null;
+    dxf?: string | null;
+  };
+}
+
+export interface SceneManifest {
+  schema_version: 1;
+  generator: string;
+  generator_version: string;
+  origin_convention: 'floor_center_y_up_m' | 'world_y_up_m';
+  title: string;
+  domain: string;
+  glb_path: string;
+  glb_sha256: string;
+  report_path: string;
+  ready_to_ship: boolean;
+  units_display: { units: 'mm' | 'in_frac' | 'both'; fraction_denom: number };
+  origin_offset_mm: [number, number, number];
+  envelope_m: { min: [number, number, number]; max: [number, number, number] };
+  materials: Array<{
+    tag: string;
+    label: string;
+    base_color_linear: [number, number, number, number];
+    roughness: number;
+    metallic: number;
+  }>;
+  parts: SceneManifestPart[];
+  poses: Record<string, {
+    parts: Array<{
+      part_id: string;
+      delta_translation_m: [number, number, number];
+      centroid_m: [number, number, number];
+      aabb_m: { min: [number, number, number]; max: [number, number, number] };
+    }>;
+  }>;
+  parity_scores: Array<Record<string, unknown>>;
+  artifacts: {
+    cut_list_svg: string | null;
+    sheet_nest_svg: string | null;
+    shop_md: string | null;
+    threemf: string | null;
+    dxf: string | null;
+  };
+}
+
 export interface Solid {
   readonly verts: Float64Array;
   readonly tris: Uint32Array;
@@ -1429,6 +1521,10 @@ export interface AssemblyReport {
   toJSON(): Record<string, unknown>;
   toSTL(): Uint8Array;
   to3MF(titleOrOpts?: string | Export3MFOptions): Uint8Array;
+  /** Export canonical +Y-up SI-meter glTF 2.0 binary (.glb) with 1-to-1 part node names. */
+  toGLB(opts?: ExportGLBOptions): Uint8Array;
+  /** Build Contract 2 scene manifest linking GLB nodes to cuts, BOM, FEA, poses, and explode vectors. */
+  toSceneManifest(opts?: SceneManifestOptions): SceneManifest;
   /** Blood-rasterized 4-view dimensioned orthographic + isometric SVG blueprint (no browser needed). */
   toBlueprintSVG(opts?: BlueprintSvgOptions): string;
   /** Blood-rasterized composite PNG blueprint (zero-dep RGB PNG bytes). */
@@ -2084,6 +2180,8 @@ export interface Forge {
   nestPolygons(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: PolyNestOptions): PolygonNestResult;
   analyzeTrailerBalance(components: Array<{ name?: string; massKg: number; x: number }>, hitchX: number, axleX: number): TrailerBalanceResult;
   export3MF(parts: Solid | Export3MFPartDescriptor | Array<Solid | Export3MFPartDescriptor>, titleOrOpts?: string | Export3MFOptions): Uint8Array;
+  exportGLB(input: AssemblyReport | Solid | Array<Solid | { solid: Solid; name?: string; role?: string }>, opts?: ExportGLBOptions): Uint8Array;
+  buildSceneManifest(input: AssemblyReport | Solid | Array<Solid | { solid: Solid; name?: string; role?: string }>, opts?: SceneManifestOptions): SceneManifest;
   exportDXF(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
   checkDxfClearance(sheetNest: SheetNestResult, opts?: DxfExportOptions): DxfClearanceResult;
   exportCutSVG(source: CrossSection | SheetNestResult | Array<CrossSection | { name?: string; crossSection: CrossSection; layer?: string }>, opts?: DxfExportOptions): string;
@@ -2198,3 +2296,13 @@ export function diffReports(
   before: AssemblyReport | Record<string, unknown>,
   after: AssemblyReport | Record<string, unknown>,
 ): ReportDiff;
+
+export function exportGLB(
+  input: AssemblyReport | Solid | Array<Solid | { solid: Solid; name?: string; role?: string }>,
+  opts?: ExportGLBOptions,
+): Uint8Array;
+
+export function buildSceneManifest(
+  input: AssemblyReport | Solid | Array<Solid | { solid: Solid; name?: string; role?: string }>,
+  opts?: SceneManifestOptions,
+): SceneManifest;

@@ -309,7 +309,7 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
     },
     {
       name: 'export_inline',
-      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, overhangPng, isoPng, explodedPng, poseComparePng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, reportJson). Binaries are base64.',
+      description: 'Generate inline fabrication outputs from a declarative spec (shopMarkdown, blueprintSvg, blueprintPng, feaPng, overhangPng, isoPng, explodedPng, poseComparePng, cutListSvg, sheetNestSvg, dxf, codemode, stl, threeMf, glb, sceneManifest, reportJson). Binaries are base64.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -328,6 +328,9 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
           codemode: { type: 'boolean' },
           stl: { type: 'boolean' },
           threeMf: { type: 'boolean' },
+          glb: { type: 'boolean' },
+          sceneManifest: { type: 'boolean' },
+          includeProxies: { type: 'boolean' },
           reportJson: { type: 'boolean' },
           slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'] },
           kerf: { type: 'number' },
@@ -374,6 +377,8 @@ export function createMcpWorkerHandler({
     checkDxfClearance,
     diffReports,
     export3MF,
+    exportGLB,
+    buildSceneManifest,
     patchSpec,
     renderBlueprintSVG,
     renderCutListSVG,
@@ -744,6 +749,37 @@ export function createMcpWorkerHandler({
         const mfOpts = args.slicer ? { slicer: args.slicer } : undefined;
         const mf = typeof report.to3MF === 'function' ? report.to3MF(mfOpts) : export3MF(report.exportParts || [], mfOpts ? { title: report.title, ...mfOpts } : report.title);
         out.artifacts.threeMfBase64 = _wmBytesToBase64(mf);
+      }
+      if (args.glb || args.sceneManifest) {
+        const glbOpts = {
+          title: report.title,
+          ...(args.includeProxies ? { includeProxies: true } : {}),
+          ...(args.pose ? { pose: args.pose } : {}),
+        };
+        const glbBytes = typeof report.toGLB === 'function' ? report.toGLB(glbOpts) : exportGLB(report, glbOpts);
+        if (args.glb) {
+          out.artifacts.glbBase64 = _wmBytesToBase64(glbBytes);
+        }
+        if (args.sceneManifest) {
+          const manifestOpts = {
+            ...glbOpts,
+            glbBytes,
+            glbPath: 'model.glb',
+            reportPath: 'report.json',
+            ...(args.units ? { units: args.units } : {}),
+            ...(args.fractionDenom !== undefined ? { fractionDenom: args.fractionDenom } : {}),
+            artifacts: {
+              cut_list_svg: out.artifacts.cutListSvg ? 'cut-list.svg' : null,
+              sheet_nest_svg: out.artifacts.sheetNestSvg ? 'sheet-nest.svg' : null,
+              shop_md: out.artifacts.shopMarkdown ? 'README_SHOP.md' : null,
+              threemf: out.artifacts.threeMfBase64 ? 'model.3mf' : null,
+              dxf: out.artifacts.dxf ? 'model.dxf' : null,
+            },
+          };
+          out.artifacts.sceneManifest = typeof report.toSceneManifest === 'function'
+            ? report.toSceneManifest(manifestOpts)
+            : buildSceneManifest(report, manifestOpts);
+        }
       }
       return _wmJsonResult(out);
     }

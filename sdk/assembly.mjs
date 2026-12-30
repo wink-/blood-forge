@@ -2,6 +2,7 @@
 // Validates watertightness, runs domain-appropriate DFM, solves FEA, packs cut-list,
 // checks trailer balance, frames camera, and provides .toSTL() / .to3MF() / .toBlueprintSVG().
 import { export3MF } from './export_3mf.mjs';
+import { exportGLB, buildSceneManifest } from './export_glb.mjs';
 import { renderBlueprintSVG, renderBlueprintPNG } from './blueprint.mjs';
 import { renderSheetNestSVG } from './sheet_nest.mjs';
 import { renderCutListSVG } from './cut_list.mjs';
@@ -1869,6 +1870,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               : (hasDefaultBed ? { title, ...defaultBed } : title));
           const partsToExport = report.printParts?.length ? report.printParts : exportParts;
           return export3MF(partsToExport, arg, forge.render);
+        },
+        toGLB(glbOpts = {}) {
+          const optsObj = glbOpts && typeof glbOpts === 'object' ? glbOpts : {};
+          return exportGLB(report, { title, ...optsObj });
+        },
+        toSceneManifest(manifestOpts = {}) {
+          const optsObj = manifestOpts && typeof manifestOpts === 'object' ? manifestOpts : {};
+          return buildSceneManifest(report, { title, ...optsObj });
         },
         toBlueprintSVG(svgOpts = {}) {
           return renderBlueprintSVG(report, svgOpts, forge.render);

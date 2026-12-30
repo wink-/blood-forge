@@ -18,6 +18,8 @@ import {
   createForge,
   diffReports,
   export3MF,
+  exportGLB,
+  buildSceneManifest,
   exportDXF,
   patchSpec,
   renderBlueprintSVG,
@@ -36,7 +38,7 @@ const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
 const CLI_BOOL_FLAGS = new Set([
-  '--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
+  '--packet', '--stl', '--3mf', '--glb', '--scene-manifest', '--include-proxies', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
   '--slice', '--layer-svg', '--layer-png', '--codemode', '--json',
   '--no-edges', '--callouts', '--auto-orient', '--help', '-h',
 ]);
@@ -110,7 +112,7 @@ function printUsage(subcmd = 'help') {
     '                   zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance',
   ].join('\n');
   const commonFlags = [
-    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
+    '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --glb  --scene-manifest  --include-proxies  --svg  --png  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME  --pose-a NAME  --pose-b NAME',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high',
     '  3MF/DXF: --slicer all|bambu|prusa|orca|core  --dxf-units mm|in (default mm; "in" writes $INSUNITS = 1)  --kerf MM (offsets CUT outward by kerf/2 per side)  --min-gap MM  --tool-radius MM  --dogbone none|dogbone|tbone_x|tbone_y',
@@ -402,15 +404,17 @@ function parseMfOpts() {
 }
 
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, bedOpts = {}, wantPacket, wantStl, want3mf, wantSvg, wantPng, wantSheetNestSvg, wantCutListSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
+  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, bedOpts = {}, wantPacket, wantStl, want3mf, wantGlb, wantSceneManifest, includeProxies, wantSvg, wantPng, wantSheetNestSvg, wantCutListSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
   const filesWritten = [];
   const artifactNotes = [];
-  const needDir = wantPacket || wantStl || want3mf || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
+  const needDir = wantPacket || wantStl || want3mf || wantGlb || wantSceneManifest || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
   if (!needDir) return { filesWritten, artifactNotes };
   mkdirSync(resolve(outDir), { recursive: true });
 
   const doStl = wantPacket || wantStl;
   const do3mf = wantPacket || want3mf;
+  const doGlb = Boolean(wantGlb);
+  const doSceneManifest = Boolean(wantSceneManifest);
   const doSvg = wantPacket || wantSvg;
   const doPng = wantPacket || wantPng;
   const doDxf = wantPacket || wantDxf;
@@ -442,6 +446,21 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     if (mf) {
       const p = resolve(outDir, `${slug}.3mf`);
       writeFileSync(p, mf);
+      filesWritten.push(p);
+    }
+  }
+  let glbBytesForManifest = null;
+  if (doGlb) {
+    const glbOpts = {
+      title: res.title || slug,
+      ...(includeProxies ? { includeProxies: true } : {}),
+      ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
+    };
+    const glb = typeof res.toGLB === 'function' ? res.toGLB(glbOpts) : exportGLB(res, glbOpts);
+    if (glb && glb.byteLength > 0) {
+      glbBytesForManifest = glb;
+      const p = resolve(outDir, `${slug}.glb`);
+      writeFileSync(p, glb);
       filesWritten.push(p);
     }
   }
@@ -696,6 +715,32 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
     writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
     filesWritten.push(p);
   }
+  if (doSceneManifest) {
+    const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
+    const manifestOpts = {
+      title: res.title || slug,
+      ...(glbBytesForManifest ? { glbBytes: glbBytesForManifest } : {}),
+      glbPath: `${slug}.glb`,
+      reportPath: `${slug}.report.json`,
+      ...(includeProxies ? { includeProxies: true } : {}),
+      ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
+      ...(unitOpts.units ? { units: unitOpts.units } : {}),
+      ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
+      artifacts: {
+        cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
+        sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
+        shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
+        threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
+        dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
+      },
+    };
+    const manifest = typeof res.toSceneManifest === 'function'
+      ? res.toSceneManifest(manifestOpts)
+      : buildSceneManifest(res, manifestOpts);
+    const p = resolve(outDir, `${slug}.scene-manifest.json`);
+    writeFileSync(p, JSON.stringify(manifest, null, 2), 'utf8');
+    filesWritten.push(p);
+  }
   return { filesWritten, artifactNotes, printBedFailed };
 }
 
@@ -822,7 +867,7 @@ if (cmd === 'design') {
       summary.diff = diffReports(prevReport, diffAfter);
     }
     if (optMeta) summary.optimization = optMeta;
-    const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
+    const anyArtifactRequested = ['--packet', '--stl', '--3mf', '--glb', '--scene-manifest', '--svg', '--png', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed', '--slice', '--layer-svg', '--layer-png', '--codemode', '--json'].some((f) => args.includes(f));
     let filesWritten = [];
     let artifactNotes = [];
     let printBedFailed = false;
@@ -849,6 +894,9 @@ if (cmd === 'design') {
         wantPacket: args.includes('--packet'),
         wantStl: args.includes('--stl'),
         want3mf: args.includes('--3mf'),
+        wantGlb: args.includes('--glb'),
+        wantSceneManifest: args.includes('--scene-manifest'),
+        includeProxies: args.includes('--include-proxies'),
         wantSvg: args.includes('--svg'),
         wantPng: args.includes('--png'),
         wantSheetNestSvg: args.includes('--sheet-nest-svg'),
@@ -941,6 +989,9 @@ if (cmd === 'run') {
       wantPacket: args.includes('--packet'),
       wantStl: args.includes('--stl'),
       want3mf: args.includes('--3mf'),
+      wantGlb: args.includes('--glb'),
+      wantSceneManifest: args.includes('--scene-manifest'),
+      includeProxies: args.includes('--include-proxies'),
       wantSvg: args.includes('--svg'),
       wantPng: args.includes('--png'),
       wantSheetNestSvg: args.includes('--sheet-nest-svg'),

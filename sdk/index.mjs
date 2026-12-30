@@ -17,6 +17,8 @@ export {
   renderSliceLayerSVG,
   renderSliceLayerPNG,
   export3MF,
+  exportGLB,
+  buildSceneManifest,
   exportDXF,
   exportCutSVG,
   checkDxfClearance,

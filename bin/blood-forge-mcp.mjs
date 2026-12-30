@@ -15,6 +15,8 @@ import {
   createForge,
   diffReports,
   export3MF,
+  exportGLB,
+  buildSceneManifest,
   patchSpec,
   renderBlueprintSVG,
   renderCutListSVG,
@@ -305,7 +307,7 @@ const TOOLS = [
   },
   {
     name: 'export_artifacts',
-    description: 'Export fabrication files (STL, 3MF, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL, 2.5D slice JSON / layer SVG / PNG) or a complete shop packet (`packet: true`).',
+    description: 'Export fabrication files (STL, 3MF, GLB, scene-manifest JSON, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL, 2.5D slice JSON / layer SVG / PNG) or a complete shop packet (`packet: true`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -317,6 +319,9 @@ const TOOLS = [
         name: { type: 'string' },
         stl: { type: 'boolean' },
         threeMf: { type: 'boolean' },
+        glb: { type: 'boolean', description: 'Export canonical +Y-up SI-meter glTF 2.0 binary (.glb) with 1-to-1 part node names.' },
+        sceneManifest: { type: 'boolean', description: 'Export Contract 2 scene manifest JSON (<slug>.scene-manifest.json) referencing GLB SHA-256, cuts, BOM, and explode vectors.' },
+        includeProxies: { type: 'boolean', description: 'Include non-exportable visual proxy parts (e.g. wet_soil_bed) in GLB/scene manifest.' },
         slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'], description: 'Slicer-native 3MF metadata preset (default "all").' },
         wallLoops: { type: 'number', description: 'Optional wall loops / perimeters metadata for slicer-native 3MF export.' },
         designer: { type: 'string', description: 'Optional Designer metadata for 3MF export.' },
@@ -989,6 +994,9 @@ async function callTool(name, rawArgs) {
     const wantPacket = Boolean(args.packet);
     const wantStl = wantPacket || Boolean(args.stl);
     const want3mf = wantPacket || Boolean(args.threeMf);
+    const wantGlb = Boolean(args.glb);
+    const wantSceneManifest = Boolean(args.sceneManifest);
+    const includeProxies = Boolean(args.includeProxies);
     const wantSvg = wantPacket || Boolean(args.blueprintSvg);
     const wantPng = wantPacket || Boolean(args.blueprintPng);
     const wantSheetSvg = wantPacket || Boolean(args.sheetNestSvg);
@@ -1283,6 +1291,43 @@ async function callTool(name, rawArgs) {
       const p = resolve(absOutDir, 'README_SHOP.md');
       writeFileSync(p, md, 'utf8');
       filesWritten.push(p);
+    }
+    if (wantGlb || wantSceneManifest) {
+      const glbOpts = {
+        title: report.title || slug,
+        ...(includeProxies ? { includeProxies: true } : {}),
+        ...(args.pose ? { pose: args.pose } : {}),
+      };
+      const glbBytes = typeof report.toGLB === 'function' ? report.toGLB(glbOpts) : exportGLB(report, glbOpts);
+      if (wantGlb && glbBytes && glbBytes.byteLength > 0) {
+        const p = resolve(absOutDir, `${slug}.glb`);
+        writeFileSync(p, glbBytes);
+        filesWritten.push(p);
+      }
+      if (wantSceneManifest) {
+        const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
+        const manifestOpts = {
+          ...glbOpts,
+          glbBytes,
+          glbPath: `${slug}.glb`,
+          reportPath: `${slug}.report.json`,
+          ...(unitOpts.units ? { units: unitOpts.units } : {}),
+          ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
+          artifacts: {
+            cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
+            sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
+            shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
+            threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
+            dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
+          },
+        };
+        const manifest = typeof report.toSceneManifest === 'function'
+          ? report.toSceneManifest(manifestOpts)
+          : buildSceneManifest(report, manifestOpts);
+        const p = resolve(absOutDir, `${slug}.scene-manifest.json`);
+        writeFileSync(p, JSON.stringify(manifest, null, 2), 'utf8');
+        filesWritten.push(p);
+      }
     }
 
     const out = { ok: !printBedFailed, filesWritten };

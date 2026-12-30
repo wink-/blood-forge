@@ -4,6 +4,7 @@ import { createPolyApi } from './poly.mjs';
 import { createStiffApi, Catalog } from './stiff.mjs';
 import { createRenderApi } from './render.mjs';
 import { export3MF } from './export_3mf.mjs';
+import { exportGLB, buildSceneManifest } from './export_glb.mjs';
 import { renderBlueprintSVG, renderBlueprintPNG, renderPoseComparePNG } from './blueprint.mjs';
 import { createAssembly } from './assembly.mjs';
 import { normalizeCodemodeScript, compileCodemodeScript, diffReports } from './codemode.mjs';
@@ -50,6 +51,8 @@ export async function createForge(opts = {}) {
     nestPolygons: poly.nestPolygons,
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
     export3MF: (parts, titleOrOpts) => export3MF(parts, titleOrOpts, render),
+    exportGLB: (input, glbOpts) => exportGLB(input, glbOpts),
+    buildSceneManifest: (input, manifestOpts) => buildSceneManifest(input, manifestOpts),
     exportDXF: (input, dxfOpts) => exportDXF(input, dxfOpts, poly),
     exportCutSVG: (input, svgOpts) => exportCutSVG(input, svgOpts, poly),
     checkDxfClearance,
@@ -99,6 +102,8 @@ export {
   renderSliceLayerSVG,
   renderSliceLayerPNG,
   export3MF,
+  exportGLB,
+  buildSceneManifest,
   exportDXF,
   exportCutSVG,
   checkDxfClearance,
