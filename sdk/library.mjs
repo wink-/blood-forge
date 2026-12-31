@@ -372,13 +372,19 @@ function _libBuildMeta({ id, manifest, sha256, verification, draft, portsSummary
     paramsSummary: _libSummarizeParams(manifest),
     portsSummary: portsSummary || null,
     sourcingSummary: _libSummarizeSourcing(manifest.sourcing),
-    verified: Boolean(verification && verification.ok),
+    verified: Boolean(verification?.verified),
+    generatedCases: verification?.generatedCases ?? 0,
+    omittedCases: verification?.omittedCases ?? 0,
+    complete: verification?.complete ?? false,
     draft: Boolean(draft),
     sha256,
     testedCorners: verification && Array.isArray(verification.testedCorners) ? verification.testedCorners : [],
     casesRun: verification ? Number(verification.casesRun) || 0 : 0,
     passedCases: verification ? Number(verification.passedCases) || 0 : 0,
     failedCases: verification ? Number(verification.failedCases) || 0 : 0,
+    ...(verification?.failures?.length ? {
+      failureExamples: verification.failures.slice(0, 5).map(({ caseName, kind, params, overrides }) => ({ caseName, kind, params, overrides })),
+    } : {}),
     skippedCases: verification ? Number(verification.skippedCases) || 0 : 0,
     elapsedMs: verification ? Number(verification.elapsedMs) || 0 : 0,
     verifiedAt: verifiedAt || new Date().toISOString(),
@@ -960,9 +966,32 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
 
   let registryWrapper = null;
 
-  function _asRegistry() {
-    if (registryWrapper) return registryWrapper;
-    registryWrapper = {
+  function _asRegistry(pins) {
+    if (!pins && registryWrapper) return registryWrapper;
+    // One optional map per build lineage. Keep executable definitions private.
+    const selected = new Map();
+    function read(ref) {
+      let entry = pins?.get(ref);
+      if (!entry) {
+        const { def, scope, sha256 } = _resolveInternal(ref);
+        entry = { def, scope, sha256 };
+        pins?.set(ref, entry);
+      }
+      selected.set(ref, entry);
+      return entry.def;
+    }
+    const registry = {
+      sourcesFor(ref) {
+        const root = selected.get(ref);
+        if (!root) return [];
+        const entries = [root];
+        if (root.def.kind === 'preset') {
+          const base = selected.get(root.def.component);
+          if (base) entries.push(base);
+        }
+        return entries.map(({ def, scope, sha256 }) => ({ id: def.id, kind: def.kind, scope, sha256 }));
+      },
+
       registerComponent(def) {
         _validateComponentDef(def);
         memoryOverrides.set(def.id, def);
@@ -977,30 +1006,12 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
 
       get(id) {
         if (typeof id !== 'string') return undefined;
-        if (memoryOverrides.has(id)) return memoryOverrides.get(id);
-        const { records } = _scanInternal();
-        const rec = records.get(id);
-        if (!rec) return undefined;
-        if (rec.scope === 'builtin') return baseRegistry.get(id);
-        const loaded = _libLoadFileEntry(rec.file, rec.kind, rec.scope, registryWrapper);
-        const freshMeta = loaded.sha256 && _libIsMetaFresh(loaded.meta, loaded.def.id, loaded.def.kind, loaded.sha256)
-          ? loaded.meta
-          : null;
-        const tampered = Boolean(loaded.meta && loaded.meta.sha256 && loaded.meta.sha256 !== loaded.sha256);
-        try {
-          Object.defineProperty(loaded.def, '_libStatus', {
-            value: { id: loaded.def.id, scope: rec.scope, verified: Boolean(freshMeta && freshMeta.verified), tampered },
-            enumerable: false,
-            configurable: true,
-            writable: true,
-          });
-        } catch { /* ignore */ }
-        return loaded.def;
+        return registry.has(id) ? read(id) : undefined;
       },
 
       has(id) {
         if (typeof id !== 'string') return false;
-        if (memoryOverrides.has(id)) return true;
+        if (pins?.has(id) || memoryOverrides.has(id)) return true;
         return _scanInternal().records.has(id);
       },
 
@@ -1017,8 +1028,8 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
             ? baseRegistry.get(id)
             : (rec.scope === 'memory'
               ? memoryOverrides.get(id)
-              : _libLoadFileEntry(rec.file, rec.kind, rec.scope, registryWrapper).def);
-          return def.describe(registryWrapper);
+              : _libLoadFileEntry(rec.file, rec.kind, rec.scope, registry).def);
+          return def.describe(registry);
         });
       },
 
@@ -1032,12 +1043,13 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
           }
         }
         if (typeof ref === 'string') {
-          return _resolveInternal(ref).def;
+          return read(ref);
         }
         throw new Error(`Cannot resolve component reference: ${String(ref)}.`);
       },
     };
-    return registryWrapper;
+    if (!pins) registryWrapper = registry;
+    return registry;
   }
 
   lib = {
@@ -1151,6 +1163,9 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
 
       const ver = verifyComponent(forge, def, { ...opts, registry: reg });
 
+      // A clean quick check cannot supersede a complete pass of the same source.
+      if (ver.ok && !ver.complete && resolvedEntry?.meta?.verified && resolvedEntry.meta.sha256 === resolvedEntry.sha256) return ver;
+
       if (resolvedEntry && resolvedEntry.file && resolvedEntry.metaFile
           && (resolvedEntry.scope === 'project' || resolvedEntry.scope === 'global' || _isLibraryFile(resolvedEntry.file))) {
         const manifest = def.describe(reg);
@@ -1199,7 +1214,7 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         return {
           ok: false,
           saved: false,
-          verified: ver.ok,
+          verified: ver.verified,
           draft: Boolean(draft),
           id: def.id,
           scope,
@@ -1229,7 +1244,7 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
       return {
         ok: true,
         saved: true,
-        verified: ver.ok,
+        verified: ver.verified,
         draft: Boolean(draft),
         id: def.id,
         scope,
@@ -1281,7 +1296,7 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         return {
           ok: false,
           saved: false,
-          verified: ver.ok,
+          verified: ver.verified,
           draft: Boolean(draft),
           id: preset.id,
           scope,
@@ -1324,7 +1339,7 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
       return {
         ok: true,
         saved: true,
-        verified: ver.ok,
+        verified: ver.verified,
         draft: Boolean(draft),
         id: preset.id,
         scope,
@@ -1338,15 +1353,16 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
 
     build(forge, idOrPath, rawParams = {}, opts = {}) {
       const resolved = _resolveInternal(idOrPath);
-      const reg = _asRegistry();
-      const instance = resolved.def.build(forge, rawParams, { registry: reg, title: opts.title });
+      const reg = _asRegistry(new Map([[idOrPath, resolved]]));
+      const instance = reg.resolve(idOrPath).build(forge, rawParams, { registry: reg, title: opts.title });
       const asm = instance.toAssembly(forge, opts.title || instance.title);
       const thresholds = { checkInterference: true, ...(opts.thresholds || {}) };
       const interferenceChecked = Boolean(thresholds.checkInterference || thresholds.strictInterference);
       const rawReport = asm.verify(opts.domain || 'generic', thresholds);
+      const component = { ...instance.toJSON(), sources: reg.sourcesFor(idOrPath) };
       const report = Object.isExtensible(rawReport)
-        ? Object.assign(rawReport, { component: instance.toJSON(), interferenceChecked })
-        : { ...rawReport, component: instance.toJSON(), interferenceChecked };
+        ? Object.assign(rawReport, { component, interferenceChecked })
+        : { ...rawReport, component, interferenceChecked };
       if (resolved.scope !== 'builtin') {
         const freshMeta = resolved.sha256 && _libIsMetaFresh(resolved.meta, resolved.def.id, resolved.def.kind, resolved.sha256)
           ? resolved.meta
@@ -1370,8 +1386,8 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
       };
     },
 
-    asRegistry() {
-      return _asRegistry();
+    asRegistry({ pins } = {}) {
+      return _asRegistry(pins);
     },
   };
 

@@ -57,6 +57,66 @@ function toJsonReport(r) {
   return typeof r.toJSON === 'function' ? r.toJSON() : r;
 }
 
+// Match aliases, then compare both the preset and its underlying component.
+export function compareComponentSources(before, after) {
+  const mounts = (report) => report?.component?.sources ? [{ ...report.component, as: report.component.id }] : report?.components || [];
+  const previous = new Map(mounts(before).map((m) => [m.as, m]));
+  const changes = [];
+  for (const mount of mounts(after)) {
+    const prior = previous.get(mount.as);
+    if (!prior?.sources || !mount.sources) continue;
+    const byKind = (list) => new Map(list.map((s) => [s.kind, s]));
+    const from = byKind(prior.sources), to = byKind(mount.sources);
+    for (const kind of new Set([...from.keys(), ...to.keys()])) {
+      const a = from.get(kind), b = to.get(kind);
+      if (a?.id !== b?.id || a?.scope !== b?.scope || a?.sha256 !== b?.sha256) {
+        changes.push({ as: mount.as, kind, before: a ?? null, after: b ?? null });
+      }
+    }
+  }
+  return changes;
+}
+
+// Apply drift warnings before checking zeroWarnings, including during optimization.
+export function noteSourceChanges(report, previousReport) {
+  if (!previousReport) return;
+  const changes = compareComponentSources(previousReport, report);
+  if (!changes.length) return;
+  report.componentChanges = changes;
+  report.warnings ??= [];
+  for (const { as, kind, before, after } of changes) {
+    const warning = `${kind} "${after?.id ?? before.id}" source changed for "${as}". Check componentChanges before comparing results.`;
+    if (!report.warnings.includes(warning)) report.warnings.push(warning);
+  }
+  return changes;
+}
+
+// Reviews store goals in canonical units. Include disabled goals absent from executed checks.
+export function compareBriefs(before, after) {
+  const changes = [];
+  const ordered = (value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value;
+  for (const section of ['goals', 'exemptions']) {
+    const from = before?.[section] || {};
+    const to = after?.[section] || {};
+    for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+      const a = from[key], b = to[key];
+      if (JSON.stringify(ordered(a)) === JSON.stringify(ordered(b))) continue;
+      const name = section === 'goals' ? key : `exemptions.${key}`;
+      const kind = b === undefined ? 'removed' : b === false ? 'disabled' : a === undefined ? 'added' : 'changed';
+      const unit = /Mm$|^bed[WD]$/.test(key) ? 'mm' : /Kg$/.test(key) ? 'kg' : /G$/.test(key) ? 'g'
+        : /Pct$|^tongueWeightRange$/.test(key) ? '%' : /Deg$/.test(key) ? 'deg' : /Min$/.test(key) ? 'min' : null;
+      changes.push({ name, kind, before: a ?? null, after: b ?? null, ...(unit ? { unit } : {}) });
+    }
+  }
+  return changes;
+}
+
+export function briefAffectsCheck(changes, name) {
+  return changes.some((c) => c.name === name || c.name.startsWith('exemptions.')
+    || (['fitsSinglePrintPlate', 'maxPlates'].includes(name) && (c.name === 'bedW' || c.name === 'bedD')));
+}
+
 /**
  * Computes a concise semantic diff between two blood-forge reports (before -> after)
  * for iterative agent change-response loops.
@@ -65,6 +125,7 @@ export function diffReports(beforeRaw, afterRaw) {
   const b = toJsonReport(beforeRaw);
   const a = toJsonReport(afterRaw);
 
+  const componentChanges = compareComponentSources(b, a);
   const bMetrics = b.metrics || {};
   const aMetrics = a.metrics || {};
   const metricKeys = new Set([...Object.keys(bMetrics), ...Object.keys(aMetrics)]);
@@ -377,7 +438,11 @@ export function diffReports(beforeRaw, afterRaw) {
     return { passed, regressed, stillFailing };
   })() : null;
 
-  const _cmThresholdChangedSet = new Set();
+  const beforeReview = b.review ?? beforeRaw?.review ?? b;
+  const afterReview = a.review ?? afterRaw?.review ?? a;
+  const compareReviews = beforeReview.goals && afterReview.goals;
+  const goalChanges = compareReviews ? compareBriefs(beforeReview, afterReview) : [];
+  const _cmThresholdChangedSet = new Set(goalChanges.map((c) => c.name));
   if (Array.isArray(bChecks) && Array.isArray(aChecks)) {
     const bTargetMap = new Map();
     for (const c of bChecks) {
@@ -396,22 +461,30 @@ export function diffReports(beforeRaw, afterRaw) {
       ? rep.review.thresholdChanged
       : (Array.isArray(rep?.thresholdChanged) ? rep.thresholdChanged : [])
   );
-  for (const k of [..._cmPickThresholdChanged(a), ..._cmPickThresholdChanged(afterRaw)]) {
-    if (typeof k === 'string' && k) _cmThresholdChangedSet.add(k);
+  if (!compareReviews) {
+    for (const k of [..._cmPickThresholdChanged(a), ..._cmPickThresholdChanged(afterRaw)]) {
+      if (typeof k === 'string' && k) _cmThresholdChangedSet.add(k);
+    }
   }
-  if (Array.isArray(aChecks)) {
+  if (!compareReviews && Array.isArray(aChecks)) {
     for (const c of aChecks) {
       const k = _cmGoalKey(c);
       if (k && c.targetChanged === true) _cmThresholdChangedSet.add(k);
     }
   }
   const thresholdChanged = [..._cmThresholdChangedSet];
+  if (goalsFlipped) {
+    for (const key of ['passed', 'regressed']) {
+      goalsFlipped[key] = goalsFlipped[key].filter((name) => !_cmThresholdChangedSet.has(name) && !briefAffectsCheck(goalChanges, name));
+    }
+  }
 
   return {
     okChanged: Boolean(b.ok) !== Boolean(a.ok),
     beforeOk: Boolean(b.ok),
     afterOk: Boolean(a.ok),
     metricsDelta,
+    ...(componentChanges.length ? { componentChanges } : {}),
     partsAdded,
     partsRemoved,
     partsMoved,
@@ -424,6 +497,7 @@ export function diffReports(beforeRaw, afterRaw) {
     sliceDelta,
     goalsFlipped,
     thresholdChanged,
+    ...(goalChanges.length ? { goalChanges } : {}),
     interferenceDelta,
     warningsAdded,
     warningsResolved,

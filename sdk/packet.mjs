@@ -212,6 +212,20 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   }
   lines.push('');
 
+  // Keep the first brief visible even if the active review dropped every goal.
+  if (r.review?.originalBrief) {
+    const original = r.review.originalBrief;
+    lines.push('## Brief Changes', '');
+    lines.push(`- Active brief (revision ${r.review.briefRevision}) **${r.review.status}**`);
+    lines.push(`- Original brief **${original.status}**`);
+    if (original.reason) lines.push(`- ${_pkEsc(original.reason)}`);
+    if (original.failedGoals.length) lines.push(`- Original failed goals - ${original.failedGoals.join(', ')}`);
+    for (const c of original.changes) {
+      lines.push(`- ${c.name} (${c.kind}) ${_pkEsc(JSON.stringify(c.before))} -> ${_pkEsc(JSON.stringify(c.after))}${c.unit ? ' ' + c.unit : ''}`);
+    }
+    lines.push('');
+  }
+
   // Goal Acceptance Review
   if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
     lines.push('## Goal Acceptance Review');

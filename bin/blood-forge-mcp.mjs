@@ -25,6 +25,7 @@ import {
   serializeForgeError,
   specToCodemode,
 } from '../sdk/index.mjs';
+import { noteSourceChanges } from '../sdk/codemode.mjs';
 import { withArtifactBatch } from './artifact-batch.mjs';
 import { preparePrintExport, writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
@@ -112,6 +113,7 @@ const TOOLS = [
         spec: { type: 'object', description: 'Spec with "kind" and human-unit params.', additionalProperties: true },
         goals: { type: 'object', description: 'Optional goals (minSafetyFactor, maxDeflectionMm, maxSheets, maxFilamentG, zeroInterference, etc.); inherited by patch/optimize.', additionalProperties: true },
         buildId: { type: 'string', description: 'Cache key (also "latest").' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'], description: 'Source mode (inherited; default live).' },
         projectDir: { type: 'string', description: 'Components dir override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -138,6 +140,8 @@ const TOOLS = [
       properties: {
         buildId: { type: 'string', default: 'latest' },
         newBuildId: { type: 'string' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'] },
+        replaceGoals: { type: 'boolean' },
         projectDir: { type: 'string' },
         patch: {
           type: 'object',
@@ -182,12 +186,14 @@ const TOOLS = [
   },
   {
     name: 'optimize_design',
-    description: 'Optimize a cached build, spec, or codemode script against measurable goals.',
+    description: 'Optimize a cached build, spec, or script; returns best candidate and grouped searchFailures.',
     inputSchema: {
       type: 'object',
       properties: {
         buildId: { type: 'string' },
         newBuildId: { type: 'string' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'] },
+        replaceGoals: { type: 'boolean' },
         projectDir: { type: 'string' },
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
@@ -271,6 +277,8 @@ const TOOLS = [
         buildId: { type: 'string' },
         prevBuildId: { type: 'string' },
         goals: { type: 'object', additionalProperties: true },
+        componentMode: { type: 'string', enum: ['live', 'pinned'] },
+        replaceGoals: { type: 'boolean' },
         projectDir: { type: 'string' },
         includeBlueprintPng: { type: 'boolean', default: true },
         outPngPath: { type: 'string' },
@@ -427,12 +435,13 @@ const TOOLS = [
   },
   {
     name: 'save_component',
-    description: 'Corner-fuzz verify and save a .bf.mjs component to project/global library.',
+    description: 'Verify and save a .bf.mjs component to project/global library. Partial runs stay unverified.',
     inputSchema: {
       type: 'object',
       properties: {
         source: { type: 'string' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        maxCases: { type: 'integer', minimum: 1 },
         draft: { type: 'boolean', default: false },
         projectDir: { type: 'string' },
         includePreviewPng: { type: 'boolean', default: false },
@@ -452,6 +461,7 @@ const TOOLS = [
       properties: {
         preset: { description: '{id,component,title,params,sourcing?,tags?,notes?}.' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        maxCases: { type: 'integer', minimum: 1 },
         draft: { type: 'boolean', default: false },
         projectDir: { type: 'string' },
       },
@@ -492,9 +502,24 @@ function getLibrary(args = {}) {
   return createComponentLibrary(args && args.projectDir ? { projectDir: resolve(process.cwd(), args.projectDir) } : {});
 }
 
+function libraryContext(args, parent) {
+  const componentMode = args.componentMode ?? parent?.componentMode ?? 'live';
+  if (!['live', 'pinned'].includes(componentMode)) throw new Error('componentMode must be live or pinned.');
+  return {
+    projectDir: args.projectDir ?? parent?.projectDir,
+    componentMode,
+    pins: new Map(componentMode === 'pinned' ? parent?.pins : undefined),
+  };
+}
+
+function inheritedGoals(args, parent) {
+  const merged = { ...(args.replaceGoals === true ? {} : parent?.goals), ...args.goals };
+  return hasGoals(merged) || parent?.review ? merged : null;
+}
+
 async function withLibraryComponents(forge, args, fn) {
   const prev = forge.components;
-  forge.components = getLibrary(args).asRegistry();
+  forge.components = getLibrary(args).asRegistry({ pins: args.pins });
   try {
     return await fn();
   } finally {
@@ -649,10 +674,15 @@ function resolveBedParts(res) {
     : extractSolids(res);
 }
 
-function cacheEntry(entry, buildId, projectDir) {
+function cacheEntry(entry, buildId, { projectDir, pins, componentMode }) {
   const key = buildId || 'latest';
   // Keep library context out of the portable spec and the serialized report.
   if (projectDir) entry.projectDir = resolve(projectDir);
+  if (pins) {
+    entry.pins = pins;
+    entry.componentMode = componentMode;
+    if (entry.json.components?.length || componentMode === 'pinned') entry.json.componentMode = componentMode;
+  }
   buildCache.set(key, entry);
   buildCache.set('latest', entry);
   return key;
@@ -835,7 +865,8 @@ async function callTool(name, rawArgs) {
 
   if (name === 'design') {
     const forge = await getForge();
-    return await withLibraryComponents(forge, args, async () => {
+    const ctx = libraryContext(args);
+    return await withLibraryComponents(forge, ctx, async () => {
       const report = forge.design(args.spec);
       const json = serializeReport(report);
       const goals = hasGoals(args.goals) ? args.goals : null;
@@ -850,7 +881,7 @@ async function callTool(name, rawArgs) {
       }
       const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
       const code = report.toCodemode();
-      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId, args.projectDir);
+      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId, ctx);
       return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
   }
@@ -861,11 +892,12 @@ async function callTool(name, rawArgs) {
     if (!prev.spec) throw new Error(`Build "${args.buildId || 'latest'}" was not created from a declarative spec and cannot be patched with patch_design.`);
     const nextSpec = patchSpec(prev.spec, args.patch || {});
     const patchSummary = nextSpec.__patchSummary || null;
-    const projectDir = args.projectDir ?? prev.projectDir;
-    const report = await withLibraryComponents(forge, { projectDir }, () => forge.design(nextSpec));
+    const ctx = libraryContext(args, prev);
+    const report = await withLibraryComponents(forge, ctx, () => forge.design(nextSpec));
+    const changes = noteSourceChanges(report, prev.json);
     const json = serializeReport(report);
-    const rawMerged = (prev.goals || args.goals) ? { ...(prev.goals || {}), ...(args.goals || {}) } : null;
-    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
+    if (changes) json.componentChanges = changes;
+    const mergedGoals = inheritedGoals(args, prev);
     let review = null;
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, prev.review);
@@ -880,7 +912,7 @@ async function callTool(name, rawArgs) {
     const prevInput = withDiffExtras(prev.json, prev.slice, prev.review);
     const nextInput = withDiffExtras(json, nextSlice, review);
     const diff = diffReports(prevInput, nextInput);
-    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
+    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, ctx);
     return buildPngResponse({ buildId: newBuildId, ...json, diff, ...(patchSummary ? { patchSummary } : {}) }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
@@ -894,10 +926,9 @@ async function callTool(name, rawArgs) {
       cached = getCachedBuild(args.buildId);
       target = cached.spec || { code: cached.code, baseParams: args.params || {} };
     }
-    const rawMerged = (cached?.goals || args.goals) ? { ...(cached?.goals || {}), ...(args.goals || {}) } : null;
-    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
-    const projectDir = args.projectDir ?? cached?.projectDir;
-    const opt = await withLibraryComponents(forge, { projectDir }, () => forge.optimize(target, {
+    const mergedGoals = inheritedGoals(args, cached);
+    const ctx = libraryContext(args, cached);
+    const opt = await withLibraryComponents(forge, ctx, () => forge.optimize(target, {
       constraints: mergedGoals || {},
       objective: args.objective || 'mass',
       direction: args.direction,
@@ -905,9 +936,11 @@ async function callTool(name, rawArgs) {
       lock: args.lock,
       title: args.title,
       maxEvaluations: args.maxEvaluations,
-    }));
+    }, { previousReport: cached?.json }));
     const report = opt.bestReport;
+    const changes = report.componentChanges;
     const json = serializeReport(report);
+    if (changes) json.componentChanges = changes;
     let review = null;
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, cached?.review || null);
@@ -919,7 +952,7 @@ async function callTool(name, rawArgs) {
     }
     const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = typeof report.toCodemode === 'function' ? report.toCodemode() : '';
-    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
+    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, ctx);
     const payload = {
       buildId: newBuildId,
       ok: opt.ok,
@@ -927,6 +960,8 @@ async function callTool(name, rawArgs) {
       iterations: opt.iterations,
       elapsedMs: opt.elapsedMs,
       sweepStats: opt.sweepStats,
+      searchBudget: opt.searchBudget,
+      searchFailures: opt.searchFailures,
       objective: opt.objective,
       direction: opt.direction,
       score: opt.score,
@@ -936,6 +971,7 @@ async function callTool(name, rawArgs) {
       bestParams: opt.bestParams,
       changedParams: opt.changedParams,
       warnings: opt.warnings,
+      ...(changes ? { componentChanges: changes } : {}),
       bestSpec: opt.bestSpec,
       diffFromStart: opt.diffFromStart,
       topCandidates: opt.topCandidates,
@@ -953,8 +989,8 @@ async function callTool(name, rawArgs) {
     const hasOutPng = typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0;
     if (sec === 'summary') return jsonResult(entry.json);
     if (sec === 'review') {
-      const candidateGoals = args.goals || entry.goals || null;
-      return jsonResult(buildReview(entry.report, hasGoals(candidateGoals) ? candidateGoals : null, null));
+      if (args.goals === undefined && entry.review) return jsonResult(entry.review);
+      return jsonResult(buildReview(entry.report, args.goals ?? entry.goals, entry.review));
     }
     if (sec === 'part') {
       const pName = args.partName;
@@ -1053,11 +1089,12 @@ async function callTool(name, rawArgs) {
   if (name === 'build_and_verify') {
     const forge = await getForge();
     const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
-    const projectDir = args.projectDir ?? prevEntry?.projectDir;
-    return await withLibraryComponents(forge, { projectDir }, async () => {
+    const ctx = libraryContext(args, prevEntry);
+    return await withLibraryComponents(forge, ctx, async () => {
       const entry = await executeBuild(forge, args);
-      const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
-      const goals = hasGoals(rawMerged) ? rawMerged : null;
+      const changes = noteSourceChanges(entry.report, prevEntry?.json);
+      if (changes) Object.assign(entry.json, { componentChanges: changes, warnings: entry.report.warnings });
+      const goals = inheritedGoals(args, prevEntry);
       let review = null;
       if (goals) {
         review = buildReview(entry.report, goals, prevEntry?.review || null);
@@ -1075,7 +1112,7 @@ async function callTool(name, rawArgs) {
             withDiffExtras(entry.json, entry.slice, review),
           )
         : null;
-      const buildId = cacheEntry(entry, args.buildId, projectDir);
+      const buildId = cacheEntry(entry, args.buildId, ctx);
       const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
       return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
@@ -1563,6 +1600,7 @@ async function callTool(name, rawArgs) {
       const res = lib.saveComponent(forge, args.source, {
         scope: args.scope || 'project',
         draft: Boolean(args.draft),
+        verifyOpts: { maxCases: args.maxCases },
       });
       const wantPng = res.saved && (Boolean(args.includePreviewPng) || (typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0));
       if (!wantPng) return jsonResult(res);
@@ -1583,6 +1621,7 @@ async function callTool(name, rawArgs) {
       const res = lib.savePreset(forge, args.preset, {
         scope: args.scope || 'project',
         draft: Boolean(args.draft),
+        verifyOpts: { maxCases: args.maxCases },
       });
       return jsonResult(res);
     });
@@ -1607,7 +1646,7 @@ async function callTool(name, rawArgs) {
         json.review = review;
       }
       const component = report.component || built.instance.toJSON();
-      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId, args.projectDir);
+      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId, { projectDir: args.projectDir });
       const payload = { buildId, component, ...json };
       const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
       return buildPngResponse(payload, forge, report, args.includeBlueprintPng !== false, pngOpts, args.outPngPath);

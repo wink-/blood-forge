@@ -9505,6 +9505,20 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
   }
   lines.push('');
 
+  // Keep the first brief visible even if the active review dropped every goal.
+  if (r.review?.originalBrief) {
+    const original = r.review.originalBrief;
+    lines.push('## Brief Changes', '');
+    lines.push(`- Active brief (revision ${r.review.briefRevision}) **${r.review.status}**`);
+    lines.push(`- Original brief **${original.status}**`);
+    if (original.reason) lines.push(`- ${_pkEsc(original.reason)}`);
+    if (original.failedGoals.length) lines.push(`- Original failed goals - ${original.failedGoals.join(', ')}`);
+    for (const c of original.changes) {
+      lines.push(`- ${c.name} (${c.kind}) ${_pkEsc(JSON.stringify(c.before))} -> ${_pkEsc(JSON.stringify(c.after))}${c.unit ? ' ' + c.unit : ''}`);
+    }
+    lines.push('');
+  }
+
   // Goal Acceptance Review
   if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
     lines.push('## Goal Acceptance Review');
@@ -10330,6 +10344,66 @@ function toJsonReport(r) {
   return typeof r.toJSON === 'function' ? r.toJSON() : r;
 }
 
+// Match aliases, then compare both the preset and its underlying component.
+function compareComponentSources(before, after) {
+  const mounts = (report) => report?.component?.sources ? [{ ...report.component, as: report.component.id }] : report?.components || [];
+  const previous = new Map(mounts(before).map((m) => [m.as, m]));
+  const changes = [];
+  for (const mount of mounts(after)) {
+    const prior = previous.get(mount.as);
+    if (!prior?.sources || !mount.sources) continue;
+    const byKind = (list) => new Map(list.map((s) => [s.kind, s]));
+    const from = byKind(prior.sources), to = byKind(mount.sources);
+    for (const kind of new Set([...from.keys(), ...to.keys()])) {
+      const a = from.get(kind), b = to.get(kind);
+      if (a?.id !== b?.id || a?.scope !== b?.scope || a?.sha256 !== b?.sha256) {
+        changes.push({ as: mount.as, kind, before: a ?? null, after: b ?? null });
+      }
+    }
+  }
+  return changes;
+}
+
+// Apply drift warnings before checking zeroWarnings, including during optimization.
+function noteSourceChanges(report, previousReport) {
+  if (!previousReport) return;
+  const changes = compareComponentSources(previousReport, report);
+  if (!changes.length) return;
+  report.componentChanges = changes;
+  report.warnings ??= [];
+  for (const { as, kind, before, after } of changes) {
+    const warning = `${kind} "${after?.id ?? before.id}" source changed for "${as}". Check componentChanges before comparing results.`;
+    if (!report.warnings.includes(warning)) report.warnings.push(warning);
+  }
+  return changes;
+}
+
+// Reviews store goals in canonical units. Include disabled goals absent from executed checks.
+function compareBriefs(before, after) {
+  const changes = [];
+  const ordered = (value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value;
+  for (const section of ['goals', 'exemptions']) {
+    const from = before?.[section] || {};
+    const to = after?.[section] || {};
+    for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+      const a = from[key], b = to[key];
+      if (JSON.stringify(ordered(a)) === JSON.stringify(ordered(b))) continue;
+      const name = section === 'goals' ? key : `exemptions.${key}`;
+      const kind = b === undefined ? 'removed' : b === false ? 'disabled' : a === undefined ? 'added' : 'changed';
+      const unit = /Mm$|^bed[WD]$/.test(key) ? 'mm' : /Kg$/.test(key) ? 'kg' : /G$/.test(key) ? 'g'
+        : /Pct$|^tongueWeightRange$/.test(key) ? '%' : /Deg$/.test(key) ? 'deg' : /Min$/.test(key) ? 'min' : null;
+      changes.push({ name, kind, before: a ?? null, after: b ?? null, ...(unit ? { unit } : {}) });
+    }
+  }
+  return changes;
+}
+
+function briefAffectsCheck(changes, name) {
+  return changes.some((c) => c.name === name || c.name.startsWith('exemptions.')
+    || (['fitsSinglePrintPlate', 'maxPlates'].includes(name) && (c.name === 'bedW' || c.name === 'bedD')));
+}
+
 /**
  * Computes a concise semantic diff between two blood-forge reports (before -> after)
  * for iterative agent change-response loops.
@@ -10338,6 +10412,7 @@ function diffReports(beforeRaw, afterRaw) {
   const b = toJsonReport(beforeRaw);
   const a = toJsonReport(afterRaw);
 
+  const componentChanges = compareComponentSources(b, a);
   const bMetrics = b.metrics || {};
   const aMetrics = a.metrics || {};
   const metricKeys = new Set([...Object.keys(bMetrics), ...Object.keys(aMetrics)]);
@@ -10650,7 +10725,11 @@ function diffReports(beforeRaw, afterRaw) {
     return { passed, regressed, stillFailing };
   })() : null;
 
-  const _cmThresholdChangedSet = new Set();
+  const beforeReview = b.review ?? beforeRaw?.review ?? b;
+  const afterReview = a.review ?? afterRaw?.review ?? a;
+  const compareReviews = beforeReview.goals && afterReview.goals;
+  const goalChanges = compareReviews ? compareBriefs(beforeReview, afterReview) : [];
+  const _cmThresholdChangedSet = new Set(goalChanges.map((c) => c.name));
   if (Array.isArray(bChecks) && Array.isArray(aChecks)) {
     const bTargetMap = new Map();
     for (const c of bChecks) {
@@ -10669,22 +10748,30 @@ function diffReports(beforeRaw, afterRaw) {
       ? rep.review.thresholdChanged
       : (Array.isArray(rep?.thresholdChanged) ? rep.thresholdChanged : [])
   );
-  for (const k of [..._cmPickThresholdChanged(a), ..._cmPickThresholdChanged(afterRaw)]) {
-    if (typeof k === 'string' && k) _cmThresholdChangedSet.add(k);
+  if (!compareReviews) {
+    for (const k of [..._cmPickThresholdChanged(a), ..._cmPickThresholdChanged(afterRaw)]) {
+      if (typeof k === 'string' && k) _cmThresholdChangedSet.add(k);
+    }
   }
-  if (Array.isArray(aChecks)) {
+  if (!compareReviews && Array.isArray(aChecks)) {
     for (const c of aChecks) {
       const k = _cmGoalKey(c);
       if (k && c.targetChanged === true) _cmThresholdChangedSet.add(k);
     }
   }
   const thresholdChanged = [..._cmThresholdChangedSet];
+  if (goalsFlipped) {
+    for (const key of ['passed', 'regressed']) {
+      goalsFlipped[key] = goalsFlipped[key].filter((name) => !_cmThresholdChangedSet.has(name) && !briefAffectsCheck(goalChanges, name));
+    }
+  }
 
   return {
     okChanged: Boolean(b.ok) !== Boolean(a.ok),
     beforeOk: Boolean(b.ok),
     afterOk: Boolean(a.ok),
     metricsDelta,
+    ...(componentChanges.length ? { componentChanges } : {}),
     partsAdded,
     partsRemoved,
     partsMoved,
@@ -10697,6 +10784,7 @@ function diffReports(beforeRaw, afterRaw) {
     sliceDelta,
     goalsFlipped,
     thresholdChanged,
+    ...(goalChanges.length ? { goalChanges } : {}),
     interferenceDelta,
     warningsAdded,
     warningsResolved,
@@ -13607,6 +13695,7 @@ const hydraulicCylinderComponent = defineComponent({
 
 
 const _cvDefaultMaxCases = 30;
+const _cvContinuations = new WeakMap();
 const _cvDefaultTolMm = 0.15;
 const _cvUnitEps = 1e-3;
 const _cvNumericTypes = new Set(['length', 'angle', 'number', 'int']);
@@ -13765,15 +13854,14 @@ function _cvPickDofParamKey(dofKey, dofSpec, paramsSchema) {
 }
 
 function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
-  const maxCases = opts.maxCases;
   const isPreset = target.kind === 'preset';
   const paramsSchema = isPreset
     ? (desc && desc.componentSchema && _cvIsPlainObj(desc.componentSchema.params) ? desc.componentSchema.params : null)
     : (desc && _cvIsPlainObj(desc.params) ? desc.params : {});
 
-  // Priority buckets keep `default` (0), DOF / explicit overrides (1),
-  // single-param extremes (2), and combined static extremes (3).
-  const buckets = [[], [], [], []];
+  // Cover motion stops and at least one boundary per parameter before a
+  // second boundary, midpoints and combinations. Never truncate this list.
+  const buckets = [[], [], [], [], [], []];
   const seenKeys = new Set();
 
   function addCase(priority, caseName, params) {
@@ -13807,7 +13895,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
       { label: '100%', val: _cvSnapDofValue(max, pSchema) },
     ];
     for (let s = 0; s < stops.length; s++) {
-      addCase(1, `${paramKey}=${stops[s].label}`, { [paramKey]: stops[s].val });
+      addCase(s === 1 ? 4 : 1, `${paramKey}=${stops[s].label}`, { [paramKey]: stops[s].val });
     }
   }
 
@@ -13838,7 +13926,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
         const hasStaticMin = _cvIsStaticBound(schema.min);
         const hasStaticMax = _cvIsStaticBound(schema.max);
         if (hasStaticMin) {
-          addCase(2, `${key}=min`, { [key]: schema.min });
+          addCase(hasStaticMax ? 3 : 2, `${key}=min`, { [key]: schema.min });
           allMin[key] = schema.min;
           hasMin++;
         }
@@ -13857,7 +13945,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
           if (defaultParams && Object.prototype.hasOwnProperty.call(defaultParams, key) && defaultParams[key] === val) {
             continue;
           }
-          addCase(2, `${key}=${String(val)}`, { [key]: val });
+          addCase(j === 0 ? 2 : 3, `${key}=${String(val)}`, { [key]: val });
         }
       } else if (type === 'boolean') {
         if (defaultParams && typeof defaultParams[key] === 'boolean') {
@@ -13865,13 +13953,13 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
           addCase(2, `${key}=${String(toggled)}`, { [key]: toggled });
         } else {
           addCase(2, `${key}=true`, { [key]: true });
-          addCase(2, `${key}=false`, { [key]: false });
+          addCase(3, `${key}=false`, { [key]: false });
         }
       }
     }
 
-    if (hasMin >= 2) addCase(3, 'all_static_min', allMin);
-    if (hasMax >= 2) addCase(3, 'all_static_max', allMax);
+    if (hasMin >= 2) addCase(5, 'all_static_min', allMin);
+    if (hasMax >= 2) addCase(5, 'all_static_max', allMax);
     if (bothKeys.length >= 2) {
       const crossA = {};
       const crossB = {};
@@ -13881,19 +13969,12 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
         crossA[k] = (i % 2 === 0) ? s.min : s.max;
         crossB[k] = (i % 2 === 0) ? s.max : s.min;
       }
-      addCase(3, 'cross_alt_a', crossA);
-      addCase(3, 'cross_alt_b', crossB);
+      addCase(5, 'cross_alt_a', crossA);
+      addCase(5, 'cross_alt_b', crossB);
     }
   }
 
-  const ordered = [];
-  for (let p = 0; p < buckets.length && ordered.length < maxCases; p++) {
-    const b = buckets[p];
-    for (let i = 0; i < b.length && ordered.length < maxCases; i++) {
-      ordered.push(b[i]);
-    }
-  }
-  return ordered;
+  return buckets.flat();
 }
 
 function _cvValidateSolid(solid, label, caseName, resolvedParams, overrides, kind) {
@@ -14167,7 +14248,7 @@ function verifyComponent(forge, compOrPreset, opts = {}) {
     : _cvDefaultMaxCases;
   const tolMm = (typeof safeOpts.tolMm === 'number' && Number.isFinite(safeOpts.tolMm) && safeOpts.tolMm >= 0)
     ? safeOpts.tolMm
-    : _cvDefaultTolMm;
+    : (_cvContinuations.get(safeOpts.resume)?.tolMm ?? _cvDefaultTolMm);
 
   const target = typeof compOrPreset === 'string'
     ? registry.resolve(compOrPreset)
@@ -14181,83 +14262,94 @@ function verifyComponent(forge, compOrPreset, opts = {}) {
   const componentId = isPreset ? (target.component || null) : (target.id || null);
   const label = presetId || componentId || 'component';
 
-  const failures = [];
-  const warnings = [];
-  const testedCorners = [];
-  let casesRun = 0;
-  let passedCases = 0;
-  let failedCases = 0;
-  let skippedCases = 0;
-
-  let desc = null;
-  if (typeof target.describe === 'function') {
-    try {
-      desc = target.describe(registry);
-    } catch (err) {
-      warnings.push(`describe() threw: ${String(err && err.message ? err.message : err)}`);
-    }
+  const prior = safeOpts.resume ? _cvContinuations.get(safeOpts.resume) : null;
+  // Preset definitions can stay identical while their registered component changes.
+  const dependency = () => {
+    if (!isPreset) return null;
+    const def = registry.get?.(componentId);
+    const source = registry.sourcesFor?.(componentId)?.[0];
+    return source?.sha256 ? JSON.stringify(source) : def;
+  };
+  if (safeOpts.resume && (!prior || prior.target !== target || prior.forge !== forge
+      || prior.registry !== registry || prior.dependency !== dependency()
+      || safeOpts.overrides !== undefined || (safeOpts.tolMm !== undefined && prior.tolMm !== tolMm))) {
+    throw new Error('Resume with the same forge, component definition and previous partial result. Restart after changing verification settings.');
   }
+  const failures = prior ? prior.failures.slice() : [];
+  const warnings = prior ? prior.warnings.slice() : [];
+  const testedCorners = prior ? prior.testedCorners.slice() : [];
+  let casesRun = prior?.casesRun ?? 0;
+  let passedCases = prior?.passedCases ?? 0;
+  let failedCases = prior?.failedCases ?? 0;
+  let skippedCases = prior?.skippedCases ?? 0;
+  let allCases = prior?.allCases;
+  if (!prior) {
+    let desc = null;
+    if (typeof target.describe === 'function') {
+      try {
+        desc = target.describe(registry);
+      } catch (err) {
+        warnings.push(`describe() threw: ${String(err && err.message ? err.message : err)}`);
+      }
+    }
 
-  // Run default case first so we can inspect live DOF bounds and default resolved params.
-  let defaultInst = null;
-  let defaultParams = null;
-  let defaultResolvedOk = true;
-  if (typeof target.resolveParams === 'function') {
-    try {
-      defaultParams = _cvCloneParams(target.resolveParams({}, registry));
-    } catch (err) {
-      defaultResolvedOk = false;
+    // Run default case first so we can inspect live DOF bounds and default resolved params.
+    let defaultInst = null;
+    let defaultParams = null;
+    let defaultResolvedOk = true;
+    if (typeof target.resolveParams === 'function') {
+      try {
+        defaultParams = _cvCloneParams(target.resolveParams({}, registry));
+      } catch (err) {
+        defaultResolvedOk = false;
+        casesRun++;
+        testedCorners.push('default');
+        failedCases++;
+        failures.push({
+          caseName: 'default',
+          kind: 'build_error',
+          part: null,
+          params: {},
+          overrides: {},
+          message: `Default resolveParams() failed: ${String(err && err.message ? err.message : err)}`,
+        });
+      }
+    }
+
+    if (defaultResolvedOk) {
       casesRun++;
       testedCorners.push('default');
-      failedCases++;
-      failures.push({
-        caseName: 'default',
-        kind: 'build_error',
-        part: null,
-        params: {},
-        overrides: {},
-        message: `Default resolveParams() failed: ${String(err && err.message ? err.message : err)}`,
-      });
-    }
-  }
-
-  if (defaultResolvedOk) {
-    casesRun++;
-    testedCorners.push('default');
-    try {
-      defaultInst = target.build(forge, {}, { registry });
-      if (!defaultParams && defaultInst && _cvIsPlainObj(defaultInst.params)) {
-        defaultParams = _cvCloneParams(defaultInst.params);
-      }
-      const defErrs = _cvEvaluateInstance(defaultInst, 'default', defaultParams || {}, {}, tolMm);
-      if (defErrs.length === 0) {
-        passedCases++;
-      } else {
+      try {
+        defaultInst = target.build(forge, {}, { registry });
+        if (!defaultParams && defaultInst && _cvIsPlainObj(defaultInst.params)) {
+          defaultParams = _cvCloneParams(defaultInst.params);
+        }
+        const defErrs = _cvEvaluateInstance(defaultInst, 'default', defaultParams || {}, {}, tolMm);
+        if (defErrs.length === 0) {
+          passedCases++;
+        } else {
+          failedCases++;
+          for (let i = 0; i < defErrs.length; i++) failures.push(defErrs[i]);
+        }
+      } catch (err) {
         failedCases++;
-        for (let i = 0; i < defErrs.length; i++) failures.push(defErrs[i]);
+        failures.push({
+          caseName: 'default',
+          kind: 'build_error',
+          part: null,
+          params: defaultParams || {},
+          overrides: {},
+          message: `Default build() failed: ${String(err && err.message ? err.message : err)}`,
+        });
       }
-    } catch (err) {
-      failedCases++;
-      failures.push({
-        caseName: 'default',
-        kind: 'build_error',
-        part: null,
-        params: defaultParams || {},
-        overrides: {},
-        message: `Default build() failed: ${String(err && err.message ? err.message : err)}`,
-      });
     }
+
+    allCases = _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, safeOpts);
   }
-
-  // Build deduplicated, priority-ordered remaining cases (excluding `default`, already run).
-  const allCases = _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, {
-    maxCases,
-    overrides: safeOpts.overrides,
-  });
-
-  for (let i = 0; i < allCases.length; i++) {
+  const start = prior?.nextCase ?? 0;
+  const end = Math.min(start + maxCases, allCases.length);
+  for (let i = Math.max(1, start); i < end; i++) {
     const c = allCases[i];
-    if (c.caseName === 'default') continue;
 
     let resolvedParams = null;
     if (typeof target.resolveParams === 'function') {
@@ -14300,15 +14392,20 @@ function verifyComponent(forge, compOrPreset, opts = {}) {
     }
   }
 
-  const elapsedMs = _cvRound2(_cvNowMs() - startMs);
+  const elapsedMs = _cvRound2(_cvNowMs() - startMs + (prior?.elapsedMs || 0));
   const ok = failedCases === 0 && casesRun > 0;
-  const summary = ok
-    ? `PASS ${label}: ${passedCases}/${casesRun} corners verified (${skippedCases} skipped) in ${elapsedMs} ms.`
-    : `FAIL ${label}: ${failedCases}/${casesRun} corners failed (${failures.length} issue${failures.length === 1 ? '' : 's'}, ${skippedCases} skipped) in ${elapsedMs} ms.`;
-
-  return {
+  const generatedCases = allCases.length;
+  const omittedCases = generatedCases - end;
+  const complete = omittedCases === 0;
+  const nextCase = complete ? null : end;
+  const summary = `${ok ? (complete ? 'PASS' : 'PARTIAL PASS') : 'FAIL'} ${label}: ${passedCases}/${casesRun} passed, ${failedCases} failed, ${skippedCases} skipped, ${omittedCases} omitted by budget (${generatedCases} generated) in ${elapsedMs} ms.`;
+  const result = {
     ok,
-    verified: ok,
+    verified: ok && complete,
+    complete,
+    generatedCases,
+    omittedCases,
+    nextCase,
     componentId,
     presetId,
     casesRun,
@@ -14321,6 +14418,14 @@ function verifyComponent(forge, compOrPreset, opts = {}) {
     warnings,
     summary,
   };
+  if (!complete) {
+    _cvContinuations.set(result, {
+      target, forge, registry, dependency: dependency(), allCases, nextCase, tolMm,
+      elapsedMs, casesRun, passedCases, failedCases, skippedCases,
+      testedCorners: testedCorners.slice(), warnings: warnings.slice(), failures: failures.map((f) => ({ ...f, params: { ...f.params }, overrides: { ...f.overrides } })),
+    });
+  }
+  return result;
 }
 
 /**
@@ -21318,7 +21423,7 @@ function _opNormalizeConstraints(raw) {
           || value.toolRadius <= 0 || (value.kerf !== undefined && (!Number.isFinite(value.kerf) || value.kerf < 0)))) {
         invalid('a boolean or cutter dimensions in mm, e.g. { toolRadius: 3, kerf: 0.2 }');
       }
-      out[key] = value;
+      out[key] = typeof value === 'object' ? { ...value } : value;
     } else {
       let n = value;
       try {
@@ -21920,7 +22025,28 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
   const readyToShip = report?.ok === true && !blocked && !packingFailed && !sliceFail && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
-  const thresholdChanged = [];
+  const previous = prevReportOrReview?.review ?? prevReportOrReview;
+  const brief = { goals: goalEval?.goals ?? {}, ...(report?.exemptions ? { exemptions: report.exemptions } : {}) };
+  const goalChanges = previous?.goals ? compareBriefs(previous, brief) : [];
+  const briefRevision = (previous?.briefRevision ?? 1) + (goalChanges.length ? 1 : 0);
+  const thresholdChanged = goalChanges.map((c) => c.name);
+  let originalBrief;
+  if (previous?.originalBrief || goalChanges.length) {
+    const first = previous.originalBrief ?? previous;
+    const changes = compareBriefs(first, brief);
+    const differentExemptions = changes.some((c) => c.name.startsWith('exemptions.'));
+    // A report generated under a new exception cannot establish original clearance.
+    // Otherwise re-evaluate the current geometry, isolating any lazy diagnostics.
+    const original = differentExemptions ? null : buildReview({
+      ...report, diagnostics: [...diags], warnings: [...(report.warnings || [])], hints: [...(report.hints || [])],
+    }, first.goals, null, opts);
+    originalBrief = {
+      goals: first.goals, ...(first.exemptions ? { exemptions: first.exemptions } : {}),
+      changes, status: original?.status ?? 'UNVERIFIED', readyToShip: original?.readyToShip ?? false,
+      failedGoals: original?.failedGoals ?? first.failedGoals ?? [],
+      ...(differentExemptions ? { reason: 'Exemptions changed. Rebuild with the original exemptions to verify. Failed goals are from the last comparable review.' } : {}),
+    };
+  }
   const prevChecks = prevReportOrReview?.review?.goalChecks
     || prevReportOrReview?.goalChecks
     || prevReportOrReview?.checks
@@ -21947,8 +22073,9 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
       const now = Boolean(c.pass);
       if (prevC.target !== undefined && c.target !== undefined && String(prevC.target) !== String(c.target)) {
         c.targetChanged = true;
-        thresholdChanged.push(c.name);
+        if (!thresholdChanged.includes(c.name)) thresholdChanged.push(c.name);
       }
+      if (c.targetChanged || briefAffectsCheck(goalChanges, c.name)) continue;
       if (!was && now) passed.push(c.name);
       else if (was && !now) regressed.push(c.name);
       else if (!was && !now) stillFailing.push(c.name);
@@ -21995,7 +22122,10 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
     readyToShip,
     status,
     warningCount,
-    goals: goalEval ? goalEval.goals : {},
+    ...brief,
+    briefRevision,
+    ...(goalChanges.length ? { goalChanges } : {}),
+    ...(originalBrief ? { originalBrief } : {}),
     metAllGoals: goalEval ? goalEval.metAllGoals : readyToShip,
     passedGoals: goalEval ? goalEval.passedCount : 0,
     totalGoals: goalEval ? goalEval.totalCount : 0,
@@ -22760,6 +22890,13 @@ function _opConstraintSpecPatch(kind, constraints, lockedSet) {
   return out;
 }
 
+function _opPatchPaths(patch, prefix = '') {
+  return Object.keys(patch).sort().flatMap((key) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    return _opIsPlainObject(patch[key]) ? _opPatchPaths(patch[key], path) : [path];
+  });
+}
+
 async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   const t0 = performance.now();
   const { constraints, lockList, lockedSet } = _opValidateGoalSpec(goalSpec);
@@ -22806,6 +22943,7 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
 
   const startEval = await evalFn({}, false);
   const startReport = startEval.report;
+  noteSourceChanges(startReport, evalOpts.previousReport);
   const startScore = _opExtractMetric(startReport, objective, evalOpts);
   const startChecks = _opCheckConstraints(startReport, constraints, evalOpts);
   const startMet = startChecks.every((c) => c.pass);
@@ -22871,9 +23009,11 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   const sweepMaxEval = canUseSweep && goalSpec.maxEvaluations === undefined
     ? Math.min(256, Math.max(120, rawCandidates.length + 1))
     : maxEval;
+  // The empty patch is the baseline, which already consumed one slot.
+  rawCandidates = rawCandidates.filter((patch) => Object.keys(patch).length);
   let candidates = rawCandidates;
   let truncatedFrom = null;
-  const sampleCount = Math.max(1, sweepMaxEval - 1);
+  const sampleCount = sweepMaxEval - 1;
   if (rawCandidates.length > sampleCount) {
     truncatedFrom = rawCandidates.length;
     candidates = [];
@@ -22907,17 +23047,57 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   let sweepEvaluated = 0;
   let sweepMs = 0;
 
+  // A parse error can abort a batch before it returns any scores. Retry the
+  // sampled patches individually so one invalid input cannot hide the others.
+  let sweepFailure = null;
+  function rankBatch(patches) {
+    const scorer = specKind === 'trailer' ? _opScoreWasmTrailer
+      : specKind === 'workbench' ? _opScoreWasmWorkbench : _opScoreWasmFrame;
+    const t = performance.now();
+    try {
+      return scorer(forge, baseSpec, patches, constraints, objective, direction);
+    } catch (err) {
+      sweepFailure = serializeForgeError(err).error.slice(0, 240);
+      return null;
+    } finally {
+      sweepMs = Number((sweepMs + performance.now() - t).toFixed(2));
+    }
+  }
+
+  // Keep failed attempts out of the ranking, but give the next search a repairable example.
+  const searchFailures = { count: 0, groups: [], omitted: 0 };
+  async function evaluatePatch(patch) {
+    try {
+      const ev = await evalFn(patch);
+      noteSourceChanges(ev.report, evalOpts.previousReport);
+      const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
+      const score = _opExtractMetric(ev.report, objective, evalOpts);
+      fullBuilds++;
+      return { patch, ...ev, score, checks, metAll: checks.every((c) => c.pass) };
+    } catch (err) {
+      const diagnostic = serializeForgeError(err);
+      const code = String(err?.code || diagnostic.code).slice(0, 80);
+      const path = String(err?.path || err?.target || _opPatchPaths(patch).join(',')).slice(0, 160);
+      searchFailures.count++;
+      const group = searchFailures.groups.find((g) => g.code === code && g.path === path);
+      if (group) group.count++;
+      else if (searchFailures.groups.length >= 8) searchFailures.omitted++;
+      else {
+        const example = JSON.stringify(patch);
+        searchFailures.groups.push({
+          code, path, count: 1, message: diagnostic.error.slice(0, 240),
+          ...(example.length <= 512 ? { patch: JSON.parse(example) } : { patchPreview: example.slice(0, 512) }),
+        });
+      }
+      return null;
+    }
+  }
+
   if (canUseSweep && candidates.length > 0) {
-    const validCands = candidates.filter((p) => Object.keys(p).length > 0);
     // Avoid workbench sweep mismatch if load is varied in search (since MF2 point load depends on loadN).
-    const wbVaryLoad = specKind === 'workbench' && validCands.some((p) => p.load !== undefined || p.loadN !== undefined || p.racking !== undefined || p.rackingN !== undefined);
-    if (validCands.length > 0 && !wbVaryLoad) {
-      const ts = performance.now();
-      let ranked = null;
-      if (specKind === 'trailer') ranked = _opScoreWasmTrailer(forge, baseSpec, validCands, constraints, objective, direction);
-      else if (specKind === 'workbench') ranked = _opScoreWasmWorkbench(forge, baseSpec, validCands, constraints, objective, direction);
-      else if (specKind === 'frame') ranked = _opScoreWasmFrame(forge, baseSpec, validCands, constraints, objective, direction);
-      sweepMs = Number((performance.now() - ts).toFixed(2));
+    const wbVaryLoad = specKind === 'workbench' && candidates.some((p) => p.load !== undefined || p.loadN !== undefined || p.racking !== undefined || p.rackingN !== undefined);
+    if (!wbVaryLoad) {
+      const ranked = rankBatch(candidates);
       if (Array.isArray(ranked) && ranked.length > 0) {
         usedWasmSweep = true;
         sweepEvaluated = ranked.length;
@@ -22927,17 +23107,10 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
         const finalists = ranked.slice(0, Math.min(finalistCap, ranked.length));
         let foundFeasible = false;
         for (const fin of finalists) {
-          try {
-            const ev = await evalFn(fin.patch);
-            const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-            const metAll = checks.every((c) => c.pass);
-            const score = _opExtractMetric(ev.report, objective, evalOpts);
-            scored.push({ patch: fin.patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
-            fullBuilds++;
-            if (metAll) { foundFeasible = true; break; }
-          } catch {
-            // Skip failing finalist
-          }
+          const candidate = await evaluatePatch(fin.patch);
+          if (!candidate) continue;
+          scored.push(candidate);
+          if (candidate.metAll) { foundFeasible = true; break; }
         }
         // If joint SF constraint rejected all top swept finalists, fall back to JS sweep.
         if (constraints.minJointSF !== undefined && !foundFeasible && !scored[0].metAll) {
@@ -22950,23 +23123,18 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
           const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
           const finePatches = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1]
             .filter((v) => v >= 50 && v <= 72)
+            .slice(0, sweepMaxEval - iterations)
             .map((ax) => ({ ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) }));
           if (finePatches.length > 0) {
-            const tf = performance.now();
-            const fineRanked = _opScoreWasmTrailer(forge, baseSpec, finePatches, constraints, objective, direction);
-            sweepMs = Number((sweepMs + (performance.now() - tf)).toFixed(2));
-            sweepEvaluated += finePatches.length;
+            const fineRanked = rankBatch(finePatches);
+            if (fineRanked) sweepEvaluated += finePatches.length;
             iterations += finePatches.length;
-            if (fineRanked.length > 0) {
-              const ev = await evalFn(fineRanked[0].patch);
-              const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-              scored.push({
-                patch: fineRanked[0].patch, spec: ev.spec, params: ev.params, report: ev.report,
-                score: _opExtractMetric(ev.report, objective, evalOpts), checks, metAll: checks.every((c) => c.pass),
-              });
-              fullBuilds++;
-              scored.sort(cmp);
+            const finalists = fineRanked ? fineRanked.slice(0, 1).map((r) => r.patch) : finePatches;
+            for (const patch of finalists) {
+              const candidate = await evaluatePatch(patch);
+              if (candidate) scored.push(candidate);
             }
+            scored.sort(cmp);
           }
         }
       }
@@ -22976,18 +23144,9 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   if (!usedWasmSweep) {
     for (const patch of candidates) {
       if (iterations >= maxEval) break;
-      if (Object.keys(patch).length === 0) continue;
-      try {
-        const ev = await evalFn(patch);
-        const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-        const metAll = checks.every((c) => c.pass);
-        const score = _opExtractMetric(ev.report, objective, evalOpts);
-        scored.push({ patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
-        iterations++;
-        fullBuilds++;
-      } catch {
-        iterations++;
-      }
+      iterations++;
+      const candidate = await evaluatePatch(patch);
+      if (candidate) scored.push(candidate);
     }
     scored.sort(cmp);
 
@@ -22999,23 +23158,9 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
       for (const ax of fineOffsets) {
         if (iterations >= maxEval) break;
         const patch = { ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) };
-        try {
-          const ev = await evalFn(patch);
-          const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-          scored.push({
-            patch,
-            spec: ev.spec,
-            params: ev.params,
-            report: ev.report,
-            score: _opExtractMetric(ev.report, objective, evalOpts),
-            checks,
-            metAll: checks.every((c) => c.pass),
-          });
-          iterations++;
-          fullBuilds++;
-        } catch {
-          iterations++;
-        }
+        iterations++;
+        const candidate = await evaluatePatch(patch);
+        if (candidate) scored.push(candidate);
       }
       scored.sort(cmp);
     }
@@ -23024,17 +23169,7 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   let best = scored[0];
   if (mode === 'spec' && Object.keys(constraintSpecPatch).length > 0) {
     if (Object.keys(best.patch || {}).length === 0) {
-      const evPersisted = await evalFn(constraintSpecPatch, true);
-      const checksP = _opCheckConstraints(evPersisted.report, constraints, evalOpts);
-      best = {
-        patch: { ...constraintSpecPatch },
-        spec: evPersisted.spec,
-        params: evPersisted.params,
-        report: evPersisted.report,
-        score: _opExtractMetric(evPersisted.report, objective, evalOpts),
-        checks: checksP,
-        metAll: checksP.every((c) => c.pass),
-      };
+      best = await evaluatePatch(constraintSpecPatch) ?? best;
     } else {
       best = { ...best, patch: { ...constraintSpecPatch, ...best.patch } };
     }
@@ -23065,6 +23200,8 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   }
   const metAll = Boolean(best.metAll) && (!Array.isArray(best.checks) || best.checks.every((c) => c.pass));
   const warnings = [];
+  if (sweepFailure) warnings.push(`Batch scoring failed. Retried individually. ${sweepFailure}`);
+  if (searchFailures.count) warnings.push(`${searchFailures.count} candidate evaluations threw errors. See searchFailures for examples.`);
   const dimChanges = Object.keys(changedParams).filter((k) => _opEnvelopeDimKeys.has(k) && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)));
   if (dimChanges.length > 0) {
     const desc = dimChanges.map((k) => `${k}: ${changedParams[k].from} -> ${changedParams[k].to}`).join(', ');
@@ -23112,6 +23249,7 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
     ? `Found feasible design in ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote} with ${objective}=${Number.isFinite(best.score) ? best.score.toFixed(2) : best.score} (${direction}).`
     : `No candidate satisfied all constraints within ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote}. Closest candidate failed: ${best.checks.filter((c) => !c.pass).map((c) => `${c.name} (${c.actual} vs ${c.target})`).join(', ')}.`) + assemblyNote;
 
+  const limit = sweepEvaluated ? sweepMaxEval : maxEval;
   const searchUsed = hasCustomSearch
     ? goalSpec.search
     : {
@@ -23125,6 +23263,11 @@ async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
     metAllConstraints: metAll,
     iterations,
     elapsedMs,
+    searchBudget: {
+      limit, exhausted: iterations >= limit,
+      omittedCandidates: rawCandidates.length - Math.min(candidates.length, limit - 1),
+    },
+    ...(searchFailures.count ? { searchFailures } : {}),
     sweepStats: { usedWasmSweep, sweepEvaluated, fullBuilds, sweepMs },
     objective,
     direction,
@@ -23669,6 +23812,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
   const mountedComponents = [];
   const unverifiedComponentWarnings = [];
   const componentInternalPairs = new Set();
+  const explicitExemptions = new Set();
   const componentLinks = [];
   const componentStrokeViolations = [];
   const mountLinks = [];
@@ -24105,6 +24249,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         title: inst.title,
         role: inst.role,
         params: { ...inst.params },
+        ...(typeof reg.sourcesFor === 'function' && typeof compOrId === 'string' ? { sources: reg.sourcesFor(compOrId) } : {}),
         ports: transformedPortsJson,
         dof: inst.dof && typeof inst.dof === 'object' ? _asClonePlain(inst.dof) : {},
         metrics: inst.metrics ? { ...inst.metrics } : {},
@@ -24164,7 +24309,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
     },
     exemptPair(partA, partB) {
       if (typeof partA === 'string' && partA && typeof partB === 'string' && partB) {
-        componentInternalPairs.add(_asPairKey(String(partA), String(partB)));
+        explicitExemptions.add(_asPairKey(String(partA), String(partB)));
       }
       return api;
     },
@@ -25230,7 +25375,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
       };
       validateTolerance(interferenceTolMm);
       // Keep the verified pair exclusions even if the caller later edits the assembly.
-      const excludedPairs = new Set(componentInternalPairs);
+      const excludedPairs = new Set([...componentInternalPairs, ...explicitExemptions]);
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
       const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
         validateTolerance(tolMm);
@@ -26254,8 +26399,19 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         && (!balance || balance.inSafeBand)
         && (!stability || stability.ok);
 
+      // Track user-selected exceptions independently of built-in mating pairs.
+      const exemptions = {};
+      for (const key of ['allowOverlap', 'allowFloating']) {
+        const names = activeEntries.filter((e) => e[key] && e.role !== 'keepout').map((e) => e.solid.name).sort();
+        if (names.length) exemptions[key] = names;
+      }
+      if (explicitExemptions.size) exemptions.exemptPairs = [...explicitExemptions].sort().map((k) => k.split('\0'));
+      if (thresholds.allowFloatingParts) exemptions.allowFloatingParts = true;
+      if (floatingTolMm !== 1.5) exemptions.floatingTolMm = floatingTolMm;
+      if (interferenceTolMm !== 0.15) exemptions.interferenceTolMm = interferenceTolMm;
       const report = {
         ok,
+        ...(Object.keys(exemptions).length ? { exemptions } : {}),
         domain,
         title,
         defaultMode: fea?.ok ? 'fea' : (domain === 'cast_cement' ? 'mold_draft' : 'pbr'),
@@ -26309,12 +26465,14 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
             interferences: report.interferences,
+            ...(report.exemptions ? { exemptions: report.exemptions } : {}),
             interferenceChecked: report.interferenceChecked,
             interferenceTolMm: report.interferenceTolMm,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
             ports: report.ports,
             components: report.components,
+            ...(report.componentChanges ? { componentChanges: report.componentChanges } : {}),
             ...(report.component ? { component: report.component } : {}),
             hardwareBom: report.hardwareBom,
             dfm: report.dfm,
