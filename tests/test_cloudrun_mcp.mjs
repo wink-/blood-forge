@@ -206,7 +206,7 @@ try {
   assert.equal(sv2Res.status, 200);
   assert.ok((sv2Res.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /studio-v2');
   const sv2Html = await sv2Res.text();
-  assert.ok(sv2Html.includes('<title>Dog Feeding Station — Blood Forge Studio v2</title>'), 'Expected Studio v2 title');
+  assert.ok(sv2Html.includes('<title>Blood Forge Studio v2 — Interactive CAD & Build Companion</title>'), 'Expected Studio v2 title');
   const sv1Res = await fetch(`${baseUrl}/studio`);
   assert.equal(sv1Res.status, 200);
   assert.ok((sv1Res.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /studio');

@@ -93,7 +93,7 @@ fn fsMain(fi: VOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f
   lit = lit * uPart.extra.z;
   if (!isFront) { lit = lit * 0.78; }
   if (uPart.tintMode.w > 0.001) {
-    lit = mix(lit, uPart.tintMode.rgb, clamp(uPart.tintMode.w, 0.0, 0.65));
+    lit = mix(lit, uPart.tintMode.rgb, clamp(uPart.tintMode.w, 0.0, 0.90));
   }
   if (uPart.extra.w > 0.5) {
     lit = mix(lit, vec3<f32>(0.22, 0.74, 0.97), 0.16 + fres * 1.4);
@@ -651,7 +651,7 @@ async function _sv2_createRenderer(canvas, onWarn) {
       float fres = pow(1.0-max(dot(n,v),0.0),3.0)*0.16;
       vec3 lit = a*(0.28+0.16*hemi+ndlA*0.72+ndlB*0.28) + vec3(spec*0.95 + fres*mix(0.18,0.85,metal));
       lit *= extra.z; if(!gl_FrontFacing) lit *= 0.78;
-      if(tint.w > 0.001) lit = mix(lit, tint.rgb, clamp(tint.w,0.0,0.65));
+      if(tint.w > 0.001) lit = mix(lit, tint.rgb, clamp(tint.w,0.0,0.90));
       if(extra.w > 0.5) lit = mix(lit, vec3(0.22,0.74,0.97), 0.16+fres*1.4);
       o = vec4(pow(max(lit,vec3(0.0)), vec3(1.0/2.2)), 1.0);
     }`));
@@ -949,16 +949,54 @@ function _sv2_mat4InvGeneral(m) {
   return inv;
 }
 
-export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
+function _sv2_feaHeatColor(util) {
+  const u = Math.max(0, Math.min(1, Number(util) || 0));
+  const stops = [
+    [0.0, [0.14, 0.39, 0.92]],  // calm blue
+    [0.25, [0.06, 0.72, 0.85]], // cyan
+    [0.50, [0.13, 0.78, 0.38]], // green
+    [0.75, [0.96, 0.62, 0.05]], // amber
+    [1.0, [0.92, 0.20, 0.26]],  // crimson
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i];
+    const [t1, c1] = stops[i + 1];
+    if (u <= t1) {
+      const f = (u - t0) / Math.max(1e-6, t1 - t0);
+      return [
+        c0[0] + (c1[0] - c0[0]) * f,
+        c0[1] + (c1[1] - c0[1]) * f,
+        c0[2] + (c1[2] - c0[2]) * f,
+      ];
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo }) {
+  const recipeList = Array.isArray(recipes) && recipes.length ? recipes : (recipe ? [recipe] : []);
+  if (!recipeList.length) throw new Error('mountStudioV2 requires at least one recipe.');
+  const recipeMap = new Map(recipeList.map((rc) => [rc.meta.id, rc]));
   const root = document.getElementById('app');
-  const STORAGE_KEY = `bf_studio_v2_${recipe.meta.id}_v1`;
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch { saved = {}; }
+
+  const GLOBAL_KEY = 'bf_studio_v2_global_v2';
+  let gSaved = {};
+  try { gSaved = JSON.parse(localStorage.getItem(GLOBAL_KEY) || '{}') || {}; } catch { gSaved = {}; }
+  const startId = (initialRecipeId && recipeMap.has(initialRecipeId))
+    ? initialRecipeId
+    : ((gSaved.activeRecipeId && recipeMap.has(gSaved.activeRecipeId)) ? gSaved.activeRecipeId : recipeList[0].meta.id);
+  let activeRecipe = recipeMap.get(startId);
+
+  const loadProjSaved = (id) => {
+    try { return JSON.parse(localStorage.getItem(`bf_studio_v2_${id}_v2`) || '{}') || {}; } catch { return {}; }
+  };
+  let saved = loadProjSaved(activeRecipe.meta.id);
 
   const state = {
-    params: { ...recipe.meta.defaults, ...(saved.params || {}) },
+    activeRecipeId: activeRecipe.meta.id,
+    params: { ...activeRecipe.meta.defaults, ...(saved.params || {}) },
     tab: 'guide', // guide | preflight | cuts | video
-    theme: saved.theme || 'dark',
+    theme: gSaved.theme || saved.theme || 'dark',
     stepIdx: 0, // 0..steps.length-1
     stepAnimStart: performance.now(),
     completedSteps: new Set(Array.isArray(saved.completedSteps) ? saved.completedSteps : []),
@@ -966,9 +1004,9 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     selectedPartKey: null,
     selectedCutLabel: null,
     futureMode: 'ghost', // ghost | hide
+    colorMode: 'pbr', // pbr | fea
     explodePct: 0,
-    doorsOpen: false,
-    topLifted: false,
+    actionStates: {},
     cutawayOn: false,
     finishTab: 'recommended',
     customizeOpen: false,
@@ -989,9 +1027,12 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
 
   const persist = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        params: state.params,
+      localStorage.setItem(GLOBAL_KEY, JSON.stringify({
+        activeRecipeId: state.activeRecipeId,
         theme: state.theme,
+      }));
+      localStorage.setItem(`bf_studio_v2_${state.activeRecipeId}_v2`, JSON.stringify({
+        params: state.params,
         completedSteps: [...state.completedSteps],
         checkedItems: [...state.checkedItems],
       }));
@@ -1026,6 +1067,26 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       background: var(--surface2); color: var(--ink); white-space: nowrap;
     }
     .sv2-pill.ok { border-color: rgba(34,197,94,0.45); color: var(--ok); background: rgba(34,197,94,0.10); }
+    .sv2-pill.warn { border-color: rgba(245,158,11,0.55); color: var(--accent); background: rgba(245,158,11,0.12); }
+    .sv2-proj-sel {
+      background: var(--surface2); color: var(--ink); border: 1px solid var(--line);
+      border-radius: 7px; padding: 5px 8px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+      max-width: 240px;
+    }
+    .sv2-proj-sel:hover, .sv2-proj-sel:focus { border-color: var(--accent); outline: none; }
+    .sv2-fea-leg {
+      position: absolute; bottom: 12px; right: 12px; width: 226px; max-width: calc(100% - 24px);
+      background: rgba(17,24,38,0.90); backdrop-filter: blur(6px); border: 1px solid var(--line);
+      border-radius: 9px; padding: 8px 10px; font-size: 10.5px; color: var(--ink);
+      box-shadow: var(--panel-shadow); display: flex; flex-direction: column; gap: 5px; pointer-events: none;
+    }
+    .sv2.light .sv2-fea-leg { background: rgba(255,255,255,0.92); }
+    .sv2-fea-bar {
+      height: 8px; border-radius: 99px;
+      background: linear-gradient(90deg, #2463eb 0%, #0fb8d9 25%, #21c761 50%, #f59e0d 75%, #eb3342 100%);
+    }
+    .sv2-fea-lbls { display: flex; justify-content: space-between; font: 700 9.5px ui-monospace, monospace; color: var(--muted); }
+    .sv2-fea-stats { font: 600 10px/1.35 ui-monospace, monospace; color: var(--ink); display: flex; justify-content: space-between; gap: 6px; }
     .sv2-tabs { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; }
     .sv2-tab {
       border: 1px solid transparent; background: transparent; color: var(--muted);
@@ -1151,12 +1212,14 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       .sv2-hdr { padding: 6px 10px; gap: 6px; min-height: 0; }
       .sv2-brand { min-width: 0; }
       .sv2-brand span, #sv2Dims { display: none; }
+      .sv2-proj-sel { max-width: 185px; font-size: 11.5px; padding: 4px 6px; }
       .sv2-tabs { width: 100%; order: 10; margin-left: 0; gap: 3px; padding-bottom: 2px; }
       .sv2-tab { padding: 5px 6px; font-size: 10.5px; }
       .sv2-vtools { top: 6px; left: 6px; gap: 4px; }
       .sv2-vtools .sv2-btn { padding: 4px 6px; font-size: 10.5px; }
       .sv2-side { max-height: 42dvh; padding: 10px 12px; -webkit-overflow-scrolling: touch; }
       .sv2-part-pill { bottom: 8px; left: 8px; right: 8px; padding: 7px 10px; gap: 6px; }
+      .sv2-fea-leg { bottom: 8px; right: 8px; width: 190px; padding: 6px 8px; }
     }
   `;
 
@@ -1164,11 +1227,17 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
   styleEl.textContent = css;
   document.head.appendChild(styleEl);
 
+  const projSelectHtml = recipeList.length > 1
+    ? `<select class="sv2-proj-sel" id="sv2ProjSel" aria-label="Select project">
+        ${recipeList.map((rc) => `<option value="${_sv2_esc(rc.meta.id)}" ${rc.meta.id === state.activeRecipeId ? 'selected' : ''}>${_sv2_esc(rc.meta.icon || '📐')} ${_sv2_esc(rc.meta.shortTitle || rc.meta.title)}</option>`).join('')}
+       </select>`
+    : `<b id="sv2BrandTitle">${_sv2_esc(activeRecipe.meta.icon || '📐')} ${_sv2_esc(activeRecipe.meta.title)}</b>`;
+
   root.innerHTML = `
     <div class="sv2 ${state.theme === 'light' ? 'light' : ''}" id="sv2Root">
       <header class="sv2-hdr">
         <div class="sv2-brand">
-          <b>🐕 Dog Feeding Station</b>
+          ${projSelectHtml}
           <span id="sv2Sub">Studio v2 · Blood WASM (${_sv2_esc(wasmInfo)})</span>
         </div>
         <span class="sv2-pill" id="sv2Dims">—</span>
@@ -1191,12 +1260,13 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
             <canvas class="sv2-hud" id="sv2Hud"></canvas>
             <div class="sv2-vtools" id="sv2Vtools">
               <button class="sv2-btn" id="tExplode">Explode</button>
-              <button class="sv2-btn" id="tDoors">Doors</button>
-              <button class="sv2-btn" id="tTop">Lift Top</button>
+              <span id="sv2ActionBtns" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
+              <button class="sv2-btn" id="tFea">FEA Stress</button>
               <button class="sv2-btn" id="tFuture">Future: Ghost</button>
               <button class="sv2-btn" id="tCut">Cutaway</button>
               <button class="sv2-btn" id="tReset">Reset</button>
             </div>
+            <div class="sv2-fea-leg sv2-hidden" id="sv2FeaLeg"></div>
             <div class="sv2-part-pill sv2-hidden" id="sv2PartPill"></div>
           </div>
           <!-- Video bar shown on video tab -->
@@ -1218,7 +1288,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
             <button class="sv2-btn" data-exp="glb">.GLB</button>
             <button class="sv2-btn" data-exp="manifest">scene.manifest.json</button>
             <button class="sv2-btn" data-exp="md">README_SHOP.md</button>
-            <button class="sv2-btn" data-exp="tpl">1:1 Template SVG</button>
+            <button class="sv2-btn" data-exp="tpl" id="expTplBtn">1:1 Template SVG</button>
           </div>
         </div>
 
@@ -1235,37 +1305,8 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
             <b style="font-size:15px">Live Parametric Sizing</b>
             <button class="sv2-btn" id="dClose">✕</button>
           </div>
-          <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
-            Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.
-          </p>
-          <div class="sv2-slrow">
-            <label><span>Bowl Outer Rim</span><span id="dv_bowlDiaIn"></span></label>
-            <input type="range" id="ds_bowlDiaIn" min="6" max="12" step="0.25" />
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Bowl Rim Lip Width</span><span id="dv_bowlLipIn"></span></label>
-            <input type="range" id="ds_bowlLipIn" min="0.25" max="0.625" step="0.0625" />
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Station Height</span><span id="dv_heightIn"></span></label>
-            <input type="range" id="ds_heightIn" min="8" max="20" step="0.5" />
-          </div>
-          <div class="sv2-slrow">
-            <label style="align-items:center"><span>Hinged Storage Doors</span><input type="checkbox" id="ds_includeDoors" /></label>
-            <small id="dv_doorNote" style="color:var(--muted);font-size:11px"></small>
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Wood Species</span></label>
-            <select id="ds_woodSpecies"></select>
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Display Units</span></label>
-            <select id="ds_units">
-              <option value="in_frac">Fractional Inches (tape measure)</option>
-              <option value="mm">Millimeters (mm)</option>
-              <option value="both">Both (in + mm)</option>
-            </select>
-          </div>
+          <p id="sv2CustIntro" style="margin:0;color:var(--muted);font-size:12px;line-height:1.4"></p>
+          <div id="sv2CustControls" style="display:flex;flex-direction:column;gap:12px"></div>
           <div class="sv2-kv" id="dv_liveStats"></div>
         </div>
       </div>
@@ -1285,28 +1326,23 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
   const filmEl = document.getElementById('sv2Film');
   const drawerEl = document.getElementById('sv2Drawer');
   const partPillEl = document.getElementById('sv2PartPill');
+  const feaLegEl = document.getElementById('sv2FeaLeg');
+  const actionBtnsEl = document.getElementById('sv2ActionBtns');
   const vtoolsEl = document.getElementById('sv2Vtools');
   const videoBarEl = document.getElementById('sv2VideoBar');
   const exportStripEl = document.getElementById('sv2ExportStrip');
+  const expTplBtn = document.getElementById('expTplBtn');
   const vScrub = document.getElementById('vScrub');
   const vTimeLbl = document.getElementById('vTimeLbl');
   const vPlayBtn = document.getElementById('vPlayBtn');
   const vRecBtn = document.getElementById('vRecBtn');
+  const projSelEl = document.getElementById('sv2ProjSel');
 
   // Offscreen 1280x720 composite canvas for crisp video recording
   const compCanvas = document.createElement('canvas');
   compCanvas.width = 1280;
   compCanvas.height = 720;
   const compCtx = compCanvas.getContext('2d');
-
-  // Populate species select
-  const selSpecies = document.getElementById('ds_woodSpecies');
-  for (const sp of Object.values(speciesPresets)) {
-    const opt = document.createElement('option');
-    opt.value = sp.id;
-    opt.textContent = sp.label;
-    selSpecies.appendChild(opt);
-  }
 
   let warnMsg = '';
   const renderer = await _sv2_createRenderer(glCanvas, (m) => { warnMsg = m; console.warn('[Studio v2]', m); });
@@ -1361,13 +1397,56 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     if (!Number.isFinite(minX)) return;
     const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const extent = Math.max(state.res?.overallDimsMm?.width || 600, state.res?.overallDimsMm?.depth || 400, state.res?.overallDimsMm?.height || 400);
     state.cam.target = [cx, cy, cz];
-    state.cam.dist = Math.max(480, Math.min(1800, diag * 2.2));
+    state.cam.dist = Math.max(380, Math.min(Math.max(3200, extent * 3.2), diag * 2.15));
+  }
+
+  function renderActionButtons() {
+    const actions = state.res?.actions || [];
+    actionBtnsEl.innerHTML = actions.map((a) => {
+      const on = Boolean(state.actionStates[a.id]);
+      return `<button class="sv2-btn ${on ? 'on' : ''}" data-act="${_sv2_esc(a.id)}" ${a.enabled === false ? 'disabled' : ''}>${_sv2_esc(a.label)}</button>`;
+    }).join('');
+    actionBtnsEl.querySelectorAll('button[data-act]').forEach((b) => {
+      b.onclick = () => {
+        const id = b.dataset.act;
+        state.actionStates[id] = !state.actionStates[id];
+        updateHeader();
+      };
+    });
+  }
+
+  function renderFeaLegend() {
+    const r = state.res;
+    const show = state.colorMode === 'fea' && Boolean(r?.fea) && state.tab === 'guide';
+    feaLegEl.classList.toggle('sv2-hidden', !show);
+    if (!show) return;
+    const lg = r.feaLegend || {};
+    const deflLine = lg.l360LimitMm
+      ? `Defl ${(lg.maxDispMm ?? 0).toFixed(2)}/${lg.l360LimitMm.toFixed(2)}mm`
+      : `Defl ${(lg.maxDispMm ?? 0).toFixed(2)}mm`;
+    feaLegEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b style="font-size:10.5px;letter-spacing:0.03em">FEA UTILIZATION</b>
+        <span style="font:700 10px ui-monospace,monospace;color:${lg.statusOk !== false ? 'var(--ok)' : 'var(--accent)'}">${lg.statusOk !== false ? 'PASS' : 'CHECK'}</span>
+      </div>
+      <div class="sv2-fea-bar"></div>
+      <div class="sv2-fea-lbls"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%+</span></div>
+      <div class="sv2-fea-stats">
+        <span>σ ${(lg.maxVmMpa ?? 0).toFixed(2)} MPa</span>
+        <span>${deflLine}</span>
+      </div>
+      <div class="sv2-fea-stats" style="color:var(--muted)">
+        <span>Frame SF ${(lg.minSF ?? 0).toFixed(1)}×</span>
+        <span>Joint SF ${(lg.jointSF ?? 0).toFixed(1)}×</span>
+      </div>
+    `;
   }
 
   async function rebuild(keepCam = false) {
     const t0 = performance.now();
-    const res = await recipe.build(forge, state.params);
+    const res = await activeRecipe.build(forge, state.params);
     state.lastRebuildMs = performance.now() - t0;
     state.res = res;
     state.timeline = buildTimeline(res.buildPlan, { focus: res.camera.target });
@@ -1379,8 +1458,10 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     if (state.selectedPartKey && !res.buildPlan.partDirectory[state.selectedPartKey]) {
       state.selectedPartKey = null;
     }
+    if (!res.fea && state.colorMode === 'fea') state.colorMode = 'pbr';
     state.videoTimeSec = Math.min(state.videoTimeSec, state.timeline.totalSec);
     vScrub.max = String(state.timeline.totalSec);
+    document.title = `${activeRecipe.meta.title} — Blood Forge Studio v2`;
     updateHeader();
     renderCustomizeDrawer();
     renderSide();
@@ -1391,17 +1472,49 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     persist();
   }
 
+  async function switchProject(id) {
+    if (!recipeMap.has(id) || id === state.activeRecipeId) return;
+    activeRecipe = recipeMap.get(id);
+    const ps = loadProjSaved(id);
+    state.activeRecipeId = id;
+    state.params = { ...activeRecipe.meta.defaults, ...(ps.params || {}) };
+    state.stepIdx = 0;
+    state.stepAnimStart = performance.now();
+    state.completedSteps = new Set(Array.isArray(ps.completedSteps) ? ps.completedSteps : []);
+    state.checkedItems = new Set(Array.isArray(ps.checkedItems) ? ps.checkedItems : []);
+    state.selectedPartKey = null;
+    state.selectedCutLabel = null;
+    state.explodePct = 0;
+    state.actionStates = {};
+    state.colorMode = 'pbr';
+    state.cutawayOn = false;
+    state.videoPlaying = false;
+    state.videoTimeSec = 0;
+    vPlayBtn.textContent = '▶ Play';
+    if (projSelEl) projSelEl.value = id;
+    await rebuild(false);
+    if (state.tab === 'video') seekTimeline(0);
+  }
+
   function updateHeader() {
     const r = state.res;
     if (!r) return;
-    document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${r.species.shortLabel} · ${r.buildPlan.steps.length} steps`;
+    const hm = r.headerMeta || {};
+    const subLbl = hm.subLabel || r.species?.shortLabel || activeRecipe.meta.shortTitle || '';
+    document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${subLbl} · ${r.buildPlan.steps.length} steps`;
     document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
-    document.getElementById('sv2Ver').textContent = `✓ ${r.interferences.length} Clashes · NDS SF ${r.feaSummary.pocketJointSF.toFixed(1)}×`;
+    const verEl = document.getElementById('sv2Ver');
+    verEl.textContent = hm.verifyBadge || `✓ ${r.interferences.length} Clashes`;
+    verEl.classList.toggle('ok', hm.verifyOk !== false);
+    verEl.classList.toggle('warn', hm.verifyOk === false);
     document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
-    document.getElementById('tDoors').classList.toggle('on', state.doorsOpen);
-    document.getElementById('tDoors').disabled = !r.params.hasDoors;
-    document.getElementById('tTop').classList.toggle('on', state.topLifted);
+    const tFeaBtn = document.getElementById('tFea');
+    tFeaBtn.disabled = !r.fea;
+    tFeaBtn.classList.toggle('on', state.colorMode === 'fea');
+    renderActionButtons();
+    renderFeaLegend();
+    expTplBtn.classList.toggle('sv2-hidden', !r.templateSvg);
     document.getElementById('tFuture').textContent = `Future: ${state.futureMode === 'ghost' ? 'Ghost' : 'Hide'}`;
     document.getElementById('tCut').classList.toggle('on', state.cutawayOn);
   }
@@ -1442,7 +1555,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
           <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${fmtSec(state.timeline.totalSec)} total</span>
         </div>
         <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
-          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live door/top/bowl demo & verified closing card.
+          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live mechanism check & verified closing card.
         </p>
         <div class="sv2-chapters">
           ${state.timeline.chapters.map((ch) => `
@@ -1545,7 +1658,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
           <h2 style="margin:0;font-size:20px">Pre-Flight Dashboard & Bill of Materials</h2>
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
-        <span class="sv2-pill ok">NDS ${_sv2_esc(r.feaSummary.pocketScrewLabel)} · SF ${r.feaSummary.pocketJointSF.toFixed(1)}× · Defl ${r.feaSummary.maxDeflectionMm.toFixed(2)} mm</span>
+        <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
       </div>
       <div class="sv2-grid">
         <div class="sv2-card">
@@ -1601,6 +1714,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     const r = state.res;
     if (!r) return;
     const bp = r.buildPlan;
+    const cm = r.cutsMeta || {};
     const groups = {};
     for (const p of Object.values(bp.partDirectory)) {
       if (!groups[p.group]) groups[p.group] = [];
@@ -1620,16 +1734,18 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       `).join('')}
     `).join('');
 
+    const hasTpl = Boolean(r.templateSvg);
+    const tplFile = cm.templateFilename || `${activeRecipe.meta.id}-template-1to1.svg`;
     cutsEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div>
-          <h2 style="margin:0;font-size:20px">Cutting List, Board Maps & 1:1 Bowl Template</h2>
-          <div style="color:var(--muted);font-size:12.5px">Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions</div>
+          <h2 style="margin:0;font-size:20px">${_sv2_esc(cm.title || 'Cutting List & Board Maps')}</h2>
+          <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(cm.subtitle || 'Click any part row to highlight it in 3D · 1/8" kerf · 1" end trim')}</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${hasTpl ? `<div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="sv2-btn pri" id="dlTplBtn">↓ Download 1:1 Template SVG</button>
           <button class="sv2-btn" id="prTplBtn">Print Template</button>
-        </div>
+        </div>` : ''}
       </div>
       <div class="sv2-card">
         <h3>Master Cutting List (Grouped by Sub-Assembly)</h3>
@@ -1642,18 +1758,18 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       </div>
       <div class="sv2-grid">
         <div class="sv2-card">
-          <h3>1D Lumber Cut-List Map (8 ft ${r.species.shortLabel})</h3>
+          <h3>${_sv2_esc(cm.lumberCardTitle || '1D Lumber Cut-List Map')}</h3>
           <div class="sv2-svg-box">${r.cutListSvg}</div>
         </div>
         <div class="sv2-card">
-          <h3>2D Plywood Half-Sheet Nest (4' × 4')</h3>
+          <h3>${_sv2_esc(cm.sheetCardTitle || '2D Sheet-Goods Nest')}</h3>
           <div class="sv2-svg-box">${r.sheetNestSvg}</div>
         </div>
       </div>
-      <div class="sv2-card">
-        <h3>1:1 Printable Bowl Cutout & Calibration Template (Ø ${(r.cutoutDiaMm / 25.4).toFixed(3)}" cut line)</h3>
+      ${hasTpl ? `<div class="sv2-card">
+        <h3>${_sv2_esc(cm.templateCardTitle || '1:1 Printable Calibration Template')}</h3>
         <div class="sv2-svg-box paper">${r.templateSvg}</div>
-      </div>
+      </div>` : ''}
     `;
     cutsEl.querySelectorAll('tr[data-pk]').forEach((tr) => {
       tr.onclick = () => {
@@ -1661,40 +1777,93 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
         setTab('guide');
       };
     });
-    document.getElementById('dlTplBtn').onclick = () => _sv2_download(r.templateSvg, `dog-feeder-bowl-template-1to1.svg`, 'image/svg+xml');
-    document.getElementById('prTplBtn').onclick = () => {
-      const w = window.open('', '_blank');
-      if (w) { w.document.write(r.templateSvg); w.document.close(); setTimeout(() => w.print(), 250); }
-    };
+    if (hasTpl) {
+      document.getElementById('dlTplBtn').onclick = () => _sv2_download(r.templateSvg, tplFile, 'image/svg+xml');
+      document.getElementById('prTplBtn').onclick = () => {
+        const w = window.open('', '_blank');
+        if (w) { w.document.write(r.templateSvg); w.document.close(); setTimeout(() => w.print(), 250); }
+      };
+    }
   }
 
+  let custBoundRecipeId = null;
   function renderCustomizeDrawer() {
     const r = state.res;
     if (!r) return;
-    document.getElementById('ds_bowlDiaIn').value = state.params.bowlDiaIn;
-    document.getElementById('dv_bowlDiaIn').textContent = `${state.params.bowlDiaIn}"`;
-    document.getElementById('ds_bowlLipIn').value = state.params.bowlLipIn;
-    document.getElementById('dv_bowlLipIn').textContent = `${state.params.bowlLipIn}"`;
-    document.getElementById('ds_heightIn').value = state.params.heightIn;
-    document.getElementById('dv_heightIn').textContent = `${state.params.heightIn}"`;
-    document.getElementById('ds_includeDoors').checked = Boolean(state.params.includeDoors);
-    document.getElementById('dv_doorNote').textContent = r.params.doorsAutoDisabled
-      ? 'Auto-switched to open front below 10-1/2" height.'
-      : (r.params.hasDoors ? '1/4" overlay raised-panel doors active.' : 'Open front for small dogs / easy cleaning.');
-    document.getElementById('ds_woodSpecies').value = r.params.woodSpecies;
-    document.getElementById('ds_units').value = r.params.units;
+    document.getElementById('sv2CustIntro').textContent = activeRecipe.meta.customizeIntro
+      || 'Adjust parameters to re-solve the live Blood WASM geometry, FEA checks, cut-lists & templates.';
+    const ctrlWrap = document.getElementById('sv2CustControls');
+    const controls = activeRecipe.meta.controls || [];
 
-    const totalLumber = (r.cutListsBySection['1x10']?.sticksUsed || 0)
-      + (r.cutListsBySection['1x6']?.sticksUsed || 0)
-      + (r.cutListsBySection['1x4']?.sticksUsed || 0);
+    if (custBoundRecipeId !== state.activeRecipeId) {
+      custBoundRecipeId = state.activeRecipeId;
+      ctrlWrap.innerHTML = controls.map((c) => {
+        if (c.type === 'range') {
+          return `<div class="sv2-slrow">
+            <label><span>${_sv2_esc(c.label)}</span><span id="dv_${_sv2_esc(c.key)}"></span></label>
+            <input type="range" id="ds_${_sv2_esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" />
+          </div>`;
+        }
+        if (c.type === 'checkbox') {
+          return `<div class="sv2-slrow">
+            <label style="align-items:center"><span>${_sv2_esc(c.label)}</span><input type="checkbox" id="ds_${_sv2_esc(c.key)}" /></label>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
+        if (c.type === 'select') {
+          return `<div class="sv2-slrow">
+            <label><span>${_sv2_esc(c.label)}</span></label>
+            <select id="ds_${_sv2_esc(c.key)}">
+              ${(c.options || []).map((o) => `<option value="${_sv2_esc(o.value)}">${_sv2_esc(o.label)}</option>`).join('')}
+            </select>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
+        return '';
+      }).join('');
+
+      for (const c of controls) {
+        const el = document.getElementById(`ds_${c.key}`);
+        if (!el) continue;
+        if (c.type === 'range') {
+          el.oninput = () => {
+            const valEl = document.getElementById(`dv_${c.key}`);
+            if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
+            scheduleRebuild({ [c.key]: Number(el.value) });
+          };
+        } else if (c.type === 'checkbox') {
+          el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.checked });
+        } else if (c.type === 'select') {
+          el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.value });
+        }
+      }
+    }
+
+    for (const c of controls) {
+      const el = document.getElementById(`ds_${c.key}`);
+      if (!el) continue;
+      if (c.type === 'range') {
+        el.value = state.params[c.key] ?? '';
+        const valEl = document.getElementById(`dv_${c.key}`);
+        if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
+      } else if (c.type === 'checkbox') {
+        el.checked = Boolean(state.params[c.key]);
+      } else if (c.type === 'select') {
+        el.value = state.params[c.key] ?? '';
+      }
+      if (c.noteKey) {
+        const noteEl = document.getElementById(`dn_${c.noteKey}`);
+        if (noteEl) noteEl.textContent = (r.controlNotes && r.controlNotes[c.noteKey]) || '';
+      }
+    }
+
+    const statsRows = Array.isArray(r.liveStats) && r.liveStats.length
+      ? r.liveStats.map((s) => `<div>${_sv2_esc(s.label)}: <b>${_sv2_esc(s.value)}</b></div>`).join('')
+      : `<div>Overall: <b>${_sv2_esc(r.buildPlan.project.dimsSummary)}</b></div>
+         <div>Clashes: <b>${r.interferences.length}</b> · OK: <b>${r.ok ? 'YES' : 'NO'}</b></div>`;
     document.getElementById('dv_liveStats').innerHTML = `
       <b>Live Blood WASM Solve (${state.lastRebuildMs.toFixed(0)} ms)</b>
-      <div>Overall: <b>${_sv2_esc(r.buildPlan.project.dimsSummary)}</b></div>
-      <div>Bowl Cutout: <b>Ø ${formatInchesFrac(r.cutoutDiaMm, 16)}</b> (${r.cutoutDiaMm.toFixed(1)} mm)</div>
-      <div>Screws: <b>${_sv2_esc(r.feaSummary.pocketScrewLabel)}</b></div>
-      <div>NDS Joint SF: <b>${r.feaSummary.pocketJointSF.toFixed(2)}×</b> · Max Defl: <b>${r.feaSummary.maxDeflectionMm.toFixed(3)} mm</b></div>
-      <div>Stock: <b>${totalLumber} boards</b> + <b>${r.sheetNest.sheetsUsed} half-sheet</b> · Est. <b>$${r.buildPlan.project.estCostUsd}</b></div>
-      <div>Clashes: <b>${r.interferences.length}</b> · Watertight: <b>${r.ok ? 'YES' : 'NO'}</b></div>
+      ${statsRows}
     `;
   }
 
@@ -1746,6 +1915,15 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     renderFrameNow(performance.now());
   }
 
+  const getModelExtent = () => {
+    const d = state.res?.overallDimsMm;
+    return Math.max(400, d?.width || 600, d?.depth || 400, d?.height || 400);
+  };
+  const clampDist = (dist) => {
+    const ext = getModelExtent();
+    return Math.max(Math.min(280, ext * 0.32), Math.min(Math.max(3600, ext * 4.5), dist));
+  };
+
   // Computes per-frame model matrix + styling + dynamic lines & renders frame synchronously
   function renderFrameNow(nowMs) {
     const r = state.res;
@@ -1759,8 +1937,9 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     const aspect = W / Math.max(1, H);
     const bp = r.buildPlan;
     const isVideo = state.tab === 'video';
+    const extent = getModelExtent();
 
-    let visibleSet, activeSet, partOffsets, doorAngleDeg = 0, topLiftMm = 0, bowlDropMm = 0;
+    let visibleSet, activeSet, partOffsets, actionVals = {};
     let explodePct = 0, trajProgress = 0, showSpacers = false, cutawayFront = false, hudData = null;
     let camYaw = state.cam.yawDeg, camPitch = state.cam.pitchDeg, camDist = state.cam.dist, camTarget = state.cam.target;
     let activeStepObj = null;
@@ -1770,9 +1949,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       visibleSet = sample.visibleSolids;
       activeSet = sample.activeSolids;
       partOffsets = sample.partOffsets;
-      doorAngleDeg = sample.doorAngleDeg;
-      topLiftMm = sample.topLiftMm;
-      bowlDropMm = sample.bowlDropMm;
+      actionVals = sample.actionValues || {};
       explodePct = sample.explodePct;
       trajProgress = sample.trajectoryProgress;
       showSpacers = sample.showSpacers;
@@ -1800,13 +1977,16 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       trajProgress = Math.max(0.25, Math.min(1, (elapsed - 0.15) / 0.85));
       showSpacers = activeStepObj.spacerGuides.length > 0;
       explodePct = state.explodePct;
-      doorAngleDeg = state.doorsOpen ? 96 : (activeStepObj.testDoorSwing && elapsed > 0.7 && elapsed < 2.2 ? Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 58 : 0);
-      topLiftMm = state.topLifted ? 140 : 0;
-      bowlDropMm = state.topLifted ? 105 : 0;
+      for (const a of (r.actions || [])) {
+        if (state.actionStates[a.id]) actionVals[a.id] = 1;
+      }
+      if (activeStepObj.testActionId && !actionVals[activeStepObj.testActionId] && elapsed > 0.7 && elapsed < 2.2) {
+        actionVals[activeStepObj.testActionId] = Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 0.72;
+      }
       cutawayFront = state.cutawayOn || activeStepObj.cutawayFront;
     }
 
-    // Camera matrix
+    // Camera matrix with extent-scaled far plane
     const yr = (camYaw * Math.PI) / 180;
     const pr = (camPitch * Math.PI) / 180;
     const eye = [
@@ -1814,7 +1994,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
       camTarget[1] + camDist * Math.sin(pr),
       camTarget[2] + camDist * Math.cos(pr) * Math.cos(yr),
     ];
-    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, 9000), _sv2_mat4LookAt(eye, camTarget));
+    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, Math.max(9000, extent * 12)), _sv2_mat4LookAt(eye, camTarget));
     state.lastFrameVP = vp;
     state.lastCamEye = eye;
 
@@ -1827,14 +2007,33 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     frameUni[24] = 0.55; frameUni[25] = 0.85; frameUni[26] = 0.62; frameUni[27] = 0;
     frameUni[28] = -0.62; frameUni[29] = 0.35; frameUni[30] = -0.58; frameUni[31] = 0;
 
-    // Group center for explode
+    // Group center for explode & FEA member lookup
     const centerY = r.overallDimsMm.height * 0.5;
     const selSolids = new Set(state.selectedPartKey ? (bp.partDirectory[state.selectedPartKey]?.solidNames || []) : []);
+    const showFea = !isVideo && state.colorMode === 'fea' && Boolean(r.fea);
+    const memberUtil = new Map();
+    if (showFea && Array.isArray(r.fea.members)) {
+      for (const m of r.fea.members) memberUtil.set(m.name, Number(m.utilization) || 0);
+    }
 
-    // Door pivot lookup
-    const doorPivotMap = {};
-    for (const dp of Object.values(r.doorPivots || {})) {
-      for (const sn of dp.solids) doorPivotMap[sn] = dp;
+    // Collect active mechanism transforms per solid
+    const solidRotMap = new Map();
+    const solidTransMap = new Map();
+    for (const a of (r.actions || [])) {
+      const val = Number(actionVals[a.id] || 0);
+      if (val <= 0.001 || a.enabled === false) continue;
+      for (const tr of (a.transforms || [])) {
+        if (tr.kind === 'translate' && Array.isArray(tr.delta)) {
+          for (const sn of (tr.solids || [])) {
+            const cur = solidTransMap.get(sn) || [0, 0, 0];
+            solidTransMap.set(sn, [cur[0] + tr.delta[0] * val, cur[1] + tr.delta[1] * val, cur[2] + tr.delta[2] * val]);
+          }
+        } else if (tr.kind === 'rotateY' && Array.isArray(tr.pivot)) {
+          for (const sn of (tr.solids || [])) {
+            solidRotMap.set(sn, { pivot: tr.pivot, angleDeg: (Number(tr.angleDeg) || 0) * val });
+          }
+        }
+      }
     }
 
     const drawList = [];
@@ -1845,27 +2044,27 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
 
       let mm = _sv2_mat4Id();
       const extraOff = partOffsets.get(pp.name);
-      let tx = extraOff ? extraOff[0] : 0;
-      let ty = extraOff ? extraOff[1] : 0;
-      let tz = extraOff ? extraOff[2] : 0;
+      const actTrans = solidTransMap.get(pp.name);
+      let tx = (extraOff ? extraOff[0] : 0) + (actTrans ? actTrans[0] : 0);
+      let ty = (extraOff ? extraOff[1] : 0) + (actTrans ? actTrans[1] : 0);
+      let tz = (extraOff ? extraOff[2] : 0) + (actTrans ? actTrans[2] : 0);
 
-      if (pp.name === 'A_top') ty += topLiftMm;
-      if (pp.name === 'BOWL_L' || pp.name === 'BOWL_R') ty += topLiftMm + bowlDropMm;
       if (explodePct > 0.001) {
         const cx = (pp.bbox.min[0] + pp.bbox.max[0]) * 0.5;
         const cy = (pp.bbox.min[1] + pp.bbox.max[1]) * 0.5;
         const cz = (pp.bbox.min[2] + pp.bbox.max[2]) * 0.5;
-        tx += cx * explodePct * 0.52;
-        ty += (cy - centerY) * explodePct * 0.65 + (pp.name.startsWith('BOWL') ? explodePct * 140 : (pp.name === 'A_top' ? explodePct * 70 : 0));
-        tz += cz * explodePct * 0.85;
+        const topLiftBoost = cy > r.overallDimsMm.height * 0.85 ? extent * 0.14 * explodePct : 0;
+        tx += cx * explodePct * 0.45;
+        ty += (cy - centerY) * explodePct * 0.62 + topLiftBoost;
+        tz += cz * explodePct * 0.72;
       }
 
-      const dp = doorPivotMap[pp.name];
-      if (dp && Math.abs(doorAngleDeg) > 0.05) {
-        const ang = (doorAngleDeg * dp.dir * Math.PI) / 180;
-        const toPivot = _sv2_mat4Trans(-dp.pivot[0], -dp.pivot[1], -dp.pivot[2]);
+      const rotInfo = solidRotMap.get(pp.name);
+      if (rotInfo && Math.abs(rotInfo.angleDeg) > 0.05) {
+        const ang = (rotInfo.angleDeg * Math.PI) / 180;
+        const toPivot = _sv2_mat4Trans(-rotInfo.pivot[0], -rotInfo.pivot[1], -rotInfo.pivot[2]);
         const rot = _sv2_mat4RotY(ang);
-        const back = _sv2_mat4Trans(dp.pivot[0] + tx, dp.pivot[1] + ty, dp.pivot[2] + tz);
+        const back = _sv2_mat4Trans(rotInfo.pivot[0] + tx, rotInfo.pivot[1] + ty, rotInfo.pivot[2] + tz);
         mm = _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
       } else if (tx || ty || tz) {
         mm = _sv2_mat4Trans(tx, ty, tz);
@@ -1877,10 +2076,22 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
         ? [0.22, 0.74, 0.97]
         : (isGhost
           ? (isLight ? [0.68, 0.72, 0.78] : [0.24, 0.31, 0.42])
-          : (isActive ? [0.98, 0.75, 0.14] : [0.09, 0.08, 0.07]));
-      const tint = isActive ? [0.98, 0.70, 0.22] : [0, 0, 0];
-      const tintMix = isActive ? 0.14 : 0.0;
-      const dimMul = isActive ? 1.08 : (isVisible ? 0.92 : 0.5);
+          : (isActive && !showFea ? [0.98, 0.75, 0.14] : [0.09, 0.08, 0.07]));
+      let tint = isActive ? [0.98, 0.70, 0.22] : [0, 0, 0];
+      let tintMix = isActive ? 0.14 : 0.0;
+      if (showFea && !isGhost) {
+        const mapped = r.feaPartMap?.[pp.name];
+        if (Array.isArray(mapped) && mapped.length) {
+          let peakU = 0;
+          for (const mId of mapped) peakU = Math.max(peakU, memberUtil.get(mId) || 0);
+          tint = _sv2_feaHeatColor(peakU);
+          tintMix = 0.84;
+        } else {
+          tint = [0.28, 0.34, 0.42];
+          tintMix = 0.72;
+        }
+      }
+      const dimMul = showFea ? 1.05 : (isActive ? 1.08 : (isVisible ? 0.92 : 0.5));
 
       drawList.push({
         name: pp.name,
@@ -1896,8 +2107,10 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     }
     state.lastDrawList = drawList;
 
-    // Build dynamic lines: floor grid + animated dashed trajectories + spacer block wireframes
-    const dynArr = Array.from(_sv2_buildGridLines(640, 63.5, isLight));
+    // Build dynamic lines: auto-scaled floor grid + animated dashed trajectories + spacer block wireframes
+    const gridStep = extent > 1100 ? 152.4 : 63.5;
+    const gridHalf = Math.max(680, Math.ceil((extent * 0.95) / gridStep) * gridStep);
+    const dynArr = Array.from(_sv2_buildGridLines(gridHalf, gridStep, isLight));
     if (activeStepObj && activeStepObj.trajectories.length && trajProgress > 0.01) {
       for (const tr of activeStepObj.trajectories) {
         _sv2_pushDashedTraj(dynArr, tr.from, tr.to, trajProgress, _sv2_hexToRgb(tr.color));
@@ -1953,7 +2166,7 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     if (activePtrs.size === 2 && state.tab !== 'video') {
       const d = _sv2_pinchDist();
       if (pinchPrevDist > 0 && d > 0) {
-        state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (pinchPrevDist / Math.max(1, d))));
+        state.cam.dist = clampDist(state.cam.dist * (pinchPrevDist / Math.max(1, d)));
       }
       pinchPrevDist = d;
       return;
@@ -2021,10 +2234,11 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
   glCanvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (state.tab === 'video') return;
-    state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09)));
+    state.cam.dist = clampDist(state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09));
   }, { passive: false });
 
   // Wire buttons
+  if (projSelEl) projSelEl.onchange = (e) => switchProject(e.target.value);
   document.querySelectorAll('.sv2-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
   document.getElementById('sv2ThemeBtn').onclick = () => {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
@@ -2034,33 +2248,26 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
   document.getElementById('sv2CustBtn').onclick = () => drawerEl.classList.toggle('sv2-hidden');
   document.getElementById('dClose').onclick = () => drawerEl.classList.add('sv2-hidden');
   document.getElementById('tExplode').onclick = () => { state.explodePct = state.explodePct > 0.1 ? 0 : 0.85; updateHeader(); };
-  document.getElementById('tDoors').onclick = () => { state.doorsOpen = !state.doorsOpen; updateHeader(); };
-  document.getElementById('tTop').onclick = () => { state.topLifted = !state.topLifted; updateHeader(); };
+  document.getElementById('tFea').onclick = () => {
+    if (!state.res?.fea) return;
+    state.colorMode = state.colorMode === 'fea' ? 'pbr' : 'fea';
+    updateHeader();
+  };
   document.getElementById('tFuture').onclick = () => { state.futureMode = state.futureMode === 'ghost' ? 'hide' : 'ghost'; updateHeader(); };
   document.getElementById('tCut').onclick = () => { state.cutawayOn = !state.cutawayOn; updateHeader(); };
   document.getElementById('tReset').onclick = () => {
-    state.explodePct = 0; state.doorsOpen = false; state.topLifted = false; state.cutawayOn = false;
+    state.explodePct = 0; state.actionStates = {}; state.cutawayOn = false;
     focusCameraOnStep(state.res.buildPlan.steps[state.stepIdx]);
     updateHeader();
   };
 
-  // Customize sliders (debounced 60ms)
+  // Customize controls are bound dynamically in renderCustomizeDrawer(); keep debounced rebuild helper
   let rebuildTimer = null;
   const scheduleRebuild = (patch) => {
     Object.assign(state.params, patch);
     clearTimeout(rebuildTimer);
     rebuildTimer = setTimeout(() => rebuild(true), 60);
   };
-  for (const k of ['bowlDiaIn', 'bowlLipIn', 'heightIn']) {
-    const inp = document.getElementById(`ds_${k}`);
-    inp.oninput = () => {
-      document.getElementById(`dv_${k}`).textContent = `${inp.value}"`;
-      scheduleRebuild({ [k]: Number(inp.value) });
-    };
-  }
-  document.getElementById('ds_includeDoors').onchange = (e) => scheduleRebuild({ includeDoors: e.target.checked });
-  document.getElementById('ds_woodSpecies').onchange = (e) => scheduleRebuild({ woodSpecies: e.target.value });
-  document.getElementById('ds_units').onchange = (e) => scheduleRebuild({ units: e.target.value });
 
   // Video controls
   vPlayBtn.onclick = () => {
@@ -2151,7 +2358,8 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     try {
       const { blob, mimeType } = await recordVideoPass(0);
       const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      _sv2_download(blob, `dog-feeding-station-build-guide.${ext}`, mimeType);
+      const slug = activeRecipe.meta.id.replace(/_/g, '-');
+      _sv2_download(blob, `${slug}-build-guide.${ext}`, mimeType);
     } catch (e) {
       alert(`Video export failed: ${e.message}`);
     }
@@ -2162,22 +2370,23 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
     btn.onclick = () => {
       const r = state.res;
       if (!r) return;
+      const slug = activeRecipe.meta.id.replace(/_/g, '-');
       const kind = btn.dataset.exp;
       if (kind === 'stl') {
         const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
-        _sv2_download(merged.toSTL(), 'dog-feeding-station.stl', 'model/stl');
+        _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
       } else if (kind === '3mf') {
-        _sv2_download(forge.export3MF(r.exportParts, { title: 'Dog Feeding Station' }), 'dog-feeding-station.3mf', 'model/3mf');
+        _sv2_download(forge.export3MF(r.exportParts, { title: activeRecipe.meta.title }), `${slug}.3mf`, 'model/3mf');
       } else if (kind === 'glb') {
-        _sv2_download(forge.exportGLB(r), 'dog-feeding-station.glb', 'model/gltf-binary');
+        _sv2_download(forge.exportGLB(r), `${slug}.glb`, 'model/gltf-binary');
       } else if (kind === 'manifest') {
         const glb = forge.exportGLB(r);
         const manifest = forge.buildSceneManifest(r, { glbBytes: glb });
         _sv2_download(JSON.stringify(manifest, null, 2), 'scene.manifest.json', 'application/json');
       } else if (kind === 'md') {
         _sv2_download(forge.renderShopMarkdown(r, null, { units: state.params.units }), 'README_SHOP.md', 'text/markdown');
-      } else if (kind === 'tpl') {
-        _sv2_download(r.templateSvg, 'dog-feeder-bowl-template-1to1.svg', 'image/svg+xml');
+      } else if (kind === 'tpl' && r.templateSvg) {
+        _sv2_download(r.templateSvg, r.cutsMeta?.templateFilename || `${slug}-template-1to1.svg`, 'image/svg+xml');
       }
     };
   });
@@ -2212,22 +2421,47 @@ export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets })
   // Public automation/test hook
   window.__STUDIO_V2_API__ = {
     getState() {
+      const r = state.res;
       return {
         backend: renderer.backend,
+        projectId: state.activeRecipeId,
+        colorMode: state.colorMode,
+        feaOk: r?.fea?.ok ?? null,
+        actionStates: { ...state.actionStates },
         tab: state.tab,
         stepNumber: state.stepIdx + 1,
-        totalSteps: state.res?.buildPlan?.steps?.length || 0,
+        totalSteps: r?.buildPlan?.steps?.length || 0,
         selectedPartKey: state.selectedPartKey,
-        params: { ...state.res?.params },
-        interferences: state.res?.interferences?.length ?? -1,
-        ok: Boolean(state.res?.ok),
-        pocketScrewType: state.res?.feaSummary?.pocketScrewType,
-        pocketJointSF: state.res?.feaSummary?.pocketJointSF,
+        params: { ...r?.params },
+        interferences: r?.interferences?.length ?? -1,
+        ok: Boolean(r?.ok),
+        pocketScrewType: r?.feaSummary?.pocketScrewType,
+        pocketJointSF: r?.feaSummary?.pocketJointSF,
         lastRebuildMs: state.lastRebuildMs,
         timelineSec: state.timeline?.totalSec || 0,
         videoTimeSec: state.videoTimeSec,
         warnMsg,
       };
+    },
+    getProjects() {
+      return recipeList.map((r) => ({ id: r.meta.id, title: r.meta.title, shortTitle: r.meta.shortTitle || r.meta.title }));
+    },
+    async setProject(id) {
+      await switchProject(id);
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    setColorMode(mode) {
+      state.colorMode = (mode === 'fea' && state.res?.fea) ? 'fea' : 'pbr';
+      updateHeader();
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    toggleAction(id, val) {
+      state.actionStates[id] = val === undefined ? !state.actionStates[id] : Boolean(val);
+      updateHeader();
+      renderFrameNow(performance.now());
+      return this.getState();
     },
     async setParams(patch) {
       Object.assign(state.params, patch);

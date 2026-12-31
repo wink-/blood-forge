@@ -90,8 +90,11 @@ export const SPECIES_PRESETS = Object.freeze({
 
 export const meta = {
   id: 'dog_feeding_station',
+  icon: '🐕',
   title: 'Dog Feeding Station',
+  shortTitle: 'Dog Feeder',
   subtitle: 'Frame-and-Panel Cabinet · Pocket-Hole Joinery · Removable Top & Storage',
+  customizeIntro: 'Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.',
   domain: 'furniture',
   defaultMode: 'pbr',
   defaults: {
@@ -106,6 +109,28 @@ export const meta = {
     { key: 'bowlDiaIn', label: 'Bowl Outer Rim (in)', min: 6, max: 12, step: 0.25 },
     { key: 'bowlLipIn', label: 'Bowl Rim Lip Width (in)', min: 0.25, max: 0.625, step: 0.0625 },
     { key: 'heightIn', label: 'Station Height (in)', min: 8, max: 20, step: 0.5 },
+  ],
+  controls: [
+    { key: 'bowlDiaIn', type: 'range', label: 'Bowl Outer Rim', min: 6, max: 12, step: 0.25, suffix: '"' },
+    { key: 'bowlLipIn', type: 'range', label: 'Bowl Rim Lip Width', min: 0.25, max: 0.625, step: 0.0625, suffix: '"' },
+    { key: 'heightIn', type: 'range', label: 'Station Height', min: 8, max: 20, step: 0.5, suffix: '"' },
+    { key: 'includeDoors', type: 'checkbox', label: 'Hinged Storage Doors', noteKey: 'includeDoors' },
+    {
+      key: 'woodSpecies',
+      type: 'select',
+      label: 'Wood Species',
+      options: Object.values(SPECIES_PRESETS).map((sp) => ({ value: sp.id, label: sp.label })),
+    },
+    {
+      key: 'units',
+      type: 'select',
+      label: 'Display Units',
+      options: [
+        { value: 'in_frac', label: 'Fractional Inches (tape measure)' },
+        { value: 'mm', label: 'Millimeters (mm)' },
+        { value: 'both', label: 'Both (in + mm)' },
+      ],
+    },
   ],
 };
 
@@ -1335,9 +1360,61 @@ export async function build(forge, rawParams = {}) {
     partDirectory,
     allSolids: parts.map((s) => s.name),
     hasDoors,
+    explodeSubtitle: `Carcase · Base Molding · ${hasDoors ? 'Hinged Doors · ' : ''}Removable Top · Stainless Bowls`,
+    closingNote: 'Interactive cuts, 1:1 bowl template & BOM ready in Studio v2',
+    actionDemoMeta: {
+      title: hasDoors ? 'Doors, Removable Top & Bowls' : 'Removable Top & Bowls Demo',
+      subtitle: hasDoors
+        ? '1/4" overlay doors clear base molding cleanly; top lifts off for washing.'
+        : 'Easy-clean open front with removable top & drop-in stainless bowls.',
+      fastenerLine: 'Clearance verified across full motion range',
+      sequence: hasDoors
+        ? [
+          { actionId: 'doors', startT: 0, endT: 0.52, peak: 1 },
+          { actionId: 'lift_top', startT: 0.36, endT: 1.0, peak: 1 },
+        ]
+        : [{ actionId: 'lift_top', startT: 0, endT: 1.0, peak: 1 }],
+    },
     verificationBadge: `Watertight · ${report.interferences.length} Clashes · NDS Pocket SF ${pocketSF.toFixed(1)}×`,
     steps,
   });
+
+  const totalLumber = (cutListsBySection['1x10']?.sticksUsed || 0)
+    + (cutListsBySection['1x6']?.sticksUsed || 0)
+    + (cutListsBySection['1x4']?.sticksUsed || 0);
+  const feaPartMap = {
+    F_L: ['F_L'],
+    F_R: ['F_R'],
+    C_L: ['C_L'],
+    C_R: ['C_R'],
+    H_front_top: ['H_front_top'],
+    J_top: ['J_top'],
+    E_L: ['E_L'],
+    E_R: ['E_R'],
+  };
+  const actions = [
+    {
+      id: 'doors',
+      label: 'Doors',
+      enabled: hasDoors,
+      transforms: Object.values(doorPivots).map((dp) => ({
+        kind: 'rotateY',
+        pivot: dp.pivot,
+        angleDeg: 96 * dp.dir,
+        solids: dp.solids,
+      })),
+    },
+    {
+      id: 'lift_top',
+      label: 'Lift Top',
+      enabled: true,
+      transforms: [
+        { kind: 'translate', delta: [0, 140, 0], solids: ['A_top'] },
+        { kind: 'translate', delta: [0, 245, 0], solids: ['BOWL_L', 'BOWL_R'] },
+      ],
+    },
+  ];
+  const maxDispMm = fea.summary?.maxDisp ?? 0;
 
   // Expose live structural, fabrication & template payload right alongside standard report
   return {
@@ -1356,9 +1433,48 @@ export async function build(forge, rawParams = {}) {
     sheetNest,
     sheetNestSvg,
     templateSvg,
+    fea,
+    feaPartMap,
+    feaLegend: {
+      maxVmMpa: fea.summary?.maxVmStress ?? 0,
+      maxDispMm,
+      l360LimitMm: null,
+      minSF: fea.summary?.minSafetyFactor ?? 999,
+      jointSF: pocketSF,
+      jointLabel: sp.screwLabel,
+      statusOk: pocketSF >= 2.0,
+    },
+    headerMeta: {
+      subLabel: sp.shortLabel,
+      verifyBadge: `✓ ${report.interferences.length} Clashes · NDS SF ${pocketSF.toFixed(1)}×`,
+      verifyOk: report.interferences.length === 0 && pocketSF >= 2.0,
+      preflightBadge: `NDS ${sp.screwLabel} · SF ${pocketSF.toFixed(1)}× · Defl ${maxDispMm.toFixed(2)} mm`,
+    },
+    controlNotes: {
+      includeDoors: doorsAutoDisabled
+        ? 'Auto-switched to open front below 10-1/2" height.'
+        : (hasDoors ? '1/4" overlay raised-panel doors active.' : 'Open front for small dogs / easy cleaning.'),
+    },
+    liveStats: [
+      { label: 'Overall', value: dimsSummary },
+      { label: 'Bowl Cutout', value: `Ø ${formatInchesFrac(cutoutDia, 16)} (${cutoutDia.toFixed(1)} mm)` },
+      { label: 'Screws', value: sp.screwLabel },
+      { label: 'NDS Joint SF', value: `${pocketSF.toFixed(2)}× · Defl ${maxDispMm.toFixed(3)} mm` },
+      { label: 'Stock', value: `${totalLumber} boards + ${sheetNest.sheetsUsed} half-sheet · ~$${estTotalUsd}` },
+      { label: 'Clashes / Solid', value: `${report.interferences.length} · Watertight: ${report.ok ? 'YES' : 'NO'}` },
+    ],
+    cutsMeta: {
+      title: 'Cutting List, Board Maps & 1:1 Bowl Template',
+      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions',
+      lumberCardTitle: `1D Lumber Cut-List Map (8 ft ${sp.shortLabel})`,
+      sheetCardTitle: '2D Plywood Half-Sheet Nest (4\' × 4\')',
+      templateCardTitle: `1:1 Printable Bowl Cutout & Calibration Template (Ø ${(cutoutDia / 25.4).toFixed(3)}" cut line)`,
+      templateFilename: 'dog-feeder-bowl-template-1to1.svg',
+    },
+    actions,
     feaSummary: {
       ok: fea.ok,
-      maxDeflectionMm: fea.summary?.maxDisp ?? 0,
+      maxDeflectionMm: maxDispMm,
       minSafetyFactor: fea.summary?.minSafetyFactor ?? 999,
       pocketScrewType: sp.screwKey,
       pocketScrewLabel: sp.screwLabel,

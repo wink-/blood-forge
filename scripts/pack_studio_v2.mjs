@@ -79,7 +79,9 @@ const sdkCode = [
   stripModule(read('sdk/build_plan.mjs')),
 ].join('\n\n');
 
-const recipeCode = `const __BF_SV2_RECIPE__ = (() => {\n${stripModule(read('examples/06_dog_feeding_station.mjs'), true)}\nreturn { meta, build, SPECIES_PRESETS };\n})();`;
+const dogRecipeCode = `(() => {\n${stripModule(read('examples/06_dog_feeding_station.mjs'), true)}\nreturn { meta, build, SPECIES_PRESETS };\n})()`;
+const benchRecipeCode = `(() => {\n${stripModule(read('examples/07_workshop_workbench.mjs'), true)}\nreturn { meta, build };\n})()`;
+const recipeCode = `const __BF_SV2_RECIPES__ = [\n${dogRecipeCode},\n${benchRecipeCode},\n];`;
 const studioV2Code = stripModule(read('web/studio_v2_companion.js'));
 
 const html = `<!doctype html>
@@ -87,7 +89,7 @@ const html = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dog Feeding Station — Blood Forge Studio v2</title>
+  <title>Blood Forge Studio v2 — Interactive CAD & Build Companion</title>
 </head>
 <body>
   <div id="app"></div>
@@ -109,7 +111,7 @@ ${studioV2Code}
     document.getElementById('app').innerHTML =
       '<div style="min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0a0f17;color:#ecf2fa;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;box-sizing:border-box">' +
       '<div style="max-width:420px;width:100%;background:#111826;border:1px solid #263349;border-radius:14px;padding:24px;box-shadow:0 12px 32px rgba(0,0,0,0.45);text-align:center">' +
-      '<div style="font-size:28px;margin-bottom:8px">🐕</div>' +
+      '<div style="font-size:28px;margin-bottom:8px">🛠️</div>' +
       '<h1 style="margin:0 0 10px;font-size:19px;font-weight:800">Blood Forge Studio v2</h1>' +
       '<p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#93a3bc">' +
       'WebAssembly is disabled in this embedded preview, so the live CAD, FEA &amp; 3D builder cannot run here.' +
@@ -129,9 +131,8 @@ ${studioV2Code}
     });
     await mountStudioV2({
       forge,
-      recipe: __BF_SV2_RECIPE__,
+      recipes: __BF_SV2_RECIPES__,
       wasmInfo: __BF_WASM_INFO__,
-      speciesPresets: __BF_SV2_RECIPE__.SPECIES_PRESETS,
     });
   } catch (e) {
     const detail = (e && typeof e === 'object')
@@ -155,5 +156,5 @@ writeFileSync(OUT_PATH, html, 'utf8');
 if (ART_PATH && existsSync(dirname(ART_PATH))) {
   writeFileSync(ART_PATH, html, 'utf8');
 }
-console.log(`Packed Studio v2 Dog Feeding Station: ${(html.length / 1024).toFixed(1)} KB total (WASM: ${totalGzKb} KB gz9, 0 imports, 0 node:)`);
+console.log(`Packed Studio v2 (2 projects: Dog Feeder + Workbench): ${(html.length / 1024).toFixed(1)} KB total (WASM: ${totalGzKb} KB gz9, 0 imports, 0 node:)`);
 if (ART_PATH) console.log(`Artifact written: ${ART_PATH}`);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dog Feeding Station — Blood Forge Studio v2</title>
+  <title>Blood Forge Studio v2 — Interactive CAD & Build Companion</title>
 </head>
 <body>
   <div id="app"></div>
@@ -29481,6 +29481,7 @@ function createBuildPlan(spec) {
       safety: s.safety ? String(s.safety) : null,
       fastenerLine: s.fastenerLine ? String(s.fastenerLine) : null,
       testDoorSwing: Boolean(s.testDoorSwing),
+      testActionId: s.testActionId || (s.testDoorSwing ? 'doors' : null),
       flipUpsideDown: Boolean(s.flipUpsideDown),
       cutawayFront: Boolean(s.cutawayFront),
       showExplodePct: Number.isFinite(s.showExplodePct) ? s.showExplodePct : 0,
@@ -29511,6 +29512,20 @@ function createBuildPlan(spec) {
   const fastenersByJoint = Array.isArray(spec.fastenersByJoint) ? spec.fastenersByJoint.map((f) => ({ ...f })) : [];
   const jigsAndSpacers = Array.isArray(spec.jigsAndSpacers) ? spec.jigsAndSpacers.map((j) => ({ ...j })) : [];
   const finishing = spec.finishing || { recommended: [], alternate: [], safetyWarnings: [] };
+  const rawActionDemo = spec.actionDemoMeta && typeof spec.actionDemoMeta === 'object' ? spec.actionDemoMeta : null;
+  const actionDemoMeta = rawActionDemo ? {
+    title: String(rawActionDemo.title || 'Interactive Mechanism Check'),
+    subtitle: String(rawActionDemo.subtitle || 'Clearance verified across full motion range.'),
+    fastenerLine: String(rawActionDemo.fastenerLine || 'Clearance verified across full motion range'),
+    sequence: Array.isArray(rawActionDemo.sequence)
+      ? rawActionDemo.sequence.map((q) => ({
+        actionId: String(q.actionId),
+        startT: Number.isFinite(q.startT) ? q.startT : 0,
+        endT: Number.isFinite(q.endT) ? q.endT : 1,
+        peak: Number.isFinite(q.peak) ? q.peak : 1,
+      }))
+      : [],
+  } : null;
 
   const plan = {
     project,
@@ -29528,6 +29543,9 @@ function createBuildPlan(spec) {
     steps,
     allSolids: Array.isArray(spec.allSolids) ? [...spec.allSolids] : Object.keys(solidToPartKey),
     hasDoors: Boolean(spec.hasDoors),
+    explodeSubtitle: spec.explodeSubtitle ? String(spec.explodeSubtitle) : `${Object.keys(partDirectory).length} part groups · Exploded assembly view`,
+    closingNote: spec.closingNote ? String(spec.closingNote) : 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
+    actionDemoMeta,
     verificationBadge: spec.verificationBadge ? String(spec.verificationBadge) : 'Verified Watertight · 0 Clashes',
     getPartBySolid(solidName) {
       const k = solidToPartKey[solidName];
@@ -29549,7 +29567,10 @@ function createBuildPlan(spec) {
  *   5. closing_verified (3.5s)
  */
 function buildTimeline(buildPlan, opts = {}) {
-  const defaultFocus = opts.focus || [0, (buildPlan.project?.overallDimsMm?.height || 394) * 0.48, 0];
+  const hMm = buildPlan.project?.overallDimsMm?.height || 400;
+  const liftY = Math.max(42, Math.round(hMm * 0.12));
+  const stepLiftY = Math.max(55, Math.round(hMm * 0.14));
+  const defaultFocus = opts.focus || [0, hMm * 0.48, 0];
   const heroDur = Number.isFinite(opts.heroDurationSec) ? opts.heroDurationSec : 4.5;
   const explodeDur = Number.isFinite(opts.explodeDurationSec) ? opts.explodeDurationSec : 4.0;
   const actionDur = Number.isFinite(opts.actionDurationSec) ? opts.actionDurationSec : 5.5;
@@ -29565,7 +29586,7 @@ function buildTimeline(buildPlan, opts = {}) {
     cursor = endSec;
   };
 
-  const videoFocus = [defaultFocus[0], defaultFocus[1] - 42, defaultFocus[2]];
+  const videoFocus = [defaultFocus[0], defaultFocus[1] - liftY, defaultFocus[2]];
 
   pushChapter({
     id: 'hero_reveal',
@@ -29601,7 +29622,7 @@ function buildTimeline(buildPlan, opts = {}) {
       camera: {
         ...step.camera,
         distScale: (step.camera?.distScale || 1) * 1.18,
-        focus: [sFocus[0], sFocus[1] - 55, sFocus[2]],
+        focus: [sFocus[0], sFocus[1] - stepLiftY, sFocus[2]],
       },
     });
   }
@@ -29609,7 +29630,7 @@ function buildTimeline(buildPlan, opts = {}) {
   pushChapter({
     id: 'action_demo',
     kind: 'action_demo',
-    title: buildPlan.hasDoors ? 'Doors, Removable Top & Bowls' : 'Removable Top & Bowls Demo',
+    title: buildPlan.actionDemoMeta?.title || 'Interactive Mechanism Check',
     label: 'Action Demo',
     color: '#22d3ee',
     durationSec: actionDur,
@@ -29657,6 +29678,7 @@ function sampleTimeline(timeline, rawTSec) {
   const activeSolids = new Set();
   const ghostSolids = new Set();
   const partOffsets = new Map();
+  const actionValues = {};
 
   let doorAngleDeg = 0;
   let topLiftMm = 0;
@@ -29712,7 +29734,7 @@ function sampleTimeline(timeline, rawTSec) {
       mode: 'explode',
       badge: `PARTS & SUB-ASSEMBLIES · ${totalParts} PART TYPES`,
       title: 'Exploded Overview',
-      subtitle: `Carcase · Base Molding · ${bp.hasDoors ? 'Hinged Doors · ' : ''}Removable Top · Stainless Bowls`,
+      subtitle: bp.explodeSubtitle || `${totalParts} part groups · Exploded assembly view`,
       stepNumber: 0,
       totalSteps: bp.steps.length,
       activePartChips: Object.values(bp.partDirectory).slice(0, 8).map((p) => `${p.key}: ${p.name}`),
@@ -29744,9 +29766,12 @@ function sampleTimeline(timeline, rawTSec) {
     flipUpsideDown = st.flipUpsideDown;
     cutawayFront = st.cutawayFront;
     explodePct = st.showExplodePct || 0;
-    if (st.testDoorSwing && bp.hasDoors && chapterT > 0.48) {
-      const swingT = (chapterT - 0.48) / 0.52;
-      doorAngleDeg = Math.sin(swingT * Math.PI) * 72;
+    if (st.testActionId && chapterT > 0.48) {
+      const actT = (chapterT - 0.48) / 0.52;
+      actionValues[st.testActionId] = Math.sin(actT * Math.PI) * 0.78;
+      if (st.testActionId === 'doors' && bp.hasDoors) {
+        doorAngleDeg = actionValues.doors * 96;
+      }
     }
 
     const chips = st.activePartKeys.map((pk) => {
@@ -29768,32 +29793,52 @@ function sampleTimeline(timeline, rawTSec) {
   } else if (chapter.kind === 'action_demo') {
     showAll();
     camera.yawDeg = lerp(24, -22, easeInOutCubic(chapterT));
-    if (bp.hasDoors) {
+    const seq = bp.actionDemoMeta?.sequence || [];
+    if (seq.length > 0) {
+      for (const item of seq) {
+        if (chapterT < item.startT || chapterT > item.endT) continue;
+        const span = Math.max(0.001, item.endT - item.startT);
+        const lt = (chapterT - item.startT) / span;
+        const env = lt < 0.35
+          ? easeOutCubic(lt / 0.35)
+          : lt < 0.65
+            ? 1
+            : 1 - easeInOutCubic((lt - 0.65) / 0.35);
+        actionValues[item.actionId] = Math.max(actionValues[item.actionId] || 0, env * (item.peak ?? 1));
+      }
+      if (actionValues.doors) doorAngleDeg = actionValues.doors * 102;
+      if (actionValues.lift_top) {
+        topLiftMm = actionValues.lift_top * 140;
+        bowlDropMm = actionValues.lift_top * 95;
+      }
+    } else if (bp.hasDoors) {
       if (chapterT < 0.52) {
-        doorAngleDeg = Math.sin(Math.min(1, chapterT / 0.52) * Math.PI) * 102;
+        const v = Math.sin(Math.min(1, chapterT / 0.52) * Math.PI);
+        actionValues.doors = v;
+        doorAngleDeg = v * 102;
       }
       if (chapterT > 0.36) {
         const lt = (chapterT - 0.36) / 0.64;
         const env = lt < 0.4 ? easeOutCubic(lt / 0.4) : lt < 0.68 ? 1 : 1 - easeInOutCubic((lt - 0.68) / 0.32);
+        actionValues.lift_top = env;
         topLiftMm = env * 140;
         bowlDropMm = env * 95;
       }
     } else {
       const env = chapterT < 0.38 ? easeOutCubic(chapterT / 0.38) : chapterT < 0.68 ? 1 : 1 - easeInOutCubic((chapterT - 0.68) / 0.32);
+      actionValues.lift_top = env;
       topLiftMm = env * 140;
       bowlDropMm = env * 95;
     }
     hud = {
       mode: 'action',
       badge: 'LIVE MECHANISM CHECK',
-      title: bp.hasDoors ? 'Swing Doors · Lift Top · Drop Bowls' : 'Removable Top & Drop-In Bowls',
-      subtitle: bp.hasDoors
-        ? '1/4" overlay doors clear base molding cleanly; top lifts off for washing.'
-        : 'Easy-clean open front with removable top & drop-in stainless bowls.',
+      title: bp.actionDemoMeta?.title || 'Interactive Mechanism Check',
+      subtitle: bp.actionDemoMeta?.subtitle || 'Clearance verified across full motion range.',
       stepNumber: bp.steps.length,
       totalSteps: bp.steps.length,
       activePartChips: [],
-      fastenerLine: 'Clearance verified across full motion range',
+      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Clearance verified across full motion range',
       tip: null,
       safety: null,
     };
@@ -29812,7 +29857,7 @@ function sampleTimeline(timeline, rawTSec) {
         `${bp.project?.speciesLabel || ''}`,
         `${bp.steps.length} Steps`,
       ].filter(Boolean),
-      fastenerLine: 'Interactive cuts, 1:1 bowl template & BOM ready in Studio v2',
+      fastenerLine: bp.closingNote || 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
       tip: null,
       safety: null,
     };
@@ -29830,6 +29875,7 @@ function sampleTimeline(timeline, rawTSec) {
     activeSolids,
     ghostSolids,
     partOffsets,
+    actionValues,
     doorAngleDeg,
     topLiftMm,
     bowlDropMm,
@@ -29843,7 +29889,8 @@ function sampleTimeline(timeline, rawTSec) {
 }
 
 
-const __BF_SV2_RECIPE__ = (() => {
+const __BF_SV2_RECIPES__ = [
+(() => {
 // Studio v2 Flagship Vertical Slice: Parametric Dog Feeding Station
 // Direct apples-to-apples upgrade over the 9-page Minwax Advanced PDF:
 //   - Live parametric sliders (bowl diameter, rim lip, height, doors, wood species, units)
@@ -29935,8 +29982,11 @@ const SPECIES_PRESETS = Object.freeze({
 
 const meta = {
   id: 'dog_feeding_station',
+  icon: '🐕',
   title: 'Dog Feeding Station',
+  shortTitle: 'Dog Feeder',
   subtitle: 'Frame-and-Panel Cabinet · Pocket-Hole Joinery · Removable Top & Storage',
+  customizeIntro: 'Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.',
   domain: 'furniture',
   defaultMode: 'pbr',
   defaults: {
@@ -29951,6 +30001,28 @@ const meta = {
     { key: 'bowlDiaIn', label: 'Bowl Outer Rim (in)', min: 6, max: 12, step: 0.25 },
     { key: 'bowlLipIn', label: 'Bowl Rim Lip Width (in)', min: 0.25, max: 0.625, step: 0.0625 },
     { key: 'heightIn', label: 'Station Height (in)', min: 8, max: 20, step: 0.5 },
+  ],
+  controls: [
+    { key: 'bowlDiaIn', type: 'range', label: 'Bowl Outer Rim', min: 6, max: 12, step: 0.25, suffix: '"' },
+    { key: 'bowlLipIn', type: 'range', label: 'Bowl Rim Lip Width', min: 0.25, max: 0.625, step: 0.0625, suffix: '"' },
+    { key: 'heightIn', type: 'range', label: 'Station Height', min: 8, max: 20, step: 0.5, suffix: '"' },
+    { key: 'includeDoors', type: 'checkbox', label: 'Hinged Storage Doors', noteKey: 'includeDoors' },
+    {
+      key: 'woodSpecies',
+      type: 'select',
+      label: 'Wood Species',
+      options: Object.values(SPECIES_PRESETS).map((sp) => ({ value: sp.id, label: sp.label })),
+    },
+    {
+      key: 'units',
+      type: 'select',
+      label: 'Display Units',
+      options: [
+        { value: 'in_frac', label: 'Fractional Inches (tape measure)' },
+        { value: 'mm', label: 'Millimeters (mm)' },
+        { value: 'both', label: 'Both (in + mm)' },
+      ],
+    },
   ],
 };
 
@@ -31180,9 +31252,61 @@ async function build(forge, rawParams = {}) {
     partDirectory,
     allSolids: parts.map((s) => s.name),
     hasDoors,
+    explodeSubtitle: `Carcase · Base Molding · ${hasDoors ? 'Hinged Doors · ' : ''}Removable Top · Stainless Bowls`,
+    closingNote: 'Interactive cuts, 1:1 bowl template & BOM ready in Studio v2',
+    actionDemoMeta: {
+      title: hasDoors ? 'Doors, Removable Top & Bowls' : 'Removable Top & Bowls Demo',
+      subtitle: hasDoors
+        ? '1/4" overlay doors clear base molding cleanly; top lifts off for washing.'
+        : 'Easy-clean open front with removable top & drop-in stainless bowls.',
+      fastenerLine: 'Clearance verified across full motion range',
+      sequence: hasDoors
+        ? [
+          { actionId: 'doors', startT: 0, endT: 0.52, peak: 1 },
+          { actionId: 'lift_top', startT: 0.36, endT: 1.0, peak: 1 },
+        ]
+        : [{ actionId: 'lift_top', startT: 0, endT: 1.0, peak: 1 }],
+    },
     verificationBadge: `Watertight · ${report.interferences.length} Clashes · NDS Pocket SF ${pocketSF.toFixed(1)}×`,
     steps,
   });
+
+  const totalLumber = (cutListsBySection['1x10']?.sticksUsed || 0)
+    + (cutListsBySection['1x6']?.sticksUsed || 0)
+    + (cutListsBySection['1x4']?.sticksUsed || 0);
+  const feaPartMap = {
+    F_L: ['F_L'],
+    F_R: ['F_R'],
+    C_L: ['C_L'],
+    C_R: ['C_R'],
+    H_front_top: ['H_front_top'],
+    J_top: ['J_top'],
+    E_L: ['E_L'],
+    E_R: ['E_R'],
+  };
+  const actions = [
+    {
+      id: 'doors',
+      label: 'Doors',
+      enabled: hasDoors,
+      transforms: Object.values(doorPivots).map((dp) => ({
+        kind: 'rotateY',
+        pivot: dp.pivot,
+        angleDeg: 96 * dp.dir,
+        solids: dp.solids,
+      })),
+    },
+    {
+      id: 'lift_top',
+      label: 'Lift Top',
+      enabled: true,
+      transforms: [
+        { kind: 'translate', delta: [0, 140, 0], solids: ['A_top'] },
+        { kind: 'translate', delta: [0, 245, 0], solids: ['BOWL_L', 'BOWL_R'] },
+      ],
+    },
+  ];
+  const maxDispMm = fea.summary?.maxDisp ?? 0;
 
   // Expose live structural, fabrication & template payload right alongside standard report
   return {
@@ -31201,9 +31325,48 @@ async function build(forge, rawParams = {}) {
     sheetNest,
     sheetNestSvg,
     templateSvg,
+    fea,
+    feaPartMap,
+    feaLegend: {
+      maxVmMpa: fea.summary?.maxVmStress ?? 0,
+      maxDispMm,
+      l360LimitMm: null,
+      minSF: fea.summary?.minSafetyFactor ?? 999,
+      jointSF: pocketSF,
+      jointLabel: sp.screwLabel,
+      statusOk: pocketSF >= 2.0,
+    },
+    headerMeta: {
+      subLabel: sp.shortLabel,
+      verifyBadge: `✓ ${report.interferences.length} Clashes · NDS SF ${pocketSF.toFixed(1)}×`,
+      verifyOk: report.interferences.length === 0 && pocketSF >= 2.0,
+      preflightBadge: `NDS ${sp.screwLabel} · SF ${pocketSF.toFixed(1)}× · Defl ${maxDispMm.toFixed(2)} mm`,
+    },
+    controlNotes: {
+      includeDoors: doorsAutoDisabled
+        ? 'Auto-switched to open front below 10-1/2" height.'
+        : (hasDoors ? '1/4" overlay raised-panel doors active.' : 'Open front for small dogs / easy cleaning.'),
+    },
+    liveStats: [
+      { label: 'Overall', value: dimsSummary },
+      { label: 'Bowl Cutout', value: `Ø ${formatInchesFrac(cutoutDia, 16)} (${cutoutDia.toFixed(1)} mm)` },
+      { label: 'Screws', value: sp.screwLabel },
+      { label: 'NDS Joint SF', value: `${pocketSF.toFixed(2)}× · Defl ${maxDispMm.toFixed(3)} mm` },
+      { label: 'Stock', value: `${totalLumber} boards + ${sheetNest.sheetsUsed} half-sheet · ~$${estTotalUsd}` },
+      { label: 'Clashes / Solid', value: `${report.interferences.length} · Watertight: ${report.ok ? 'YES' : 'NO'}` },
+    ],
+    cutsMeta: {
+      title: 'Cutting List, Board Maps & 1:1 Bowl Template',
+      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions',
+      lumberCardTitle: `1D Lumber Cut-List Map (8 ft ${sp.shortLabel})`,
+      sheetCardTitle: '2D Plywood Half-Sheet Nest (4\' × 4\')',
+      templateCardTitle: `1:1 Printable Bowl Cutout & Calibration Template (Ø ${(cutoutDia / 25.4).toFixed(3)}" cut line)`,
+      templateFilename: 'dog-feeder-bowl-template-1to1.svg',
+    },
+    actions,
     feaSummary: {
       ok: fea.ok,
-      maxDeflectionMm: fea.summary?.maxDisp ?? 0,
+      maxDeflectionMm: maxDispMm,
       minSafetyFactor: fea.summary?.minSafetyFactor ?? 999,
       pocketScrewType: sp.screwKey,
       pocketScrewLabel: sp.screwLabel,
@@ -31224,7 +31387,1099 @@ async function build(forge, rawParams = {}) {
 }
 
 return { meta, build, SPECIES_PRESETS };
-})();
+})(),
+(() => {
+// Studio v2 Flagship Recipe #2: Heavy Workshop Workbench (48"-96" parametric)
+// Upgrades examples/04_workshop_bench.mjs into a complete interactive shop companion:
+//   - Half-lap notched 4x4 Douglas Fir legs (exact 2D-extruded polygon, wood-on-wood bearing)
+//   - Auto 2x4 -> 2x6 apron upgrade when L/360 deflection or SF < 2.0 triggers in blood_stiff.wasm
+//   - Visible 3/8" carriage bolts & washers/nuts + NDS lag_bolt joint verification
+//   - Corner-notched 3/4" Baltic Birch lower shelf + double-laminated 1-1/2" birch benchtop
+//   - Maple edge-banding, optional 3/4" bench dog holes, and optional sliding front vise
+//   - Live 3D FEA stress mapping (feaPartMap), 1D lumber cut-list, 2D 4'x8' nest,
+//     1:1 printable carriage-bolt & dog-hole drill template SVG, and 13/12-step BuildPlan.
+
+
+
+
+
+const IN = 25.4;
+const LBF_TO_N = 4.4482216;
+const GAP = 0.25;
+const LEG_W = 88.9;     // 4x4 actual (3-1/2")
+const APRON_T = 38.1;   // 2x4 / 2x6 actual thickness (1-1/2")
+const H_2X4 = 88.9;     // 2x4 actual width (3-1/2")
+const H_2X6 = 139.7;    // 2x6 actual width (5-1/2")
+const PLY_T = 19.05;    // 3/4" Baltic Birch
+const EDGE_T = 19.05;   // 3/4" Hard Maple edge-banding
+const OVERHANG = 63.5;  // 2-1/2" clamping overhang on all 4 sides
+const SHELF_Y = 200;    // Lower stretcher centerline height (mm)
+
+const meta = {
+  id: 'workshop_workbench',
+  icon: '🔨',
+  title: 'Heavy Workshop Workbench',
+  shortTitle: 'Workbench',
+  subtitle: 'Half-Lap 4×4 Douglas Fir · Baltic Birch Top · L/360 FEA & Sliding Vise',
+  customizeIntro: 'Drag dimensions, load, or racking force to re-solve the Blood WASM half-lap frame, auto-size 2×4 → 2×6 aprons, update FEA stress colors, cut-lists & 1:1 drill template live.',
+  domain: 'workshop_workbench',
+  defaultMode: 'pbr',
+  defaults: {
+    lengthIn: 60,
+    depthIn: 24,
+    heightIn: 34,
+    loadLbf: 400,
+    rackingLbf: 100,
+    apronStock: 'auto',
+    includeVise: true,
+    includeDogHoles: true,
+    units: 'in_frac',
+  },
+  sliders: [
+    { key: 'lengthIn', label: 'Length (in)', min: 48, max: 96, step: 6 },
+    { key: 'depthIn', label: 'Depth (in)', min: 20, max: 36, step: 2 },
+    { key: 'heightIn', label: 'Height (in)', min: 30, max: 38, step: 1 },
+    { key: 'loadLbf', label: 'Bench Load (lbf)', min: 200, max: 1000, step: 50 },
+    { key: 'rackingLbf', label: 'Racking Force (lbf)', min: 50, max: 300, step: 25 },
+  ],
+  controls: [
+    { key: 'lengthIn', type: 'range', label: 'Bench Length', min: 48, max: 96, step: 6, suffix: '"' },
+    { key: 'depthIn', type: 'range', label: 'Bench Depth', min: 20, max: 36, step: 2, suffix: '"' },
+    { key: 'heightIn', type: 'range', label: 'Work Height', min: 30, max: 38, step: 1, suffix: '"' },
+    { key: 'loadLbf', type: 'range', label: 'Vertical Load', min: 200, max: 1000, step: 50, suffix: ' lbf' },
+    { key: 'rackingLbf', type: 'range', label: 'Racking Force', min: 50, max: 300, step: 25, suffix: ' lbf' },
+    {
+      key: 'apronStock',
+      type: 'select',
+      label: 'Upper Apron Stock',
+      noteKey: 'apronStock',
+      options: [
+        { value: 'auto', label: 'Auto (2×4 → 2×6 on L/360)' },
+        { value: '2x4', label: '2×4 Douglas Fir' },
+        { value: '2x6', label: '2×6 Douglas Fir' },
+      ],
+    },
+    { key: 'includeVise', type: 'checkbox', label: 'Front Woodworking Vise', noteKey: 'includeVise' },
+    { key: 'includeDogHoles', type: 'checkbox', label: '3/4" Bench Dog Holes' },
+    {
+      key: 'units',
+      type: 'select',
+      label: 'Display Units',
+      options: [
+        { value: 'in_frac', label: 'Fractional Inches (tape measure)' },
+        { value: 'mm', label: 'Millimeters (mm)' },
+        { value: 'both', label: 'Both (in + mm)' },
+      ],
+    },
+  ],
+};
+
+function fmtMm(mm, units = 'in_frac') {
+  if (units === 'mm') return `${mm.toFixed(1)} mm`;
+  if (units === 'both') return `${formatInchesFrac(mm, 16)} (${mm.toFixed(1)} mm)`;
+  return formatInchesFrac(mm, 16);
+}
+
+function fmtDims3(tMm, wMm, lMm, units = 'in_frac') {
+  return `${fmtMm(tMm, units)} × ${fmtMm(wMm, units)} × ${fmtMm(lMm, units)}`;
+}
+
+/**
+ * Builds a watertight 4x4 leg with two clean half-lap notches on the +Z face (rotateY(180) for back legs).
+ * 2D polygon coords (u, w) map via extrude(LEG_W, true) + rotateZ(90) -> world (x=±LEG_W/2, y=u, z=-w).
+ */
+function buildNotchedLeg(CrossSection, legH, apronH, lowerH, metaObj, isBack) {
+  const u0 = SHELF_Y - lowerH * 0.5 - GAP;
+  const u1 = SHELF_Y + lowerH * 0.5 + GAP;
+  const u2 = legH - apronH - GAP;
+  const half = LEG_W * 0.5;
+  const wNotch = -half + APRON_T + GAP; // -w = half - APRON_T - GAP -> notch on +Z face
+  const poly = [
+    [0, -half],
+    [u0, -half],
+    [u0, wNotch],
+    [u1, wNotch],
+    [u1, -half],
+    [u2, -half],
+    [u2, wNotch],
+    [legH, wNotch],
+    [legH, half],
+    [0, half],
+  ];
+  let s = CrossSection.from(poly).extrude(LEG_W, true).rotateZ(90);
+  if (isBack) s = s.rotateY(180);
+  return s.withMeta(metaObj);
+}
+
+function buildDrillTemplateSvg({ apronH, is2x6, includeDogHoles, units }) {
+  const padMm = 18;
+  const legW = LEG_W; // 88.9 mm
+  const blockH = apronH + 14;
+  const dogCardW = 84;
+  const gapMm = 18;
+  const wMm = padMm * 2 + legW + (includeDogHoles ? gapMm + dogCardW : 0);
+  const hMm = padMm * 2 + Math.max(blockH, 108) + 28;
+  const bx = padMm;
+  const by = padMm + 16;
+  const bOff = apronH * 0.24;
+  const bMidY = by + 7 + apronH * 0.5;
+  const b1Y = bMidY - bOff;
+  const b2Y = bMidY + bOff;
+  const bCx = bx + legW * 0.5;
+  const dx = bx + legW + gapMm;
+  const dCx = dx + dogCardW * 0.5;
+  const dCy = by + 34;
+  const calX = includeDogHoles ? dx + 12 : bx + 8;
+  const calY = by + (includeDogHoles ? 70 : blockH - 34);
+  const strokeMain = '#0f172a';
+  const strokeCut = '#dc2626';
+  const strokeDim = '#0284c7';
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${wMm.toFixed(1)}mm" height="${hMm.toFixed(1)}mm" viewBox="0 0 ${wMm.toFixed(1)} ${hMm.toFixed(1)}" style="background:#fff;font-family:ui-monospace,SFMono-Regular,monospace">
+  <rect x="0" y="0" width="${wMm.toFixed(1)}" height="${hMm.toFixed(1)}" fill="#ffffff"/>
+  <text x="${padMm}" y="${padMm - 3}" font-size="4.6" font-weight="700" fill="${strokeMain}">1:1 PRINT TEMPLATE — ${is2x6 ? '2×6' : '2×4'} HALF-LAP CARRIAGE BOLTS${includeDogHoles ? ' &amp; 3/4" DOG HOLE' : ''}</text>
+  <text x="${padMm}" y="${padMm + 4}" font-size="3.1" fill="#475569">Print at 100% scale (Actual Size). Verify 1" calibration square before drilling!</text>
+
+  <!-- Half-lap joint face outline (3-1/2" wide leg) -->
+  <rect x="${bx.toFixed(1)}" y="${(by + 7).toFixed(1)}" width="${legW.toFixed(1)}" height="${apronH.toFixed(1)}" fill="#f8fafc" stroke="${strokeDim}" stroke-width="0.6" stroke-dasharray="3,2"/>
+  <text x="${bCx.toFixed(1)}" y="${(by + 4).toFixed(1)}" text-anchor="middle" font-size="3.1" font-weight="700" fill="${strokeDim}">3-1/2" × ${is2x6 ? '5-1/2"' : '3-1/2"'} HALF-LAP (${fmtMm(apronH, units)})</text>
+
+  <!-- Two 3/8" carriage bolt holes (Ø 9.53 mm / 3/8" bit) -->
+  <line x1="${bCx.toFixed(1)}" y1="${(by + 7).toFixed(1)}" x2="${bCx.toFixed(1)}" y2="${(by + 7 + apronH).toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
+  <line x1="${(bx + 8).toFixed(1)}" y1="${b1Y.toFixed(1)}" x2="${(bx + legW - 8).toFixed(1)}" y2="${b1Y.toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
+  <line x1="${(bx + 8).toFixed(1)}" y1="${b2Y.toFixed(1)}" x2="${(bx + legW - 8).toFixed(1)}" y2="${b2Y.toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
+  <circle cx="${bCx.toFixed(1)}" cy="${b1Y.toFixed(1)}" r="4.76" fill="none" stroke="${strokeCut}" stroke-width="0.7"/>
+  <circle cx="${bCx.toFixed(1)}" cy="${b2Y.toFixed(1)}" r="4.76" fill="none" stroke="${strokeCut}" stroke-width="0.7"/>
+  <circle cx="${bCx.toFixed(1)}" cy="${b1Y.toFixed(1)}" r="0.7" fill="${strokeCut}"/>
+  <circle cx="${bCx.toFixed(1)}" cy="${b2Y.toFixed(1)}" r="0.7" fill="${strokeCut}"/>
+  <text x="${(bCx + 8).toFixed(1)}" y="${(b1Y + 1).toFixed(1)}" font-size="2.9" font-weight="700" fill="${strokeCut}">Ø 3/8" (${fmtMm(bOff * 2, units)} apart)</text>
+  <text x="${(bCx + 8).toFixed(1)}" y="${(b2Y + 1).toFixed(1)}" font-size="2.9" font-weight="700" fill="${strokeCut}">Ø 3/8" bolt</text>
+
+  ${includeDogHoles ? `
+  <!-- 3/4" Bench Dog Hole template -->
+  <rect x="${dx.toFixed(1)}" y="${(by + 7).toFixed(1)}" width="${dogCardW.toFixed(1)}" height="54" fill="#f8fafc" stroke="${strokeDim}" stroke-width="0.5" stroke-dasharray="3,2"/>
+  <line x1="${(dCx - 16).toFixed(1)}" y1="${dCy.toFixed(1)}" x2="${(dCx + 16).toFixed(1)}" y2="${dCy.toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
+  <line x1="${dCx.toFixed(1)}" y1="${(dCy - 16).toFixed(1)}" x2="${dCx.toFixed(1)}" y2="${(dCy + 16).toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
+  <circle cx="${dCx.toFixed(1)}" cy="${dCy.toFixed(1)}" r="9.525" fill="none" stroke="${strokeCut}" stroke-width="0.8"/>
+  <circle cx="${dCx.toFixed(1)}" cy="${dCy.toFixed(1)}" r="0.8" fill="${strokeCut}"/>
+  <text x="${dCx.toFixed(1)}" y="${(dCy + 15.5).toFixed(1)}" text-anchor="middle" font-size="3.1" font-weight="700" fill="${strokeCut}">Ø 3/4" (19.05 mm) DOG HOLE</text>
+  <text x="${dCx.toFixed(1)}" y="${(dCy + 20.5).toFixed(1)}" text-anchor="middle" font-size="2.6" fill="#475569">6" (152.4 mm) o.c. · Forstner bit</text>
+  ` : ''}
+
+  <!-- 1" x 1" (25.4 x 25.4 mm) Calibration Square -->
+  <rect x="${calX.toFixed(1)}" y="${calY.toFixed(1)}" width="25.4" height="25.4" fill="none" stroke="${strokeMain}" stroke-width="0.7"/>
+  <text x="${(calX + 12.7).toFixed(1)}" y="${(calY + 12).toFixed(1)}" text-anchor="middle" font-size="3.2" font-weight="700" fill="${strokeMain}">1" × 1"</text>
+  <text x="${(calX + 12.7).toFixed(1)}" y="${(calY + 16).toFixed(1)}" text-anchor="middle" font-size="2.6" fill="#475569">25.4 mm</text>
+  <text x="${(calX + 12.7).toFixed(1)}" y="${(calY + 30).toFixed(1)}" text-anchor="middle" font-size="2.7" font-weight="700" fill="${strokeMain}">CHECK SCALE</text>
+</svg>`;
+}
+
+function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 }) {
+  const upperY = legH - apronH * 0.5;
+  const fm = new FrameModel();
+  const nodes = [
+    ['BL0', -fx, 0, -fz], ['BR0', fx, 0, -fz], ['FR0', fx, 0, fz], ['FL0', -fx, 0, fz],
+    ['BL1', -fx, SHELF_Y, -fz], ['BR1', fx, SHELF_Y, -fz], ['FR1', fx, SHELF_Y, fz], ['FL1', -fx, SHELF_Y, fz],
+    ['BL2', -fx, upperY, -fz], ['BR2', fx, upperY, -fz], ['FR2', fx, upperY, fz], ['FL2', -fx, upperY, fz],
+    ['MB2', 0, upperY, -fz], ['MF2', 0, upperY, fz],
+  ];
+  for (const [id, x, y, z] of nodes) fm.addNode(id, x, y, z);
+  fm.defSupport('BL0', true, true, true, false, false, false);
+  fm.defSupport('BR0', true, true, true, false, false, false);
+  fm.defSupport('FR0', true, true, true, false, false, false);
+  fm.defSupport('FL0', true, true, true, false, false, false);
+
+  fm.addMaterial('Fir', 'douglas_fir');
+  fm.addSection('S4x4', 'lumber_4x4')
+    .addSection('S2x4', 'lumber_2x4')
+    .addSection('SUpper', use2x6 ? 'lumber_2x6' : 'lumber_2x4');
+
+  // Legs
+  fm.addMember('L1a', 'BL0', 'BL1', 'Fir', 'S4x4').addMember('L1b', 'BL1', 'BL2', 'Fir', 'S4x4');
+  fm.addMember('L2a', 'BR0', 'BR1', 'Fir', 'S4x4').addMember('L2b', 'BR1', 'BR2', 'Fir', 'S4x4');
+  fm.addMember('L3a', 'FR0', 'FR1', 'Fir', 'S4x4').addMember('L3b', 'FR1', 'FR2', 'Fir', 'S4x4');
+  fm.addMember('L4a', 'FL0', 'FL1', 'Fir', 'S4x4').addMember('L4b', 'FL1', 'FL2', 'Fir', 'S4x4');
+  // Lower stretchers
+  fm.addMember('SB', 'BL1', 'BR1', 'Fir', 'S2x4').addMember('SF', 'FL1', 'FR1', 'Fir', 'S2x4');
+  fm.addMember('SL', 'BL1', 'FL1', 'Fir', 'S2x4').addMember('SR', 'BR1', 'FR1', 'Fir', 'S2x4');
+  // Upper aprons + center cross tie
+  fm.addMember('AB1', 'BL2', 'MB2', 'Fir', 'SUpper').addMember('AB2', 'MB2', 'BR2', 'Fir', 'SUpper');
+  fm.addMember('AF1', 'FL2', 'MF2', 'Fir', 'SUpper').addMember('AF2', 'MF2', 'FR2', 'Fir', 'SUpper');
+  fm.addMember('AL', 'BL2', 'FL2', 'Fir', 'SUpper').addMember('AR', 'BR2', 'FR2', 'Fir', 'SUpper');
+  fm.addMember('CM', 'MB2', 'MF2', 'Fir', 'SUpper');
+
+  const wTop = -(loadN * 0.45) / (fx * 2);
+  fm.addMemberDistLoad('AB1', 'FY', wTop, wTop, 0, null, 'Live');
+  fm.addMemberDistLoad('AB2', 'FY', wTop, wTop, 0, null, 'Live');
+  fm.addMemberDistLoad('AF1', 'FY', wTop, wTop, 0, null, 'Live');
+  fm.addMemberDistLoad('AF2', 'FY', wTop, wTop, 0, null, 'Live');
+  fm.addNodalLoad('MF2', 'FY', -loadN * 0.10, 'Live');
+  fm.addNodalLoad('FL2', 'FX', rackN * 0.5, 'Rack');
+  fm.addNodalLoad('BL2', 'FX', rackN * 0.5, 'Rack');
+
+  const fea = fm.solve({ Live: 1.0, Rack: 1.0 }, 11);
+  const jointRes = fea.ok
+    ? fm.checkJoints(fea, [
+      {
+        label: 'AF1 -> L4b (3/8" carriage)',
+        member: 'AF1',
+        end: 'i',
+        connectedMember: 'L4b',
+        type: 'lag_bolt',
+        fastener: 'sae_3_8',
+        count: 2,
+        embedMm: 85,
+        spacingMm: apronH * 0.48,
+        woodMat: 'douglas_fir',
+      },
+      {
+        label: 'AB1 -> L1b (3/8" carriage)',
+        member: 'AB1',
+        end: 'i',
+        connectedMember: 'L1b',
+        type: 'lag_bolt',
+        fastener: 'sae_3_8',
+        count: 2,
+        embedMm: 85,
+        spacingMm: apronH * 0.48,
+        woodMat: 'douglas_fir',
+      },
+    ])
+    : { summary: { minJointSF: 0 }, diagnostics: [], joints: [] };
+  return { fea, jointRes };
+}
+
+async function build(forge, rawParams = {}) {
+  const { Solid, CrossSection, FrameModel, optimizeCutList, nestSheets } = forge;
+  const p = { ...meta.defaults, ...rawParams };
+  const lengthIn = Math.max(48, Math.min(96, Number(p.lengthIn) || 60));
+  const depthIn = Math.max(20, Math.min(36, Number(p.depthIn) || 24));
+  const heightIn = Math.max(30, Math.min(38, Number(p.heightIn) || 34));
+  const loadLbf = Math.max(200, Math.min(1000, Number(p.loadLbf) || 400));
+  const rackingLbf = Math.max(50, Math.min(300, Number(p.rackingLbf) || 100));
+  const apronStockReq = p.apronStock === '2x4' || p.apronStock === '2x6' ? p.apronStock : 'auto';
+  const hasVise = Boolean(p.includeVise);
+  const includeDogHoles = Boolean(p.includeDogHoles);
+  const units = p.units || 'in_frac';
+
+  const L = lengthIn * IN;
+  const D = depthIn * IN;
+  const H = heightIn * IN;
+  const loadN = loadLbf * LBF_TO_N;
+  const rackN = rackingLbf * LBF_TO_N;
+
+  const topT = PLY_T * 2 + 2 * GAP;
+  const legH = H - topT;
+  const fx = L * 0.5 - OVERHANG - LEG_W * 0.5;
+  const fz = D * 0.5 - OVERHANG - LEG_W * 0.5;
+  const frameW = 2 * fx + LEG_W;
+  const frameD = 2 * fz + LEG_W;
+  const limitDefl = (fx * 2) / 360;
+
+  // ── 1. REAL 3D FEA FIRST (drives Auto 2x4 -> 2x6 apron sizing!) ──
+  let use2x6 = apronStockReq === '2x6';
+  let autoUpgraded2x6 = false;
+  let { fea, jointRes } = solveBenchFea(FrameModel, {
+    fx, fz, legH, apronH: use2x6 ? H_2X6 : H_2X4, loadN, rackN, use2x6,
+  });
+  if (
+    apronStockReq === 'auto'
+    && (!fea.ok || (fea.summary?.maxDisp ?? 999) > limitDefl || (fea.summary?.minSafetyFactor ?? 0) < 2.0 || (jointRes.summary?.minJointSF ?? 0) < 1.5)
+  ) {
+    use2x6 = true;
+    autoUpgraded2x6 = true;
+    ({ fea, jointRes } = solveBenchFea(FrameModel, {
+      fx, fz, legH, apronH: H_2X6, loadN, rackN, use2x6: true,
+    }));
+  }
+  const apronH = use2x6 ? H_2X6 : H_2X4;
+  const apronSecLabel = use2x6 ? '2x6' : '2x4';
+  const upperY = legH - apronH * 0.5;
+
+  // ── 2. MATERIALS & ASSEMBLY ──
+  const firLegMat = { color: [0.71, 0.51, 0.30], roughness: 0.75, metalness: 0.0, material: 'Douglas Fir 4×4' };
+  const firApronMat = { color: [0.77, 0.58, 0.36], roughness: 0.72, metalness: 0.0, material: `Douglas Fir ${apronSecLabel}` };
+  const birchMat = { color: [0.85, 0.74, 0.55], roughness: 0.58, metalness: 0.0, material: 'Baltic Birch Ply' };
+  const birchSubMat = { color: [0.79, 0.67, 0.48], roughness: 0.62, metalness: 0.0, material: 'Baltic Birch Ply' };
+  const mapleMat = { color: [0.82, 0.71, 0.54], roughness: 0.54, metalness: 0.0, material: 'Hard Maple' };
+  const steelMat = { color: [0.72, 0.75, 0.79], roughness: 0.34, metalness: 0.88, material: 'Zinc-Plated Steel' };
+  const viseIronMat = { color: [0.18, 0.30, 0.46], roughness: 0.48, metalness: 0.75, material: 'Cast Iron' };
+
+  const asm = forge.assembly({ title: 'Heavy Workshop Workbench', domain: 'workshop_workbench' });
+  const parts = [];
+  const grainAxes = {};
+  const addPart = (solid, grainAxis = 'x') => {
+    asm.add(solid);
+    parts.push(solid);
+    grainAxes[solid.name] = grainAxis;
+  };
+
+  // ── 3. HALF-LAP NOTCHED 4×4 LEGS (A) ──
+  const legSpecs = [
+    ['LEG_FL', -fx, fz, false],
+    ['LEG_FR', fx, fz, false],
+    ['LEG_BL', -fx, -fz, true],
+    ['LEG_BR', fx, -fz, true],
+  ];
+  for (const [name, x, z, isBack] of legSpecs) {
+    addPart(buildNotchedLeg(CrossSection, legH, apronH, H_2X4, { name, ...firLegMat }, isBack).translate(x, 0, z), 'y');
+  }
+
+  // ── 4. UPPER LONG APRONS (B) & LOWER LONG STRETCHERS (D) ──
+  const apronZOff = fz + LEG_W * 0.5 - APRON_T * 0.5;
+  addPart(Solid.box(frameW, apronH, APRON_T, true, { name: 'APRON_UF', ...firApronMat }).translate(0, upperY, apronZOff), 'x');
+  addPart(Solid.box(frameW, apronH, APRON_T, true, { name: 'APRON_UB', ...firApronMat }).translate(0, upperY, -apronZOff), 'x');
+  addPart(Solid.box(frameW, H_2X4, APRON_T, true, { name: 'APRON_LF', ...firApronMat }).translate(0, SHELF_Y, apronZOff), 'x');
+  addPart(Solid.box(frameW, H_2X4, APRON_T, true, { name: 'APRON_LB', ...firApronMat }).translate(0, SHELF_Y, -apronZOff), 'x');
+
+  // ── 5. END STRETCHERS (C upper, E lower) ──
+  const shortSpan = frameD - 2 * LEG_W - 2 * GAP;
+  addPart(Solid.box(APRON_T, apronH, shortSpan, true, { name: 'STRETCH_UL', ...firApronMat }).translate(-fx, upperY, 0), 'z');
+  addPart(Solid.box(APRON_T, apronH, shortSpan, true, { name: 'STRETCH_UR', ...firApronMat }).translate(fx, upperY, 0), 'z');
+  addPart(Solid.box(APRON_T, H_2X4, shortSpan, true, { name: 'STRETCH_LL', ...firApronMat }).translate(-fx, SHELF_Y, 0), 'z');
+  addPart(Solid.box(APRON_T, H_2X4, shortSpan, true, { name: 'STRETCH_LR', ...firApronMat }).translate(fx, SHELF_Y, 0), 'z');
+
+  // ── 6. UPPER CROSS-BEARERS (F) ──
+  const bearerLen = frameD - 2 * APRON_T - 2 * GAP;
+  const bearerXs = lengthIn >= 72 ? [-fx * 0.44, 0, fx * 0.44] : [-fx * 0.34, fx * 0.34];
+  const bearerNames = [];
+  bearerXs.forEach((bx, idx) => {
+    const name = `BEARER_${idx + 1}`;
+    bearerNames.push(name);
+    addPart(Solid.box(APRON_T, apronH, bearerLen, true, { name, ...firApronMat }).translate(bx, upperY, 0), 'z');
+  });
+
+  // ── 7. 16× VISIBLE 3/8" CARRIAGE BOLTS + WASHERS/NUTS (CB) ──
+  const boltNames = [];
+  let boltIdx = 1;
+  const outerApronZ = fz + LEG_W * 0.5;
+  const innerLegZ = fz - LEG_W * 0.5;
+  const bands = [
+    { y: upperY, off: apronH * 0.24 },
+    { y: SHELF_Y, off: H_2X4 * 0.24 },
+  ];
+  for (const [, lx, , isBack] of legSpecs) {
+    const sgn = isBack ? -1 : 1;
+    for (const band of bands) {
+      for (const dy of [-band.off, band.off]) {
+        const bName = `BOLT_${boltIdx++}`;
+        boltNames.push(bName);
+        const head = Solid.cylinder(5.5, 10.5, 10.5, 16, true).rotateX(90)
+          .translate(lx, band.y + dy, sgn * (outerApronZ + 3.1));
+        const nut = Solid.cylinder(8.0, 9.2, 9.2, 6, true).rotateX(90)
+          .translate(lx, band.y + dy, sgn * (innerLegZ - 4.35));
+        addPart(Solid.merge([head, nut]).withMeta({ name: bName, ...steelMat, role: 'cots' }), 'none');
+      }
+    }
+  }
+
+  // ── 8. CORNER-NOTCHED 3/4" BALTIC BIRCH LOWER SHELF (G) ──
+  const shelfW = frameW - 2.0;
+  const shelfD = frameD - 2.0;
+  const notchS = LEG_W + 2.0;
+  const shelfCS = CrossSection.rect(shelfW, shelfD, true)
+    .subtract(CrossSection.rect(notchS, notchS, true).translate(-fx, -fz))
+    .subtract(CrossSection.rect(notchS, notchS, true).translate(fx, -fz))
+    .subtract(CrossSection.rect(notchS, notchS, true).translate(-fx, fz))
+    .subtract(CrossSection.rect(notchS, notchS, true).translate(fx, fz));
+  const shelfBotY = SHELF_Y + H_2X4 * 0.5 + GAP;
+  addPart(shelfCS.extrude(PLY_T).translate(0, shelfBotY, 0).withMeta({ name: 'SHELF_LOW', ...birchSubMat }), 'x');
+
+  // ── 9. DOUBLE-LAMINATED 1-1/2" BALTIC BIRCH BENCHTOP (H) + DOG HOLES ──
+  const coreL = L - 2 * EDGE_T - 2 * GAP;
+  const coreD = D - 2 * EDGE_T - 2 * GAP;
+  const dogHoleXs = [];
+  const dogZ = fz + LEG_W * 0.5 + 22.0; // Centered cleanly in front overhang (12.5mm clear of apron & edge band)
+  if (includeDogHoles) {
+    const maxDogX = coreL * 0.5 - 90;
+    const countHalf = Math.floor(maxDogX / 152.4);
+    for (let i = -countHalf; i <= countHalf; i++) {
+      dogHoleXs.push(i * 152.4);
+    }
+  }
+  let topCS = CrossSection.rect(coreL, coreD, true);
+  for (const dx of dogHoleXs) {
+    // 2D y = -world z
+    topCS = topCS.subtract(CrossSection.circle(9.525, 20).translate(dx, -dogZ));
+  }
+  const topLowerY = legH + GAP;
+  const topUpperY = topLowerY + PLY_T + GAP;
+  addPart(topCS.extrude(PLY_T).translate(0, topLowerY, 0).withMeta({ name: 'TOP_LOWER', ...birchSubMat }), 'x');
+  addPart(topCS.extrude(PLY_T).translate(0, topUpperY, 0).withMeta({ name: 'TOP_UPPER', ...birchMat }), 'x');
+
+  // ── 10. HARDWOOD MAPLE EDGE-BANDING (I) ──
+  const edgeMidY = legH + topT * 0.5;
+  addPart(Solid.box(L, topT, EDGE_T, true, { name: 'EDGE_F', ...mapleMat }).translate(0, edgeMidY, D * 0.5 - EDGE_T * 0.5), 'x');
+  addPart(Solid.box(L, topT, EDGE_T, true, { name: 'EDGE_B', ...mapleMat }).translate(0, edgeMidY, -D * 0.5 + EDGE_T * 0.5), 'x');
+  const sideEdgeLen = D - 2 * EDGE_T - 2 * GAP;
+  addPart(Solid.box(EDGE_T, topT, sideEdgeLen, true, { name: 'EDGE_L', ...mapleMat }).translate(-L * 0.5 + EDGE_T * 0.5, edgeMidY, 0), 'z');
+  addPart(Solid.box(EDGE_T, topT, sideEdgeLen, true, { name: 'EDGE_R', ...mapleMat }).translate(L * 0.5 - EDGE_T * 0.5, edgeMidY, 0), 'z');
+
+  // ── 11. OPTIONAL SLIDING FRONT WOODWORKING VISE (VS) ──
+  const viseSolids = [];
+  const viseX = -fx * 0.42;
+  const viseW = Math.min(200, Math.max(150, frameW * 0.16));
+  const viseH = Math.min(82, apronH - 8);
+  const viseY = upperY;
+  const viseBaseZ = outerApronZ + 0.6;
+  const rodSpan = viseW * 0.34;
+  if (hasVise) {
+    // Fixed cast-iron mount plate flush against front apron (+Z), clear of overhang above
+    addPart(Solid.box(viseW, viseH, 12, true, { name: 'VISE_MOUNT', ...viseIronMat, role: 'cots' }).translate(viseX, viseY, viseBaseZ + 6), 'none');
+    // Sliding rods + central acme screw spanning cleanly between mount plate and maple jaw cheek (0.25 mm clearance)
+    const jawZ = viseBaseZ + 12 + 34; // 34 mm closed throat gap
+    const rodLen = 33.5;
+    const rodCenterZ = viseBaseZ + 12 + 0.25 + rodLen * 0.5;
+    addPart(Solid.cylinder(rodLen, 7.5, 7.5, 16, true).rotateX(90).translate(viseX - rodSpan, viseY, rodCenterZ).withMeta({ name: 'VISE_ROD_L', ...steelMat, role: 'cots' }), 'none');
+    addPart(Solid.cylinder(rodLen, 7.5, 7.5, 16, true).rotateX(90).translate(viseX + rodSpan, viseY, rodCenterZ).withMeta({ name: 'VISE_ROD_R', ...steelMat, role: 'cots' }), 'none');
+    addPart(Solid.cylinder(rodLen, 10.5, 10.5, 16, true).rotateX(90).translate(viseX, viseY, rodCenterZ).withMeta({ name: 'VISE_SCREW', ...steelMat, role: 'cots' }), 'none');
+    // Maple wood liner cheek on inner side of moving jaw
+    addPart(Solid.box(viseW + 24, viseH + 6, 18, true, { name: 'VISE_CHEEK', ...mapleMat, role: 'cots' }).translate(viseX, viseY, jawZ + 9), 'x');
+    // Moving cast-iron jaw
+    const jawFrontZ = jawZ + 18 + 16.5;
+    addPart(Solid.box(viseW, viseH, 16, true, { name: 'VISE_JAW', ...viseIronMat, role: 'cots' }).translate(viseX, viseY, jawZ + 18 + 8.5), 'none');
+    // Sliding T-handle bar + collar hub seated 0.25 mm proud of jaw face
+    const hub = Solid.cylinder(15, 14, 14, 16, true).rotateX(90).translate(viseX, viseY, jawFrontZ + 0.25 + 7.5);
+    const bar = Solid.cylinder(150, 6.2, 6.2, 16, true).rotateZ(90).translate(viseX, viseY, jawFrontZ + 0.25 + 15);
+    addPart(Solid.merge([hub, bar]).withMeta({ name: 'VISE_HANDLE', ...steelMat, role: 'cots' }), 'none');
+    viseSolids.push('VISE_MOUNT', 'VISE_ROD_L', 'VISE_ROD_R', 'VISE_SCREW', 'VISE_CHEEK', 'VISE_JAW', 'VISE_HANDLE');
+  }
+
+  // ── 12. 1D LUMBER CUT-LIST & 2D 4'×8' BALTIC BIRCH SHEET NEST ──
+  const lumberItems = [
+    { label: '[A] 4×4 Notched Legs', length: Math.round(legH), section: '4x4', qty: 4 },
+    { label: `[B] Upper Long Aprons`, length: Math.round(frameW), section: apronSecLabel, qty: 2 },
+    { label: `[C] Upper End Stretchers`, length: Math.round(shortSpan), section: apronSecLabel, qty: 2 },
+    { label: `[F] Upper Cross-Bearers`, length: Math.round(bearerLen), section: apronSecLabel, qty: bearerXs.length },
+    { label: '[D] Lower Long Stretchers', length: Math.round(frameW), section: '2x4', qty: 2 },
+    { label: '[E] Lower End Stretchers', length: Math.round(shortSpan), section: '2x4', qty: 2 },
+    { label: '[I] Front/Back Maple Band', length: Math.round(L), section: '1x2', qty: 2 },
+    { label: '[I] End Maple Band', length: Math.round(sideEdgeLen), section: '1x2', qty: 2 },
+  ];
+  const cutsBySecRaw = {};
+  const expandedCuts = [];
+  for (const c of lumberItems) {
+    if (!cutsBySecRaw[c.section]) cutsBySecRaw[c.section] = [];
+    for (let i = 0; i < c.qty; i++) {
+      const item = { label: c.label, length: c.length, section: c.section, miterStart: 0, miterEnd: 0 };
+      cutsBySecRaw[c.section].push(item);
+      expandedCuts.push(item);
+    }
+  }
+  const stockLenForSec = (items) => {
+    const maxLen = Math.max(...items.map((x) => x.length));
+    return maxLen > 2400 ? 3048 : 2438.4; // Auto 10 ft stock when 96" cut + 1" trim exceeds 8 ft
+  };
+  const cutListsBySection = {};
+  for (const [sec, items] of Object.entries(cutsBySecRaw)) {
+    cutListsBySection[sec] = optimizeCutList(items, stockLenForSec(items), 3.175, { endTrim: 25.4 });
+  }
+  const has10ftStock = expandedCuts.some((x) => x.length > 2400);
+  const cutList = optimizeCutList(expandedCuts, has10ftStock ? 3048 : 2438.4, 3.175, { endTrim: 25.4 });
+  const cutListSvg = renderCutListSVG({ cutListsBySection }, {
+    title: `Heavy Workshop Workbench — ${has10ftStock ? '8–10 ft' : '8 ft'} Lumber Cut-List (1" end trim)`,
+    units,
+    fractionDenom: 16,
+    theme: 'dark',
+  });
+
+  const sheetParts = [
+    { name: '[H] Benchtop Core Ply (×2)', width: Math.round(coreL), height: Math.round(coreD), qty: 2 },
+    { name: '[G] Lower Shelf (notched)', width: Math.round(shelfW), height: Math.round(shelfD), qty: 1 },
+  ];
+  const sheetNest = nestSheets(sheetParts, 2438.4, 1219.2, 3.175);
+  const sheetNestSvg = renderSheetNestSVG(sheetNest, {
+    title: '3/4" Baltic Birch Full-Sheet Nest (4\' × 8\')',
+    units,
+    fractionDenom: 16,
+    theme: 'dark',
+  });
+
+  const templateSvg = buildDrillTemplateSvg({ apronH, is2x6: use2x6, includeDogHoles, units });
+
+  // ── 13. PART DIRECTORY (A..I + CB, VS) ──
+  const partDirectory = {
+    A: {
+      key: 'A', name: 'Half-Lap Notched Legs', group: 'Base Frame', qty: 4,
+      dimsMm: { t: LEG_W, w: LEG_W, l: legH }, dimsLabel: fmtDims3(LEG_W, LEG_W, legH, units),
+      material: 'Douglas Fir 4×4', grainAxis: 'y', jointFixity: 'bolted',
+      solidNames: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'], stockSourceId: 'stk_4x4', cutLabels: ['[A] 4×4 Notched Legs'],
+      notes: `Cut two 1-1/2" deep half-lap notches on the outer face: ${fmtMm(apronH, units)} upper + 3-1/2" lower.`,
+    },
+    B: {
+      key: 'B', name: `Upper Long Aprons (${apronSecLabel})`, group: 'Base Frame', qty: 2,
+      dimsMm: { t: APRON_T, w: apronH, l: frameW }, dimsLabel: fmtDims3(APRON_T, apronH, frameW, units),
+      material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'x', jointFixity: 'bolted',
+      solidNames: ['APRON_UF', 'APRON_UB'], stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[B] Upper Long Aprons'],
+      notes: autoUpgraded2x6 ? 'Auto-upgraded to 2×6 to satisfy L/360 stiffness target!' : 'Rests directly on lower shelf of upper half-lap notch.',
+    },
+    C: {
+      key: 'C', name: `Upper End Stretchers (${apronSecLabel})`, group: 'Base Frame', qty: 2,
+      dimsMm: { t: APRON_T, w: apronH, l: shortSpan }, dimsLabel: fmtDims3(APRON_T, apronH, shortSpan, units),
+      material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'z', jointFixity: 'glued',
+      solidNames: ['STRETCH_UL', 'STRETCH_UR'], stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[C] Upper End Stretchers'],
+      notes: 'Flush inside end legs; pocket-screwed or lag-bolted into 4×4 leg faces.',
+    },
+    D: {
+      key: 'D', name: 'Lower Long Stretchers (2×4)', group: 'Base Frame', qty: 2,
+      dimsMm: { t: APRON_T, w: H_2X4, l: frameW }, dimsLabel: fmtDims3(APRON_T, H_2X4, frameW, units),
+      material: 'Douglas Fir 2×4', grainAxis: 'x', jointFixity: 'bolted',
+      solidNames: ['APRON_LF', 'APRON_LB'], stockSourceId: 'stk_2x4', cutLabels: ['[D] Lower Long Stretchers'],
+      notes: 'Locks bottom frame against racking & carries lower birch shelf [G].',
+    },
+    E: {
+      key: 'E', name: 'Lower End Stretchers (2×4)', group: 'Base Frame', qty: 2,
+      dimsMm: { t: APRON_T, w: H_2X4, l: shortSpan }, dimsLabel: fmtDims3(APRON_T, H_2X4, shortSpan, units),
+      material: 'Douglas Fir 2×4', grainAxis: 'z', jointFixity: 'glued',
+      solidNames: ['STRETCH_LL', 'STRETCH_LR'], stockSourceId: 'stk_2x4', cutLabels: ['[E] Lower End Stretchers'],
+      notes: 'Supports edges of lower Baltic Birch shelf [G].',
+    },
+    F: {
+      key: 'F', name: `Upper Cross-Bearers (${apronSecLabel})`, group: 'Base Frame', qty: bearerXs.length,
+      dimsMm: { t: APRON_T, w: apronH, l: bearerLen }, dimsLabel: fmtDims3(APRON_T, apronH, bearerLen, units),
+      material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'z', jointFixity: 'fastened',
+      solidNames: bearerNames, stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[F] Upper Cross-Bearers'],
+      notes: 'Eliminates hammering bounce under center of laminated benchtop.',
+    },
+    G: {
+      key: 'G', name: 'Corner-Notched Lower Shelf', group: 'Top & Shelf', qty: 1,
+      dimsMm: { t: PLY_T, w: shelfD, l: shelfW }, dimsLabel: fmtDims3(PLY_T, shelfD, shelfW, units),
+      material: '3/4" Baltic Birch', grainAxis: 'x', jointFixity: 'fastened',
+      solidNames: ['SHELF_LOW'], stockSourceId: 'stk_ply', cutLabels: ['[G] Lower Shelf (notched)'],
+      notes: 'Notch all 4 corners 3-1/2" × 3-1/2" to wrap tightly around legs [A].',
+    },
+    H: {
+      key: 'H', name: 'Laminated Benchtop Core (×2)', group: 'Top & Shelf', qty: 2,
+      dimsMm: { t: PLY_T * 2, w: coreD, l: coreL }, dimsLabel: fmtDims3(PLY_T * 2, coreD, coreL, units),
+      material: '3/4" Baltic Birch (×2)', grainAxis: 'x', jointFixity: 'glued',
+      solidNames: ['TOP_LOWER', 'TOP_UPPER'], stockSourceId: 'stk_ply', cutLabels: ['[H] Benchtop Core Ply (×2)'],
+      notes: includeDogHoles ? `${dogHoleXs.length}× Ø 3/4" bench dog holes at 6" o.c. in front overhang.` : 'Face-glued double 3/4" Baltic Birch (1-1/2" total slab).',
+    },
+    I: {
+      key: 'I', name: 'Maple Edge-Banding (1×2)', group: 'Top & Shelf', qty: 4,
+      dimsMm: { t: EDGE_T, w: topT, l: L }, dimsLabel: fmtDims3(EDGE_T, topT, L, units),
+      material: 'Hard Maple', grainAxis: 'x', jointFixity: 'glued',
+      solidNames: ['EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'], stockSourceId: 'stk_maple', cutLabels: ['[I] Front/Back Maple Band', '[I] End Maple Band'],
+      notes: 'Protects plywood edges from dents & gives flush clamping face.',
+    },
+    CB: {
+      key: 'CB', name: '3/8" × 5" Carriage Bolts & Nuts', group: 'Hardware', qty: 16,
+      dimsMm: { t: 9.5, w: 20, l: 127 }, dimsLabel: '16× 3/8"-16 UNC',
+      material: 'Zinc-Plated Steel', grainAxis: 'none', jointFixity: 'bolted',
+      solidNames: boltNames, stockSourceId: 'cots_hw', cutLabels: [],
+      notes: '2 bolts per half-lap joint. Use 1:1 printable template for exact spacing.',
+    },
+  };
+  if (hasVise) {
+    partDirectory.VS = {
+      key: 'VS', name: 'Front Woodworking Vise', group: 'Hardware', qty: 1,
+      dimsMm: { t: 110, w: viseH, l: viseW }, dimsLabel: `${fmtMm(viseW, units)} jaw · 5" travel`,
+      material: 'Cast Iron + Maple', grainAxis: 'none', jointFixity: 'bolted',
+      solidNames: viseSolids, stockSourceId: 'cots_vise', cutLabels: [],
+      notes: 'Mounted flush on front apron [B] with replaceable maple jaw cheek.',
+    };
+  }
+
+  // ── 14. DYNAMIC TRAJECTORIES & BUILD PLAN (13 / 12 steps) ──
+  const boltTraj = [
+    { from: [-fx, upperY + apronH * 0.24, outerApronZ + 70], to: [-fx, upperY + apronH * 0.24, outerApronZ + 2], color: '#38bdf8', label: '3/8" bolt' },
+    { from: [-fx, upperY - apronH * 0.24, outerApronZ + 70], to: [-fx, upperY - apronH * 0.24, outerApronZ + 2], color: '#38bdf8' },
+    { from: [fx, upperY + apronH * 0.24, outerApronZ + 70], to: [fx, upperY + apronH * 0.24, outerApronZ + 2], color: '#38bdf8' },
+    { from: [fx, upperY - apronH * 0.24, outerApronZ + 70], to: [fx, upperY - apronH * 0.24, outerApronZ + 2], color: '#38bdf8' },
+  ];
+  const lowerBoltTraj = [
+    { from: [-fx, SHELF_Y + H_2X4 * 0.24, outerApronZ + 70], to: [-fx, SHELF_Y + H_2X4 * 0.24, outerApronZ + 2], color: '#38bdf8' },
+    { from: [fx, SHELF_Y - H_2X4 * 0.24, outerApronZ + 70], to: [fx, SHELF_Y - H_2X4 * 0.24, outerApronZ + 2], color: '#38bdf8' },
+  ];
+  const bearerTraj = bearerXs.map((bx) => ({
+    from: [bx, upperY + 95, 0], to: [bx, upperY + apronH * 0.5, 0], color: '#f59e0b',
+  }));
+
+  const steps = [
+    {
+      id: 'mill_cut_legs',
+      phase: 'mill_cut',
+      title: 'Select Straight 4×4 Stock & Cut Legs [A]',
+      summary: `Crosscut 4 straight, dry 4×4 Douglas Fir legs to exactly ${fmtMm(legH, units)} so all feet sit dead flat.`,
+      instructions: [
+        'Pick clear, kiln-dried 4×4 timbers with minimal twist or checks; joint/plane flat if warped.',
+        `Gang-cut all 4 legs [A] to ${fmtMm(legH, units)} with a stop block so they match to 1/32".`,
+        'Label front-left (FL), front-right (FR), back-left (BL), and back-right (BR) faces clearly.',
+      ],
+      activePartKeys: ['A'],
+      activeSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
+      approachVectors: { LEG_FL: [-60, 120, 60], LEG_FR: [60, 120, 60], LEG_BL: [-60, 120, -60], LEG_BR: [60, 120, -60] },
+      toolsUsed: ['Miter saw', 'Stop block', 'Carpenter pencil'],
+      fastenersUsed: [],
+      tip: 'Cut 1/2" off each factory end first — hardware-store ends are rarely square.',
+      videoDurationSec: 2.6,
+      camera: { yawDeg: 38, pitchDeg: 22, distScale: 1.05, focus: [0, legH * 0.45, 0] },
+    },
+    {
+      id: 'cut_half_lap_notches',
+      phase: 'machine_joinery',
+      title: 'Cut Half-Lap Notches in All 4 Legs [A]',
+      summary: `Dado 1-1/2" deep half-lap pockets at top (${fmtMm(apronH, units)}) and lower stretcher (3-1/2") so aprons bear on solid wood.`,
+      instructions: [
+        `Set table saw dado stack (or circular saw kerfs + chisel) to 1-1/2" depth — test fit an apron offcut first!`,
+        `Cut the upper half-lap notch ${fmtMm(apronH, units)} tall at the top outer face of each leg.`,
+        `Cut the lower notch 3-1/2" tall centered at ${fmtMm(SHELF_Y, units)} from the floor.`,
+      ],
+      activePartKeys: ['A'],
+      activeSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
+      spacerGuides: [
+        { pos: [-fx, upperY, fz + LEG_W * 0.5 - APRON_T * 0.5], size: [LEG_W + 4, apronH, APRON_T], label: 'Upper notch' },
+        { pos: [fx, SHELF_Y, fz + LEG_W * 0.5 - APRON_T * 0.5], size: [LEG_W + 4, H_2X4, APRON_T], label: 'Lower notch' },
+      ],
+      toolsUsed: ['Table saw w/ dado stack', 'OR Circular saw + sharp chisel', 'Block plane'],
+      fastenersUsed: [],
+      tip: 'A snug half-lap transfers vertical hammering loads directly into wood-on-wood shoulders instead of bolt shear.',
+      videoDurationSec: 3.0,
+      camera: { yawDeg: 28, pitchDeg: 20, distScale: 0.96, focus: [-fx * 0.5, legH * 0.62, fz * 0.6] },
+    },
+    {
+      id: 'assemble_end_frames',
+      phase: 'subassembly',
+      title: 'Build Left & Right End Frames [C, E]',
+      summary: `Join front and back legs with upper [C] (${apronSecLabel}) and lower [E] (2×4) end stretchers.`,
+      instructions: [
+        `Cut upper end stretchers [C] and lower end stretchers [E] to ${fmtMm(shortSpan, units)}.`,
+        'Glue and clamp squarely between paired FL/BL and FR/BR legs; reinforce from inside with 2-1/2" structural screws.',
+        'Check both end frames stand dead plumb on a flat floor before adding long aprons.',
+      ],
+      activePartKeys: ['C', 'E'],
+      activeSolids: ['STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR'],
+      approachVectors: { STRETCH_UL: [-120, 0, 0], STRETCH_LL: [-120, 0, 0], STRETCH_UR: [120, 0, 0], STRETCH_LR: [120, 0, 0] },
+      toolsUsed: ['Parallel clamps', 'Framing square', 'Driver w/ T25 bit'],
+      fastenersUsed: [{ qty: 16, spec: '2-1/2" structural screws (hidden inside)', joint: '[C, E] → [A]' }],
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 58, pitchDeg: 20, distScale: 1.02, focus: [0, legH * 0.45, 0] },
+    },
+    {
+      id: 'bolt_upper_aprons',
+      phase: 'carcase',
+      title: `Bolt Upper Long Aprons [B] (${apronSecLabel})`,
+      summary: 'Seat upper long aprons into top half-lap notches and clamp rigid with 3/8" × 5" carriage bolts.',
+      instructions: [
+        `Crosscut both upper aprons [B] to full frame width ${fmtMm(frameW, units)}.`,
+        'Use the 1:1 Drill Template under Cuts & Templates to drill two 3/8" through-holes per corner joint.',
+        'Seat carriage bolt heads flush outside, snug washers + nuts inside (re-tighten after 1 week of shop acclimation).',
+      ],
+      activePartKeys: ['B', 'CB'],
+      activeSolids: ['APRON_UF', 'APRON_UB', ...boltNames],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', ...boltNames],
+      approachVectors: { APRON_UF: [0, 80, 140], APRON_UB: [0, 80, -140] },
+      trajectories: boltTraj,
+      fastenerLine: '8× upper 3/8" × 5" carriage bolts · Double-shear racking joint',
+      toolsUsed: ['Drill w/ 3/8" auger bit', '9/16" socket / wrench', 'Mallet'],
+      fastenersUsed: [{ qty: 8, spec: '3/8" × 5" carriage bolts + washers/nuts', joint: '[B] → [A] (upper)' }],
+      tip: autoUpgraded2x6
+        ? 'FEA auto-upgraded your upper aprons from 2×4 to 2×6 to keep deflection below L/360!'
+        : 'Stagger bolt height cleanly inside the half-lap so horizontal shear resists racking like a truss.',
+      videoDurationSec: 3.4,
+      camera: { yawDeg: 24, pitchDeg: 20, distScale: 0.98, focus: [0, upperY, fz * 0.4] },
+    },
+    {
+      id: 'bolt_lower_stretchers',
+      phase: 'carcase',
+      title: 'Bolt Lower Stretchers [D] & Square Frame',
+      summary: 'Lock base geometry with 2×4 lower stretchers and verify matching diagonals before tightening bolts.',
+      instructions: [
+        `Seat lower stretchers [D] (${fmtMm(frameW, units)}) into the lower half-lap notches.`,
+        'Drive remaining 8 carriage bolts snug, measure corner-to-corner diagonals, and adjust until equal within 1/16".',
+      ],
+      activePartKeys: ['D'],
+      activeSolids: ['APRON_LF', 'APRON_LB'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames],
+      approachVectors: { APRON_LF: [0, -50, 140], APRON_LB: [0, -50, -140] },
+      trajectories: lowerBoltTraj,
+      spacerGuides: [
+        { pos: [0, SHELF_Y, 0], size: [frameW - LEG_W * 2 - 40, 20, 20], label: 'Check square diagonals' },
+      ],
+      fastenerLine: '8× lower 3/8" × 5" carriage bolts · Full 16-bolt base locked',
+      toolsUsed: ['Tape measure (diagonal check)', '9/16" socket wrench'],
+      fastenersUsed: [{ qty: 8, spec: '3/8" × 5" carriage bolts + washers/nuts', joint: '[D] → [A] (lower)' }],
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 34, pitchDeg: 18, distScale: 1.04, focus: [0, SHELF_Y + 80, 0] },
+    },
+    {
+      id: 'fit_cross_bearers',
+      phase: 'carcase',
+      title: `Install ${bearerXs.length} Upper Cross-Bearers [F]`,
+      summary: `Add ${bearerXs.length} ${apronSecLabel} internal ribs flush with the top edge to kill hammering bounce.`,
+      instructions: [
+        `Crosscut ${bearerXs.length} cross-bearers [F] to ${fmtMm(bearerLen, units)}.`,
+        'Space evenly between front & back upper aprons, keep dead flush with top of legs, and drive two 3" screws through aprons at each end.',
+      ],
+      activePartKeys: ['F'],
+      activeSolids: bearerNames,
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames],
+      approachVectors: Object.fromEntries(bearerNames.map((n) => [n, [0, 130, 0]])),
+      trajectories: bearerTraj,
+      toolsUsed: ['Miter saw', 'Bar clamps', 'Driver w/ 3" screws'],
+      fastenersUsed: [{ qty: bearerXs.length * 4, spec: '#10 × 3" structural screws', joint: '[B] → [F]' }],
+      tip: 'Bearers must NOT sit proud of the aprons — check with a straightedge before setting the birch top.',
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 38, pitchDeg: 34, distScale: 1.0, focus: [0, upperY, 0] },
+    },
+    {
+      id: 'notch_lower_shelf',
+      phase: 'subassembly',
+      title: 'Notch & Drop 3/4" Birch Lower Shelf [G]',
+      summary: 'Cut four 3-1/2" corner notches in the plywood shelf so it drops flush around all four legs.',
+      instructions: [
+        `Cut lower shelf [G] to ${fmtMm(shelfW, units)} × ${fmtMm(shelfD, units)} from your 4'×8' Baltic Birch sheet nest.`,
+        'Mark and cut 3-1/2" × 3-1/2" corner notches with a jigsaw, test-drop onto lower stretchers [D, E], and tack with 1-1/2" screws.',
+      ],
+      activePartKeys: ['G'],
+      activeSolids: ['SHELF_LOW'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW'],
+      approachVectors: { SHELF_LOW: [0, 150, 0] },
+      toolsUsed: ['Track / circular saw', 'Jigsaw', 'Driver'],
+      fastenersUsed: [{ qty: 12, spec: '#8 × 1-1/2" pan screws', joint: '[G] → [D, E]' }],
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 32, pitchDeg: 28, distScale: 1.02, focus: [0, SHELF_Y + 60, 0] },
+    },
+    {
+      id: 'laminate_benchtop',
+      phase: 'subassembly',
+      title: 'Laminate Double 1-1/2" Birch Benchtop [H]',
+      summary: `Face-glue two ${fmtMm(coreL, units)} × ${fmtMm(coreD, units)} 3/4" Baltic Birch sheets into a dead-flat mass slab.`,
+      instructions: [
+        'Roll an even film of Titebond III across the bottom sheet using a short-nap roller.',
+        'Lower the second sheet aligned flush; weigh down evenly across the center with tool boxes/sandbags and clamp edges overnight.',
+      ],
+      activePartKeys: ['H'],
+      activeSolids: ['TOP_LOWER', 'TOP_UPPER'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER'],
+      approachVectors: { TOP_LOWER: [0, 120, 0], TOP_UPPER: [0, 210, 0] },
+      toolsUsed: ['Paint roller (glue)', 'Heavy ballast / clamps', 'Track saw (trim)'],
+      fastenersUsed: [],
+      tip: 'Use a couple of 1-1/4" temporary drywall screws from the UNDERSIDE near edges to stop sheets skating under clamp pressure.',
+      videoDurationSec: 3.0,
+      camera: { yawDeg: 34, pitchDeg: 32, distScale: 1.05, focus: [0, legH, 0] },
+    },
+    {
+      id: 'maple_edge_banding',
+      phase: 'subassembly',
+      title: 'Glue & Flush-Trim Maple Edge-Banding [I]',
+      summary: 'Wrap all 4 raw plywood edges in solid 3/4" Hard Maple for dent resistance and a crisp clamping lip.',
+      instructions: [
+        `Glue and clamp side maple bands [I] (${fmtMm(sideEdgeLen, units)}), then front/back bands (${fmtMm(L, units)}).`,
+        'Flush-trim top/bottom edges with a router flush-trim bit and ease top corners lightly with a 1/8" chamfer.',
+      ],
+      activePartKeys: ['I'],
+      activeSolids: ['EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+      approachVectors: { EDGE_F: [0, 0, 120], EDGE_B: [0, 0, -120], EDGE_L: [-120, 0, 0], EDGE_R: [120, 0, 0] },
+      toolsUsed: ['Bar clamps (6+)', 'Flush-trim router bit', 'Sandpaper'],
+      fastenersUsed: [],
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 28, pitchDeg: 28, distScale: 1.04, focus: [0, legH, 0] },
+    },
+    {
+      id: 'bore_dog_holes',
+      phase: 'machine_joinery',
+      title: includeDogHoles ? `Bore ${dogHoleXs.length}× Ø 3/4" Bench Dog Holes` : 'Flatten & Check Benchtop Overhang',
+      summary: includeDogHoles
+        ? `Drill straight 3/4" dog holes 6" o.c. in the front overhang clear of apron [B] & vise.`
+        : 'Optional dog holes disabled — double-check flatness across your 2-1/2" clamping overhang.',
+      instructions: includeDogHoles
+        ? [
+          'Use the 1:1 Drill Template under Cuts & Templates and mark hole centers every 6" along the front overhang.',
+          'Put scrap plywood under the exit side and drill dead plumb with a 3/4" Forstner bit (drill guide recommended!).',
+          'Lightly chamfer each hole rim so bench dogs slide cleanly without splintering top veneer.',
+        ]
+        : [
+          'Check benchtop diagonal flatness with winding sticks or a 4 ft straightedge.',
+          'Lightly break sharp bottom corners along the 2-1/2" overhang for comfortable clamping.',
+        ],
+      activePartKeys: ['H'],
+      activeSolids: ['TOP_UPPER'],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+      toolsUsed: includeDogHoles ? ['3/4" Forstner bit', 'Plumb drill guide', 'Chamfer bit'] : ['4 ft straightedge', 'Sanding block'],
+      fastenersUsed: [],
+      tip: includeDogHoles ? 'Never push hard through the exit ply — pause 1/8" early or back tightly with scrap.' : 'Toggle 3/4" Bench Dog Holes in Customize anytime.',
+      videoDurationSec: 2.8,
+      camera: { yawDeg: 22, pitchDeg: 46, distScale: 0.96, focus: [0, legH + topT, dogZ] },
+    },
+    {
+      id: 'secure_benchtop',
+      phase: 'final_assembly',
+      title: 'Fasten Benchtop From Underneath',
+      summary: 'Drive heavy washer-head screws upward through cross-bearers [F] with slotted holes for wood movement.',
+      instructions: [
+        'Center the laminated top cleanly (equal 2-1/2" clamping overhang on all 4 sides).',
+        'Pre-drill oversized slots up through cross-bearers [F] and drive 1/4" × 2-1/2" lag screws with flat washers — snug, never over-torqued.',
+      ],
+      activePartKeys: ['H', 'F'],
+      activeSolids: ['TOP_LOWER', ...bearerNames],
+      builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+      toolsUsed: ['Drill / driver', 'Flat washers', 'Square'],
+      fastenersUsed: [{ qty: bearerXs.length * 2, spec: '1/4" × 2-1/2" washer-head lag screws', joint: '[F] → [H] (underside)' }],
+      videoDurationSec: 2.6,
+      camera: { yawDeg: 146, pitchDeg: 16, distScale: 1.0, focus: [0, upperY, 0] },
+    },
+  ];
+
+  if (hasVise) {
+    steps.push({
+      id: 'mount_front_vise',
+      phase: 'hardware',
+      title: 'Mount & Test Front Woodworking Vise [VS]',
+      summary: 'Bolt the cast-iron front vise flush against apron [B] and attach a replaceable maple jaw cheek.',
+      instructions: [
+        'Shim vise baseplate flush to the front upper apron with mounting bolts (clear of the left 4×4 leg).',
+        'Attach the solid maple jaw cheek flush to the top edge of the benchtop so boards register squarely.',
+        'Lubricate acme screw lightly with paste wax and cycle full 5" opening travel to confirm zero binding.',
+      ],
+      activePartKeys: ['VS'],
+      activeSolids: viseSolids,
+      builtSolids: [...parts.map((s) => s.name)],
+      approachVectors: Object.fromEntries(viseSolids.map((n) => [n, [0, 0, 120]])),
+      testActionId: 'vise',
+      toolsUsed: ['Drill w/ 5/16" bit', 'Socket wrench', 'Paste wax'],
+      fastenersUsed: [{ qty: 4, spec: '5/16" × 2-1/2" lag bolts', joint: '[VS] → [B]' }],
+      tip: 'Line the inner maple cheek with cork or suede leather for rock-solid grip without denting softwood.',
+      videoDurationSec: 3.4,
+      camera: { yawDeg: 18, pitchDeg: 20, distScale: 0.94, focus: [viseX, viseY + 40, viseBaseZ + 60] },
+    });
+  }
+
+  steps.push({
+    id: 'finish_oil_poly',
+    phase: 'finish',
+    title: 'Sand & Seal (Danish Oil + Wipe-On Poly)',
+    summary: 'Apply a hard-wearing, non-slippery shop finish that sheds glue drips and oil stains.',
+    instructions: [
+      'Sand top and maple edges 120 → 180 grit; vacuum dust completely.',
+      'Wipe 1 coat Danish oil into top and frame (keeps wood warm and repairable; let cure 24 hrs).',
+      'Optional: add 2 thin coats satin wipe-on poly to the shelf and lower frame so dust brushes off easily.',
+    ],
+    activePartKeys: ['H', 'I'],
+    activeSolids: ['TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+    builtSolids: [...parts.map((s) => s.name)],
+    toolsUsed: ['Orbital sander (120/180)', 'Lint-free rags', 'Respirator & nitrile gloves'],
+    fastenersUsed: [],
+    safety: 'DANGER: Oil-soaked rags can spontaneously combust. Spread flat on concrete outdoors to dry OR submerge in a sealed metal can with water!',
+    videoDurationSec: 2.8,
+    camera: { yawDeg: 34, pitchDeg: 24, distScale: 1.08, focus: [0, H * 0.48, 0] },
+  });
+
+  // Shopping list & BOM dynamically tied to cut-lists
+  const n4x4 = cutListsBySection['4x4']?.sticksUsed || 2;
+  const n2xUpper = cutListsBySection[apronSecLabel]?.sticksUsed || 2;
+  const n2x4Low = apronSecLabel === '2x4' ? 0 : (cutListsBySection['2x4']?.sticksUsed || 1);
+  const n1x2 = cutListsBySection['1x2']?.sticksUsed || 2;
+  const nPly = sheetNest.sheetsUsed || 2;
+  const shoppingList = [
+    { id: 'stk_4x4', partKeys: 'A', item: '4×4 × 8\' Douglas Fir #2', qty: `${n4x4} post(s)`, estUsd: n4x4 * 16 },
+    { id: 'stk_upper', partKeys: apronSecLabel === '2x4' ? 'B, C, D, E, F' : 'B, C, F', item: `${apronSecLabel} × 8' Douglas Fir #2`, qty: `${n2xUpper} board(s)`, estUsd: n2xUpper * (use2x6 ? 9 : 6) },
+    ...(n2x4Low > 0 ? [{ id: 'stk_2x4', partKeys: 'D, E', item: '2×4 × 8\' Douglas Fir #2', qty: `${n2x4Low} board(s)`, estUsd: n2x4Low * 6 }] : []),
+    { id: 'stk_maple', partKeys: 'I', item: '1×2 × 8\' Hard Maple (S4S)', qty: `${n1x2} board(s)`, estUsd: n1x2 * 11 },
+    { id: 'stk_ply', partKeys: 'G, H', item: '3/4" Baltic Birch Ply (4\'×8\' sheet)', qty: `${nPly} sheet(s)`, estUsd: nPly * 78 },
+    { id: 'cots_hw', partKeys: 'CB', item: '3/8" × 5" Carriage Bolts + Washers/Nuts', qty: '16 sets', estUsd: 26 },
+    ...(hasVise ? [{ id: 'cots_vise', partKeys: 'VS', item: '7" Cast-Iron Front Woodworking Vise', qty: '1 unit', estUsd: 68 }] : []),
+  ];
+  const estTotalUsd = shoppingList.reduce((acc, i) => acc + (i.estUsd || 0), 0);
+
+  const report = asm.verify();
+  const dimsSummary = `${fmtMm(L, units)} W × ${fmtMm(D, units)} D × ${fmtMm(H, units)} H`;
+  const maxDispMm = fea.summary?.maxDisp ?? 0;
+  const maxVmMpa = fea.summary?.maxVmStress ?? 0;
+  const minSF = fea.summary?.minSafetyFactor ?? 0;
+  const jointSF = Number.isFinite(jointRes.summary?.minJointSF) ? jointRes.summary.minJointSF : 0;
+  const deflOk = maxDispMm <= limitDefl;
+  const sfOk = minSF >= 2.0 && jointSF >= 1.5;
+  const allOk = report.ok && fea.ok && deflOk && sfOk;
+
+  const feaPartMap = {
+    LEG_FL: ['L4a', 'L4b'],
+    LEG_FR: ['L3a', 'L3b'],
+    LEG_BL: ['L1a', 'L1b'],
+    LEG_BR: ['L2a', 'L2b'],
+    APRON_UF: ['AF1', 'AF2'],
+    APRON_UB: ['AB1', 'AB2'],
+    APRON_LF: ['SF'],
+    APRON_LB: ['SB'],
+    STRETCH_UL: ['AL'],
+    STRETCH_UR: ['AR'],
+    STRETCH_LL: ['SL'],
+    STRETCH_LR: ['SR'],
+    ...Object.fromEntries(bearerNames.map((n) => [n, ['CM']])),
+  };
+
+  const actions = [
+    ...(hasVise ? [{
+      id: 'vise',
+      label: 'Open Vise',
+      enabled: true,
+      transforms: [
+        { kind: 'translate', delta: [0, 0, 125], solids: ['VISE_CHEEK', 'VISE_JAW', 'VISE_HANDLE'] },
+        { kind: 'translate', delta: [0, 0, 62], solids: ['VISE_ROD_L', 'VISE_ROD_R', 'VISE_SCREW'] },
+      ],
+    }] : []),
+    {
+      id: 'lift_top',
+      label: 'Lift Top',
+      enabled: true,
+      transforms: [
+        { kind: 'translate', delta: [0, 220, 0], solids: ['TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'] },
+      ],
+    },
+  ];
+
+  const buildPlan = createBuildPlan({
+    project: {
+      id: meta.id,
+      title: meta.title,
+      subtitle: meta.subtitle,
+      skillLevel: 'INTERMEDIATE',
+      estBuildHours: hasVise ? '6–9 hrs' : '5–7 hrs',
+      estCostUsd: estTotalUsd,
+      overallDimsMm: { width: L, depth: D, height: H },
+      dimsSummary,
+      speciesLabel: `Douglas Fir ${apronSecLabel} + Baltic Birch`,
+      fitToItemNote: `${loadLbf} lbf load + ${rackingLbf} lbf racking · L/360 = ${limitDefl.toFixed(2)} mm${autoUpgraded2x6 ? ' · Auto-upgraded 2×4→2×6' : ''}`,
+    },
+    tools: {
+      hand: ['Framing square & tape measure', '9/16" socket wrench', 'Chisel & block plane', 'Bar / parallel clamps (6+)'],
+      power: ['Table saw (w/ dado stack) OR circular saw', 'Miter saw', 'Track saw / circular saw', 'Jigsaw', 'Cordless drill & router', 'Orbital sander'],
+      bitsAndConsumables: ['3/8" auger/brad-point bit', ...(includeDogHoles ? ['3/4" Forstner bit + drill guide'] : []), 'Titebond III wood glue (32 oz)', '120 & 180-grit sandpaper', 'Safety glasses, hearing protection & respirator'],
+    },
+    shoppingList,
+    fastenersByJoint: [
+      { qty: 16, spec: '3/8" × 5" carriage bolts + washers/nuts', joint: 'Long aprons [B, D] → 4×4 Legs [A]', note: '2 per half-lap joint (use 1:1 template)' },
+      { qty: 16, spec: '#10 × 2-1/2" structural screws', joint: 'End stretchers [C, E] → Legs [A]', note: 'Inside hidden face' },
+      { qty: bearerXs.length * 4, spec: '#10 × 3" structural screws', joint: 'Aprons [B] → Cross-bearers [F]', note: 'Flush to top edge' },
+      { qty: bearerXs.length * 2, spec: '1/4" × 2-1/2" lag screws + flat washers', joint: 'Bearers [F] → Benchtop [H]', note: 'Oversized slots for seasonal movement' },
+      { qty: 12, spec: '#8 × 1-1/2" pan screws', joint: 'Lower shelf [G] → Stretchers [D, E]' },
+      ...(hasVise ? [{ qty: 4, spec: '5/16" × 2-1/2" lag bolts', joint: 'Front vise [VS] → Apron [B]' }] : []),
+    ],
+    jigsAndSpacers: [
+      { name: '1:1 Carriage-Bolt & Dog-Hole Drill Template', usedIn: `Steps 4 & ${includeDogHoles ? 10 : 5}`, purpose: 'Exact 3/8" bolt centers + 3/4" dog hole guide with 1" check square.' },
+      { name: 'Miter Saw Stop Block', usedIn: 'Steps 1 & 6', purpose: 'Guarantees identical leg heights and cross-bearer lengths.' },
+    ],
+    finishing: {
+      recommended: [
+        'Sand top and maple edges 120 → 180 grit; blow/vacuum dust clean.',
+        'Apply 1 flood coat Danish Oil; wipe excess dry after 15 minutes and cure 24 hrs.',
+        'Optional: 2 thin coats satin wipe-on polyurethane on shelf and frame for easy sweeping.',
+      ],
+      alternate: [
+        'Raw boiled linseed oil + beeswax paste for traditional hand-plane hold (zero slick sheen).',
+        'Water-based matte Polycrylic (low odor, fast indoor dry).',
+      ],
+      safetyWarnings: [
+        'SPONTANEOUS COMBUSTION: Spread oil-soaked rags flat on concrete to dry OR seal inside a water-filled metal container!',
+        'Wear safety glasses, hearing protection, and a dust mask when routing plywood or drilling Forstner holes.',
+      ],
+    },
+    partDirectory,
+    allSolids: parts.map((s) => s.name),
+    hasDoors: false,
+    explodeSubtitle: `4×4 Half-Lap Legs · ${apronSecLabel} Aprons · 16 Carriage Bolts · Birch Top${hasVise ? ' · Front Vise' : ''}`,
+    closingNote: 'Interactive cuts, 4\'×8\' sheet nest, 1:1 bolt template & FEA heatmap ready in Studio v2',
+    actionDemoMeta: {
+      title: hasVise ? 'Open Vise & Lift Laminated Top' : 'Lift Laminated Benchtop Demo',
+      subtitle: hasVise
+        ? 'Cast-iron vise cycles 5" cleanly clear of front leg; laminated top lifts to expose cross-bearers.'
+        : 'Double 1-1/2" Baltic Birch slab lifts cleanly off Douglas Fir cross-bearers.',
+      fastenerLine: `${loadLbf} lbf · Max defl ${maxDispMm.toFixed(2)} mm vs L/360 ${limitDefl.toFixed(2)} mm · SF ${minSF.toFixed(1)}×`,
+      sequence: hasVise
+        ? [
+          { actionId: 'vise', startT: 0, endT: 0.56, peak: 1 },
+          { actionId: 'lift_top', startT: 0.36, endT: 1.0, peak: 1 },
+        ]
+        : [{ actionId: 'lift_top', startT: 0, endT: 1.0, peak: 1 }],
+    },
+    verificationBadge: `Watertight · ${report.interferences.length} Clashes · L/360 ${deflOk ? 'PASS' : 'WARN'} · SF ${minSF.toFixed(1)}×`,
+    steps,
+  });
+
+  const totalLumber = n4x4 + n2xUpper + n2x4Low + n1x2;
+
+  return {
+    ...report,
+    ok: allOk,
+    params: { lengthIn, depthIn, heightIn, loadLbf, rackingLbf, apronStock: apronStockReq, effectiveApronStock: apronSecLabel, autoUpgraded2x6, includeVise: hasVise, includeDogHoles, units },
+    overallDimsMm: { width: L, depth: D, height: H },
+    grainAxes,
+    buildPlan,
+    cutList,
+    cutListsBySection,
+    cutListSvg,
+    sheetNest,
+    sheetNestSvg,
+    templateSvg,
+    fea,
+    feaPartMap,
+    feaLegend: {
+      maxVmMpa,
+      maxDispMm,
+      l360LimitMm: limitDefl,
+      minSF,
+      jointSF,
+      jointLabel: '3/8" Carriage Bolts',
+      statusOk: deflOk && sfOk,
+    },
+    headerMeta: {
+      subLabel: `${apronSecLabel} Fir + Birch`,
+      verifyBadge: `${allOk ? '✓' : '⚠'} ${report.interferences.length} Clashes · SF ${minSF.toFixed(1)}× · ${deflOk ? 'L/360 OK' : 'DEFL WARN'}`,
+      verifyOk: allOk && report.interferences.length === 0,
+      preflightBadge: `${loadLbf} lbf · Defl ${maxDispMm.toFixed(2)} / ${limitDefl.toFixed(2)} mm · Lag SF ${jointSF.toFixed(1)}×`,
+    },
+    controlNotes: {
+      apronStock: autoUpgraded2x6
+        ? `Auto-upgraded to 2×6 (2×4 exceeded L/360 or SF < 2.0 at ${lengthIn}" / ${loadLbf} lbf).`
+        : `Using ${apronSecLabel} Douglas Fir upper aprons.`,
+      includeVise: hasVise ? '7" cast-iron vise w/ 5" travel & maple cheek.' : 'Clean unobstructed front apron.',
+    },
+    liveStats: [
+      { label: 'Overall', value: dimsSummary },
+      { label: 'Upper Apron', value: `${apronSecLabel} Fir${autoUpgraded2x6 ? ' (auto-upgraded)' : ''}` },
+      { label: 'Deflection', value: `${maxDispMm.toFixed(2)} mm / ${limitDefl.toFixed(2)} mm (L/360)` },
+      { label: 'Stress / SF', value: `${maxVmMpa.toFixed(2)} MPa · Frame ${minSF.toFixed(1)}× · Bolt ${jointSF.toFixed(1)}×` },
+      { label: 'Stock', value: `${totalLumber} boards + ${nPly} sheet(s) · ~$${estTotalUsd}` },
+      { label: 'Clashes / Solid', value: `${report.interferences.length} · Watertight: ${report.ok ? 'YES' : 'NO'}` },
+    ],
+    cutsMeta: {
+      title: 'Cutting List, 4\'×8\' Nest & 1:1 Bolt Template',
+      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions',
+      lumberCardTitle: `1D Lumber Cut-List Map (8 ft Douglas Fir & Maple)`,
+      sheetCardTitle: '2D Baltic Birch Full-Sheet Nest (4\' × 8\')',
+      templateCardTitle: `1:1 Printable ${apronSecLabel} Carriage-Bolt${includeDogHoles ? ' & 3/4" Dog-Hole' : ''} Drill Template`,
+      templateFilename: 'workbench-drill-template-1to1.svg',
+    },
+    actions,
+    feaSummary: {
+      ok: fea.ok,
+      maxDeflectionMm: maxDispMm,
+      l360LimitMm: limitDefl,
+      maxVmStressMpa: maxVmMpa,
+      minSafetyFactor: minSF,
+      jointSF,
+      effectiveApronStock: apronSecLabel,
+      autoUpgraded2x6,
+    },
+    bom: shoppingList.map((s) => ({ item: s.item, qty: s.qty, note: `Parts ${s.partKeys}${s.estUsd ? ` · ~$${s.estUsd}` : ''}` })),
+    exportParts: parts.filter((s) => s.role !== 'cots'),
+    allParts: parts,
+    camera: {
+      yawDeg: 34,
+      pitchDeg: 22,
+      dist: Math.max(L, D, H) * 1.68,
+      target: [0, H * 0.48, 0],
+    },
+  };
+}
+
+return { meta, build };
+})(),
+];
 
 // Blood Forge Studio v2 — End-to-End Interactive Build Companion & Video Engine
 // Zero external dependencies, zero CDN requests, offline single-file safe.
@@ -31321,7 +32576,7 @@ fn fsMain(fi: VOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f
   lit = lit * uPart.extra.z;
   if (!isFront) { lit = lit * 0.78; }
   if (uPart.tintMode.w > 0.001) {
-    lit = mix(lit, uPart.tintMode.rgb, clamp(uPart.tintMode.w, 0.0, 0.65));
+    lit = mix(lit, uPart.tintMode.rgb, clamp(uPart.tintMode.w, 0.0, 0.90));
   }
   if (uPart.extra.w > 0.5) {
     lit = mix(lit, vec3<f32>(0.22, 0.74, 0.97), 0.16 + fres * 1.4);
@@ -31879,7 +33134,7 @@ async function _sv2_createRenderer(canvas, onWarn) {
       float fres = pow(1.0-max(dot(n,v),0.0),3.0)*0.16;
       vec3 lit = a*(0.28+0.16*hemi+ndlA*0.72+ndlB*0.28) + vec3(spec*0.95 + fres*mix(0.18,0.85,metal));
       lit *= extra.z; if(!gl_FrontFacing) lit *= 0.78;
-      if(tint.w > 0.001) lit = mix(lit, tint.rgb, clamp(tint.w,0.0,0.65));
+      if(tint.w > 0.001) lit = mix(lit, tint.rgb, clamp(tint.w,0.0,0.90));
       if(extra.w > 0.5) lit = mix(lit, vec3(0.22,0.74,0.97), 0.16+fres*1.4);
       o = vec4(pow(max(lit,vec3(0.0)), vec3(1.0/2.2)), 1.0);
     }`));
@@ -32177,16 +33432,54 @@ function _sv2_mat4InvGeneral(m) {
   return inv;
 }
 
-async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
+function _sv2_feaHeatColor(util) {
+  const u = Math.max(0, Math.min(1, Number(util) || 0));
+  const stops = [
+    [0.0, [0.14, 0.39, 0.92]],  // calm blue
+    [0.25, [0.06, 0.72, 0.85]], // cyan
+    [0.50, [0.13, 0.78, 0.38]], // green
+    [0.75, [0.96, 0.62, 0.05]], // amber
+    [1.0, [0.92, 0.20, 0.26]],  // crimson
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i];
+    const [t1, c1] = stops[i + 1];
+    if (u <= t1) {
+      const f = (u - t0) / Math.max(1e-6, t1 - t0);
+      return [
+        c0[0] + (c1[0] - c0[0]) * f,
+        c0[1] + (c1[1] - c0[1]) * f,
+        c0[2] + (c1[2] - c0[2]) * f,
+      ];
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo }) {
+  const recipeList = Array.isArray(recipes) && recipes.length ? recipes : (recipe ? [recipe] : []);
+  if (!recipeList.length) throw new Error('mountStudioV2 requires at least one recipe.');
+  const recipeMap = new Map(recipeList.map((rc) => [rc.meta.id, rc]));
   const root = document.getElementById('app');
-  const STORAGE_KEY = `bf_studio_v2_${recipe.meta.id}_v1`;
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch { saved = {}; }
+
+  const GLOBAL_KEY = 'bf_studio_v2_global_v2';
+  let gSaved = {};
+  try { gSaved = JSON.parse(localStorage.getItem(GLOBAL_KEY) || '{}') || {}; } catch { gSaved = {}; }
+  const startId = (initialRecipeId && recipeMap.has(initialRecipeId))
+    ? initialRecipeId
+    : ((gSaved.activeRecipeId && recipeMap.has(gSaved.activeRecipeId)) ? gSaved.activeRecipeId : recipeList[0].meta.id);
+  let activeRecipe = recipeMap.get(startId);
+
+  const loadProjSaved = (id) => {
+    try { return JSON.parse(localStorage.getItem(`bf_studio_v2_${id}_v2`) || '{}') || {}; } catch { return {}; }
+  };
+  let saved = loadProjSaved(activeRecipe.meta.id);
 
   const state = {
-    params: { ...recipe.meta.defaults, ...(saved.params || {}) },
+    activeRecipeId: activeRecipe.meta.id,
+    params: { ...activeRecipe.meta.defaults, ...(saved.params || {}) },
     tab: 'guide', // guide | preflight | cuts | video
-    theme: saved.theme || 'dark',
+    theme: gSaved.theme || saved.theme || 'dark',
     stepIdx: 0, // 0..steps.length-1
     stepAnimStart: performance.now(),
     completedSteps: new Set(Array.isArray(saved.completedSteps) ? saved.completedSteps : []),
@@ -32194,9 +33487,9 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     selectedPartKey: null,
     selectedCutLabel: null,
     futureMode: 'ghost', // ghost | hide
+    colorMode: 'pbr', // pbr | fea
     explodePct: 0,
-    doorsOpen: false,
-    topLifted: false,
+    actionStates: {},
     cutawayOn: false,
     finishTab: 'recommended',
     customizeOpen: false,
@@ -32217,9 +33510,12 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
 
   const persist = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        params: state.params,
+      localStorage.setItem(GLOBAL_KEY, JSON.stringify({
+        activeRecipeId: state.activeRecipeId,
         theme: state.theme,
+      }));
+      localStorage.setItem(`bf_studio_v2_${state.activeRecipeId}_v2`, JSON.stringify({
+        params: state.params,
         completedSteps: [...state.completedSteps],
         checkedItems: [...state.checkedItems],
       }));
@@ -32254,6 +33550,26 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       background: var(--surface2); color: var(--ink); white-space: nowrap;
     }
     .sv2-pill.ok { border-color: rgba(34,197,94,0.45); color: var(--ok); background: rgba(34,197,94,0.10); }
+    .sv2-pill.warn { border-color: rgba(245,158,11,0.55); color: var(--accent); background: rgba(245,158,11,0.12); }
+    .sv2-proj-sel {
+      background: var(--surface2); color: var(--ink); border: 1px solid var(--line);
+      border-radius: 7px; padding: 5px 8px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+      max-width: 240px;
+    }
+    .sv2-proj-sel:hover, .sv2-proj-sel:focus { border-color: var(--accent); outline: none; }
+    .sv2-fea-leg {
+      position: absolute; bottom: 12px; right: 12px; width: 226px; max-width: calc(100% - 24px);
+      background: rgba(17,24,38,0.90); backdrop-filter: blur(6px); border: 1px solid var(--line);
+      border-radius: 9px; padding: 8px 10px; font-size: 10.5px; color: var(--ink);
+      box-shadow: var(--panel-shadow); display: flex; flex-direction: column; gap: 5px; pointer-events: none;
+    }
+    .sv2.light .sv2-fea-leg { background: rgba(255,255,255,0.92); }
+    .sv2-fea-bar {
+      height: 8px; border-radius: 99px;
+      background: linear-gradient(90deg, #2463eb 0%, #0fb8d9 25%, #21c761 50%, #f59e0d 75%, #eb3342 100%);
+    }
+    .sv2-fea-lbls { display: flex; justify-content: space-between; font: 700 9.5px ui-monospace, monospace; color: var(--muted); }
+    .sv2-fea-stats { font: 600 10px/1.35 ui-monospace, monospace; color: var(--ink); display: flex; justify-content: space-between; gap: 6px; }
     .sv2-tabs { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; }
     .sv2-tab {
       border: 1px solid transparent; background: transparent; color: var(--muted);
@@ -32379,12 +33695,14 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       .sv2-hdr { padding: 6px 10px; gap: 6px; min-height: 0; }
       .sv2-brand { min-width: 0; }
       .sv2-brand span, #sv2Dims { display: none; }
+      .sv2-proj-sel { max-width: 185px; font-size: 11.5px; padding: 4px 6px; }
       .sv2-tabs { width: 100%; order: 10; margin-left: 0; gap: 3px; padding-bottom: 2px; }
       .sv2-tab { padding: 5px 6px; font-size: 10.5px; }
       .sv2-vtools { top: 6px; left: 6px; gap: 4px; }
       .sv2-vtools .sv2-btn { padding: 4px 6px; font-size: 10.5px; }
       .sv2-side { max-height: 42dvh; padding: 10px 12px; -webkit-overflow-scrolling: touch; }
       .sv2-part-pill { bottom: 8px; left: 8px; right: 8px; padding: 7px 10px; gap: 6px; }
+      .sv2-fea-leg { bottom: 8px; right: 8px; width: 190px; padding: 6px 8px; }
     }
   `;
 
@@ -32392,11 +33710,17 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
   styleEl.textContent = css;
   document.head.appendChild(styleEl);
 
+  const projSelectHtml = recipeList.length > 1
+    ? `<select class="sv2-proj-sel" id="sv2ProjSel" aria-label="Select project">
+        ${recipeList.map((rc) => `<option value="${_sv2_esc(rc.meta.id)}" ${rc.meta.id === state.activeRecipeId ? 'selected' : ''}>${_sv2_esc(rc.meta.icon || '📐')} ${_sv2_esc(rc.meta.shortTitle || rc.meta.title)}</option>`).join('')}
+       </select>`
+    : `<b id="sv2BrandTitle">${_sv2_esc(activeRecipe.meta.icon || '📐')} ${_sv2_esc(activeRecipe.meta.title)}</b>`;
+
   root.innerHTML = `
     <div class="sv2 ${state.theme === 'light' ? 'light' : ''}" id="sv2Root">
       <header class="sv2-hdr">
         <div class="sv2-brand">
-          <b>🐕 Dog Feeding Station</b>
+          ${projSelectHtml}
           <span id="sv2Sub">Studio v2 · Blood WASM (${_sv2_esc(wasmInfo)})</span>
         </div>
         <span class="sv2-pill" id="sv2Dims">—</span>
@@ -32419,12 +33743,13 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
             <canvas class="sv2-hud" id="sv2Hud"></canvas>
             <div class="sv2-vtools" id="sv2Vtools">
               <button class="sv2-btn" id="tExplode">Explode</button>
-              <button class="sv2-btn" id="tDoors">Doors</button>
-              <button class="sv2-btn" id="tTop">Lift Top</button>
+              <span id="sv2ActionBtns" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
+              <button class="sv2-btn" id="tFea">FEA Stress</button>
               <button class="sv2-btn" id="tFuture">Future: Ghost</button>
               <button class="sv2-btn" id="tCut">Cutaway</button>
               <button class="sv2-btn" id="tReset">Reset</button>
             </div>
+            <div class="sv2-fea-leg sv2-hidden" id="sv2FeaLeg"></div>
             <div class="sv2-part-pill sv2-hidden" id="sv2PartPill"></div>
           </div>
           <!-- Video bar shown on video tab -->
@@ -32446,7 +33771,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
             <button class="sv2-btn" data-exp="glb">.GLB</button>
             <button class="sv2-btn" data-exp="manifest">scene.manifest.json</button>
             <button class="sv2-btn" data-exp="md">README_SHOP.md</button>
-            <button class="sv2-btn" data-exp="tpl">1:1 Template SVG</button>
+            <button class="sv2-btn" data-exp="tpl" id="expTplBtn">1:1 Template SVG</button>
           </div>
         </div>
 
@@ -32463,37 +33788,8 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
             <b style="font-size:15px">Live Parametric Sizing</b>
             <button class="sv2-btn" id="dClose">✕</button>
           </div>
-          <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
-            Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.
-          </p>
-          <div class="sv2-slrow">
-            <label><span>Bowl Outer Rim</span><span id="dv_bowlDiaIn"></span></label>
-            <input type="range" id="ds_bowlDiaIn" min="6" max="12" step="0.25" />
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Bowl Rim Lip Width</span><span id="dv_bowlLipIn"></span></label>
-            <input type="range" id="ds_bowlLipIn" min="0.25" max="0.625" step="0.0625" />
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Station Height</span><span id="dv_heightIn"></span></label>
-            <input type="range" id="ds_heightIn" min="8" max="20" step="0.5" />
-          </div>
-          <div class="sv2-slrow">
-            <label style="align-items:center"><span>Hinged Storage Doors</span><input type="checkbox" id="ds_includeDoors" /></label>
-            <small id="dv_doorNote" style="color:var(--muted);font-size:11px"></small>
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Wood Species</span></label>
-            <select id="ds_woodSpecies"></select>
-          </div>
-          <div class="sv2-slrow">
-            <label><span>Display Units</span></label>
-            <select id="ds_units">
-              <option value="in_frac">Fractional Inches (tape measure)</option>
-              <option value="mm">Millimeters (mm)</option>
-              <option value="both">Both (in + mm)</option>
-            </select>
-          </div>
+          <p id="sv2CustIntro" style="margin:0;color:var(--muted);font-size:12px;line-height:1.4"></p>
+          <div id="sv2CustControls" style="display:flex;flex-direction:column;gap:12px"></div>
           <div class="sv2-kv" id="dv_liveStats"></div>
         </div>
       </div>
@@ -32513,28 +33809,23 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
   const filmEl = document.getElementById('sv2Film');
   const drawerEl = document.getElementById('sv2Drawer');
   const partPillEl = document.getElementById('sv2PartPill');
+  const feaLegEl = document.getElementById('sv2FeaLeg');
+  const actionBtnsEl = document.getElementById('sv2ActionBtns');
   const vtoolsEl = document.getElementById('sv2Vtools');
   const videoBarEl = document.getElementById('sv2VideoBar');
   const exportStripEl = document.getElementById('sv2ExportStrip');
+  const expTplBtn = document.getElementById('expTplBtn');
   const vScrub = document.getElementById('vScrub');
   const vTimeLbl = document.getElementById('vTimeLbl');
   const vPlayBtn = document.getElementById('vPlayBtn');
   const vRecBtn = document.getElementById('vRecBtn');
+  const projSelEl = document.getElementById('sv2ProjSel');
 
   // Offscreen 1280x720 composite canvas for crisp video recording
   const compCanvas = document.createElement('canvas');
   compCanvas.width = 1280;
   compCanvas.height = 720;
   const compCtx = compCanvas.getContext('2d');
-
-  // Populate species select
-  const selSpecies = document.getElementById('ds_woodSpecies');
-  for (const sp of Object.values(speciesPresets)) {
-    const opt = document.createElement('option');
-    opt.value = sp.id;
-    opt.textContent = sp.label;
-    selSpecies.appendChild(opt);
-  }
 
   let warnMsg = '';
   const renderer = await _sv2_createRenderer(glCanvas, (m) => { warnMsg = m; console.warn('[Studio v2]', m); });
@@ -32589,13 +33880,56 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     if (!Number.isFinite(minX)) return;
     const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const extent = Math.max(state.res?.overallDimsMm?.width || 600, state.res?.overallDimsMm?.depth || 400, state.res?.overallDimsMm?.height || 400);
     state.cam.target = [cx, cy, cz];
-    state.cam.dist = Math.max(480, Math.min(1800, diag * 2.2));
+    state.cam.dist = Math.max(380, Math.min(Math.max(3200, extent * 3.2), diag * 2.15));
+  }
+
+  function renderActionButtons() {
+    const actions = state.res?.actions || [];
+    actionBtnsEl.innerHTML = actions.map((a) => {
+      const on = Boolean(state.actionStates[a.id]);
+      return `<button class="sv2-btn ${on ? 'on' : ''}" data-act="${_sv2_esc(a.id)}" ${a.enabled === false ? 'disabled' : ''}>${_sv2_esc(a.label)}</button>`;
+    }).join('');
+    actionBtnsEl.querySelectorAll('button[data-act]').forEach((b) => {
+      b.onclick = () => {
+        const id = b.dataset.act;
+        state.actionStates[id] = !state.actionStates[id];
+        updateHeader();
+      };
+    });
+  }
+
+  function renderFeaLegend() {
+    const r = state.res;
+    const show = state.colorMode === 'fea' && Boolean(r?.fea) && state.tab === 'guide';
+    feaLegEl.classList.toggle('sv2-hidden', !show);
+    if (!show) return;
+    const lg = r.feaLegend || {};
+    const deflLine = lg.l360LimitMm
+      ? `Defl ${(lg.maxDispMm ?? 0).toFixed(2)}/${lg.l360LimitMm.toFixed(2)}mm`
+      : `Defl ${(lg.maxDispMm ?? 0).toFixed(2)}mm`;
+    feaLegEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b style="font-size:10.5px;letter-spacing:0.03em">FEA UTILIZATION</b>
+        <span style="font:700 10px ui-monospace,monospace;color:${lg.statusOk !== false ? 'var(--ok)' : 'var(--accent)'}">${lg.statusOk !== false ? 'PASS' : 'CHECK'}</span>
+      </div>
+      <div class="sv2-fea-bar"></div>
+      <div class="sv2-fea-lbls"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%+</span></div>
+      <div class="sv2-fea-stats">
+        <span>σ ${(lg.maxVmMpa ?? 0).toFixed(2)} MPa</span>
+        <span>${deflLine}</span>
+      </div>
+      <div class="sv2-fea-stats" style="color:var(--muted)">
+        <span>Frame SF ${(lg.minSF ?? 0).toFixed(1)}×</span>
+        <span>Joint SF ${(lg.jointSF ?? 0).toFixed(1)}×</span>
+      </div>
+    `;
   }
 
   async function rebuild(keepCam = false) {
     const t0 = performance.now();
-    const res = await recipe.build(forge, state.params);
+    const res = await activeRecipe.build(forge, state.params);
     state.lastRebuildMs = performance.now() - t0;
     state.res = res;
     state.timeline = buildTimeline(res.buildPlan, { focus: res.camera.target });
@@ -32607,8 +33941,10 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     if (state.selectedPartKey && !res.buildPlan.partDirectory[state.selectedPartKey]) {
       state.selectedPartKey = null;
     }
+    if (!res.fea && state.colorMode === 'fea') state.colorMode = 'pbr';
     state.videoTimeSec = Math.min(state.videoTimeSec, state.timeline.totalSec);
     vScrub.max = String(state.timeline.totalSec);
+    document.title = `${activeRecipe.meta.title} — Blood Forge Studio v2`;
     updateHeader();
     renderCustomizeDrawer();
     renderSide();
@@ -32619,17 +33955,49 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     persist();
   }
 
+  async function switchProject(id) {
+    if (!recipeMap.has(id) || id === state.activeRecipeId) return;
+    activeRecipe = recipeMap.get(id);
+    const ps = loadProjSaved(id);
+    state.activeRecipeId = id;
+    state.params = { ...activeRecipe.meta.defaults, ...(ps.params || {}) };
+    state.stepIdx = 0;
+    state.stepAnimStart = performance.now();
+    state.completedSteps = new Set(Array.isArray(ps.completedSteps) ? ps.completedSteps : []);
+    state.checkedItems = new Set(Array.isArray(ps.checkedItems) ? ps.checkedItems : []);
+    state.selectedPartKey = null;
+    state.selectedCutLabel = null;
+    state.explodePct = 0;
+    state.actionStates = {};
+    state.colorMode = 'pbr';
+    state.cutawayOn = false;
+    state.videoPlaying = false;
+    state.videoTimeSec = 0;
+    vPlayBtn.textContent = '▶ Play';
+    if (projSelEl) projSelEl.value = id;
+    await rebuild(false);
+    if (state.tab === 'video') seekTimeline(0);
+  }
+
   function updateHeader() {
     const r = state.res;
     if (!r) return;
-    document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${r.species.shortLabel} · ${r.buildPlan.steps.length} steps`;
+    const hm = r.headerMeta || {};
+    const subLbl = hm.subLabel || r.species?.shortLabel || activeRecipe.meta.shortTitle || '';
+    document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${subLbl} · ${r.buildPlan.steps.length} steps`;
     document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
-    document.getElementById('sv2Ver').textContent = `✓ ${r.interferences.length} Clashes · NDS SF ${r.feaSummary.pocketJointSF.toFixed(1)}×`;
+    const verEl = document.getElementById('sv2Ver');
+    verEl.textContent = hm.verifyBadge || `✓ ${r.interferences.length} Clashes`;
+    verEl.classList.toggle('ok', hm.verifyOk !== false);
+    verEl.classList.toggle('warn', hm.verifyOk === false);
     document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
-    document.getElementById('tDoors').classList.toggle('on', state.doorsOpen);
-    document.getElementById('tDoors').disabled = !r.params.hasDoors;
-    document.getElementById('tTop').classList.toggle('on', state.topLifted);
+    const tFeaBtn = document.getElementById('tFea');
+    tFeaBtn.disabled = !r.fea;
+    tFeaBtn.classList.toggle('on', state.colorMode === 'fea');
+    renderActionButtons();
+    renderFeaLegend();
+    expTplBtn.classList.toggle('sv2-hidden', !r.templateSvg);
     document.getElementById('tFuture').textContent = `Future: ${state.futureMode === 'ghost' ? 'Ghost' : 'Hide'}`;
     document.getElementById('tCut').classList.toggle('on', state.cutawayOn);
   }
@@ -32670,7 +34038,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
           <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${fmtSec(state.timeline.totalSec)} total</span>
         </div>
         <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
-          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live door/top/bowl demo & verified closing card.
+          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live mechanism check & verified closing card.
         </p>
         <div class="sv2-chapters">
           ${state.timeline.chapters.map((ch) => `
@@ -32773,7 +34141,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
           <h2 style="margin:0;font-size:20px">Pre-Flight Dashboard & Bill of Materials</h2>
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
-        <span class="sv2-pill ok">NDS ${_sv2_esc(r.feaSummary.pocketScrewLabel)} · SF ${r.feaSummary.pocketJointSF.toFixed(1)}× · Defl ${r.feaSummary.maxDeflectionMm.toFixed(2)} mm</span>
+        <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
       </div>
       <div class="sv2-grid">
         <div class="sv2-card">
@@ -32829,6 +34197,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     const r = state.res;
     if (!r) return;
     const bp = r.buildPlan;
+    const cm = r.cutsMeta || {};
     const groups = {};
     for (const p of Object.values(bp.partDirectory)) {
       if (!groups[p.group]) groups[p.group] = [];
@@ -32848,16 +34217,18 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       `).join('')}
     `).join('');
 
+    const hasTpl = Boolean(r.templateSvg);
+    const tplFile = cm.templateFilename || `${activeRecipe.meta.id}-template-1to1.svg`;
     cutsEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div>
-          <h2 style="margin:0;font-size:20px">Cutting List, Board Maps & 1:1 Bowl Template</h2>
-          <div style="color:var(--muted);font-size:12.5px">Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions</div>
+          <h2 style="margin:0;font-size:20px">${_sv2_esc(cm.title || 'Cutting List & Board Maps')}</h2>
+          <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(cm.subtitle || 'Click any part row to highlight it in 3D · 1/8" kerf · 1" end trim')}</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${hasTpl ? `<div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="sv2-btn pri" id="dlTplBtn">↓ Download 1:1 Template SVG</button>
           <button class="sv2-btn" id="prTplBtn">Print Template</button>
-        </div>
+        </div>` : ''}
       </div>
       <div class="sv2-card">
         <h3>Master Cutting List (Grouped by Sub-Assembly)</h3>
@@ -32870,18 +34241,18 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       </div>
       <div class="sv2-grid">
         <div class="sv2-card">
-          <h3>1D Lumber Cut-List Map (8 ft ${r.species.shortLabel})</h3>
+          <h3>${_sv2_esc(cm.lumberCardTitle || '1D Lumber Cut-List Map')}</h3>
           <div class="sv2-svg-box">${r.cutListSvg}</div>
         </div>
         <div class="sv2-card">
-          <h3>2D Plywood Half-Sheet Nest (4' × 4')</h3>
+          <h3>${_sv2_esc(cm.sheetCardTitle || '2D Sheet-Goods Nest')}</h3>
           <div class="sv2-svg-box">${r.sheetNestSvg}</div>
         </div>
       </div>
-      <div class="sv2-card">
-        <h3>1:1 Printable Bowl Cutout & Calibration Template (Ø ${(r.cutoutDiaMm / 25.4).toFixed(3)}" cut line)</h3>
+      ${hasTpl ? `<div class="sv2-card">
+        <h3>${_sv2_esc(cm.templateCardTitle || '1:1 Printable Calibration Template')}</h3>
         <div class="sv2-svg-box paper">${r.templateSvg}</div>
-      </div>
+      </div>` : ''}
     `;
     cutsEl.querySelectorAll('tr[data-pk]').forEach((tr) => {
       tr.onclick = () => {
@@ -32889,40 +34260,93 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
         setTab('guide');
       };
     });
-    document.getElementById('dlTplBtn').onclick = () => _sv2_download(r.templateSvg, `dog-feeder-bowl-template-1to1.svg`, 'image/svg+xml');
-    document.getElementById('prTplBtn').onclick = () => {
-      const w = window.open('', '_blank');
-      if (w) { w.document.write(r.templateSvg); w.document.close(); setTimeout(() => w.print(), 250); }
-    };
+    if (hasTpl) {
+      document.getElementById('dlTplBtn').onclick = () => _sv2_download(r.templateSvg, tplFile, 'image/svg+xml');
+      document.getElementById('prTplBtn').onclick = () => {
+        const w = window.open('', '_blank');
+        if (w) { w.document.write(r.templateSvg); w.document.close(); setTimeout(() => w.print(), 250); }
+      };
+    }
   }
 
+  let custBoundRecipeId = null;
   function renderCustomizeDrawer() {
     const r = state.res;
     if (!r) return;
-    document.getElementById('ds_bowlDiaIn').value = state.params.bowlDiaIn;
-    document.getElementById('dv_bowlDiaIn').textContent = `${state.params.bowlDiaIn}"`;
-    document.getElementById('ds_bowlLipIn').value = state.params.bowlLipIn;
-    document.getElementById('dv_bowlLipIn').textContent = `${state.params.bowlLipIn}"`;
-    document.getElementById('ds_heightIn').value = state.params.heightIn;
-    document.getElementById('dv_heightIn').textContent = `${state.params.heightIn}"`;
-    document.getElementById('ds_includeDoors').checked = Boolean(state.params.includeDoors);
-    document.getElementById('dv_doorNote').textContent = r.params.doorsAutoDisabled
-      ? 'Auto-switched to open front below 10-1/2" height.'
-      : (r.params.hasDoors ? '1/4" overlay raised-panel doors active.' : 'Open front for small dogs / easy cleaning.');
-    document.getElementById('ds_woodSpecies').value = r.params.woodSpecies;
-    document.getElementById('ds_units').value = r.params.units;
+    document.getElementById('sv2CustIntro').textContent = activeRecipe.meta.customizeIntro
+      || 'Adjust parameters to re-solve the live Blood WASM geometry, FEA checks, cut-lists & templates.';
+    const ctrlWrap = document.getElementById('sv2CustControls');
+    const controls = activeRecipe.meta.controls || [];
 
-    const totalLumber = (r.cutListsBySection['1x10']?.sticksUsed || 0)
-      + (r.cutListsBySection['1x6']?.sticksUsed || 0)
-      + (r.cutListsBySection['1x4']?.sticksUsed || 0);
+    if (custBoundRecipeId !== state.activeRecipeId) {
+      custBoundRecipeId = state.activeRecipeId;
+      ctrlWrap.innerHTML = controls.map((c) => {
+        if (c.type === 'range') {
+          return `<div class="sv2-slrow">
+            <label><span>${_sv2_esc(c.label)}</span><span id="dv_${_sv2_esc(c.key)}"></span></label>
+            <input type="range" id="ds_${_sv2_esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" />
+          </div>`;
+        }
+        if (c.type === 'checkbox') {
+          return `<div class="sv2-slrow">
+            <label style="align-items:center"><span>${_sv2_esc(c.label)}</span><input type="checkbox" id="ds_${_sv2_esc(c.key)}" /></label>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
+        if (c.type === 'select') {
+          return `<div class="sv2-slrow">
+            <label><span>${_sv2_esc(c.label)}</span></label>
+            <select id="ds_${_sv2_esc(c.key)}">
+              ${(c.options || []).map((o) => `<option value="${_sv2_esc(o.value)}">${_sv2_esc(o.label)}</option>`).join('')}
+            </select>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
+        return '';
+      }).join('');
+
+      for (const c of controls) {
+        const el = document.getElementById(`ds_${c.key}`);
+        if (!el) continue;
+        if (c.type === 'range') {
+          el.oninput = () => {
+            const valEl = document.getElementById(`dv_${c.key}`);
+            if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
+            scheduleRebuild({ [c.key]: Number(el.value) });
+          };
+        } else if (c.type === 'checkbox') {
+          el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.checked });
+        } else if (c.type === 'select') {
+          el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.value });
+        }
+      }
+    }
+
+    for (const c of controls) {
+      const el = document.getElementById(`ds_${c.key}`);
+      if (!el) continue;
+      if (c.type === 'range') {
+        el.value = state.params[c.key] ?? '';
+        const valEl = document.getElementById(`dv_${c.key}`);
+        if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
+      } else if (c.type === 'checkbox') {
+        el.checked = Boolean(state.params[c.key]);
+      } else if (c.type === 'select') {
+        el.value = state.params[c.key] ?? '';
+      }
+      if (c.noteKey) {
+        const noteEl = document.getElementById(`dn_${c.noteKey}`);
+        if (noteEl) noteEl.textContent = (r.controlNotes && r.controlNotes[c.noteKey]) || '';
+      }
+    }
+
+    const statsRows = Array.isArray(r.liveStats) && r.liveStats.length
+      ? r.liveStats.map((s) => `<div>${_sv2_esc(s.label)}: <b>${_sv2_esc(s.value)}</b></div>`).join('')
+      : `<div>Overall: <b>${_sv2_esc(r.buildPlan.project.dimsSummary)}</b></div>
+         <div>Clashes: <b>${r.interferences.length}</b> · OK: <b>${r.ok ? 'YES' : 'NO'}</b></div>`;
     document.getElementById('dv_liveStats').innerHTML = `
       <b>Live Blood WASM Solve (${state.lastRebuildMs.toFixed(0)} ms)</b>
-      <div>Overall: <b>${_sv2_esc(r.buildPlan.project.dimsSummary)}</b></div>
-      <div>Bowl Cutout: <b>Ø ${formatInchesFrac(r.cutoutDiaMm, 16)}</b> (${r.cutoutDiaMm.toFixed(1)} mm)</div>
-      <div>Screws: <b>${_sv2_esc(r.feaSummary.pocketScrewLabel)}</b></div>
-      <div>NDS Joint SF: <b>${r.feaSummary.pocketJointSF.toFixed(2)}×</b> · Max Defl: <b>${r.feaSummary.maxDeflectionMm.toFixed(3)} mm</b></div>
-      <div>Stock: <b>${totalLumber} boards</b> + <b>${r.sheetNest.sheetsUsed} half-sheet</b> · Est. <b>$${r.buildPlan.project.estCostUsd}</b></div>
-      <div>Clashes: <b>${r.interferences.length}</b> · Watertight: <b>${r.ok ? 'YES' : 'NO'}</b></div>
+      ${statsRows}
     `;
   }
 
@@ -32974,6 +34398,15 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     renderFrameNow(performance.now());
   }
 
+  const getModelExtent = () => {
+    const d = state.res?.overallDimsMm;
+    return Math.max(400, d?.width || 600, d?.depth || 400, d?.height || 400);
+  };
+  const clampDist = (dist) => {
+    const ext = getModelExtent();
+    return Math.max(Math.min(280, ext * 0.32), Math.min(Math.max(3600, ext * 4.5), dist));
+  };
+
   // Computes per-frame model matrix + styling + dynamic lines & renders frame synchronously
   function renderFrameNow(nowMs) {
     const r = state.res;
@@ -32987,8 +34420,9 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     const aspect = W / Math.max(1, H);
     const bp = r.buildPlan;
     const isVideo = state.tab === 'video';
+    const extent = getModelExtent();
 
-    let visibleSet, activeSet, partOffsets, doorAngleDeg = 0, topLiftMm = 0, bowlDropMm = 0;
+    let visibleSet, activeSet, partOffsets, actionVals = {};
     let explodePct = 0, trajProgress = 0, showSpacers = false, cutawayFront = false, hudData = null;
     let camYaw = state.cam.yawDeg, camPitch = state.cam.pitchDeg, camDist = state.cam.dist, camTarget = state.cam.target;
     let activeStepObj = null;
@@ -32998,9 +34432,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       visibleSet = sample.visibleSolids;
       activeSet = sample.activeSolids;
       partOffsets = sample.partOffsets;
-      doorAngleDeg = sample.doorAngleDeg;
-      topLiftMm = sample.topLiftMm;
-      bowlDropMm = sample.bowlDropMm;
+      actionVals = sample.actionValues || {};
       explodePct = sample.explodePct;
       trajProgress = sample.trajectoryProgress;
       showSpacers = sample.showSpacers;
@@ -33028,13 +34460,16 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       trajProgress = Math.max(0.25, Math.min(1, (elapsed - 0.15) / 0.85));
       showSpacers = activeStepObj.spacerGuides.length > 0;
       explodePct = state.explodePct;
-      doorAngleDeg = state.doorsOpen ? 96 : (activeStepObj.testDoorSwing && elapsed > 0.7 && elapsed < 2.2 ? Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 58 : 0);
-      topLiftMm = state.topLifted ? 140 : 0;
-      bowlDropMm = state.topLifted ? 105 : 0;
+      for (const a of (r.actions || [])) {
+        if (state.actionStates[a.id]) actionVals[a.id] = 1;
+      }
+      if (activeStepObj.testActionId && !actionVals[activeStepObj.testActionId] && elapsed > 0.7 && elapsed < 2.2) {
+        actionVals[activeStepObj.testActionId] = Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 0.72;
+      }
       cutawayFront = state.cutawayOn || activeStepObj.cutawayFront;
     }
 
-    // Camera matrix
+    // Camera matrix with extent-scaled far plane
     const yr = (camYaw * Math.PI) / 180;
     const pr = (camPitch * Math.PI) / 180;
     const eye = [
@@ -33042,7 +34477,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
       camTarget[1] + camDist * Math.sin(pr),
       camTarget[2] + camDist * Math.cos(pr) * Math.cos(yr),
     ];
-    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, 9000), _sv2_mat4LookAt(eye, camTarget));
+    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, Math.max(9000, extent * 12)), _sv2_mat4LookAt(eye, camTarget));
     state.lastFrameVP = vp;
     state.lastCamEye = eye;
 
@@ -33055,14 +34490,33 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     frameUni[24] = 0.55; frameUni[25] = 0.85; frameUni[26] = 0.62; frameUni[27] = 0;
     frameUni[28] = -0.62; frameUni[29] = 0.35; frameUni[30] = -0.58; frameUni[31] = 0;
 
-    // Group center for explode
+    // Group center for explode & FEA member lookup
     const centerY = r.overallDimsMm.height * 0.5;
     const selSolids = new Set(state.selectedPartKey ? (bp.partDirectory[state.selectedPartKey]?.solidNames || []) : []);
+    const showFea = !isVideo && state.colorMode === 'fea' && Boolean(r.fea);
+    const memberUtil = new Map();
+    if (showFea && Array.isArray(r.fea.members)) {
+      for (const m of r.fea.members) memberUtil.set(m.name, Number(m.utilization) || 0);
+    }
 
-    // Door pivot lookup
-    const doorPivotMap = {};
-    for (const dp of Object.values(r.doorPivots || {})) {
-      for (const sn of dp.solids) doorPivotMap[sn] = dp;
+    // Collect active mechanism transforms per solid
+    const solidRotMap = new Map();
+    const solidTransMap = new Map();
+    for (const a of (r.actions || [])) {
+      const val = Number(actionVals[a.id] || 0);
+      if (val <= 0.001 || a.enabled === false) continue;
+      for (const tr of (a.transforms || [])) {
+        if (tr.kind === 'translate' && Array.isArray(tr.delta)) {
+          for (const sn of (tr.solids || [])) {
+            const cur = solidTransMap.get(sn) || [0, 0, 0];
+            solidTransMap.set(sn, [cur[0] + tr.delta[0] * val, cur[1] + tr.delta[1] * val, cur[2] + tr.delta[2] * val]);
+          }
+        } else if (tr.kind === 'rotateY' && Array.isArray(tr.pivot)) {
+          for (const sn of (tr.solids || [])) {
+            solidRotMap.set(sn, { pivot: tr.pivot, angleDeg: (Number(tr.angleDeg) || 0) * val });
+          }
+        }
+      }
     }
 
     const drawList = [];
@@ -33073,27 +34527,27 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
 
       let mm = _sv2_mat4Id();
       const extraOff = partOffsets.get(pp.name);
-      let tx = extraOff ? extraOff[0] : 0;
-      let ty = extraOff ? extraOff[1] : 0;
-      let tz = extraOff ? extraOff[2] : 0;
+      const actTrans = solidTransMap.get(pp.name);
+      let tx = (extraOff ? extraOff[0] : 0) + (actTrans ? actTrans[0] : 0);
+      let ty = (extraOff ? extraOff[1] : 0) + (actTrans ? actTrans[1] : 0);
+      let tz = (extraOff ? extraOff[2] : 0) + (actTrans ? actTrans[2] : 0);
 
-      if (pp.name === 'A_top') ty += topLiftMm;
-      if (pp.name === 'BOWL_L' || pp.name === 'BOWL_R') ty += topLiftMm + bowlDropMm;
       if (explodePct > 0.001) {
         const cx = (pp.bbox.min[0] + pp.bbox.max[0]) * 0.5;
         const cy = (pp.bbox.min[1] + pp.bbox.max[1]) * 0.5;
         const cz = (pp.bbox.min[2] + pp.bbox.max[2]) * 0.5;
-        tx += cx * explodePct * 0.52;
-        ty += (cy - centerY) * explodePct * 0.65 + (pp.name.startsWith('BOWL') ? explodePct * 140 : (pp.name === 'A_top' ? explodePct * 70 : 0));
-        tz += cz * explodePct * 0.85;
+        const topLiftBoost = cy > r.overallDimsMm.height * 0.85 ? extent * 0.14 * explodePct : 0;
+        tx += cx * explodePct * 0.45;
+        ty += (cy - centerY) * explodePct * 0.62 + topLiftBoost;
+        tz += cz * explodePct * 0.72;
       }
 
-      const dp = doorPivotMap[pp.name];
-      if (dp && Math.abs(doorAngleDeg) > 0.05) {
-        const ang = (doorAngleDeg * dp.dir * Math.PI) / 180;
-        const toPivot = _sv2_mat4Trans(-dp.pivot[0], -dp.pivot[1], -dp.pivot[2]);
+      const rotInfo = solidRotMap.get(pp.name);
+      if (rotInfo && Math.abs(rotInfo.angleDeg) > 0.05) {
+        const ang = (rotInfo.angleDeg * Math.PI) / 180;
+        const toPivot = _sv2_mat4Trans(-rotInfo.pivot[0], -rotInfo.pivot[1], -rotInfo.pivot[2]);
         const rot = _sv2_mat4RotY(ang);
-        const back = _sv2_mat4Trans(dp.pivot[0] + tx, dp.pivot[1] + ty, dp.pivot[2] + tz);
+        const back = _sv2_mat4Trans(rotInfo.pivot[0] + tx, rotInfo.pivot[1] + ty, rotInfo.pivot[2] + tz);
         mm = _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
       } else if (tx || ty || tz) {
         mm = _sv2_mat4Trans(tx, ty, tz);
@@ -33105,10 +34559,22 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
         ? [0.22, 0.74, 0.97]
         : (isGhost
           ? (isLight ? [0.68, 0.72, 0.78] : [0.24, 0.31, 0.42])
-          : (isActive ? [0.98, 0.75, 0.14] : [0.09, 0.08, 0.07]));
-      const tint = isActive ? [0.98, 0.70, 0.22] : [0, 0, 0];
-      const tintMix = isActive ? 0.14 : 0.0;
-      const dimMul = isActive ? 1.08 : (isVisible ? 0.92 : 0.5);
+          : (isActive && !showFea ? [0.98, 0.75, 0.14] : [0.09, 0.08, 0.07]));
+      let tint = isActive ? [0.98, 0.70, 0.22] : [0, 0, 0];
+      let tintMix = isActive ? 0.14 : 0.0;
+      if (showFea && !isGhost) {
+        const mapped = r.feaPartMap?.[pp.name];
+        if (Array.isArray(mapped) && mapped.length) {
+          let peakU = 0;
+          for (const mId of mapped) peakU = Math.max(peakU, memberUtil.get(mId) || 0);
+          tint = _sv2_feaHeatColor(peakU);
+          tintMix = 0.84;
+        } else {
+          tint = [0.28, 0.34, 0.42];
+          tintMix = 0.72;
+        }
+      }
+      const dimMul = showFea ? 1.05 : (isActive ? 1.08 : (isVisible ? 0.92 : 0.5));
 
       drawList.push({
         name: pp.name,
@@ -33124,8 +34590,10 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     }
     state.lastDrawList = drawList;
 
-    // Build dynamic lines: floor grid + animated dashed trajectories + spacer block wireframes
-    const dynArr = Array.from(_sv2_buildGridLines(640, 63.5, isLight));
+    // Build dynamic lines: auto-scaled floor grid + animated dashed trajectories + spacer block wireframes
+    const gridStep = extent > 1100 ? 152.4 : 63.5;
+    const gridHalf = Math.max(680, Math.ceil((extent * 0.95) / gridStep) * gridStep);
+    const dynArr = Array.from(_sv2_buildGridLines(gridHalf, gridStep, isLight));
     if (activeStepObj && activeStepObj.trajectories.length && trajProgress > 0.01) {
       for (const tr of activeStepObj.trajectories) {
         _sv2_pushDashedTraj(dynArr, tr.from, tr.to, trajProgress, _sv2_hexToRgb(tr.color));
@@ -33181,7 +34649,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     if (activePtrs.size === 2 && state.tab !== 'video') {
       const d = _sv2_pinchDist();
       if (pinchPrevDist > 0 && d > 0) {
-        state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (pinchPrevDist / Math.max(1, d))));
+        state.cam.dist = clampDist(state.cam.dist * (pinchPrevDist / Math.max(1, d)));
       }
       pinchPrevDist = d;
       return;
@@ -33249,10 +34717,11 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
   glCanvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (state.tab === 'video') return;
-    state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09)));
+    state.cam.dist = clampDist(state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09));
   }, { passive: false });
 
   // Wire buttons
+  if (projSelEl) projSelEl.onchange = (e) => switchProject(e.target.value);
   document.querySelectorAll('.sv2-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
   document.getElementById('sv2ThemeBtn').onclick = () => {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
@@ -33262,33 +34731,26 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
   document.getElementById('sv2CustBtn').onclick = () => drawerEl.classList.toggle('sv2-hidden');
   document.getElementById('dClose').onclick = () => drawerEl.classList.add('sv2-hidden');
   document.getElementById('tExplode').onclick = () => { state.explodePct = state.explodePct > 0.1 ? 0 : 0.85; updateHeader(); };
-  document.getElementById('tDoors').onclick = () => { state.doorsOpen = !state.doorsOpen; updateHeader(); };
-  document.getElementById('tTop').onclick = () => { state.topLifted = !state.topLifted; updateHeader(); };
+  document.getElementById('tFea').onclick = () => {
+    if (!state.res?.fea) return;
+    state.colorMode = state.colorMode === 'fea' ? 'pbr' : 'fea';
+    updateHeader();
+  };
   document.getElementById('tFuture').onclick = () => { state.futureMode = state.futureMode === 'ghost' ? 'hide' : 'ghost'; updateHeader(); };
   document.getElementById('tCut').onclick = () => { state.cutawayOn = !state.cutawayOn; updateHeader(); };
   document.getElementById('tReset').onclick = () => {
-    state.explodePct = 0; state.doorsOpen = false; state.topLifted = false; state.cutawayOn = false;
+    state.explodePct = 0; state.actionStates = {}; state.cutawayOn = false;
     focusCameraOnStep(state.res.buildPlan.steps[state.stepIdx]);
     updateHeader();
   };
 
-  // Customize sliders (debounced 60ms)
+  // Customize controls are bound dynamically in renderCustomizeDrawer(); keep debounced rebuild helper
   let rebuildTimer = null;
   const scheduleRebuild = (patch) => {
     Object.assign(state.params, patch);
     clearTimeout(rebuildTimer);
     rebuildTimer = setTimeout(() => rebuild(true), 60);
   };
-  for (const k of ['bowlDiaIn', 'bowlLipIn', 'heightIn']) {
-    const inp = document.getElementById(`ds_${k}`);
-    inp.oninput = () => {
-      document.getElementById(`dv_${k}`).textContent = `${inp.value}"`;
-      scheduleRebuild({ [k]: Number(inp.value) });
-    };
-  }
-  document.getElementById('ds_includeDoors').onchange = (e) => scheduleRebuild({ includeDoors: e.target.checked });
-  document.getElementById('ds_woodSpecies').onchange = (e) => scheduleRebuild({ woodSpecies: e.target.value });
-  document.getElementById('ds_units').onchange = (e) => scheduleRebuild({ units: e.target.value });
 
   // Video controls
   vPlayBtn.onclick = () => {
@@ -33379,7 +34841,8 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     try {
       const { blob, mimeType } = await recordVideoPass(0);
       const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      _sv2_download(blob, `dog-feeding-station-build-guide.${ext}`, mimeType);
+      const slug = activeRecipe.meta.id.replace(/_/g, '-');
+      _sv2_download(blob, `${slug}-build-guide.${ext}`, mimeType);
     } catch (e) {
       alert(`Video export failed: ${e.message}`);
     }
@@ -33390,22 +34853,23 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     btn.onclick = () => {
       const r = state.res;
       if (!r) return;
+      const slug = activeRecipe.meta.id.replace(/_/g, '-');
       const kind = btn.dataset.exp;
       if (kind === 'stl') {
         const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
-        _sv2_download(merged.toSTL(), 'dog-feeding-station.stl', 'model/stl');
+        _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
       } else if (kind === '3mf') {
-        _sv2_download(forge.export3MF(r.exportParts, { title: 'Dog Feeding Station' }), 'dog-feeding-station.3mf', 'model/3mf');
+        _sv2_download(forge.export3MF(r.exportParts, { title: activeRecipe.meta.title }), `${slug}.3mf`, 'model/3mf');
       } else if (kind === 'glb') {
-        _sv2_download(forge.exportGLB(r), 'dog-feeding-station.glb', 'model/gltf-binary');
+        _sv2_download(forge.exportGLB(r), `${slug}.glb`, 'model/gltf-binary');
       } else if (kind === 'manifest') {
         const glb = forge.exportGLB(r);
         const manifest = forge.buildSceneManifest(r, { glbBytes: glb });
         _sv2_download(JSON.stringify(manifest, null, 2), 'scene.manifest.json', 'application/json');
       } else if (kind === 'md') {
         _sv2_download(forge.renderShopMarkdown(r, null, { units: state.params.units }), 'README_SHOP.md', 'text/markdown');
-      } else if (kind === 'tpl') {
-        _sv2_download(r.templateSvg, 'dog-feeder-bowl-template-1to1.svg', 'image/svg+xml');
+      } else if (kind === 'tpl' && r.templateSvg) {
+        _sv2_download(r.templateSvg, r.cutsMeta?.templateFilename || `${slug}-template-1to1.svg`, 'image/svg+xml');
       }
     };
   });
@@ -33440,22 +34904,47 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
   // Public automation/test hook
   window.__STUDIO_V2_API__ = {
     getState() {
+      const r = state.res;
       return {
         backend: renderer.backend,
+        projectId: state.activeRecipeId,
+        colorMode: state.colorMode,
+        feaOk: r?.fea?.ok ?? null,
+        actionStates: { ...state.actionStates },
         tab: state.tab,
         stepNumber: state.stepIdx + 1,
-        totalSteps: state.res?.buildPlan?.steps?.length || 0,
+        totalSteps: r?.buildPlan?.steps?.length || 0,
         selectedPartKey: state.selectedPartKey,
-        params: { ...state.res?.params },
-        interferences: state.res?.interferences?.length ?? -1,
-        ok: Boolean(state.res?.ok),
-        pocketScrewType: state.res?.feaSummary?.pocketScrewType,
-        pocketJointSF: state.res?.feaSummary?.pocketJointSF,
+        params: { ...r?.params },
+        interferences: r?.interferences?.length ?? -1,
+        ok: Boolean(r?.ok),
+        pocketScrewType: r?.feaSummary?.pocketScrewType,
+        pocketJointSF: r?.feaSummary?.pocketJointSF,
         lastRebuildMs: state.lastRebuildMs,
         timelineSec: state.timeline?.totalSec || 0,
         videoTimeSec: state.videoTimeSec,
         warnMsg,
       };
+    },
+    getProjects() {
+      return recipeList.map((r) => ({ id: r.meta.id, title: r.meta.title, shortTitle: r.meta.shortTitle || r.meta.title }));
+    },
+    async setProject(id) {
+      await switchProject(id);
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    setColorMode(mode) {
+      state.colorMode = (mode === 'fea' && state.res?.fea) ? 'fea' : 'pbr';
+      updateHeader();
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    toggleAction(id, val) {
+      state.actionStates[id] = val === undefined ? !state.actionStates[id] : Boolean(val);
+      updateHeader();
+      renderFrameNow(performance.now());
+      return this.getState();
     },
     async setParams(patch) {
       Object.assign(state.params, patch);
@@ -33516,7 +35005,7 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     document.getElementById('app').innerHTML =
       '<div style="min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0a0f17;color:#ecf2fa;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;box-sizing:border-box">' +
       '<div style="max-width:420px;width:100%;background:#111826;border:1px solid #263349;border-radius:14px;padding:24px;box-shadow:0 12px 32px rgba(0,0,0,0.45);text-align:center">' +
-      '<div style="font-size:28px;margin-bottom:8px">🐕</div>' +
+      '<div style="font-size:28px;margin-bottom:8px">🛠️</div>' +
       '<h1 style="margin:0 0 10px;font-size:19px;font-weight:800">Blood Forge Studio v2</h1>' +
       '<p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#93a3bc">' +
       'WebAssembly is disabled in this embedded preview, so the live CAD, FEA &amp; 3D builder cannot run here.' +
@@ -33536,9 +35025,8 @@ async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
     });
     await mountStudioV2({
       forge,
-      recipe: __BF_SV2_RECIPE__,
+      recipes: __BF_SV2_RECIPES__,
       wasmInfo: __BF_WASM_INFO__,
-      speciesPresets: __BF_SV2_RECIPE__.SPECIES_PRESETS,
     });
   } catch (e) {
     const detail = (e && typeof e === 'object')

@@ -153,6 +153,7 @@ export function createBuildPlan(spec) {
       safety: s.safety ? String(s.safety) : null,
       fastenerLine: s.fastenerLine ? String(s.fastenerLine) : null,
       testDoorSwing: Boolean(s.testDoorSwing),
+      testActionId: s.testActionId || (s.testDoorSwing ? 'doors' : null),
       flipUpsideDown: Boolean(s.flipUpsideDown),
       cutawayFront: Boolean(s.cutawayFront),
       showExplodePct: Number.isFinite(s.showExplodePct) ? s.showExplodePct : 0,
@@ -183,6 +184,20 @@ export function createBuildPlan(spec) {
   const fastenersByJoint = Array.isArray(spec.fastenersByJoint) ? spec.fastenersByJoint.map((f) => ({ ...f })) : [];
   const jigsAndSpacers = Array.isArray(spec.jigsAndSpacers) ? spec.jigsAndSpacers.map((j) => ({ ...j })) : [];
   const finishing = spec.finishing || { recommended: [], alternate: [], safetyWarnings: [] };
+  const rawActionDemo = spec.actionDemoMeta && typeof spec.actionDemoMeta === 'object' ? spec.actionDemoMeta : null;
+  const actionDemoMeta = rawActionDemo ? {
+    title: String(rawActionDemo.title || 'Interactive Mechanism Check'),
+    subtitle: String(rawActionDemo.subtitle || 'Clearance verified across full motion range.'),
+    fastenerLine: String(rawActionDemo.fastenerLine || 'Clearance verified across full motion range'),
+    sequence: Array.isArray(rawActionDemo.sequence)
+      ? rawActionDemo.sequence.map((q) => ({
+        actionId: String(q.actionId),
+        startT: Number.isFinite(q.startT) ? q.startT : 0,
+        endT: Number.isFinite(q.endT) ? q.endT : 1,
+        peak: Number.isFinite(q.peak) ? q.peak : 1,
+      }))
+      : [],
+  } : null;
 
   const plan = {
     project,
@@ -200,6 +215,9 @@ export function createBuildPlan(spec) {
     steps,
     allSolids: Array.isArray(spec.allSolids) ? [...spec.allSolids] : Object.keys(solidToPartKey),
     hasDoors: Boolean(spec.hasDoors),
+    explodeSubtitle: spec.explodeSubtitle ? String(spec.explodeSubtitle) : `${Object.keys(partDirectory).length} part groups · Exploded assembly view`,
+    closingNote: spec.closingNote ? String(spec.closingNote) : 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
+    actionDemoMeta,
     verificationBadge: spec.verificationBadge ? String(spec.verificationBadge) : 'Verified Watertight · 0 Clashes',
     getPartBySolid(solidName) {
       const k = solidToPartKey[solidName];
@@ -221,7 +239,10 @@ export function createBuildPlan(spec) {
  *   5. closing_verified (3.5s)
  */
 export function buildTimeline(buildPlan, opts = {}) {
-  const defaultFocus = opts.focus || [0, (buildPlan.project?.overallDimsMm?.height || 394) * 0.48, 0];
+  const hMm = buildPlan.project?.overallDimsMm?.height || 400;
+  const liftY = Math.max(42, Math.round(hMm * 0.12));
+  const stepLiftY = Math.max(55, Math.round(hMm * 0.14));
+  const defaultFocus = opts.focus || [0, hMm * 0.48, 0];
   const heroDur = Number.isFinite(opts.heroDurationSec) ? opts.heroDurationSec : 4.5;
   const explodeDur = Number.isFinite(opts.explodeDurationSec) ? opts.explodeDurationSec : 4.0;
   const actionDur = Number.isFinite(opts.actionDurationSec) ? opts.actionDurationSec : 5.5;
@@ -237,7 +258,7 @@ export function buildTimeline(buildPlan, opts = {}) {
     cursor = endSec;
   };
 
-  const videoFocus = [defaultFocus[0], defaultFocus[1] - 42, defaultFocus[2]];
+  const videoFocus = [defaultFocus[0], defaultFocus[1] - liftY, defaultFocus[2]];
 
   pushChapter({
     id: 'hero_reveal',
@@ -273,7 +294,7 @@ export function buildTimeline(buildPlan, opts = {}) {
       camera: {
         ...step.camera,
         distScale: (step.camera?.distScale || 1) * 1.18,
-        focus: [sFocus[0], sFocus[1] - 55, sFocus[2]],
+        focus: [sFocus[0], sFocus[1] - stepLiftY, sFocus[2]],
       },
     });
   }
@@ -281,7 +302,7 @@ export function buildTimeline(buildPlan, opts = {}) {
   pushChapter({
     id: 'action_demo',
     kind: 'action_demo',
-    title: buildPlan.hasDoors ? 'Doors, Removable Top & Bowls' : 'Removable Top & Bowls Demo',
+    title: buildPlan.actionDemoMeta?.title || 'Interactive Mechanism Check',
     label: 'Action Demo',
     color: '#22d3ee',
     durationSec: actionDur,
@@ -329,6 +350,7 @@ export function sampleTimeline(timeline, rawTSec) {
   const activeSolids = new Set();
   const ghostSolids = new Set();
   const partOffsets = new Map();
+  const actionValues = {};
 
   let doorAngleDeg = 0;
   let topLiftMm = 0;
@@ -384,7 +406,7 @@ export function sampleTimeline(timeline, rawTSec) {
       mode: 'explode',
       badge: `PARTS & SUB-ASSEMBLIES · ${totalParts} PART TYPES`,
       title: 'Exploded Overview',
-      subtitle: `Carcase · Base Molding · ${bp.hasDoors ? 'Hinged Doors · ' : ''}Removable Top · Stainless Bowls`,
+      subtitle: bp.explodeSubtitle || `${totalParts} part groups · Exploded assembly view`,
       stepNumber: 0,
       totalSteps: bp.steps.length,
       activePartChips: Object.values(bp.partDirectory).slice(0, 8).map((p) => `${p.key}: ${p.name}`),
@@ -416,9 +438,12 @@ export function sampleTimeline(timeline, rawTSec) {
     flipUpsideDown = st.flipUpsideDown;
     cutawayFront = st.cutawayFront;
     explodePct = st.showExplodePct || 0;
-    if (st.testDoorSwing && bp.hasDoors && chapterT > 0.48) {
-      const swingT = (chapterT - 0.48) / 0.52;
-      doorAngleDeg = Math.sin(swingT * Math.PI) * 72;
+    if (st.testActionId && chapterT > 0.48) {
+      const actT = (chapterT - 0.48) / 0.52;
+      actionValues[st.testActionId] = Math.sin(actT * Math.PI) * 0.78;
+      if (st.testActionId === 'doors' && bp.hasDoors) {
+        doorAngleDeg = actionValues.doors * 96;
+      }
     }
 
     const chips = st.activePartKeys.map((pk) => {
@@ -440,32 +465,52 @@ export function sampleTimeline(timeline, rawTSec) {
   } else if (chapter.kind === 'action_demo') {
     showAll();
     camera.yawDeg = lerp(24, -22, easeInOutCubic(chapterT));
-    if (bp.hasDoors) {
+    const seq = bp.actionDemoMeta?.sequence || [];
+    if (seq.length > 0) {
+      for (const item of seq) {
+        if (chapterT < item.startT || chapterT > item.endT) continue;
+        const span = Math.max(0.001, item.endT - item.startT);
+        const lt = (chapterT - item.startT) / span;
+        const env = lt < 0.35
+          ? easeOutCubic(lt / 0.35)
+          : lt < 0.65
+            ? 1
+            : 1 - easeInOutCubic((lt - 0.65) / 0.35);
+        actionValues[item.actionId] = Math.max(actionValues[item.actionId] || 0, env * (item.peak ?? 1));
+      }
+      if (actionValues.doors) doorAngleDeg = actionValues.doors * 102;
+      if (actionValues.lift_top) {
+        topLiftMm = actionValues.lift_top * 140;
+        bowlDropMm = actionValues.lift_top * 95;
+      }
+    } else if (bp.hasDoors) {
       if (chapterT < 0.52) {
-        doorAngleDeg = Math.sin(Math.min(1, chapterT / 0.52) * Math.PI) * 102;
+        const v = Math.sin(Math.min(1, chapterT / 0.52) * Math.PI);
+        actionValues.doors = v;
+        doorAngleDeg = v * 102;
       }
       if (chapterT > 0.36) {
         const lt = (chapterT - 0.36) / 0.64;
         const env = lt < 0.4 ? easeOutCubic(lt / 0.4) : lt < 0.68 ? 1 : 1 - easeInOutCubic((lt - 0.68) / 0.32);
+        actionValues.lift_top = env;
         topLiftMm = env * 140;
         bowlDropMm = env * 95;
       }
     } else {
       const env = chapterT < 0.38 ? easeOutCubic(chapterT / 0.38) : chapterT < 0.68 ? 1 : 1 - easeInOutCubic((chapterT - 0.68) / 0.32);
+      actionValues.lift_top = env;
       topLiftMm = env * 140;
       bowlDropMm = env * 95;
     }
     hud = {
       mode: 'action',
       badge: 'LIVE MECHANISM CHECK',
-      title: bp.hasDoors ? 'Swing Doors · Lift Top · Drop Bowls' : 'Removable Top & Drop-In Bowls',
-      subtitle: bp.hasDoors
-        ? '1/4" overlay doors clear base molding cleanly; top lifts off for washing.'
-        : 'Easy-clean open front with removable top & drop-in stainless bowls.',
+      title: bp.actionDemoMeta?.title || 'Interactive Mechanism Check',
+      subtitle: bp.actionDemoMeta?.subtitle || 'Clearance verified across full motion range.',
       stepNumber: bp.steps.length,
       totalSteps: bp.steps.length,
       activePartChips: [],
-      fastenerLine: 'Clearance verified across full motion range',
+      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Clearance verified across full motion range',
       tip: null,
       safety: null,
     };
@@ -484,7 +529,7 @@ export function sampleTimeline(timeline, rawTSec) {
         `${bp.project?.speciesLabel || ''}`,
         `${bp.steps.length} Steps`,
       ].filter(Boolean),
-      fastenerLine: 'Interactive cuts, 1:1 bowl template & BOM ready in Studio v2',
+      fastenerLine: bp.closingNote || 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
       tip: null,
       safety: null,
     };
@@ -502,6 +547,7 @@ export function sampleTimeline(timeline, rawTSec) {
     activeSolids,
     ghostSolids,
     partOffsets,
+    actionValues,
     doorAngleDeg,
     topLiftMm,
     bowlDropMm,
