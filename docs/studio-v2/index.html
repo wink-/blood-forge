@@ -260,6 +260,43 @@ function serializeForgeError(err, opts = {}) {
   return out;
 }
 
+// Shared by review, optimization and the SDK renderers, including serialized reports.
+function verificationEvidence(report) {
+  let poseCnt = 0;
+  let strokeCnt = 0;
+  const hasPoseMetric = Number.isFinite(report?.metrics?.poseInterferences);
+  const hasStrokeMetric = Number.isFinite(report?.metrics?.strokeViolationCount);
+  if (hasPoseMetric) poseCnt = Math.max(0, report.metrics.poseInterferences);
+  if (hasStrokeMetric) strokeCnt = Math.max(0, report.metrics.strokeViolationCount);
+  const poses = report?.poseSummary ?? report?.poses;
+  if (poses && typeof poses === 'object') {
+    let sumPose = 0;
+    let sumStroke = report.strokeViolations?.length || 0;
+    for (const p of Object.values(poses)) {
+      if (!p || typeof p !== 'object') continue;
+      const ic = Number.isFinite(p.interferenceCount) ? p.interferenceCount : (Array.isArray(p.interferences) ? p.interferences.length : 0);
+      const sc = Number.isFinite(p.sweepInterferenceCount) ? p.sweepInterferenceCount : (Array.isArray(p.sweepInterferences) ? p.sweepInterferences.length : 0);
+      sumPose += Math.max(0, ic) + Math.max(0, sc);
+      sumStroke += Array.isArray(p.strokeViolations) ? p.strokeViolations.length : 0;
+    }
+    poseCnt = Math.max(poseCnt, sumPose);
+    strokeCnt = Math.max(strokeCnt, sumStroke);
+  }
+  const baseCnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;
+  strokeCnt = Math.max(strokeCnt, report?.strokeViolations?.length || 0);
+  const joints = report?.feaJoints?.joints ?? report?.fea?.joints?.joints;
+  const prohibitedJoints = Array.isArray(joints) ? joints.filter((j) => j?.prohibited) : [];
+  const blockers = Array.isArray(report?.diagnostics) ? report.diagnostics.filter((d) => d?.severity === 'blocker') : [];
+  // Base contact is advisory unless strictInterference or a goal requires clearance.
+  const blocked = Boolean(blockers.length || prohibitedJoints.length || poseCnt || strokeCnt);
+  return { baseCnt, poseCnt, strokeCnt, prohibitedJoints, blockers, blocked };
+}
+
+function reportReadyToShip(report) {
+  return report?.ok === true && !verificationEvidence(report).blocked
+    && (!report.review || report.review.readyToShip === true);
+}
+
 
 // Universal zero-import Blood WASM loader (Node 20+, Browser, Cloudflare Workers).
 // Uses Blood's exact 2-arg allocator ABI: blood_alloc(bytes, align), blood_free(ptr, bytes).
@@ -2637,6 +2674,7 @@ function export3MF(parts, titleOrOpts = 'blood-forge model', renderApi = null) {
 // All private helpers and constants use the `_gb` prefix for bundler concatenation safety.
 
 
+
 const _gbMmToM = 0.001;
 const _gbGlbMagic = 0x46546C67; // "glTF"
 const _gbChunkJson = 0x4E4F534A; // "JSON"
@@ -4029,7 +4067,7 @@ function buildSceneManifest(input, opts = {}) {
     glb_path: opts.glbPath ?? 'model.glb',
     glb_sha256: glbSha256,
     report_path: opts.reportPath ?? 'report.json',
-    ready_to_ship: report ? Boolean(report.review ? report.review.readyToShip : report.ok) : true,
+    ready_to_ship: reportReadyToShip(report),
     units_display: { units: unitMode, fraction_denom: fracDenom },
     origin_offset_mm: built.originOffsetMm.map((v) => _gbRound(v, 3)),
     envelope_m: built.envelopeM,
@@ -9035,6 +9073,7 @@ function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi = null
 // All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
 
 
+
 function _pkEsc(s) {
   return String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
@@ -9176,7 +9215,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
   const metrics = r.metrics || {};
   const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
-  const reviewNotReady = ok && r.review && r.review.readyToShip === false;
+  const ready = reportReadyToShip(r);
   const failedGoalsCount = Array.isArray(r.review?.failedGoals)
     ? r.review.failedGoals.length
     : Array.isArray(r.review?.goalChecks)
@@ -9184,10 +9223,10 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
       : 0;
   const statusLabel = !ok
     ? 'CHECK WARNINGS'
-    : interCount > 0
-      ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
-      : reviewNotReady
-        ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'goals unmet'})`
+    : !ready
+      ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'review blockers'})`
+      : interCount > 0
+        ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
         : warnCount > 0
           ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
           : 'PASS';
@@ -9247,14 +9286,14 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
   if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
     lines.push('## Goal Acceptance Review');
     lines.push('');
-    lines.push(`- **Ready to Ship:** ${r.review.readyToShip ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
+    lines.push(`- **Ready to Ship:** ${ready ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
     lines.push('');
     lines.push('| Goal | Status | Actual | Target | Hint |');
     lines.push('| --- | :---: | --- | --- | --- |');
     const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
-      const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
+      const gStatus = g.status ?? g.outcome?.toUpperCase() ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
       const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
         ? 'N/A (no compression)'
         : (g.actual ?? '—');
@@ -15419,6 +15458,8 @@ const BUILDER_SCHEMAS = {
         },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
+        interferenceTolMm: { type: 'number', default: 0.15, min: 0 },
+        checkDraft: { type: 'boolean', default: false, note: 'Also measure mold draft outside cast_cement, including alongside print overhangs.' },
         strictInterference: { type: 'boolean', default: false },
       },
       example: {
@@ -19524,6 +19565,8 @@ function _bdBuildAssembly(forge, raw) {
 
   const verifyOpts = {
     checkInterference: raw.checkInterference !== false,
+    interferenceTolMm: raw.interferenceTolMm,
+    checkDraft: raw.checkDraft === true,
     strictInterference: Boolean(raw.strictInterference),
   };
   if (feaSpec) {
@@ -19780,6 +19823,9 @@ function _opValidateGoalSpec(goalSpec) {
   if (gs.goals !== undefined && (typeof gs.goals !== 'object' || Array.isArray(gs.goals) || !gs.goals)) {
     throw new Error('Optimize option "goals" must be a plain object.');
   }
+  if (gs.constraints !== undefined && gs.goals !== undefined) {
+    throw new Error('Specify either "goals" or "constraints" in an optimize request.');
+  }
   const constraints = gs.constraints || gs.goals || {};
   for (const k of Object.keys(constraints)) {
     if (_opValidConstraintKeys.has(k)) continue;
@@ -19808,25 +19854,27 @@ function _opIsPlainObject(val) {
 
 function _opEnsureSlice(report, sliceOpts = null) {
   const hasCustom = _opIsPlainObject(sliceOpts) && Object.keys(sliceOpts).length > 0;
-  const key = hasCustom ? JSON.stringify(sliceOpts) : '';
+  const resolved = { autoOrient: true, ...(hasCustom ? sliceOpts : {}) };
+  const key = JSON.stringify(resolved);
   const cached = (report?.sliceSummary && typeof report.sliceSummary === 'object')
     ? report.sliceSummary
     : ((report?.slice && typeof report.slice === 'object') ? report.slice : null);
-  if (cached && (!hasCustom || report?._sliceOptsKey === key)) return cached;
+  if (cached && (report._sliceOptsKey === key || (!hasCustom && typeof report.slice !== 'function' && !report._sliceOptsKey))) return cached;
   if (typeof report?.slice === 'function') {
     try {
-      const ss = report.slice({ autoOrient: true, ...(hasCustom ? sliceOpts : {}) });
+      const ss = report.slice(resolved);
       if (ss && typeof ss === 'object') {
         report.sliceSummary = ss;
-        if (hasCustom) report._sliceOptsKey = key;
+        report._sliceOptsKey = key;
         return ss;
       }
     } catch { /* ignore */ }
   }
-  return cached;
+  return null;
 }
 
 function _opEnsurePrintBed(report, constraints = {}, opts = {}) {
+  if (opts?.exportBed !== undefined) return opts.exportBed;
   const bedW = constraints.bedW ?? opts?.bedOpts?.bedW ?? 250;
   const bedD = constraints.bedD ?? opts?.bedOpts?.bedD ?? 210;
   const hasExplicitBed = constraints.bedW !== undefined || constraints.bedD !== undefined
@@ -19851,7 +19899,7 @@ function _opEnsurePrintBed(report, constraints = {}, opts = {}) {
       return { fitsSinglePlate: false, platesUsed: Infinity };
     }
   }
-  return report?.printBed || { fitsSinglePlate: Boolean(report?.metrics?.fitsSinglePrintPlate), platesUsed: Infinity };
+  return hasExplicitBed ? null : report?.printBed;
 }
 
 function _opParseGrams(val, label) {
@@ -19868,19 +19916,45 @@ function _opParseGrams(val, label) {
   throw new Error(`Invalid mass "${val}" for ${label}. Use grams or a mass string like "140 g" / "0.3 lb".`);
 }
 
+const _opBooleanGoals = new Set([
+  'ok', 'zeroInterference', 'zeroUndercuts', 'zeroShallowDraft', 'fitsSinglePrintPlate', 'zeroWarnings', 'zeroThinWalls',
+]);
+
 function _opNormalizeConstraints(raw) {
-  const out = { ...raw };
-  if (out.maxDeflectionMm !== undefined) {
-    out.maxDeflectionMm = parseLengthMm(out.maxDeflectionMm, NaN);
-  }
-  if (out.maxWeightKg !== undefined) {
-    out.maxWeightKg = parseMassKg(out.maxWeightKg, NaN);
-  }
-  if (out.maxMassG !== undefined) {
-    out.maxMassG = _opParseGrams(out.maxMassG, 'maxMassG');
-  }
-  if (out.maxFilamentG !== undefined) {
-    out.maxFilamentG = _opParseGrams(out.maxFilamentG, 'maxFilamentG');
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const invalid = (example) => {
+      throw new ForgeError('INPUT_INVALID_PARAM', `Invalid goals.${key}. Expected ${example}.`, {
+        target: `goals.${key}`, fix: `Set ${key} to ${example}.`,
+      });
+    };
+    if (_opBooleanGoals.has(key)) {
+      if (typeof value !== 'boolean') invalid('a boolean, e.g. true');
+      out[key] = value;
+    } else if (key === 'tongueWeightRange') {
+      if (!Array.isArray(value) || value.length !== 2 || !Number.isFinite(value[0])
+          || !Number.isFinite(value[1]) || value[0] > value[1]) invalid('two ordered finite percentages, e.g. [10, 15]');
+      out[key] = [...value];
+    } else if (key === 'dxfClearance') {
+      if (typeof value !== 'boolean' && (!_opIsPlainObject(value) || !Number.isFinite(value.toolRadius)
+          || value.toolRadius <= 0 || (value.kerf !== undefined && (!Number.isFinite(value.kerf) || value.kerf < 0)))) {
+        invalid('a boolean or cutter dimensions in mm, e.g. { toolRadius: 3, kerf: 0.2 }');
+      }
+      out[key] = value;
+    } else {
+      let n = value;
+      try {
+        if (key === 'maxDeflectionMm' || key === 'bedW' || key === 'bedD') n = parseLengthMm(value, NaN);
+        if (key === 'maxWeightKg') n = parseMassKg(value, NaN);
+        if (key === 'maxMassG' || key === 'maxFilamentG') n = _opParseGrams(value, key);
+      } catch (err) {
+        err.message = `Invalid goals.${key}. ${err.message}`;
+        throw err;
+      }
+      if (!Number.isFinite(n)) invalid('a finite number, e.g. 1');
+      if ((key === 'bedW' || key === 'bedD') && n <= 0) invalid('a positive length, e.g. 250');
+      out[key] = n;
+    }
   }
   return out;
 }
@@ -19915,87 +19989,65 @@ function validateGoals(rawGoals) {
   return _opNormalizeConstraints(flat);
 }
 
-function _opCountPoseIssues(report) {
-  let poseCnt = 0;
-  let strokeCnt = 0;
-  const hasPoseMetric = Number.isFinite(report?.metrics?.poseInterferences);
-  const hasStrokeMetric = Number.isFinite(report?.metrics?.strokeViolationCount);
-  if (hasPoseMetric) poseCnt = Math.max(0, report.metrics.poseInterferences);
-  if (hasStrokeMetric) strokeCnt = Math.max(0, report.metrics.strokeViolationCount);
-  if ((!hasPoseMetric || !hasStrokeMetric) && report?.poseSummary && typeof report.poseSummary === 'object') {
-    let sumPose = 0;
-    let sumStroke = 0;
-    for (const p of Object.values(report.poseSummary)) {
-      if (!p || typeof p !== 'object') continue;
-      const ic = Number.isFinite(p.interferenceCount) ? p.interferenceCount : (Array.isArray(p.interferences) ? p.interferences.length : 0);
-      const sc = Number.isFinite(p.sweepInterferenceCount) ? p.sweepInterferenceCount : (Array.isArray(p.sweepInterferences) ? p.sweepInterferences.length : 0);
-      sumPose += Math.max(0, ic) + Math.max(0, sc);
-      sumStroke += Array.isArray(p.strokeViolations) ? p.strokeViolations.length : 0;
-    }
-    if (!hasPoseMetric) poseCnt = sumPose;
-    if (!hasStrokeMetric) strokeCnt = sumStroke;
-  }
-  const baseCnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;
-  return { baseCnt, poseCnt, strokeCnt, totalCnt: baseCnt + poseCnt + strokeCnt };
-}
-
-function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
-  const constraints = _opNormalizeConstraints(rawConstraints || {});
+function _opCheckConstraints(report, constraints = {}, opts = {}) {
   const checks = [];
-  const add = (name, pass, actual, target, hint = null) => {
-    const ok = Boolean(pass);
-    checks.push({ name, pass: ok, actual, target, hint: ok ? null : (hint || null) });
+  const slice = () => opts.exportSlice !== undefined ? opts.exportSlice : _opEnsureSlice(report, opts.sliceOpts);
+  const add = (name, pass, actual, target, hint = null, outcome = null) => {
+    const missing = actual == null || (typeof actual === 'number' && !Number.isFinite(actual));
+    const ok = !missing && Boolean(pass);
+    checks.push({
+      name, pass: ok, outcome: outcome ?? (missing ? 'missing' : ok ? 'pass' : 'fail'),
+      actual: missing ? null : actual, target, hint: ok && !outcome ? null : hint,
+    });
   };
-
-  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
-  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const { blocked, blockers, prohibitedJoints, poseCnt, strokeCnt } = verificationEvidence(report);
   const prohibitedHint = prohibitedJoints.length > 0
     ? `Prohibited joint(s): ${prohibitedJoints.map((j) => `${j.label} (${j.prohibitedReason || j.mode})`).join('; ')}.${Array.isArray(report?.hints) && report.hints.length > 0 ? ` ${report.hints.find((h) => /prohibited|pocket|non-wood|mdf/i.test(h)) || report.hints[0]}` : ''}`
     : null;
 
-  if (constraints.ok !== false) {
+  if (constraints.ok !== false || blocked) {
     add(
       'ok',
-      Boolean(report?.ok),
-      Boolean(report?.ok),
+      report?.ok === true && !blocked,
+      report?.ok === true && !blocked,
       true,
-      prohibitedHint || (Array.isArray(report?.hints) && report.hints.length > 0
+      prohibitedHint || blockers.find((d) => d.fix)?.fix || (Array.isArray(report?.hints) && report.hints.length > 0
         ? `Fix build errors before shipping: ${report.hints[0]}`
         : 'Fix build errors, geometry failures, or interferences in report.warnings before shipping.'),
     );
   }
   if (constraints.minSafetyFactor !== undefined) {
-    const sf = report?.fea?.ok ? report.fea.summary.minSafetyFactor : (report?.metrics?.safetyFactor ?? 0);
+    const sf = report?.fea?.ok ? report.fea.summary?.minSafetyFactor : (report?.feaSummary?.minSafetyFactor ?? report?.metrics?.safetyFactor);
     add(
       'minSafetyFactor',
       sf >= constraints.minSafetyFactor,
-      Number(Number(sf).toFixed(2)),
+      Number.isFinite(sf) ? Number(sf.toFixed(2)) : null,
       `>= ${constraints.minSafetyFactor}`,
       `Increase member/wall cross-section, choose a stronger material, or reduce load to achieve SF >= ${constraints.minSafetyFactor}.`,
     );
   }
   if (constraints.minBucklingSF !== undefined) {
-    const bsf = report?.fea?.ok ? (report.fea.summary.minBucklingSF ?? 999) : (report?.metrics?.minBucklingSF ?? 0);
+    const bsf = report?.fea?.ok ? report.fea.summary?.minBucklingSF : (report?.feaSummary?.minBucklingSF ?? report?.metrics?.minBucklingSF);
     add(
       'minBucklingSF',
       bsf >= constraints.minBucklingSF,
-      Number(Number(bsf).toFixed(2)),
+      Number.isFinite(bsf) ? Number(bsf.toFixed(2)) : null,
       `>= ${constraints.minBucklingSF}`,
       `Increase compression member section stiffness or add bracing to achieve buckling SF >= ${constraints.minBucklingSF}.`,
     );
   }
   if (constraints.minJointSF !== undefined) {
-    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary.minJointSF : (report?.metrics?.minJointSF ?? 0);
+    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary?.minJointSF : report?.metrics?.minJointSF;
     add(
       'minJointSF',
       prohibitedJoints.length === 0 && jsf >= constraints.minJointSF,
-      Number(Number(jsf).toFixed(2)),
+      Number.isFinite(jsf) ? Number(jsf.toFixed(2)) : null,
       `>= ${constraints.minJointSF}`,
       prohibitedHint || `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${constraints.minJointSF}.`,
     );
   }
   if (constraints.minTippingSF !== undefined) {
-    const tsf = report?.stability?.minTippingSF ?? report?.metrics?.minTippingSF ?? 0;
+    const tsf = report?.stability?.minTippingSF ?? report?.metrics?.minTippingSF;
     add(
       'minTippingSF',
       Number.isFinite(tsf) && tsf >= constraints.minTippingSF,
@@ -20005,7 +20057,7 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.maxDeflectionMm !== undefined) {
-    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm ?? Infinity);
+    const d = report?.fea?.ok ? report.fea.summary?.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm ?? Infinity);
     const targetDisp = constraints.maxDeflectionMm;
     add(
       'maxDeflectionMm',
@@ -20074,7 +20126,7 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.maxFilamentG !== undefined) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
+    const ss = slice();
     const fg = Number.isFinite(ss?.massG?.total) ? ss.massG.total : Infinity;
     add(
       'maxFilamentG',
@@ -20085,54 +20137,50 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.zeroInterference) {
-    const { baseCnt, poseCnt, strokeCnt, totalCnt } = _opCountPoseIssues(report);
+    // A disabled preview check is not evidence. Live assemblies can check on demand
+    // without changing the cached build, its warning policy or the agent's spec.
+    const count = report?.partsSummary?.length ?? report?.parts?.length ?? report?.metrics?.partCount;
+    const single = count === 1;
+    let hits = report?.interferences;
+    if (!single && !hits?.length && report?.interferenceChecked !== true) {
+      hits = report?.measureBaseInterferences?.();
+    }
+    const baseCnt = single ? 0 : hits?.length;
     const details = [];
     if (baseCnt > 0) details.push(`${baseCnt} base interference(s)`);
     if (poseCnt > 0) details.push(`${poseCnt} pose/sweep collision(s)`);
     if (strokeCnt > 0) details.push(`${strokeCnt} stroke violation(s)`);
-    add(
-      'zeroInterference',
-      totalCnt === 0,
-      totalCnt,
-      0,
-      details.length > 0
-        ? `Eliminate ${details.join(', ')} by adjusting part positions, pivots, travel paths, clearances, or stroke limits.`
-        : 'Adjust part positions, clearances, or cutouts to eliminate all solid interferences.',
-    );
+    if (details.length) {
+      add('zeroInterference', false, (baseCnt ?? 0) + poseCnt + strokeCnt, 0,
+        `Eliminate ${details.join(', ')} by adjusting part positions, pivots, travel paths, clearances, or stroke limits.`);
+    } else if (single) {
+      add('zeroInterference', true, 0, 0, 'One part has no pairs to check.', 'inapplicable');
+    } else {
+      add('zeroInterference', baseCnt === 0, baseCnt, 0, 'Rebuild with checkInterference: true to verify pairwise clearance.');
+    }
   }
+  const analysis = report?.dfm?.mode === 'mold_draft' ? report.dfm : report?.dfm?.draft;
+  const draft = analysis?.draftPartCount === 0 ? null : analysis;
+  const draftHint = 'Run mold draft analysis with checkDraft: true or use the cast_cement domain with DFM enabled.';
   if (constraints.zeroUndercuts) {
-    const uc = Number(report?.dfm?.undercutTris ?? 0);
-    add(
-      'zeroUndercuts',
-      uc === 0,
-      uc,
-      0,
-      'Remove overhangs or undercuts along the mold pull axis so the cast part releases cleanly.',
-    );
+    const uc = draft?.undercutTris;
+    add('zeroUndercuts', uc === 0, uc, 0, uc == null ? draftHint
+      : 'Remove overhangs or undercuts along the mold pull axis so the cast part releases cleanly.');
   }
   if (constraints.zeroShallowDraft) {
-    const sd = Number(report?.dfm?.shallowDraftTris ?? 0);
-    add(
-      'zeroShallowDraft',
-      sd === 0,
-      sd,
-      0,
-      'Increase draft angle on steep walls to eliminate shallow draft triangles.',
-    );
+    const sd = draft?.shallowDraftTris;
+    add('zeroShallowDraft', sd === 0, sd, 0, sd == null ? draftHint
+      : 'Increase draft angle on steep walls to eliminate shallow draft triangles.');
   }
   if (constraints.minDraftDeg !== undefined) {
-    const deg = Number(report?.dfm?.minFoundDeg ?? report?.metrics?.appliedDraftDeg ?? 0);
-    add(
-      'minDraftDeg',
-      Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01,
-      Number.isFinite(deg) ? Number(deg.toFixed(2)) : null,
-      `>= ${constraints.minDraftDeg}`,
-      `Increase draftDeg to at least ${constraints.minDraftDeg} deg for reliable mold release.`,
-    );
+    const deg = draft?.minFoundDeg;
+    add('minDraftDeg', Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01,
+      Number.isFinite(deg) ? Number(deg.toFixed(2)) : null, `>= ${constraints.minDraftDeg}`,
+      deg == null ? draftHint : `Increase draftDeg to at least ${constraints.minDraftDeg} deg for reliable mold release.`);
   }
   if (constraints.fitsSinglePrintPlate) {
     const pb = _opEnsurePrintBed(report, constraints, opts);
-    const fits = Boolean(pb?.fitsSinglePlate);
+    const fits = pb?.fitsSinglePlate;
     add(
       'fitsSinglePrintPlate',
       fits,
@@ -20142,7 +20190,7 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.zeroThinWalls) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
+    const ss = slice();
     const twc = Number.isFinite(ss?.thinWallLayerCount) ? ss.thinWallLayerCount : null;
     add(
       'zeroThinWalls',
@@ -20153,7 +20201,7 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.maxPrintTimeMin !== undefined) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
+    const ss = slice();
     const tm = Number(ss?.timeMin?.total ?? (typeof ss?.timeMin === 'number' ? ss.timeMin : NaN));
     add(
       'maxPrintTimeMin',
@@ -20185,11 +20233,10 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
   }
   if (constraints.maxPlates !== undefined) {
     const pb = _opEnsurePrintBed(report, constraints, opts);
-    const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
-    const pl = Number.isFinite(pb?.platesUsed) ? pb.platesUsed : (ss?.plates?.length ?? (pb?.fitsSinglePlate ? 1 : Infinity));
+    const pl = pb?.platesUsed ?? (pb?.fitsSinglePlate ? 1 : undefined);
     add(
       'maxPlates',
-      pl <= constraints.maxPlates,
+      pl > 0 && pl <= constraints.maxPlates,
       Number.isFinite(pl) ? pl : null,
       `<= ${constraints.maxPlates}`,
       `Shrink part footprints, split/re-pack parts, or increase bedW/bedD to fit within ${constraints.maxPlates} print plate(s).`,
@@ -20197,11 +20244,11 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
   }
   // Run dxfClearance before zeroWarnings so emitted clearance warnings turn zeroWarnings red immediately.
   if (constraints.dxfClearance) {
-    const dxfOpts = _opIsPlainObject(constraints.dxfClearance)
-      ? constraints.dxfClearance
-      : (opts?.dxfOpts || {});
-    const clr = checkDxfClearance(report?.sheetNest, dxfOpts);
-    if (!clr.ok && clr.warning && report && typeof report === 'object') {
+    const dxfOpts = { ...(_opIsPlainObject(constraints.dxfClearance) ? constraints.dxfClearance : {}), ...opts.dxfOpts };
+    const hasNest = Array.isArray(report?.sheetNest?.sheets) && report.sheetNest.sheets.length > 0;
+    const clr = hasNest && Number.isFinite(dxfOpts.toolRadius) && dxfOpts.toolRadius > 0
+      ? checkDxfClearance(report.sheetNest, dxfOpts) : null;
+    if (clr && !clr.ok && clr.warning && report && typeof report === 'object') {
       appendReportDiagnostic(report, 'DFM_DXF_CLEARANCE', {
         actual: clr.clearGapMm ?? undefined,
         expected: clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm` : 'clear',
@@ -20209,16 +20256,16 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
         fix: 'Increase sheetGap/kerf or reduce toolDiameterMm so nested parts have >= toolDiameter clearance.',
       });
     }
-    add(
-      'dxfClearance',
-      clr.ok,
-      clr.clearGapMm ?? null,
-      clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm clear` : 'clear',
-      clr.ok ? null : clr.warning,
-    );
+    if (!clr) {
+      add('dxfClearance', false, null, 'clear', 'Provide a sheet nest and a positive toolRadius in mm.');
+    } else if (clr.clearGapMm == null) {
+      add('dxfClearance', true, 'no adjacent parts', 'clear', 'No sheet has two parts.', 'inapplicable');
+    } else {
+      add('dxfClearance', clr.ok, clr.clearGapMm, `>= ${clr.toolDiameterMm} mm clear`, clr.warning);
+    }
   }
   if (constraints.zeroWarnings) {
-    const wc = Array.isArray(report?.warnings) ? report.warnings.length : 0;
+    const wc = Array.isArray(report?.warnings) ? report.warnings.length : null;
     add(
       'zeroWarnings',
       wc === 0,
@@ -20232,11 +20279,11 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
 
 function evaluateGoals(report, rawGoals, opts = {}) {
   if (rawGoals === null || rawGoals === undefined) {
-    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+    return { goals: {}, metAllGoals: report?.ok === true && !verificationEvidence(report).blocked, passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
   }
   const goals = validateGoals(rawGoals);
   if (Object.keys(goals).length === 0) {
-    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+    return { goals: {}, metAllGoals: report?.ok === true && !verificationEvidence(report).blocked, passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
   }
   const checks = _opCheckConstraints(report, goals, opts);
   const failedGoals = checks.filter((c) => !c.pass).map((c) => c.name);
@@ -20311,11 +20358,8 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
     const ev = evaluateGoals(report, rawGoals, opts);
     if (ev.totalCount > 0 || Object.keys(ev.goals).length > 0) goalEval = ev;
   }
-  const { poseCnt: poseInts, strokeCnt: strokeViols } = _opCountPoseIssues(report);
-  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
-  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const { poseCnt: poseInts, strokeCnt: strokeViols, prohibitedJoints, blockers: blockerDiags, blocked } = verificationEvidence(report);
   const diags = Array.isArray(report?.diagnostics) ? report.diagnostics : [];
-  const blockerDiags = diags.filter((d) => d && d.severity === 'blocker');
   const blockerCodes = [...new Set(blockerDiags.map((d) => d.code))];
   const diagnosticCounts = diags.length > 0 ? {
     blocker: blockerDiags.length,
@@ -20328,8 +20372,8 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
   }
   if (poseInts > 0) blockers.push(`${poseInts} pose/sweep collision(s)`);
   if (strokeViols > 0) blockers.push(`${strokeViols} linkage stroke violation(s)`);
-  const poseClear = poseInts === 0 && strokeViols === 0;
-  const readyToShip = Boolean(report?.ok) && poseClear && prohibitedJoints.length === 0 && (goalEval ? goalEval.metAllGoals : true);
+  const packingFailed = opts.exportBed?.ok === false;
+  const readyToShip = report?.ok === true && !blocked && !packingFailed && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
   const thresholdChanged = [];
@@ -20368,7 +20412,7 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
   const recommendedViews = recommendViews(report);
   const warningCount = Array.isArray(report?.warnings) ? report.warnings.length : 0;
   let nextAction;
-  if (!report?.ok) {
+  if (!report?.ok || blockerDiags.length) {
     const topHint = (
       blockerDiags.find((d) => typeof d.code === 'string' && d.code.startsWith('JOINT_PROHIBITED_') && d.fix)?.fix
       || blockerDiags.find((d) => d.fix)?.fix
@@ -20379,6 +20423,9 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
       : 'Fix build errors/warnings in report.warnings and rebuild before re-evaluating goals.';
   } else if (!readyToShip) {
     const parts = [];
+    if (packingFailed) parts.push('Repack on a larger bed or split the oversized parts');
+    const missing = goalEval?.checks.find((c) => c.outcome === 'missing');
+    if (missing) parts.push(missing.hint);
     if (goalEval && goalEval.failedGoals.length > 0) {
       parts.push(`Address failed goal(s) [${goalEval.failedGoals.join(', ')}] via patch or optimize`);
     }
@@ -20398,7 +20445,7 @@ function buildReview(report, rawGoals = null, prevReportOrReview = null, opts = 
     status,
     warningCount,
     goals: goalEval ? goalEval.goals : {},
-    metAllGoals: goalEval ? goalEval.metAllGoals : Boolean(report?.ok),
+    metAllGoals: goalEval ? goalEval.metAllGoals : readyToShip,
     passedGoals: goalEval ? goalEval.passedCount : 0,
     totalGoals: goalEval ? goalEval.totalCount : 0,
     failedGoals: goalEval ? goalEval.failedGoals : [],
@@ -22661,6 +22708,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
       let flaggedOverhangTris = 0;
       let severeOverhangTris = 0;
       let worstOverhangDeg = 0;
+      let draftPartCount = 0;
       let undercutTris = 0;
       let shallowDraftTris = 0;
       let minDraftFoundDeg = 90;
@@ -22806,6 +22854,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
         if (dr) {
+          draftPartCount++;
           undercutTris += dr.undercutTris;
           shallowDraftTris += dr.flaggedTris - dr.undercutTris;
           minDraftFoundDeg = Math.min(minDraftFoundDeg, dr.minFoundDeg);
@@ -23320,18 +23369,25 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
       } : null;
 
       // Pairwise 3D BVH + Moller interference detection across assembly parts.
-      const interferences = [];
       const interferenceTolMm = thresholds.interferenceTolMm ?? 0.15;
+      const validateTolerance = (tol) => {
+        if (!Number.isFinite(tol) || tol < 0) throw new Error('Interference tolerance must be a finite, non-negative number in mm.');
+      };
+      validateTolerance(interferenceTolMm);
+      // Keep the verified pair exclusions even if the caller later edits the assembly.
+      const excludedPairs = new Set(componentInternalPairs);
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
-      if (interferenceChecked) {
+      const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
+        validateTolerance(tolMm);
+        const interferences = [];
         for (let i = 0; i < activeEntries.length; i++) {
           if (activeEntries[i].allowOverlap) continue;
           for (let j = i + 1; j < activeEntries.length; j++) {
             if (activeEntries[j].allowOverlap) continue;
             if (activeEntries[i].role === 'keepout' && activeEntries[j].role === 'keepout') continue;
             if (baseSleevePairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            if (componentInternalPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, interferenceTolMm);
+            if (excludedPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
+            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, tolMm);
             if (hit.collides) {
               const keepoutTag = (activeEntries[i].role === 'keepout' || activeEntries[j].role === 'keepout') ? ' [keepout]' : '';
               interferences.push({
@@ -23342,7 +23398,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                 samplePoint: hit.samplePoint,
                 maxPenetration: hit.maxPenetration,
               });
-              addDiag('GEOM_INTERFERENCE', {
+              if (emitDiagnostics) addDiag('GEOM_INTERFERENCE', {
                 severity: thresholds.strictInterference ? 'blocker' : 'warning',
                 target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
                 message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
@@ -23357,7 +23413,9 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
           }
         }
-      }
+        return interferences;
+      };
+      const interferences = interferenceChecked ? measureBaseInterferences(interferenceTolMm, true) : [];
       if (componentStrokeViolations.length > 0) {
         for (const sv of componentStrokeViolations) {
           addDiag('POSE_STROKE_LIMIT', {
@@ -23819,194 +23877,205 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
       let totalSweepInterferences = 0;
       let totalStrokeViolations = componentStrokeViolations.length;
       let anyStrokeViolation = componentStrokeViolations.length > 0;
-      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
-        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
-          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
-          const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : posesOpts.sweepSteps;
-          const stepsNum = Number(rawSteps);
-          const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
-          const poseStages = rawPoseCfg.stages;
-          const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
-            ? rawPoseCfg.transforms
-            : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
+      const poseChecks = new Map();
+      const defaultSteps = posesOpts.sweepSteps;
+      const measurePose = (rawPoseCfg, tolMm) => {
+        validateTolerance(tolMm);
+        const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : defaultSteps;
+        const stepsNum = Number(rawSteps);
+        const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
+        const poseStages = rawPoseCfg.stages;
+        const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
+          ? rawPoseCfg.transforms
+          : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
 
-          const sweepMap = new Map();
-          const linkStatsMap = new Map();
-          const strokeViolMap = new Map();
-          const checkStroke = (ls, length, t, tol) => {
-            const low = ls.minLen !== null && length < ls.minLen - tol;
-            const high = ls.maxLen !== null && length > ls.maxLen + tol;
-            if (!low && !high) return;
-            const kind = low ? 'bottom_out' : 'over_stroke';
-            const key = `${ls.part}\0${kind}`;
-            const prev = strokeViolMap.get(key);
-            if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
-            strokeViolMap.set(key, {
-              part: ls.part,
-              ...(ls.component ? { component: ls.component } : {}),
-              ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-              kind,
-              actualLen: Number(length.toFixed(2)),
-              limitLen: low ? ls.minLen : ls.maxLen,
-              atT: Number(t.toFixed(3)),
-              rawLen: length,
-            });
-          };
-          const recordLinkSamples = (samples, isEnd) => {
-            for (const ls of samples) {
-              const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
-              let rec = linkStatsMap.get(ls.part);
-              if (!rec) {
-                rec = {
-                  part: ls.part,
-                  ...(ls.component ? { component: ls.component } : {}),
-                  ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                  mode: ls.mode,
-                  anchorEnd: ls.anchorEnd,
-                  baseLenMm: Number(ls.L0.toFixed(2)),
-                  endLenMm: Number(ls.L1.toFixed(2)),
-                  minObservedMm: ls.L0,
-                  maxObservedMm: ls.L0,
-                  ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
-                  ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
-                  _tol: lsTol,
-                };
-                linkStatsMap.set(ls.part, rec);
-                // Mounted component base faults are counted once at assembly level.
-                if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
-              }
-              rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
-              rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
-              if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
-              checkStroke(ls, ls.L1, ls.t, lsTol);
+        const sweepMap = new Map();
+        const linkStatsMap = new Map();
+        const strokeViolMap = new Map();
+        const checkStroke = (ls, length, t, tol) => {
+          const low = ls.minLen !== null && length < ls.minLen - tol;
+          const high = ls.maxLen !== null && length > ls.maxLen + tol;
+          if (!low && !high) return;
+          const kind = low ? 'bottom_out' : 'over_stroke';
+          const key = `${ls.part}\0${kind}`;
+          const prev = strokeViolMap.get(key);
+          if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
+          strokeViolMap.set(key, {
+            part: ls.part,
+            ...(ls.component ? { component: ls.component } : {}),
+            ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+            kind,
+            actualLen: Number(length.toFixed(2)),
+            limitLen: low ? ls.minLen : ls.maxLen,
+            atT: Number(t.toFixed(3)),
+            rawLen: length,
+          });
+        };
+        const recordLinkSamples = (samples, isEnd) => {
+          for (const ls of samples) {
+            const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
+            let rec = linkStatsMap.get(ls.part);
+            if (!rec) {
+              rec = {
+                part: ls.part,
+                ...(ls.component ? { component: ls.component } : {}),
+                ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                mode: ls.mode,
+                anchorEnd: ls.anchorEnd,
+                baseLenMm: Number(ls.L0.toFixed(2)),
+                endLenMm: Number(ls.L1.toFixed(2)),
+                minObservedMm: ls.L0,
+                maxObservedMm: ls.L0,
+                ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
+                ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
+                _tol: lsTol,
+              };
+              linkStatsMap.set(ls.part, rec);
+              // Mounted component base faults are counted once at assembly level.
+              if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
             }
-          };
+            rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
+            rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
+            if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+            checkStroke(ls, ls.L1, ls.t, lsTol);
+          }
+        };
 
-          if (steps >= 2) {
-            for (let k = 1; k < steps; k++) {
-              const t = k / steps;
-              const stepRes = evalPoseAt(partOverrides, t, poseStages);
-              recordLinkSamples(stepRes.linkSamples, false);
-              const se = stepRes.posedEntries;
-              for (let i = 0; i < se.length; i++) {
-                if (se[i].allowOverlap) continue;
-                for (let j = i + 1; j < se.length; j++) {
-                  if (se[j].allowOverlap) continue;
-                  if (!se[i].moved && !se[j].moved) continue;
-                  if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
-                  const pk = pairKey(se[i].solid.name, se[j].solid.name);
-                  if (stepRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-                  const hit = se[i].solid.intersects(se[j].solid, interferenceTolMm);
-                  if (hit.collides) {
-                    const pen = Number(hit.maxPenetration ?? 0) || 0;
-                    const rec = sweepMap.get(pk);
-                    if (!rec) {
-                      sweepMap.set(pk, {
-                        partA: se[i].solid.name,
-                        partB: se[j].solid.name,
-                        firstT: Number(t.toFixed(3)),
-                        worstT: Number(t.toFixed(3)),
-                        maxPenetration: pen,
-                        hitSteps: 1,
-                        samplePoint: hit.samplePoint,
-                      });
-                    } else {
-                      rec.hitSteps += 1;
-                      if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
-                        rec.maxPenetration = pen;
-                        rec.worstT = Number(t.toFixed(3));
-                        rec.samplePoint = hit.samplePoint;
-                      }
+        if (steps >= 2) {
+          for (let k = 1; k < steps; k++) {
+            const t = k / steps;
+            const stepRes = evalPoseAt(partOverrides, t, poseStages);
+            recordLinkSamples(stepRes.linkSamples, false);
+            const se = stepRes.posedEntries;
+            for (let i = 0; i < se.length; i++) {
+              if (se[i].allowOverlap) continue;
+              for (let j = i + 1; j < se.length; j++) {
+                if (se[j].allowOverlap) continue;
+                if (!se[i].moved && !se[j].moved) continue;
+                if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
+                const pk = pairKey(se[i].solid.name, se[j].solid.name);
+                if (stepRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+                const hit = se[i].solid.intersects(se[j].solid, tolMm);
+                if (hit.collides) {
+                  const pen = Number(hit.maxPenetration ?? 0) || 0;
+                  const rec = sweepMap.get(pk);
+                  if (!rec) {
+                    sweepMap.set(pk, {
+                      partA: se[i].solid.name,
+                      partB: se[j].solid.name,
+                      firstT: Number(t.toFixed(3)),
+                      worstT: Number(t.toFixed(3)),
+                      maxPenetration: pen,
+                      hitSteps: 1,
+                      samplePoint: hit.samplePoint,
+                    });
+                  } else {
+                    rec.hitSteps += 1;
+                    if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
+                      rec.maxPenetration = pen;
+                      rec.worstT = Number(t.toFixed(3));
+                      rec.samplePoint = hit.samplePoint;
                     }
                   }
                 }
               }
             }
           }
+        }
 
-          const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
-          recordLinkSamples(endRes.linkSamples, true);
-          const posedEntries = endRes.posedEntries;
-          const posedSolids = endRes.posedSolids;
+        const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
+        recordLinkSamples(endRes.linkSamples, true);
+        const posedEntries = endRes.posedEntries;
+        const posedSolids = endRes.posedSolids;
 
-          const pInts = [];
-          for (let i = 0; i < posedEntries.length; i++) {
-            if (posedEntries[i].allowOverlap) continue;
-            for (let j = i + 1; j < posedEntries.length; j++) {
-              if (posedEntries[j].allowOverlap) continue;
-              if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
-              const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
-              if (endRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-              const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
-              if (hit.collides) {
-                pInts.push({
-                  partA: posedEntries[i].solid.name,
-                  partB: posedEntries[j].solid.name,
-                  intersectingTris: hit.intersectingTris,
-                  contained: hit.contained,
-                  samplePoint: hit.samplePoint,
-                  maxPenetration: hit.maxPenetration,
-                });
-              }
+        const pInts = [];
+        for (let i = 0; i < posedEntries.length; i++) {
+          if (posedEntries[i].allowOverlap) continue;
+          for (let j = i + 1; j < posedEntries.length; j++) {
+            if (posedEntries[j].allowOverlap) continue;
+            if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
+            const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
+            if (endRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+            const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, tolMm);
+            if (hit.collides) {
+              pInts.push({
+                partA: posedEntries[i].solid.name,
+                partB: posedEntries[j].solid.name,
+                intersectingTris: hit.intersectingTris,
+                contained: hit.contained,
+                samplePoint: hit.samplePoint,
+                maxPenetration: hit.maxPenetration,
+              });
             }
           }
+        }
 
-          let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
-          let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
-          let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
-          let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
-          let nkPCount = 0;
-          for (const pe of posedEntries) {
-            const b = pe.solid.bbox();
-            if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
-            if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
-            if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
-            if (pe.role !== 'keepout') {
-              nkPCount++;
-              if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
-              if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
-              if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
-            }
+        let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+        let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+        let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
+        let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
+        let nkPCount = 0;
+        for (const pe of posedEntries) {
+          const b = pe.solid.bbox();
+          if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
+          if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
+          if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
+          if (pe.role !== 'keepout') {
+            nkPCount++;
+            if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
+            if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
+            if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
           }
-          const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
-            ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
-            : (posedSolids.length > 0 && Number.isFinite(pMinX)
-              ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
-              : [0, 0, 0]);
-          const poseDims = posedSolids.length > 0
-            ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
-            : '0 × 0 × 0';
+        }
+        const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
+          ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
+          : (posedSolids.length > 0 && Number.isFinite(pMinX)
+            ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
+            : [0, 0, 0]);
+        const poseDims = posedSolids.length > 0
+          ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
+          : '0 × 0 × 0';
 
-          const sweepPairs = [...sweepMap.values()];
-          const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
-            const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
-            const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
-              && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
-            return {
-              ...rec,
-              minObservedMm: Number(rec.minObservedMm.toFixed(2)),
-              maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
-              ...(hasLimit ? { inRange } : {}),
-            };
-          });
-          const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
-
-          const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
-          const basePoseMeta = {
-            ok: poseOk,
-            interferenceCount: pInts.length,
-            interferences: pInts,
-            dimensionsMm: poseDims,
-            sizeMm,
-            ...(steps >= 2 ? {
-              sweepSteps: steps,
-              sweepInterferenceCount: sweepPairs.length,
-              sweepInterferences: sweepPairs,
-            } : {}),
-            ...(linkages.length > 0 ? { linkages } : {}),
-            ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+        const sweepPairs = [...sweepMap.values()];
+        const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
+          const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
+          const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
+            && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
+          return {
+            ...rec,
+            minObservedMm: Number(rec.minObservedMm.toFixed(2)),
+            maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
+            ...(hasLimit ? { inRange } : {}),
           };
-          poses[poseName] = { ...basePoseMeta, parts: posedSolids, ...(endRes.posedPorts ? { ports: endRes.posedPorts } : {}) };
+        });
+        const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
+
+        const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
+        const basePoseMeta = {
+          tolMm,
+          ok: poseOk,
+          interferenceCount: pInts.length,
+          interferences: pInts,
+          dimensionsMm: poseDims,
+          sizeMm,
+          ...(steps >= 2 ? {
+            sweepSteps: steps,
+            sweepInterferenceCount: sweepPairs.length,
+            sweepInterferences: sweepPairs,
+          } : {}),
+          ...(linkages.length > 0 ? { linkages } : {}),
+          ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+        };
+        return { summary: basePoseMeta, parts: posedSolids, ports: endRes.posedPorts };
+      };
+      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
+        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
+          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
+          const config = _asClonePlain(rawPoseCfg);
+          const { summary: basePoseMeta, parts, ports } = measurePose(config, interferenceTolMm);
+          poseChecks.set(poseName, (tolMm) => measurePose(config, tolMm).summary);
+          const { interferences: pInts, sweepInterferences: sweepPairs = [], strokeViolations = [] } = basePoseMeta;
+          poses[poseName] = { ...basePoseMeta, parts, ...(ports ? { ports } : {}) };
           poseSummary[poseName] = basePoseMeta;
           poseInterferences += pInts.length + sweepPairs.length;
           totalSweepInterferences += sweepPairs.length;
@@ -24187,9 +24256,18 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
+      const draft = (domain === 'cast_cement' || thresholds.checkDraft) ? {
+        mode: 'mold_draft',
+        draftPartCount,
+        minDraftReqDeg: minDraftDeg,
+        minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
+        undercutTris,
+        shallowDraftTris,
+      } : null;
       const dfm = (domain === '3d_print' || thresholds.checkOverhang)
         ? {
             mode: 'overhang',
+            ...(draft ? { draft } : {}),
             maxAllowedDeg: maxOverhangDeg,
             flaggedTris: flaggedOverhangTris,
             severeTris: severeOverhangTris,
@@ -24197,15 +24275,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
             ...(overhangByPart.length > 0 ? { byPart: overhangByPart } : {}),
             ...(printOrientedSummary ? { printOrientedSummary } : {}),
           }
-        : (domain === 'cast_cement' || thresholds.checkDraft)
-          ? {
-              mode: 'mold_draft',
-              minDraftReqDeg: minDraftDeg,
-              minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
-              undercutTris,
-              shallowDraftTris,
-            }
-          : null;
+        : draft;
 
       const useExBounds = exEnvCount > 0 && Number.isFinite(exMinX);
       const useNkBounds = !useExBounds && nkEnvCount > 0 && Number.isFinite(nkMinX);
@@ -24294,6 +24364,13 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         detachedParts,
         interferences,
         interferenceChecked,
+        interferenceTolMm,
+        measureBaseInterferences: (tolMm) => measureBaseInterferences(tolMm),
+        measurePoseInterferences(name, tolMm = interferenceTolMm) {
+          const check = poseChecks.get(name);
+          if (!check) throw new Error(`Unknown pose "${name}".`);
+          return check(tolMm);
+        },
         ...(poseCount > 0 ? { poses, poseSummary } : {}),
         ...(componentStrokeViolations.length > 0 ? { strokeViolations: componentStrokeViolations.slice() } : {}),
         ports: portsJson,
@@ -24330,6 +24407,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
             detachedParts: report.detachedParts,
             interferences: report.interferences,
             interferenceChecked: report.interferenceChecked,
+            interferenceTolMm: report.interferenceTolMm,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
             ports: report.ports,
@@ -24503,6 +24581,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
           const partsToSlice = report.printParts?.length ? report.printParts : exportParts;
           const sr = forge.slice(partsToSlice, { title, ...sliceOpts });
           report.sliceSummary = sr;
+          report._sliceOptsKey = JSON.stringify(sliceOpts);
           return sr;
         },
         toLayerSVG(layerOpts = {}) {
@@ -29702,8 +29781,8 @@ function createBuildPlan(spec) {
   const rawActionDemo = spec.actionDemoMeta && typeof spec.actionDemoMeta === 'object' ? spec.actionDemoMeta : null;
   const actionDemoMeta = rawActionDemo ? {
     title: String(rawActionDemo.title || 'Interactive Mechanism Check'),
-    subtitle: String(rawActionDemo.subtitle || 'Clearance verified across full motion range.'),
-    fastenerLine: String(rawActionDemo.fastenerLine || 'Clearance verified across full motion range'),
+    subtitle: String(rawActionDemo.subtitle || 'Review clearance throughout the motion.'),
+    fastenerLine: String(rawActionDemo.fastenerLine || 'Review clearance throughout the motion'),
     sequence: Array.isArray(rawActionDemo.sequence)
       ? rawActionDemo.sequence.map((q) => ({
         actionId: String(q.actionId),
@@ -29715,28 +29794,28 @@ function createBuildPlan(spec) {
   } : null;
 
   const rawVer = spec.verification && typeof spec.verification === 'object' ? spec.verification : {};
-  const verOk = rawVer.ok !== undefined ? Boolean(rawVer.ok) : true;
-  const verSeverity = rawVer.severity === 'fail' || rawVer.severity === 'warn' || rawVer.severity === 'pass'
-    ? rawVer.severity
-    : (verOk ? 'pass' : 'warn');
+  const known = typeof rawVer.ok === 'boolean';
+  const verOk = rawVer.ok === true && rawVer.severity !== 'fail' && rawVer.severity !== 'warn';
+  const verSeverity = verOk ? 'pass' : rawVer.severity === 'fail' ? 'fail' : 'warn';
   const verWarnings = Array.isArray(rawVer.warnings) ? rawVer.warnings.map(String).filter(Boolean) : [];
   const verification = {
     ok: verOk,
+    hasResult: known,
     severity: verSeverity,
     warnings: verWarnings,
-    closingBadge: String(rawVer.closingBadge || (
+    closingBadge: String((verOk && rawVer.closingBadge) || (
       verOk
         ? 'BLOOD FORGE VERIFIED BUILD PACKET'
         : (verSeverity === 'fail'
           ? 'VERIFICATION FAILED — DO NOT BUILD AS-IS'
-          : 'BUILD PACKET — REVIEW STRUCTURAL WARNINGS')
+          : known ? 'BUILD PACKET — REVIEW STRUCTURAL WARNINGS' : 'UNVERIFIED BUILD PACKET')
     )),
-    closingLabel: String(rawVer.closingLabel || (
+    closingLabel: String((verOk && rawVer.closingLabel) || (
       verOk
         ? 'Verified Spec'
-        : (verSeverity === 'fail' ? 'Failed Spec' : 'Review Warnings')
+        : (verSeverity === 'fail' ? 'Failed Spec' : known ? 'Review Warnings' : 'Unverified')
     )),
-    closingColor: String(rawVer.closingColor || (
+    closingColor: String((verOk && rawVer.closingColor) || (
       verOk
         ? '#22c55e'
         : (verSeverity === 'fail' ? '#ef4444' : '#f59e0b')
@@ -29763,7 +29842,9 @@ function createBuildPlan(spec) {
     closingNote: spec.closingNote ? String(spec.closingNote) : 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
     actionDemoMeta,
     verification,
-    verificationBadge: String(rawVer.badge || spec.verificationBadge || 'Verified Watertight · 0 Clashes'),
+    verificationBadge: verOk
+      ? String(rawVer.badge || spec.verificationBadge || 'Verification passed')
+      : verification.closingLabel,
     getPartBySolid(solidName) {
       const k = solidToPartKey[solidName];
       return k ? partDirectory[k] : null;
@@ -29854,7 +29935,7 @@ function buildTimeline(buildPlan, opts = {}) {
     camera: { yawDeg: 28, pitchDeg: 24, distScale: 1.24, focus: videoFocus },
   });
 
-  const ver = buildPlan.verification || { ok: true, closingLabel: 'Verified Spec', closingColor: '#22c55e' };
+  const ver = buildPlan.verification || { ok: false, closingLabel: 'Unverified', closingColor: '#f59e0b' };
   pushChapter({
     id: 'closing_verified',
     kind: 'closing_verified',
@@ -30054,11 +30135,11 @@ function sampleTimeline(timeline, rawTSec) {
       mode: 'action',
       badge: 'LIVE MECHANISM CHECK',
       title: bp.actionDemoMeta?.title || 'Interactive Mechanism Check',
-      subtitle: bp.actionDemoMeta?.subtitle || 'Clearance verified across full motion range.',
+      subtitle: bp.actionDemoMeta?.subtitle || 'Review clearance throughout the motion.',
       stepNumber: bp.steps.length,
       totalSteps: bp.steps.length,
       activePartChips: [],
-      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Clearance verified across full motion range',
+      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Review clearance throughout the motion',
       tip: null,
       safety: null,
     };
@@ -30066,10 +30147,10 @@ function sampleTimeline(timeline, rawTSec) {
     showAll();
     camera.yawDeg = chapter.camera.yawDeg + chapterT * 24;
     const ver = bp.verification || {
-      ok: true,
-      severity: 'pass',
+      ok: false,
+      severity: 'warn',
       warnings: [],
-      closingBadge: 'BLOOD FORGE VERIFIED BUILD PACKET',
+      closingBadge: 'UNVERIFIED BUILD PACKET',
     };
     hud = {
       mode: 'closing',
@@ -30129,7 +30210,7 @@ function renderPrintableShopPacketHtml(res, opts = {}) {
   if (!bp) throw new Error('renderPrintableShopPacketHtml requires a build result with buildPlan.');
   const units = opts.units || res.params?.units || 'in_frac';
   const fracDenom = Number.isFinite(Number(opts.fractionDenom)) ? Math.round(Number(opts.fractionDenom)) : 32;
-  const ver = bp.verification || { ok: true, severity: 'pass', warnings: [] };
+  const ver = bp.verification || { ok: false, hasResult: false, severity: 'warn', warnings: [] };
   const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
   const title = bp.project?.title || 'Blood Forge Build Packet';
   const cm = res.cutsMeta || {};
@@ -30194,6 +30275,7 @@ function renderPrintableShopPacketHtml(res, opts = {}) {
   const bannerCls = sev === 'fail' ? 'fail' : (ver.ok ? 'pass' : 'warn');
   const bannerTitle = sev === 'fail'
     ? 'VERIFICATION FAILED — DO NOT CUT OR BUILD AS-IS'
+    : ver.hasResult === false ? 'UNVERIFIED — REVIEW BEFORE CUTTING'
     : (ver.ok ? 'VERIFIED — READY FOR SHOP' : 'WARNING — REVIEW STRUCTURAL NOTES BEFORE CUTTING');
   const warningsList = ver.warnings && ver.warnings.length
     ? `<ul>${ver.warnings.map((w) => `<li>${_bpEsc(w)}</li>`).join('')}</ul>`
@@ -34917,9 +34999,14 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
     else el.removeAttribute('aria-describedby');
   }
 
+  function verifiedBuild(r) {
+    return r?.buildPlan?.verification?.ok === true && r.headerMeta?.verifyOk !== false;
+  }
+
   function renderVerificationBanner(bp) {
     const ver = bp?.verification;
-    if (!ver || (ver.ok !== false && (!ver.warnings || !ver.warnings.length))) return '';
+    if (!ver || ver.hasResult === false) return '<div class="sv2-callout warn" role="alert">Unverified build. Review before building.</div>';
+    if (ver.ok === true && !ver.warnings?.length) return '';
     const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
     const cls = sev === 'fail' ? 'saf' : 'warn';
     const title = sev === 'fail'
@@ -35121,9 +35208,9 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
     document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${subLbl} · ${r.buildPlan.steps.length} steps`;
     document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
     const verEl = document.getElementById('sv2Ver');
-    verEl.textContent = hm.verifyBadge || `✓ ${r.interferences.length} Clashes`;
-    verEl.classList.toggle('ok', hm.verifyOk !== false);
-    verEl.classList.toggle('warn', hm.verifyOk === false);
+    verEl.textContent = verifiedBuild(r) ? (hm.verifyBadge || 'Verification passed') : r.buildPlan.verificationBadge || 'Review required';
+    verEl.classList.toggle('ok', verifiedBuild(r));
+    verEl.classList.toggle('warn', !verifiedBuild(r));
     document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
     const tFeaBtn = document.getElementById('tFea');
@@ -35166,7 +35253,7 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
     if (!r) return;
     if (state.tab === 'video') {
       const sample = sampleTimeline(state.timeline, state.videoTimeSec);
-      const verOk = r.buildPlan.verification?.ok !== false;
+      const verOk = verifiedBuild(r);
       const closingDesc = verOk ? 'verified closing card.' : 'review-warnings closing card.';
       sideEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -35321,7 +35408,7 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
+          <span class="sv2-pill ${verifiedBuild(r) ? 'ok' : 'warn'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.buildPlan.verificationBadge || 'Unverified')}</span>
           <button class="sv2-btn pri" id="pfPrintBtn">🖨 Print Shop Packet</button>
         </div>
       </div>
@@ -36505,7 +36592,7 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
     getVerification() {
       return {
         ok: Boolean(state.res?.ok),
-        headerVerifyOk: state.res?.headerMeta?.verifyOk !== false,
+        headerVerifyOk: verifiedBuild(state.res),
         headerVerifyBadge: state.res?.headerMeta?.verifyBadge || '',
         verification: state.res?.buildPlan?.verification || null,
         warnings: state.res?.warnings || [],

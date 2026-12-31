@@ -901,6 +901,16 @@
           "type": "boolean",
           "default": true
         },
+        "interferenceTolMm": {
+          "type": "number",
+          "default": 0.15,
+          "min": 0
+        },
+        "checkDraft": {
+          "type": "boolean",
+          "default": false,
+          "note": "Also measure mold draft outside cast_cement, including alongside print overhangs."
+        },
         "strictInterference": {
           "type": "boolean",
           "default": false

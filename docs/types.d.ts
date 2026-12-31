@@ -1809,6 +1809,7 @@ export interface StrokeViolationEntry {
 
 export interface AssemblyPoseSummary {
   ok: boolean;
+  tolMm: number;
   interferenceCount: number;
   interferences: AssemblyInterference[];
   dimensionsMm: string;
@@ -1861,9 +1862,18 @@ export interface DetachedPart {
   gapMm: number;
 }
 
+export interface GoalEvaluationOptions {
+  sliceOpts?: SliceOptions;
+  bedOpts?: Pick<PrintBedOptions, 'bedW' | 'bedD'>;
+  dxfOpts?: DxfExportOptions;
+}
+
 export interface GoalCheck {
   name: string;
   pass: boolean;
+  /** Inapplicable checks pass by construction. Missing evidence never passes. */
+  outcome: 'pass' | 'fail' | 'missing' | 'inapplicable';
+  targetChanged?: boolean;
   actual: unknown;
   target: unknown;
   hint: string | null;
@@ -2110,6 +2120,11 @@ export interface AssemblyReport {
   partsSummary: PartSummary[];
   detachedParts: DetachedPart[];
   interferences: AssemblyInterference[];
+  interferenceChecked: boolean;
+  interferenceTolMm: number;
+  /** Re-evaluate the verified geometry without changing the original report. */
+  measureBaseInterferences(tolMm?: number): AssemblyInterference[];
+  measurePoseInterferences(name: string, tolMm?: number): AssemblyPoseSummary;
   metrics: {
     sweepInterferences?: number;
     poseInterferences?: number;
@@ -2550,6 +2565,8 @@ export interface AssemblySpec {
   bom?: BomItem[];
   checkInterference?: boolean;
   strictInterference?: boolean;
+  interferenceTolMm?: number;
+  checkDraft?: boolean;
   [key: string]: unknown;
 }
 
@@ -2583,8 +2600,8 @@ export interface OptimizeGoalSpec {
     zeroShallowDraft?: boolean;
     minDraftDeg?: number;
     fitsSinglePrintPlate?: boolean;
-    bedW?: number;
-    bedD?: number;
+    bedW?: LengthInput;
+    bedD?: LengthInput;
     zeroWarnings?: boolean;
     zeroThinWalls?: boolean;
     maxPrintTimeMin?: number;
@@ -2624,7 +2641,7 @@ export interface OptimizeResult {
   bestReport: AssemblyReport;
   startReport: AssemblyReport;
   diffFromStart: ReportDiff;
-  constraintChecks: Array<{ name: string; pass: boolean; actual: unknown; target: unknown }>;
+  constraintChecks: GoalCheck[];
   topCandidates: Array<{ patch: Record<string, unknown>; score: number | null; metAllConstraints: boolean; failedConstraints: string[] }>;
   explanation: string;
 }
@@ -2874,9 +2891,9 @@ export interface Forge {
   /** Goal-driven WASM constraint auto-solver. */
   optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
   validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
-  evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: { dxfOpts?: DxfExportOptions }): GoalEvalResult;
+  evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: GoalEvaluationOptions): GoalEvalResult;
   recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];
-  buildReview(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, prevReportOrReview?: AssemblyReport | BuildReview | GoalEvalResult | Record<string, unknown> | null, opts?: { dxfOpts?: DxfExportOptions }): BuildReview;
+  buildReview(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, prevReportOrReview?: AssemblyReport | BuildReview | GoalEvalResult | Record<string, unknown> | null, opts?: GoalEvaluationOptions): BuildReview;
   normalizeCodemodeScript(source: string): string;
   compileCodemodeScript(source: string, forge: Forge, params?: Record<string, unknown>): Promise<{ meta: Record<string, unknown> | null; build: ((forge: Forge, params?: Record<string, unknown>) => Promise<AssemblyReport>) | null; directResult: unknown }>;
   diffReports(before: AssemblyReport | Record<string, unknown>, after: AssemblyReport | Record<string, unknown>): ReportDiff;
@@ -2901,9 +2918,9 @@ export function patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>):
 export function specToCodemode(spec: DesignSpec): string;
 export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
 export function validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
-export function evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: { dxfOpts?: DxfExportOptions }): GoalEvalResult;
+export function evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: GoalEvaluationOptions): GoalEvalResult;
 export function recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];
-export function buildReview(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, prevReportOrReview?: AssemblyReport | BuildReview | GoalEvalResult | Record<string, unknown> | null, opts?: { dxfOpts?: DxfExportOptions }): BuildReview;
+export function buildReview(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, prevReportOrReview?: AssemblyReport | BuildReview | GoalEvalResult | Record<string, unknown> | null, opts?: GoalEvaluationOptions): BuildReview;
 export function renderShopMarkdown(report: AssemblyReport | Record<string, unknown>, spec?: DesignSpec | null, opts?: ShopMarkdownOptions): string;
 export function sliceSolid(forge: Forge, target: Solid | Solid[] | AssemblyReport | PrintBedResult, opts?: SliceOptions): SliceReport;
 export function renderSliceLayerSVG(layerData: SliceLayerResult, opts?: SliceLayerOptions): string;
