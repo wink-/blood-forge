@@ -1428,16 +1428,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               fea.summary.governingStressCombo = feaEnvelopes.governingStressCombo;
               fea.summary.governingDispCombo = feaEnvelopes.governingDispCombo;
               fea.summary.governingBucklingCombo = feaEnvelopes.governingBucklingCombo;
-              if ((feaEnvelopes.summary.minBucklingSF ?? 999) < (fea.summary.minBucklingSF ?? 999)) {
-                fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
-                const govBCombo = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
-                const govBMem = govBCombo?.governingBucklingMember ?? null;
-                fea.summary.governingBucklingMember = govBMem;
-                if (fea.buckling?.summary) {
-                  fea.buckling.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
-                  fea.buckling.summary.governingMember = govBMem;
-                }
-              }
+              const govBCombo = feaEnvelopes.combos.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
+              fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
+              fea.summary.governingBucklingMember = govBCombo?.governingBucklingMember ?? null;
               if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
                 const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
                 const govStressComboObj = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingStressCombo);
@@ -1473,30 +1466,30 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   .slice(0, 3)
                   .map((x) => x.entry);
                 if (fea.buckling) {
-                  const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
-                  const envCompressed = feaEnvelopes.members.filter((em) => em.maxCompAxial > 1e-6);
-                  const envSorted = [...envCompressed].sort((a, b) => a.minBucklingSF - b.minBucklingSF);
-                  fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
-                  fea.buckling.summary.compressedMembers = Math.max(fea.buckling.summary.compressedMembers || 0, envCompressed.length);
-                  if (envSorted.length > 0 && !fea.buckling.summary.governingMember) {
-                    fea.buckling.summary.governingMember = envSorted[0].name;
-                  }
-                  fea.buckling.hotspots = envSorted
-                    .slice(0, 3)
-                    .map((em) => {
-                      const bb = bkByName.get(em.name);
-                      const util = em.pCrN > 1e-9 ? em.maxCompAxial / em.pCrN : 0;
-                      return {
-                        name: em.name,
-                        kEff: em.kEff,
-                        slenderness: Number((bb?.slenderness ?? 0).toFixed(1)),
-                        pCompN: Number(em.maxCompAxial.toFixed(1)),
-                        pCrN: Number(em.pCrN.toFixed(1)),
-                        bucklingSF: Number(em.minBucklingSF.toFixed(2)),
-                        utilization: Number(util.toFixed(3)),
-                        governingCombo: em.governingBucklingCombo,
-                      };
-                    });
+                  // Each member's peak compression can occur in a different
+                  // combination from the peak stress used for the frame plot.
+                  fea.buckling.members = feaEnvelopes.members.map((m) => ({
+                    name: m.name, kEff: m.kEff, ky: m.ky, kz: m.kz,
+                    slenderness: m.slenderness, critAxis: m.critAxis,
+                    pCompN: m.maxCompAxial, pCrN: m.pCrN, bucklingSF: m.minBucklingSF,
+                    utilization: m.pCrN > 0 ? m.maxCompAxial / m.pCrN : 0,
+                    governingCombo: m.governingBucklingCombo,
+                  }));
+                  const compressed = fea.buckling.members.filter((m) => m.pCompN > 1e-9)
+                    .sort((a, b) => b.utilization - a.utilization);
+                  Object.assign(fea.buckling.summary, {
+                    governingCombo: fea.summary.governingBucklingCombo,
+                    governingMember: fea.summary.governingBucklingMember,
+                    minBucklingSF: fea.summary.minBucklingSF,
+                    compressedMembers: compressed.length,
+                  });
+                  fea.buckling.hotspots = compressed.slice(0, 3).map((m) => ({
+                    name: m.name, kEff: m.kEff, slenderness: Number(m.slenderness.toFixed(1)),
+                    pCompN: Number(m.pCompN.toFixed(1)), pCrN: Number(m.pCrN.toFixed(1)),
+                    bucklingSF: Number(m.bucklingSF.toFixed(2)), utilization: Number(m.utilization.toFixed(3)),
+                    governingCombo: m.governingCombo,
+                  }));
+                  fea.bucklingHotspots = fea.buckling.hotspots;
                 }
               }
             }
@@ -2300,6 +2293,25 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const sweepMap = new Map();
           const linkStatsMap = new Map();
           const strokeViolMap = new Map();
+          const checkStroke = (ls, length, t, tol) => {
+            const low = ls.minLen !== null && length < ls.minLen - tol;
+            const high = ls.maxLen !== null && length > ls.maxLen + tol;
+            if (!low && !high) return;
+            const kind = low ? 'bottom_out' : 'over_stroke';
+            const key = `${ls.part}\0${kind}`;
+            const prev = strokeViolMap.get(key);
+            if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
+            strokeViolMap.set(key, {
+              part: ls.part,
+              ...(ls.component ? { component: ls.component } : {}),
+              ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+              kind,
+              actualLen: Number(length.toFixed(2)),
+              limitLen: low ? ls.minLen : ls.maxLen,
+              atT: Number(t.toFixed(3)),
+              rawLen: length,
+            });
+          };
           const recordLinkSamples = (samples, isEnd) => {
             for (const ls of samples) {
               const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
@@ -2313,50 +2325,20 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   anchorEnd: ls.anchorEnd,
                   baseLenMm: Number(ls.L0.toFixed(2)),
                   endLenMm: Number(ls.L1.toFixed(2)),
-                  minObservedMm: ls.L1,
-                  maxObservedMm: ls.L1,
+                  minObservedMm: ls.L0,
+                  maxObservedMm: ls.L0,
                   ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
                   ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
                   _tol: lsTol,
                 };
                 linkStatsMap.set(ls.part, rec);
-              } else {
-                if (ls.L1 < rec.minObservedMm) rec.minObservedMm = ls.L1;
-                if (ls.L1 > rec.maxObservedMm) rec.maxObservedMm = ls.L1;
-                if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+                // Mounted component base faults are counted once at assembly level.
+                if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
               }
-              if (ls.minLen !== null && ls.L1 < ls.minLen - lsTol) {
-                const vk = `${ls.part}\0bottom_out`;
-                const prev = strokeViolMap.get(vk);
-                if (!prev || ls.L1 < prev.rawLen) {
-                  strokeViolMap.set(vk, {
-                    part: ls.part,
-                    ...(ls.component ? { component: ls.component } : {}),
-                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                    kind: 'bottom_out',
-                    actualLen: Number(ls.L1.toFixed(2)),
-                    limitLen: ls.minLen,
-                    atT: Number(ls.t.toFixed(3)),
-                    rawLen: ls.L1,
-                  });
-                }
-              }
-              if (ls.maxLen !== null && ls.L1 > ls.maxLen + lsTol) {
-                const vk = `${ls.part}\0over_stroke`;
-                const prev = strokeViolMap.get(vk);
-                if (!prev || ls.L1 > prev.rawLen) {
-                  strokeViolMap.set(vk, {
-                    part: ls.part,
-                    ...(ls.component ? { component: ls.component } : {}),
-                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                    kind: 'over_stroke',
-                    actualLen: Number(ls.L1.toFixed(2)),
-                    limitLen: ls.maxLen,
-                    atT: Number(ls.t.toFixed(3)),
-                    rawLen: ls.L1,
-                  });
-                }
-              }
+              rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
+              rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
+              if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+              checkStroke(ls, ls.L1, ls.t, lsTol);
             }
           };
 

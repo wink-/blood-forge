@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { VERSION } from '../sdk/version.mjs';
+import { createForge } from '../sdk/index.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
@@ -264,6 +265,65 @@ try {
     assert.ok(readFileSync(p).byteLength > 0, `Empty artifact ${fname}`);
   }
   console.log('  PASS  export_artifacts (7 files written across bench & enclosure)');
+
+  // A stacked pair is 8 mm assembled and 5 mm packed. Exercise both layouts
+  // on the same cached build, including a split across two small plates.
+  const spec = {
+    kind: 'assembly', domain: '3d_print', title: 'Stack',
+    parts: [
+      { name: 'base', shape: 'box', sx: 50, sy: 5, sz: 50, translate: [0, 2.5, 0] },
+      { name: 'lid', shape: 'box', sx: 50, sy: 3, sz: 50, translate: [0, 6.5, 0] },
+    ],
+  };
+  const buildId = 'stack';
+  const design = await client.request('tools/call', {
+    name: 'design', arguments: { buildId, spec, includeBlueprintPng: false, goals: { maxFilamentG: 100 } },
+  });
+  assert.ok(!design.isError, design.content[0].text);
+  const forge = await createForge();
+  const model = forge.design(spec);
+  const opts = { layerHeightMm: 0.25, layerIndex: 2 };
+  for (const size of [150, 70, null]) {
+    const name = size ? 'bed' + size : 'assembly';
+    const layout = size ? { bedW: size, bedD: size } : {};
+    const exp = await client.request('tools/call', {
+      name: 'export_artifacts', arguments: {
+        buildId, outDir: expDir, name, ...opts, ...layout, printBed: !!size,
+        sliceJson: true, json: true, layerSvg: true, layerPng: true, shopMarkdown: true,
+      },
+    });
+    assert.ok(!exp.isError, exp.content[0].text);
+    const file = (suffix) => readFileSync(resolve(expDir, name + suffix));
+    const slice = JSON.parse(file('.slice.json'));
+    assert.equal(slice.source, size ? 'printBed' : 'assembly');
+    assert.equal(slice.layerCount, size ? 20 : 32);
+    assert.equal(slice.heightMm, size ? 5 : 8);
+    assert.deepEqual(JSON.parse(file('.report.json')).slice, slice);
+    const shop = readFileSync(resolve(expDir, 'README_SHOP.md'), 'utf8');
+    assert.ok(shop.includes(`**Layers:** ${slice.layerCount} @ 0.25 mm`));
+    if (size) {
+      const bed = model.toPrintBed(layout);
+      const preview = { title: spec.title, ...opts };
+      const ref = bed.slice(opts);
+      assert.deepEqual(file('_bed.stl'), Buffer.from(bed.toSTL()));
+      assert.equal(file('.layer.svg').toString(), ref.toLayerSVG(preview));
+      assert.deepEqual(file('.layer.png'), Buffer.from(ref.toLayerPNG(preview)));
+      assert.deepEqual(slice.plates.map((p) => p.layerCount), size === 70 ? [20, 12] : [20]);
+      if (size === 70) {
+        for (const [i, plate] of slice.plates.entries()) {
+          const prefix = '_bed_p' + plate.plate;
+          const single = JSON.parse(file(prefix + '.slice.json'));
+          assert.equal(single.layerCount, plate.layerCount);
+          assert.deepEqual(single.parts.map((p) => p.name), plate.parts);
+          const local = bed.slice({ ...opts, plateIdx: i });
+          assert.ok(local.sliceLayer(opts).bbox.maxX <= size);
+          assert.equal(file(prefix + '.layer.svg').toString(), local.toLayerSVG({ ...preview, title: 'Stack - Plate ' + (i + 1) }));
+          assert.ok(file(prefix + '.layer.png').length > 0);
+        }
+      }
+    }
+  }
+  console.log('  PASS  packed, multi-plate and assembly slices from one cached design');
 
   console.log('\nALL MCP server checks PASSED');
 } finally {

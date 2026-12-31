@@ -1,6 +1,6 @@
 // Declarative human-unit physical-world builders + patcher + codemode ejector.
 // All private helpers use the `_bd` prefix for pack_studio.mjs concatenation safety.
-import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg } from './units.mjs';
+import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg, formatCompared } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
 import { VERSION } from './version.mjs';
 import { ForgeError, appendReportDiagnostic } from './diagnostics.mjs';
@@ -1616,11 +1616,13 @@ function _bdBuildWorkbench(forge, raw) {
     report.metrics.sheets4x8Needed = wbSheetsUsed;
   }
   if (report.fea?.ok && report.fea.summary.maxDisp > limitDefl) {
+    const actual = report.fea.summary.maxDisp;
+    const limitText = formatCompared(limitDefl, actual);
     appendReportDiagnostic(report, 'FEA_DEFLECTION_LIMIT', {
       severity: enforceL360 ? 'blocker' : 'warning',
-      actual: Number(report.fea.summary.maxDisp.toFixed(2)),
-      expected: `<= ${limitDefl.toFixed(2)} mm`,
-      message: `Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apronSection to lumber_2x6.`,
+      actual,
+      expected: `<= ${limitText} mm`,
+      message: `Max deflection ${formatCompared(actual, limitDefl)} mm exceeds L/360 (${limitText} mm) — deepen apronSection to lumber_2x6.`,
       fix: 'Set apronSection: "lumber_2x6" or reduce length.',
     });
     if (enforceL360) report.ok = false;
@@ -2896,13 +2898,17 @@ function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
   const deflRatio = Math.max(10, Number(cfg.maxDeflectionRatio ?? 180));
   const deflLimitMm = hasExplicitMm ? _bdNumLen(cfg.maxDeflectionMm, refSpanMm / deflRatio) : (refSpanMm / deflRatio);
   if (report.fea?.ok) {
-    report.metrics.deflectionLimitMm = _bdRound(deflLimitMm, 2);
-    if (report.fea.summary.maxDisp > deflLimitMm) {
+    const actual = report.fea.summary.maxDisp;
+    const actualText = formatCompared(actual, deflLimitMm);
+    const limitText = formatCompared(deflLimitMm, actual);
+    report.metrics.deflectionLimitMm = Number(limitText);
+    report.metrics.maxDeflectionMm = Number(actualText);
+    if (actual > deflLimitMm) {
       appendReportDiagnostic(report, 'FEA_DEFLECTION_LIMIT', {
         severity: hasExplicitDefl ? 'blocker' : 'warning',
-        actual: Number(report.fea.summary.maxDisp.toFixed(2)),
-        expected: `<= ${deflLimitMm.toFixed(2)} mm`,
-        message: `Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${deflLimitMm.toFixed(2)} mm; span ${Math.round(refSpanMm)} mm).`,
+        actual,
+        expected: `<= ${limitText} mm`,
+        message: `Max deflection ${actualText} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${limitText} mm, span ${Math.round(refSpanMm)} mm).`,
         fix: 'Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.',
       });
       if (hasExplicitDefl) report.ok = false;
@@ -3428,7 +3434,7 @@ function _bdBuildFrame(forge, raw) {
     ...(endTrimBySection ? { endTrimBySection: _bdClone(endTrimBySection) } : {}),
     ...(stockLenBySection ? { stockLenBySection } : {}),
     ...(hasExplicitRatio ? { maxDeflectionRatio: deflRatio } : {}),
-    ...(hasExplicitMm ? { maxDeflectionMm: _bdRound(deflLimitMm, 2) } : {}),
+    ...(hasExplicitMm ? { maxDeflectionMm: deflLimitMm } : {}),
   });
 }
 

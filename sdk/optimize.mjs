@@ -392,12 +392,12 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.maxDeflectionMm !== undefined) {
-    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.metrics?.maxDeflectionMm ?? Infinity);
-    const targetDisp = Number(Number(constraints.maxDeflectionMm).toFixed(3));
+    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm ?? Infinity);
+    const targetDisp = constraints.maxDeflectionMm;
     add(
       'maxDeflectionMm',
-      d <= constraints.maxDeflectionMm,
-      Number(Number(d).toFixed(2)),
+      d <= targetDisp,
+      d,
       `<= ${targetDisp}`,
       `Use a stiffer/deeper section, reduce span, or add support to keep deflection <= ${targetDisp} mm.`,
     );

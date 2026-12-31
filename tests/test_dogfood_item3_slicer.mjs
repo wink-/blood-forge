@@ -628,6 +628,15 @@ console.log('Running 5 Item #3 (blood_poly.wasm v102 2.5D Slicer + Quickhull 3D)
       '--layer-pct', '35', '--nozzle', '0.4', '--layer-height', '0.25', '--infill', '20',
     ], { cwd: ROOT, encoding: 'utf8' }));
     assert.ok(fullOut.slice && fullOut.slice.massG.total > 0);
+    const packed = forge.design(encSpec).toPrintBed();
+    const sliceOpts = { autoOrient: true, layerHeightMm: 0.25, nozzleWidthMm: 0.4, infillPct: 20, layerPct: 35 };
+    const expected = packed.slice({ ...sliceOpts, autoOrient: false });
+    assert.equal(fullOut.slice.source, 'printBed');
+    assert.equal(fullOut.slice.autoOriented, false, 'Do not reorient packed solids');
+    assert.equal(fullOut.slice.layerCount, expected.layerCount);
+    assert.equal(fullOut.slice.heightMm, expected.heightMm);
+    assert.equal(readFileSync(join(dir1, 'enc_full.layer.svg'), 'utf8'),
+      expected.toLayerSVG({ title: encSpec.title, ...sliceOpts }));
     for (const f of ['enc_full.slice.json', 'enc_full.layer.svg', 'enc_full.layer.png', 'README_SHOP.md', 'enc_full.codemode.mjs', 'enc_full_bed.3mf', 'enc_full_bed.stl']) {
       assert.ok(existsSync(join(dir1, f)), `Missing CLI full packet file ${f}`);
     }
@@ -643,6 +652,8 @@ console.log('Running 5 Item #3 (blood_poly.wasm v102 2.5D Slicer + Quickhull 3D)
     ], { cwd: ROOT, encoding: 'utf8' });
     const pktMd = readFileSync(join(dir2, 'README_SHOP.md'), 'utf8');
     assert.ok(pktMd.includes('## 3D Print Slice Estimate (2.5D)'), '3d_print --packet without --slice must auto-populate README_SHOP.md');
+    assert.ok(pktMd.includes(`**Layers:** ${packed.slice().layerCount} @`));
+    assert.ok(pktMd.includes('Packed print bed'));
     assert.equal(existsSync(join(dir2, 'enc_pkt.slice.json')), false, 'Auto-populated shop summary should not emit extra files');
 
     // Pure stdout --slice --json with no --out-dir leaves CWD completely clean

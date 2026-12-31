@@ -39,6 +39,13 @@ Run every physical design task as a closed verification loop until `review.ready
    - **MCP:** `export_artifacts({ buildId, outDir, name, packet: true, glb?, sceneManifest?, includeProxies?, showPorts?, units?, fractionDenom?, pose?, poseA?, poseB?, cutListSvg?, explodePct?, callouts?, slicer?, wallLoops?, dxf?, dxfUnits?, kerf?, toolRadius?, dogbone?, sliceJson?, layerSvg?, layerPng? })`. `packet: true` auto-emits `<slug>-fea.blueprint.png`, `<slug>-iso.png`, `<slug>-overhang.blueprint.png` (for `domain: '3d_print'`), `<slug>-exploded.png` (>=3 exportable non-keepout parts; honors `explodeDir` & lifts horizontal rings `+Y`), `<slug>-poses-compare.png` (when posed; respects `poseA`/`poseB`, skips `mid`/`_45` poses by default), and up to 4 material-default `<slug>-pose-<name>.png`. Remote `export_inline` adds `explodedPng`, `overhangPng`, `poseComparePng`, `poseA`, `poseB`, and `dxfUnits` (`'mm' | 'in'`).
    - **CLI:** `--packet` emits `<slug>.cut-list.svg` (when `cutList`/`cutListsBySection` exists), `<slug>-fea.blueprint.png`, `<slug>-iso.png`, `<slug>-overhang.blueprint.png` (for `3d_print`), `<slug>-exploded.png` (>=3 parts), `<slug>-poses-compare.png`, and up to 4 material-default `<slug>-pose-<name>.png`. Use `--units mm|in_frac|both --fraction-denom 8|16|32|64 --dxf-units mm|in --pose NAME --pose-a NAME --pose-b NAME` (`--auto-orient` is opt-in for `--slice`).
 
+## Reading verification and export results
+
+- Use `review.goalChecks[].actual` for the full-precision deflection comparison. Read `feaSummary.maxDisp` for the peak in mm. A failed check can differ from its limit by less than 0.01 mm.
+- A buckling factor of 999 is capped. Check `governingBucklingMember` for each combination. A null member means no compression. The shop table gives each member's peak compression across combinations.
+- Linkage minima and maxima include the base, all sampled positions and the endpoint. Check `inRange` and `check_interference.ok`, including for poses with no sweep.
+- Export `printBed: true, sliceJson: true, layerPng: true` together to inspect the packed layout. A 3D print packet also requests packing. Check `source: "printBed"` in the slice JSON. Use the extra `_bed_p1`, `_bed_p2` files for separate plates. Use a standalone slice request for assembly coordinates.
+
 ## 7 Builder Kinds & Domain Notes
 - **Workbench shelf cuts.** Nesting reserves the full rectangular blank. DXF and SVG follow the modeled notches, and the shop BOM gives the corner cuts before sheet rotation and kerf compensation.
 - **`enclosure`:** `height` body-only; 6-face cutouts (incl. `type: 'teardrop'`, `overhangDeg`); `bossScrew` (`M2`–`M6`); `bossInsert: true` & per-boss `insert`; `bossMode: 'standoff' | 'lid'` & `lidCounterbore: true`; `edgeChamfer`/`edgeFillet`; `bodyColor`/`lidColor`.
@@ -59,6 +66,8 @@ Run every physical design task as a closed verification loop until `review.ready
 - `report.toCutListSVG/toSheetNestSVG/toShopMarkdown({ theme?, units?, fractionDenom? })`, `report.toBlueprintSVG/PNG({ units?, fractionDenom?, pose?, explodePct?, callouts?, showPorts?, ... })` (pose views default `colorBy: 'material'`), `report.toPoseComparePNG({ poseA?, poseB?, units?, fractionDenom?, detail?, colorBy? })`, `report.slice()` (honors `slicerMeta.printOrient`), `report.toDXF({ dxfUnits?: 'mm' | 'in', ... })`, `report.to3MF(opts)`, `report.toPrintBed()`.
 
 ## `.bf.mjs` Authoring Template & Exact `mount` Grammar
+
+The following named imports work in both native Node ESM and the local component loader.
 Copy-pasteable component template (`defineComponent`; linear RGB `[0..1]`, `internalPairs` exempts intentional mating overlap, `fixedParts`/`movingParts` splits kinematic halves; both nested `dof: { extension: { ... } }` and flat single-DOF `dof: { kind: 'prismatic', param, min, max, fromPort?, toPort? }` work, and `verifyComponent` fuzzes `0% / 50% / 100%`):
 ```js
 import { defineComponent, Frame3D, Port } from 'blood-forge/component';

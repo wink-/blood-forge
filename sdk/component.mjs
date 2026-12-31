@@ -6,6 +6,9 @@
 import { parseLengthMm } from './units.mjs';
 import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
 
+// Native ESM and the component library loader expose the same port constructors.
+export { Frame3D, Port };
+
 const _cmEps = 1e-9;
 const _cmIdRe = /^[a-z0-9][a-z0-9_-]*$/;
 const _cmSourcingKinds = new Set(['cots', 'fabricated', 'hybrid']);

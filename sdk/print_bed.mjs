@@ -301,10 +301,17 @@ export function packForPrintBed(forge, parts, opts = {}) {
       return forge.export3MF(descriptors, { title, bedW, bedD, plates: plateDefs, ...userOpts });
     },
     slice(sliceOpts = {}) {
-      const list = sliceOpts.plateIdx !== undefined
-        ? _pbSelectPlate(placedSolids, placements, sliceOpts.plateIdx)
-        : placedSolids;
-      return forge.slice(list, { title, autoOrient: false, ...sliceOpts });
+      const { plateIdx } = sliceOpts;
+      const list = [];
+      for (const [i, solid] of placedSolids.entries()) {
+        const { plate, plateNumber } = placements[i];
+        if (plateIdx !== undefined && plate !== plateIdx) continue;
+        // Keep the overview side by side. A selected plate uses local coordinates.
+        const part = plateIdx ? solid.translate(-plate * (bedW + _pbPlateGapMm), 0, 0) : solid;
+        list.push(part.withSlicerMeta({ plate: plateNumber }));
+      }
+      // The 3MF already fixes the orientation, including any bed rotation.
+      return forge.slice(list, { title, ...sliceOpts, autoOrient: false });
     },
   };
 }

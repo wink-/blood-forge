@@ -973,11 +973,12 @@ export function createStiffApi(ex) {
         if (swayCols.length > 0) {
           bucklingWarnings.push(`Unbraced sway column(s) [${swayCols.join(', ')}] defaulted to K=${Number(kVal.toFixed(2))} (KL/r=${maxSlend.toFixed(1)}; at sway K=2.0, KL/r=${maxSwaySlend.toFixed(1)} and minBucklingSF drops to ${minSwaySF.toFixed(2)}). Set explicit effectiveLengthK (e.g. 1.5-2.0) or add diagonal/knee bracing.`);
         }
-        const govIdx = Math.round(rs[1]);
         const compressedCount = Math.round(rs[3]);
-        const hotspots = [...members]
-          .filter((m) => m.pCompN > 1e-6)
-          .sort((a, b) => b.utilization - a.utilization)
+        // When all SFs hit the 999 cap the kernel's default index can be a
+        // tension member. Utilization is uncapped, even for very light loads.
+        const compressed = members.filter((m) => m.pCompN > 1e-9)
+          .sort((a, b) => b.utilization - a.utilization);
+        const hotspots = compressed
           .slice(0, 3)
           .map((m) => ({
             name: m.name,
@@ -991,7 +992,7 @@ export function createStiffApi(ex) {
         return {
           summary: {
             minBucklingSF: rs[0],
-            governingMember: compressedCount > 0 ? (this.members[govIdx]?.name ?? null) : null,
+            governingMember: compressed[0]?.name ?? null,
             maxSlenderness: rs[2],
             compressedMembers: compressedCount,
           },
@@ -1745,13 +1746,14 @@ export function createStiffApi(ex) {
         const outEM = a.f64Out(nm * 12);
         const outEF = a.f64Out(nm * 12);
         const outSum = a.f64Out(8);
-        const status = ex.stiff_solve_envelopes(
+        const solveBatch = (count, offset = 0) => ex.stiff_solve_envelopes(
           nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
           nlIn.ptr, nlIn.len, plIn.ptr, plIn.len, dlIn.ptr, dlIn.len,
-          kIn.ptr, kIn.len, cIn.ptr, cIn.len,
-          nCombos >>> 0, nCases >>> 0, nStations >>> 0,
+          kIn.ptr, kIn.len, cIn.ptr + offset * nCases * Float64Array.BYTES_PER_ELEMENT, count * nCases,
+          count >>> 0, nCases >>> 0, nStations >>> 0,
           outCS.ptr, outCS.len, outEM.ptr, outEM.len, outEF.ptr, outEF.len, outSum.ptr, outSum.len,
         ) >>> 0;
+        const status = solveBatch(nCombos);
         const rs = outSum.read();
         if (status !== 0) {
           const failKind = Math.round(rs[0]);
@@ -1782,7 +1784,7 @@ export function createStiffApi(ex) {
             minSafetyFactor: rcs[b + 2],
             minBucklingSF: rcs[b + 3],
             governingStressMember: this.members[Math.round(rcs[b + 4])]?.name ?? null,
-            governingBucklingMember: rcs[b + 3] < 998.5 ? (this.members[Math.round(rcs[b + 5])]?.name ?? null) : null,
+            governingBucklingMember: rcs[b + 3] < 999 ? (this.members[Math.round(rcs[b + 5])]?.name ?? null) : null,
           };
         });
         const envMembers = this.members.map((m, mi) => {
@@ -1802,7 +1804,7 @@ export function createStiffApi(ex) {
             maxTensAxial: rem[b + 5],
             pCrN: rem[b + 6],
             minBucklingSF: rem[b + 7],
-            governingBucklingCombo: comboList[Math.round(rem[b + 8])]?.name ?? null,
+            governingBucklingCombo: rem[b + 7] < 999 ? comboResults[Math.round(rem[b + 8])]?.name ?? null : null,
             maxShear: rem[b + 9],
             maxMoment: rem[b + 10],
             kEff: rem[b + 11],
@@ -1813,6 +1815,35 @@ export function createStiffApi(ex) {
             endForces: Array.from(ref.slice(b, b + 12)),
           };
         });
+        // 999 means either no compression or a capped SF. The batch summary
+        // cannot distinguish them. For ambiguous rows only, reuse the packed
+        // model and output buffers to read that combination's axial envelope.
+        let bucklingCombo = rs[4] < 999 ? comboResults[Math.round(rs[7])]?.name ?? null : null;
+        if (envMembers.some((m) => m.maxCompAxial > 1e-9)) {
+          let peakUtil = -1;
+          for (const [c, combo] of comboResults.entries()) {
+            if (combo.minBucklingSF < 999) continue;
+            if (nCombos > 1 && solveBatch(1, c) !== 0) {
+              throw new Error(`Unable to resolve buckling for combination "${combo.name}".`);
+            }
+            const row = nCombos === 1 ? rem : outEM.read();
+            let comboUtil = -1;
+            for (const [i, m] of envMembers.entries()) {
+              const axial = row[i * 12 + 4];
+              if (axial <= 1e-9) continue;
+              if (!m.governingBucklingCombo && axial === m.maxCompAxial) m.governingBucklingCombo = combo.name;
+              const util = m.pCrN > 0 ? axial / m.pCrN : 0;
+              if (util > comboUtil) {
+                comboUtil = util;
+                combo.governingBucklingMember = m.name;
+              }
+            }
+            if (rs[4] === 999 && comboUtil > peakUtil) {
+              peakUtil = comboUtil;
+              bucklingCombo = combo.name;
+            }
+          }
+        }
         return {
           ok: true,
           status: 'OK',
@@ -1824,11 +1855,11 @@ export function createStiffApi(ex) {
             minBucklingSF: rs[4],
             governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
             governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
-            governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+            governingBucklingCombo: bucklingCombo,
           },
           governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
           governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
-          governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+          governingBucklingCombo: bucklingCombo,
           combos: comboResults,
           members: envMembers,
           warnings: envWarnings,

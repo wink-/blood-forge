@@ -932,6 +932,8 @@ export interface SliceLayerResult {
 }
 
 export interface SliceReport {
+  /** Geometry used by the CLI or MCP slice export. */
+  source?: 'printBed' | 'assembly';
   ok: boolean;
   layerCount: number;
   layerHeightMm: number;
@@ -1025,6 +1027,7 @@ export interface PrintBedResult {
   toDXF?(opts?: DxfExportOptions): string;
   toSTL(plateIdx?: number): Uint8Array;
   to3MF(plateIdxOrOpts?: number | Export3MFOptions): Uint8Array;
+  /** Preserve packed orientations. plateIdx selects one zero-based plate in local coordinates. */
   slice(opts?: SliceOptions & { plateIdx?: number }): SliceReport;
 }
 
@@ -1409,6 +1412,7 @@ export type EffectiveLengthKSpec = number | { k?: number; ky?: number; kz?: numb
 
 export interface BucklingMemberResult {
   name: string;
+  governingCombo?: string | null;
   pCompN: number;
   pCrN: number;
   kEff: number;
@@ -1549,6 +1553,7 @@ export interface EnvelopeComboSummary {
   minSafetyFactor: number;
   minBucklingSF: number;
   governingStressMember: string | null;
+  /** Null when no member is compressed. A compressed member can have a capped SF of 999. */
   governingBucklingMember: string | null;
 }
 
@@ -1784,8 +1789,11 @@ export interface PoseLinkageResult {
   anchorEnd: string;
   baseLenMm: number;
   endLenMm: number;
+  /** Minimum across the base, intermediate samples and endpoint. */
   minObservedMm: number;
+  /** Maximum across the base, intermediate samples and endpoint. */
   maxObservedMm: number;
+  inRange?: boolean;
   minLenMm?: number;
   maxLenMm?: number;
 }

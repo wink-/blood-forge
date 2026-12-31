@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createForge, diffReports } from '../sdk/index.mjs';
+import { buildReview, createForge, diffReports } from '../sdk/index.mjs';
+import { defineComponent, Frame3D, Port } from 'blood-forge/component';
 import * as r2 from '../examples/02_cement_water_feature.mjs';
 import * as r5 from '../examples/05_trailer_frame.mjs';
 
@@ -204,4 +205,97 @@ export async function build(f, p) {
   rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log('ALL 5/5 DOGFOOD AGENT LOOPS PASSED!');
+// 6. The documented .bf.mjs template must run in native ESM, outside the MCP loader.
+{
+  const sdk = await import('blood-forge');
+  assert.equal(defineComponent, sdk.defineComponent);
+  assert.equal(Frame3D, sdk.Frame3D);
+  assert.ok(new Port('seat', Frame3D.world(), { kind: 'face' }) instanceof sdk.Port);
+  const move = (dy, sweepSteps) => ({ sweepSteps, transforms: { lid: { translate: [0, dy, 0] } } });
+  const report = forge.design({
+    kind: 'assembly',
+    parts: [{ name: 'lid', shape: 'box', sx: 10, sy: 10, sz: 10, translate: [40, 200, 0] }],
+    components: [{ use: 'gas-strut', as: 'lift', mount: {
+      base_pivot: [0, 0, 0], rod_pivot: { part: 'lid', point: [0, 200, 0] },
+    } }],
+    poses: { open: move(35, 4), fine: move(35, 24), retract: move(-30, 0) },
+  });
+  for (const [pose, range] of Object.entries({ open: [200, 235], fine: [200, 235], retract: [170, 200] })) {
+    const [link] = report.poseSummary[pose].linkages;
+    assert.deepEqual([link.minObservedMm, link.maxObservedMm], range);
+    assert.ok(link.inRange);
+  }
+  assert.match(report.toShopMarkdown({ units: 'mm' }), /lift: 200.*235/);
+  const raw = forge.design({
+    kind: 'assembly',
+    parts: [
+      { name: 'arm', shape: 'box', sx: 5, sy: 5, sz: 5, translate: [40, 0, 0] },
+      { name: 'link', shape: 'beam', p0: [0, 0, 0], p1: [30, 0, 0], b: 3, h: 3 },
+    ],
+    poses: { extend: { transforms: {
+      arm: { translate: [20, 0, 0] },
+      link: { trackBetween: { a: [0, 0, 0], b: { part: 'arm', point: [40, 0, 0] }, minLen: 50 } },
+    } } },
+  });
+  const pose = raw.poses.extend;
+  assert.equal(pose.ok, false);
+  assert.equal(pose.linkages[0].inRange, false);
+  assert.equal(pose.strokeViolations[0].atT, 0);
+  assert.equal(pose.strokeViolations[0].actualLen, 40);
+  console.log('  PASS Loop 6: native component imports and complete stroke ranges');
+}
+
+// 7. Distinguish tension and light compression even when both return SF 999.
+{
+  const fm = new FrameModel().addMaterial('S', 'steel_a500b').addSection('tube', 'shs_2x2x0120');
+  for (const [side, x] of [['L', 0], ['R', 900]]) {
+    fm.addNode(side, x, 0, 0).addNode(side + 'top', x, 1000, 0)
+      .defSupport(side, true, true, true, true, true, true)
+      .addMember(side, side, side + 'top', 'S', 'tube')
+      .addNodalLoad(side + 'top', 'FY', -1, side);
+  }
+  const combos = { pull: { L: -500 }, light: { R: 50 }, both: { L: 20, R: 90 } };
+  const env = fm.solveEnvelopes(combos);
+  assert.deepEqual(env.combos.map((c) => c.minBucklingSF), [999, 999, 999]);
+  assert.deepEqual(env.combos.map((c) => c.governingBucklingMember), [null, 'R', 'R']);
+  assert.equal(env.governingBucklingCombo, 'both');
+  assert.equal(fm.solve({ R: 50 }).summary.governingBucklingMember, 'R');
+  assert.equal(fm.solveEnvelopes({ pull: combos.pull }).governingBucklingCombo, null);
+  const report = forge.assembly('Columns').add(Solid.box(900, 1000, 50)).withFrame(fm, combos).verify('steel_frame');
+  assert.equal(report.fea.summary.governingStressCombo, 'pull');
+  assert.equal(report.fea.summary.governingBucklingMember, 'R');
+  assert.equal(report.feaBuckling.summary.compressedMembers, 2);
+  close(report.feaBuckling.members[1].pCompN, 90);
+  const md = report.toShopMarkdown();
+  assert.match(md, /\x60pull\x60 .*N\/A \(no compression\)/);
+  assert.match(md, /\x60light\x60 .*≥999 .*\x60R\x60/);
+  assert.match(md, /\x60R\x60 .*90\.0 .*≥999/);
+  console.log('  PASS Loop 7: capped compression, true tension and member envelopes');
+}
+
+// 8. A failed review must give the agent distinguishable actual and target values.
+{
+  const spec = {
+    kind: 'frame', material: 'steel_a500b', maxDeflectionMm: 0.5,
+    nodes: { A: [0, 0, 0], B: [1000, 0, 0] }, supports: { A: 'fixed' },
+    members: [{ name: 'boom', ni: 'A', nj: 'B', section: 'shs_2x2x0120' }],
+    loads: [{ kind: 'nodal', target: 'B', dir: 'FY', mag: -100 }],
+  };
+  spec.loads[0].mag *= 0.5049246 / forge.design(spec).fea.summary.maxDisp;
+  const report = forge.design(spec);
+  const check = buildReview(report, { maxDeflectionMm: 0.5 }).goalChecks.find((c) => c.name === 'maxDeflectionMm');
+  const diag = report.diagnostics.find((d) => d.code === 'FEA_DEFLECTION_LIMIT');
+  assert.equal(check.pass, false);
+  assert.equal(check.actual, report.fea.summary.maxDisp);
+  assert.equal(diag.actual, check.actual);
+  assert.ok(report.metrics.maxDeflectionMm > report.metrics.deflectionLimitMm);
+  assert.match(diag.message, /0\.505 mm exceeds limit \(0\.500 mm/);
+  assert.match(report.toShopMarkdown(), /Max Deflection:\*\* 0\.505 mm/);
+  const exact = forge.evaluateGoals(report.toJSON(), { maxDeflectionMm: 0.504925 });
+  const goal = exact.checks.find((c) => c.name === 'maxDeflectionMm');
+  assert.equal(goal.target, '<= 0.504925');
+  assert.equal(goal.pass, true);
+  console.log('  PASS Loop 8: full precision deflection checks and readable diagnostics');
+}
+
+console.log('ALL 8/8 DOGFOOD AGENT LOOPS PASSED!');

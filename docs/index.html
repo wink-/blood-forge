@@ -2071,6 +2071,16 @@ function renderSliceLayerPNG(layerData, opts = {}, renderApi = null) {
 // All private helpers use the `_un` prefix for pack_studio.mjs concatenation safety.
 
 
+// Keep the usual display precision unless it would hide a difference from the limit.
+function formatCompared(value, limit, decimals = 2) {
+  if (!Number.isFinite(limit) || value === limit) return value.toFixed(decimals);
+  for (let digits = decimals; digits <= 9; digits++) {
+    const text = value.toFixed(digits);
+    if (text !== limit.toFixed(digits)) return text;
+  }
+  return String(value);
+}
+
 function _unNum(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   if (typeof raw === 'number') {
@@ -6348,10 +6358,17 @@ function packForPrintBed(forge, parts, opts = {}) {
       return forge.export3MF(descriptors, { title, bedW, bedD, plates: plateDefs, ...userOpts });
     },
     slice(sliceOpts = {}) {
-      const list = sliceOpts.plateIdx !== undefined
-        ? _pbSelectPlate(placedSolids, placements, sliceOpts.plateIdx)
-        : placedSolids;
-      return forge.slice(list, { title, autoOrient: false, ...sliceOpts });
+      const { plateIdx } = sliceOpts;
+      const list = [];
+      for (const [i, solid] of placedSolids.entries()) {
+        const { plate, plateNumber } = placements[i];
+        if (plateIdx !== undefined && plate !== plateIdx) continue;
+        // Keep the overview side by side. A selected plate uses local coordinates.
+        const part = plateIdx ? solid.translate(-plate * (bedW + _pbPlateGapMm), 0, 0) : solid;
+        list.push(part.withSlicerMeta({ plate: plateNumber }));
+      }
+      // The 3MF already fixes the orientation, including any bed rotation.
+      return forge.slice(list, { title, ...sliceOpts, autoOrient: false });
     },
   };
 }
@@ -7293,11 +7310,15 @@ function _bpFmtEnvelope(b, units, denom, png = false) {
     : ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`];
 }
 
-function _bpFmtMaxDisp(d, units, png = false) {
+function _bpFmtMaxDisp(input, units, png = false) {
+  const d = input.fea.summary.maxDisp;
   const v = Number.isFinite(d) ? d : 0;
-  if (units === 'in_frac') return `${(v / 25.4).toFixed(3)}"`;
-  if (units === 'both') return png ? `${v.toFixed(2)}MM (${(v / 25.4).toFixed(3)}")` : `${v.toFixed(2)} mm (${(v / 25.4).toFixed(3)}")`;
-  return png ? `${v.toFixed(2)} MM` : `${v.toFixed(2)} mm`;
+  const limit = input.review?.goals?.maxDeflectionMm ?? input.metrics?.deflectionLimitMm;
+  const inch = formatCompared(v / 25.4, limit / 25.4, 3) + '"';
+  if (units === 'in_frac') return inch;
+  const mm = formatCompared(v, limit);
+  if (units === 'both') return png ? `${mm}MM (${inch})` : `${mm} mm (${inch})`;
+  return png ? `${mm} MM` : `${mm} mm`;
 }
 
 function _bpRingArea2D(pts) {
@@ -8322,7 +8343,7 @@ function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) 
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)} MPa · SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, false)]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input, units, false)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% (${input.balance.inSafeBand ? 'SAFE' : 'CHECK'})`]);
@@ -8404,7 +8425,7 @@ function _bpStatPairs(input, parts, b, totalTris, units = 'mm', denom = 16) {
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)}MPA SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, true)]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input, units, true)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% ${input.balance.inSafeBand ? 'SAFE' : 'CHK'}`]);
@@ -9129,19 +9150,14 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
     }
     return '—';
   };
-  const fmtDisp = (mm) => {
+  const limit = r.review?.goals?.maxDeflectionMm ?? r.metrics?.deflectionLimitMm;
+  const fmtDisp = (mm, cell = false) => {
     if (!_pkIsNum(mm)) return '—';
     const n = Number(mm);
-    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
-    if (unitMode === 'both') return `${n.toFixed(2)} mm (${(n / 25.4).toFixed(3)}")`;
-    return `${n.toFixed(2)} mm`;
-  };
-  const fmtDispCell = (mm) => {
-    if (!_pkIsNum(mm)) return '—';
-    const n = Number(mm);
-    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
-    if (unitMode === 'both') return `${n.toFixed(2)} (${(n / 25.4).toFixed(3)}")`;
-    return `${n.toFixed(2)}`;
+    const inch = formatCompared(n / 25.4, limit / 25.4, 3) + '"';
+    if (unitMode === 'in_frac') return inch;
+    const text = formatCompared(n, limit) + (cell ? '' : ' mm');
+    return unitMode === 'both' ? `${text} (${inch})` : text;
   };
   const fmtSmallDim = (mm) => {
     if (!_pkIsNum(mm)) return '—';
@@ -9244,7 +9260,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
       const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
-      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 998.5 && noCompBuckling)
+      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
         ? 'N/A (no compression)'
         : (g.actual ?? '—');
       lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(gActual)} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
@@ -9263,8 +9279,11 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
     for (const [k, v] of metricEntries) {
       let label = k;
       let disp;
-      if (k === 'minBucklingSF' && Number(v) >= 998.5 && noCompBuckling) {
+      if (k === 'minBucklingSF' && Number(v) >= 999 && noCompBuckling) {
         disp = 'N/A (no compression)';
+      } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
+        label = 'Max deflection';
+        disp = fmtDisp(r.fea.summary.maxDisp);
       } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
         label = k.replace(/Mm$/, '');
         disp = fmtLen(v, 1);
@@ -9302,11 +9321,11 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
       lines.push(`- **Peak von Mises Stress:** ${s.maxVmStress.toFixed(2)} MPa`);
       lines.push(`- **Min Safety Factor:** ${s.minSafetyFactor.toFixed(2)}`);
       if (Number.isFinite(s.minBucklingSF)) {
-        if (s.minBucklingSF >= 998.5 && !s.governingBucklingMember) {
+        if (s.minBucklingSF >= 999 && !s.governingBucklingMember) {
           lines.push('- **Min Euler Buckling SF:** N/A (no members in axial compression; sentinel 999)');
         } else {
           const bGov = s.governingBucklingMember ? ` (\`${s.governingBucklingMember}\`)` : '';
-          lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF.toFixed(2)}${bGov}`);
+          lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF >= 999 ? '≥999' : s.minBucklingSF.toFixed(2)}${bGov}`);
         }
       }
       lines.push(`- **Max Deflection:** ${fmtDisp(s.maxDisp)}`);
@@ -9333,18 +9352,18 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
         lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
         for (const c of env.combos) {
           const star = c.name === env.governingStressCombo ? ' ★' : '';
-          const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember)
+          const bsfStr = (c.minBucklingSF >= 999 && !c.governingBucklingMember)
             ? 'N/A (no compression)'
-            : (c.minBucklingSF >= 998.5 && c.governingBucklingMember
-              ? `>999 (\`${_pkEsc(c.governingBucklingMember)}\`)`
+            : (c.minBucklingSF >= 999 && c.governingBucklingMember
+              ? `≥999 (\`${_pkEsc(c.governingBucklingMember)}\`)`
               : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`);
-          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDispCell(c.maxDisp)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
+          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDisp(c.maxDisp, true)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
         }
       }
       const bk = r.feaBuckling || r.fea.buckling;
       if (bk && Array.isArray(bk.members)) {
         const compressed = bk.members
-          .filter((m) => m && Number(m.pCompN ?? m.pComp ?? 0) > 1e-6)
+          .filter((m) => m && Number(m.pCompN ?? m.pComp ?? 0) > 1e-9)
           .sort((a, b) => (
             (Number(a.bucklingSF ?? Infinity) - Number(b.bucklingSF ?? Infinity))
             || String(a.name ?? '').localeCompare(String(b.name ?? ''))
@@ -9354,6 +9373,10 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
           lines.push('');
           lines.push('### Euler Buckling Check (All Compressed Members)');
           lines.push('');
+          if (env?.combos?.length) {
+            lines.push('Each member uses its highest compression across all load combinations. The star above marks peak stress.');
+            lines.push('');
+          }
           lines.push('| Member | K_eff | KL/r | P_comp (N) | P_cr (N) | Buckling SF | Axis |');
           lines.push('| --- | ---: | ---: | ---: | ---: | ---: | :---: |');
           for (const m of compressed.slice(0, maxRows)) {
@@ -9367,7 +9390,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
             const slendStr = _pkIsNum(m.slenderness) ? Number(m.slenderness).toFixed(1) : '—';
             const pCrStr = _pkIsNum(pCrRaw) ? Number(pCrRaw).toFixed(1) : '—';
             const sfStr = _pkIsNum(m.bucklingSF)
-              ? (Number(m.bucklingSF) >= 998.5 ? '>999' : Number(m.bucklingSF).toFixed(2))
+              ? (Number(m.bucklingSF) >= 999 ? '≥999' : Number(m.bucklingSF).toFixed(2))
               : '—';
             const axisStr = _pkEsc(m.critAxis || m.axis || '—');
             lines.push(`| \`${_pkEsc(m.name || '—')}\` | ${kEffStr} | ${slendStr} | ${pComp.toFixed(1)} | ${pCrStr} | ${sfStr} | ${axisStr} |`);
@@ -9551,7 +9574,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
           let stTxt = 'ok';
           if (vLabels.length > 0) stTxt = vLabels.join('/');
           else if (lk?.status === 'bottom_out' || lk?.status === 'over_stroke') stTxt = fmtViolKind(lk.status);
-          else if (lk?.ok === false) stTxt = 'LIMIT';
+          else if (lk?.ok === false || lk?.inRange === false) stTxt = 'LIMIT';
           const minObs = _pkIsNum(lk?.minObservedMm) ? Number(lk.minObservedMm) : null;
           const maxObs = _pkIsNum(lk?.maxObservedMm) ? Number(lk.maxObservedMm) : null;
           if (minObs !== null && maxObs !== null) {
@@ -9642,8 +9665,8 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
   }
 
   // Print Bed Layout
-  if (r.printBed && typeof r.printBed === 'object') {
-    const pb = r.printBed;
+  const pb = opts.printBed ?? r.printBed;
+  if (pb && typeof pb === 'object') {
     lines.push('## Print Bed Layout');
     lines.push('');
     const bedParts = [];
@@ -9691,10 +9714,11 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
   }
 
   // 2.5D Print Slice Estimate
-  if (r.sliceSummary && typeof r.sliceSummary === 'object') {
-    const sl = r.sliceSummary;
+  const sl = opts.sliceSummary ?? r.sliceSummary;
+  if (sl && typeof sl === 'object') {
     lines.push('## 3D Print Slice Estimate (2.5D)');
     lines.push('');
+    if (sl.source) lines.push(`- **Geometry:** ${sl.source === 'printBed' ? 'Packed print bed' : 'Assembly'}`);
     const slParts = Array.isArray(sl.parts) ? sl.parts : [];
     const uniformPartLoops = slParts.length > 0 && slParts.every((p) => p.wallLoops === slParts[0].wallLoops) ? slParts[0].wallLoops : null;
     const loopsText = (uniformPartLoops !== null && uniformPartLoops !== sl.wallLoops)
@@ -11489,6 +11513,8 @@ function pathFillet3D(points, radius, segs = 8, opts = {}) {
 // for pack_studio.mjs and Worker single-file concatenation safety.
 
 
+
+// Native ESM and the component library loader expose the same port constructors.
 
 const _cmEps = 1e-9;
 const _cmIdRe = /^[a-z0-9][a-z0-9_-]*$/;
@@ -16739,11 +16765,13 @@ function _bdBuildWorkbench(forge, raw) {
     report.metrics.sheets4x8Needed = wbSheetsUsed;
   }
   if (report.fea?.ok && report.fea.summary.maxDisp > limitDefl) {
+    const actual = report.fea.summary.maxDisp;
+    const limitText = formatCompared(limitDefl, actual);
     appendReportDiagnostic(report, 'FEA_DEFLECTION_LIMIT', {
       severity: enforceL360 ? 'blocker' : 'warning',
-      actual: Number(report.fea.summary.maxDisp.toFixed(2)),
-      expected: `<= ${limitDefl.toFixed(2)} mm`,
-      message: `Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds L/360 (${limitDefl.toFixed(2)} mm) — deepen apronSection to lumber_2x6.`,
+      actual,
+      expected: `<= ${limitText} mm`,
+      message: `Max deflection ${formatCompared(actual, limitDefl)} mm exceeds L/360 (${limitText} mm) — deepen apronSection to lumber_2x6.`,
       fix: 'Set apronSection: "lumber_2x6" or reduce length.',
     });
     if (enforceL360) report.ok = false;
@@ -18019,13 +18047,17 @@ function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
   const deflRatio = Math.max(10, Number(cfg.maxDeflectionRatio ?? 180));
   const deflLimitMm = hasExplicitMm ? _bdNumLen(cfg.maxDeflectionMm, refSpanMm / deflRatio) : (refSpanMm / deflRatio);
   if (report.fea?.ok) {
-    report.metrics.deflectionLimitMm = _bdRound(deflLimitMm, 2);
-    if (report.fea.summary.maxDisp > deflLimitMm) {
+    const actual = report.fea.summary.maxDisp;
+    const actualText = formatCompared(actual, deflLimitMm);
+    const limitText = formatCompared(deflLimitMm, actual);
+    report.metrics.deflectionLimitMm = Number(limitText);
+    report.metrics.maxDeflectionMm = Number(actualText);
+    if (actual > deflLimitMm) {
       appendReportDiagnostic(report, 'FEA_DEFLECTION_LIMIT', {
         severity: hasExplicitDefl ? 'blocker' : 'warning',
-        actual: Number(report.fea.summary.maxDisp.toFixed(2)),
-        expected: `<= ${deflLimitMm.toFixed(2)} mm`,
-        message: `Max deflection ${report.fea.summary.maxDisp.toFixed(2)} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${deflLimitMm.toFixed(2)} mm; span ${Math.round(refSpanMm)} mm).`,
+        actual,
+        expected: `<= ${limitText} mm`,
+        message: `Max deflection ${actualText} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${limitText} mm, span ${Math.round(refSpanMm)} mm).`,
         fix: 'Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.',
       });
       if (hasExplicitDefl) report.ok = false;
@@ -18551,7 +18583,7 @@ function _bdBuildFrame(forge, raw) {
     ...(endTrimBySection ? { endTrimBySection: _bdClone(endTrimBySection) } : {}),
     ...(stockLenBySection ? { stockLenBySection } : {}),
     ...(hasExplicitRatio ? { maxDeflectionRatio: deflRatio } : {}),
-    ...(hasExplicitMm ? { maxDeflectionMm: _bdRound(deflLimitMm, 2) } : {}),
+    ...(hasExplicitMm ? { maxDeflectionMm: deflLimitMm } : {}),
   });
 }
 
@@ -19978,12 +20010,12 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
     );
   }
   if (constraints.maxDeflectionMm !== undefined) {
-    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.metrics?.maxDeflectionMm ?? Infinity);
-    const targetDisp = Number(Number(constraints.maxDeflectionMm).toFixed(3));
+    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm ?? Infinity);
+    const targetDisp = constraints.maxDeflectionMm;
     add(
       'maxDeflectionMm',
-      d <= constraints.maxDeflectionMm,
-      Number(Number(d).toFixed(2)),
+      d <= targetDisp,
+      d,
       `<= ${targetDisp}`,
       `Use a stiffer/deeper section, reduce span, or add support to keep deflection <= ${targetDisp} mm.`,
     );
@@ -22941,16 +22973,9 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
               fea.summary.governingStressCombo = feaEnvelopes.governingStressCombo;
               fea.summary.governingDispCombo = feaEnvelopes.governingDispCombo;
               fea.summary.governingBucklingCombo = feaEnvelopes.governingBucklingCombo;
-              if ((feaEnvelopes.summary.minBucklingSF ?? 999) < (fea.summary.minBucklingSF ?? 999)) {
-                fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
-                const govBCombo = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
-                const govBMem = govBCombo?.governingBucklingMember ?? null;
-                fea.summary.governingBucklingMember = govBMem;
-                if (fea.buckling?.summary) {
-                  fea.buckling.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
-                  fea.buckling.summary.governingMember = govBMem;
-                }
-              }
+              const govBCombo = feaEnvelopes.combos.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
+              fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
+              fea.summary.governingBucklingMember = govBCombo?.governingBucklingMember ?? null;
               if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
                 const memByName = new Map((fea.members || []).map((m) => [m.name, m]));
                 const govStressComboObj = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingStressCombo);
@@ -22986,30 +23011,30 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                   .slice(0, 3)
                   .map((x) => x.entry);
                 if (fea.buckling) {
-                  const bkByName = new Map((fea.buckling.members || []).map((m) => [m.name, m]));
-                  const envCompressed = feaEnvelopes.members.filter((em) => em.maxCompAxial > 1e-6);
-                  const envSorted = [...envCompressed].sort((a, b) => a.minBucklingSF - b.minBucklingSF);
-                  fea.buckling.summary.governingCombo = feaEnvelopes.governingBucklingCombo;
-                  fea.buckling.summary.compressedMembers = Math.max(fea.buckling.summary.compressedMembers || 0, envCompressed.length);
-                  if (envSorted.length > 0 && !fea.buckling.summary.governingMember) {
-                    fea.buckling.summary.governingMember = envSorted[0].name;
-                  }
-                  fea.buckling.hotspots = envSorted
-                    .slice(0, 3)
-                    .map((em) => {
-                      const bb = bkByName.get(em.name);
-                      const util = em.pCrN > 1e-9 ? em.maxCompAxial / em.pCrN : 0;
-                      return {
-                        name: em.name,
-                        kEff: em.kEff,
-                        slenderness: Number((bb?.slenderness ?? 0).toFixed(1)),
-                        pCompN: Number(em.maxCompAxial.toFixed(1)),
-                        pCrN: Number(em.pCrN.toFixed(1)),
-                        bucklingSF: Number(em.minBucklingSF.toFixed(2)),
-                        utilization: Number(util.toFixed(3)),
-                        governingCombo: em.governingBucklingCombo,
-                      };
-                    });
+                  // Each member's peak compression can occur in a different
+                  // combination from the peak stress used for the frame plot.
+                  fea.buckling.members = feaEnvelopes.members.map((m) => ({
+                    name: m.name, kEff: m.kEff, ky: m.ky, kz: m.kz,
+                    slenderness: m.slenderness, critAxis: m.critAxis,
+                    pCompN: m.maxCompAxial, pCrN: m.pCrN, bucklingSF: m.minBucklingSF,
+                    utilization: m.pCrN > 0 ? m.maxCompAxial / m.pCrN : 0,
+                    governingCombo: m.governingBucklingCombo,
+                  }));
+                  const compressed = fea.buckling.members.filter((m) => m.pCompN > 1e-9)
+                    .sort((a, b) => b.utilization - a.utilization);
+                  Object.assign(fea.buckling.summary, {
+                    governingCombo: fea.summary.governingBucklingCombo,
+                    governingMember: fea.summary.governingBucklingMember,
+                    minBucklingSF: fea.summary.minBucklingSF,
+                    compressedMembers: compressed.length,
+                  });
+                  fea.buckling.hotspots = compressed.slice(0, 3).map((m) => ({
+                    name: m.name, kEff: m.kEff, slenderness: Number(m.slenderness.toFixed(1)),
+                    pCompN: Number(m.pCompN.toFixed(1)), pCrN: Number(m.pCrN.toFixed(1)),
+                    bucklingSF: Number(m.bucklingSF.toFixed(2)), utilization: Number(m.utilization.toFixed(3)),
+                    governingCombo: m.governingCombo,
+                  }));
+                  fea.bucklingHotspots = fea.buckling.hotspots;
                 }
               }
             }
@@ -23813,6 +23838,25 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
           const sweepMap = new Map();
           const linkStatsMap = new Map();
           const strokeViolMap = new Map();
+          const checkStroke = (ls, length, t, tol) => {
+            const low = ls.minLen !== null && length < ls.minLen - tol;
+            const high = ls.maxLen !== null && length > ls.maxLen + tol;
+            if (!low && !high) return;
+            const kind = low ? 'bottom_out' : 'over_stroke';
+            const key = `${ls.part}\0${kind}`;
+            const prev = strokeViolMap.get(key);
+            if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
+            strokeViolMap.set(key, {
+              part: ls.part,
+              ...(ls.component ? { component: ls.component } : {}),
+              ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+              kind,
+              actualLen: Number(length.toFixed(2)),
+              limitLen: low ? ls.minLen : ls.maxLen,
+              atT: Number(t.toFixed(3)),
+              rawLen: length,
+            });
+          };
           const recordLinkSamples = (samples, isEnd) => {
             for (const ls of samples) {
               const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
@@ -23826,50 +23870,20 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                   anchorEnd: ls.anchorEnd,
                   baseLenMm: Number(ls.L0.toFixed(2)),
                   endLenMm: Number(ls.L1.toFixed(2)),
-                  minObservedMm: ls.L1,
-                  maxObservedMm: ls.L1,
+                  minObservedMm: ls.L0,
+                  maxObservedMm: ls.L0,
                   ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
                   ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
                   _tol: lsTol,
                 };
                 linkStatsMap.set(ls.part, rec);
-              } else {
-                if (ls.L1 < rec.minObservedMm) rec.minObservedMm = ls.L1;
-                if (ls.L1 > rec.maxObservedMm) rec.maxObservedMm = ls.L1;
-                if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+                // Mounted component base faults are counted once at assembly level.
+                if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
               }
-              if (ls.minLen !== null && ls.L1 < ls.minLen - lsTol) {
-                const vk = `${ls.part}\0bottom_out`;
-                const prev = strokeViolMap.get(vk);
-                if (!prev || ls.L1 < prev.rawLen) {
-                  strokeViolMap.set(vk, {
-                    part: ls.part,
-                    ...(ls.component ? { component: ls.component } : {}),
-                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                    kind: 'bottom_out',
-                    actualLen: Number(ls.L1.toFixed(2)),
-                    limitLen: ls.minLen,
-                    atT: Number(ls.t.toFixed(3)),
-                    rawLen: ls.L1,
-                  });
-                }
-              }
-              if (ls.maxLen !== null && ls.L1 > ls.maxLen + lsTol) {
-                const vk = `${ls.part}\0over_stroke`;
-                const prev = strokeViolMap.get(vk);
-                if (!prev || ls.L1 > prev.rawLen) {
-                  strokeViolMap.set(vk, {
-                    part: ls.part,
-                    ...(ls.component ? { component: ls.component } : {}),
-                    ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                    kind: 'over_stroke',
-                    actualLen: Number(ls.L1.toFixed(2)),
-                    limitLen: ls.maxLen,
-                    atT: Number(ls.t.toFixed(3)),
-                    rawLen: ls.L1,
-                  });
-                }
-              }
+              rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
+              rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
+              if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+              checkStroke(ls, ls.L1, ls.t, lsTol);
             }
           };
 
@@ -27953,11 +27967,12 @@ function createStiffApi(ex) {
         if (swayCols.length > 0) {
           bucklingWarnings.push(`Unbraced sway column(s) [${swayCols.join(', ')}] defaulted to K=${Number(kVal.toFixed(2))} (KL/r=${maxSlend.toFixed(1)}; at sway K=2.0, KL/r=${maxSwaySlend.toFixed(1)} and minBucklingSF drops to ${minSwaySF.toFixed(2)}). Set explicit effectiveLengthK (e.g. 1.5-2.0) or add diagonal/knee bracing.`);
         }
-        const govIdx = Math.round(rs[1]);
         const compressedCount = Math.round(rs[3]);
-        const hotspots = [...members]
-          .filter((m) => m.pCompN > 1e-6)
-          .sort((a, b) => b.utilization - a.utilization)
+        // When all SFs hit the 999 cap the kernel's default index can be a
+        // tension member. Utilization is uncapped, even for very light loads.
+        const compressed = members.filter((m) => m.pCompN > 1e-9)
+          .sort((a, b) => b.utilization - a.utilization);
+        const hotspots = compressed
           .slice(0, 3)
           .map((m) => ({
             name: m.name,
@@ -27971,7 +27986,7 @@ function createStiffApi(ex) {
         return {
           summary: {
             minBucklingSF: rs[0],
-            governingMember: compressedCount > 0 ? (this.members[govIdx]?.name ?? null) : null,
+            governingMember: compressed[0]?.name ?? null,
             maxSlenderness: rs[2],
             compressedMembers: compressedCount,
           },
@@ -28725,13 +28740,14 @@ function createStiffApi(ex) {
         const outEM = a.f64Out(nm * 12);
         const outEF = a.f64Out(nm * 12);
         const outSum = a.f64Out(8);
-        const status = ex.stiff_solve_envelopes(
+        const solveBatch = (count, offset = 0) => ex.stiff_solve_envelopes(
           nIn.ptr, nIn.len, mIn.ptr, mIn.len, sIn.ptr, sIn.len, eIn.ptr, eIn.len,
           nlIn.ptr, nlIn.len, plIn.ptr, plIn.len, dlIn.ptr, dlIn.len,
-          kIn.ptr, kIn.len, cIn.ptr, cIn.len,
-          nCombos >>> 0, nCases >>> 0, nStations >>> 0,
+          kIn.ptr, kIn.len, cIn.ptr + offset * nCases * Float64Array.BYTES_PER_ELEMENT, count * nCases,
+          count >>> 0, nCases >>> 0, nStations >>> 0,
           outCS.ptr, outCS.len, outEM.ptr, outEM.len, outEF.ptr, outEF.len, outSum.ptr, outSum.len,
         ) >>> 0;
+        const status = solveBatch(nCombos);
         const rs = outSum.read();
         if (status !== 0) {
           const failKind = Math.round(rs[0]);
@@ -28762,7 +28778,7 @@ function createStiffApi(ex) {
             minSafetyFactor: rcs[b + 2],
             minBucklingSF: rcs[b + 3],
             governingStressMember: this.members[Math.round(rcs[b + 4])]?.name ?? null,
-            governingBucklingMember: rcs[b + 3] < 998.5 ? (this.members[Math.round(rcs[b + 5])]?.name ?? null) : null,
+            governingBucklingMember: rcs[b + 3] < 999 ? (this.members[Math.round(rcs[b + 5])]?.name ?? null) : null,
           };
         });
         const envMembers = this.members.map((m, mi) => {
@@ -28782,7 +28798,7 @@ function createStiffApi(ex) {
             maxTensAxial: rem[b + 5],
             pCrN: rem[b + 6],
             minBucklingSF: rem[b + 7],
-            governingBucklingCombo: comboList[Math.round(rem[b + 8])]?.name ?? null,
+            governingBucklingCombo: rem[b + 7] < 999 ? comboResults[Math.round(rem[b + 8])]?.name ?? null : null,
             maxShear: rem[b + 9],
             maxMoment: rem[b + 10],
             kEff: rem[b + 11],
@@ -28793,6 +28809,35 @@ function createStiffApi(ex) {
             endForces: Array.from(ref.slice(b, b + 12)),
           };
         });
+        // 999 means either no compression or a capped SF. The batch summary
+        // cannot distinguish them. For ambiguous rows only, reuse the packed
+        // model and output buffers to read that combination's axial envelope.
+        let bucklingCombo = rs[4] < 999 ? comboResults[Math.round(rs[7])]?.name ?? null : null;
+        if (envMembers.some((m) => m.maxCompAxial > 1e-9)) {
+          let peakUtil = -1;
+          for (const [c, combo] of comboResults.entries()) {
+            if (combo.minBucklingSF < 999) continue;
+            if (nCombos > 1 && solveBatch(1, c) !== 0) {
+              throw new Error(`Unable to resolve buckling for combination "${combo.name}".`);
+            }
+            const row = nCombos === 1 ? rem : outEM.read();
+            let comboUtil = -1;
+            for (const [i, m] of envMembers.entries()) {
+              const axial = row[i * 12 + 4];
+              if (axial <= 1e-9) continue;
+              if (!m.governingBucklingCombo && axial === m.maxCompAxial) m.governingBucklingCombo = combo.name;
+              const util = m.pCrN > 0 ? axial / m.pCrN : 0;
+              if (util > comboUtil) {
+                comboUtil = util;
+                combo.governingBucklingMember = m.name;
+              }
+            }
+            if (rs[4] === 999 && comboUtil > peakUtil) {
+              peakUtil = comboUtil;
+              bucklingCombo = combo.name;
+            }
+          }
+        }
         return {
           ok: true,
           status: 'OK',
@@ -28804,11 +28849,11 @@ function createStiffApi(ex) {
             minBucklingSF: rs[4],
             governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
             governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
-            governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+            governingBucklingCombo: bucklingCombo,
           },
           governingStressCombo: comboList[Math.round(rs[5])]?.name ?? null,
           governingDispCombo: comboList[Math.round(rs[6])]?.name ?? null,
-          governingBucklingCombo: comboList[Math.round(rs[7])]?.name ?? null,
+          governingBucklingCombo: bucklingCombo,
           combos: comboResults,
           members: envMembers,
           warnings: envWarnings,

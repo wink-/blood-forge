@@ -153,8 +153,12 @@ Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three 
 
 ### Iterating on a design
 
+- A native Node module can use the same component template as the MCP library. Import `{ defineComponent, Frame3D, Port }` from `'blood-forge/component'` or `'blood-forge'`.
 - Local MCP remembers the component directory for each cached build. Pass `projectDir` to `design` once. Subsequent `patch_design` and `optimize_design` calls inherit it through `buildId`, including when you save the result under a new ID. Supply a different `projectDir` to change libraries for that branch.
 - Check `check_interference.ok` for mechanisms. A strut outside its travel limits can have zero mesh collisions. With no pose selected, `strokeViolations` lists base violations, `poses[name].strokeViolations` lists pose violations, and `strokeViolationCount` totals both when present.
+- Read `linkages[].minObservedMm` and `maxObservedMm` as the range over the base, intermediate samples and endpoint. Increase `sweepSteps` to check more intermediate positions.
+- Compare the unrounded `maxDeflectionMm` goal result with its limit. A 0.504925 mm result fails a 0.500 mm limit. The diagnostic displays 0.505 mm so the excess stays visible.
+- For Euler buckling, the solver caps safety factors at 999. The shop packet distinguishes `≥999` under compression from `N/A` when no member is compressed. Each member row uses its peak compression across load combinations.
 - Workbench nesting reserves a rectangular blank for the lower shelf. The DXF and sheet preview follow the actual notched shelf profile. The shop BOM gives the cut size at each corner in the shelf's original orientation. The default 4×4 legs and 2×4 aprons produce 64 × 64 mm notches.
 
 Built around a **closed-loop goal-driven workflow** so AI agents verify every build against measurable acceptance criteria before shipping — with instant codemode ejection whenever custom logic is needed:
@@ -203,7 +207,7 @@ node bin/blood-forge.mjs design --spec bench.json \
 
 # Slicer-native multi-plate .3MF packet for Bambu Studio / PrusaSlicer / OrcaSlicer (auto-emits -overhang.blueprint.png)
 node bin/blood-forge.mjs design --spec enclosure.json \
-  --packet --3mf --print-bed --slicer all --wall-loops 4 --infill 25 --out-dir ./out --out-name enc
+  --packet --3mf --print-bed --slice --layer-png --slicer all --wall-loops 4 --infill 25 --out-dir ./out --out-name enc
 
 # Blood-native R12 AC1009 DXF (mm or in) + standalone .sheet-nest.svg (clearance check runs before PNG)
 node bin/blood-forge.mjs design --spec bench.json \
@@ -226,6 +230,12 @@ npm run eval:llm -- --replay
 ```
 
 ---
+
+### Checking the print layout
+
+With `--print-bed`, MCP `printBed: true`, or a 3D print packet that packs successfully, the slice estimate and layer previews use the same placements as the bed STL and 3MF. The slice JSON records `source: "printBed"`. A stacked assembly can be taller than the packed parts.
+
+The usual `<slug>.slice.json` and `<slug>.layer.png` or `.layer.svg` files cover the whole layout. For multiple plates, the same options also write separate files such as `<slug>_bed_p2.slice.json` and `<slug>_bed_p2.layer.png`. To inspect the assembled positions, request a slice without bed packing or a packet, or call `report.slice()` in the SDK.
 
 ## Upstream Test Suite Parity & Verification
 
@@ -255,7 +265,7 @@ npm run eval:llm -- --replay
 | `tests/test_dogfood_item1_render.mjs` | Item #1 dogfood: MCP 4-face cutouts, DFM audit/repair, 360° orbit, pixel-verified uniform footer scale (`600×1000` `7 px`, `1200×800` `14 px`, `320×240` intact dividers), 30-iter endurance, 7 compressed `.3MF` archives | **5/5 passed** |
 | `tests/test_recipes.mjs` | All **5** flagship domains: watertightness, binary `.STL`, compressed `.3MF`, FEA safety factors, trailer tongue weight (`12.1%`), cut-lists, 2-sheet nest | **5/5 passed** |
 | `tests/test_agent_dx.mjs` | Placement helpers, `Solid.wallWithCutouts()` (`genus=4`), pinpoint FEA diagnostics, `forge.assembly().verify()`, SVG blueprint XML, CLI | **5/5 passed** |
-| `tests/test_dogfood_agent_loops.mjs` | Multi-turn change requests, `diffReports`, `SINGULAR_DOF`, balance sweep, hotspot upsizing, fountain draft repair, floating-shelf detection, CLI guards | **5/5 passed** |
+| `tests/test_dogfood_agent_loops.mjs` | Multi-turn repairs, CLI guards, native component imports, linkage ranges, capped buckling factors and near-limit deflection | **8/8 passed** |
 | `tests/test_v04_features.mjs` | MaxRects 2D nesting, BVH + Möller 1997 interference, 1:1 `.DXF`/`.SVG`, `packForPrintBed`, `1200×800` PNG, CLI `--dxf`/`--print-bed` | **7/7 passed** |
 | `tests/test_mcp_server.mjs` | Zero-dep stdio JSON-RPC 2.0 MCP server (`v0.17.0`, compact wire JSON, `console.log`→`stderr`, PNG, `diff_builds`, `check_interference`, `export_artifacts` w/ `dxfUnits` & `-overhang.blueprint.png`) | **All passed** |
 | `tests/test_mcp_benchmark.mjs` | Blind-agent MCP benchmark (`npm run bench:mcp`): `7/7` schema-verified first-try pass rate, `3/3` closed-loop repairs, core cold-start **`< 16,000 tok`**, max turn JSON **`< 3,500 tok`** | **All passed** |

@@ -29,6 +29,7 @@ import {
   renderShopMarkdown,
   serializeForgeError,
 } from '../sdk/index.mjs';
+import { writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
 import { formatVerifyFailures } from '../sdk/component_verify.mjs';
 
@@ -119,6 +120,7 @@ function printUsage(subcmd = 'help') {
     '                   zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance',
   ].join('\n');
   const commonFlags = [
+    '  With --print-bed or a packed 3D print packet, slices and layers use the packed layout. Multi-plate exports add <slug>_bed_pN files.',
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --glb  --scene-manifest  --include-proxies  --svg  --png  --show-ports  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME  --pose-a NAME  --pose-b NAME',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high  --project-dir DIR',
@@ -676,35 +678,6 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
     }
   }
-  if (wantSlice || wantLayerSvg || wantLayerPng) {
-    const sliceRes = typeof res.slice === 'function' ? res.slice(sliceOpts) : forge.slice(res, sliceOpts);
-    const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
-    res.sliceSummary = sliceJson;
-    if (wantSlice) {
-      summary.slice = sliceJson;
-      if (opts.hasOutDir || wantPacket) {
-        const p = resolve(outDir, `${slug}.slice.json`);
-        writeFileSync(p, JSON.stringify(sliceJson, null, 2), 'utf8');
-        filesWritten.push(p);
-      }
-    }
-    if (wantLayerSvg) {
-      const lSvg = sliceRes.toLayerSVG({ title: res.title || slug, ...sliceOpts });
-      if (lSvg) {
-        const p = resolve(outDir, `${slug}.layer.svg`);
-        writeFileSync(p, lSvg, 'utf8');
-        filesWritten.push(p);
-      }
-    }
-    if (wantLayerPng) {
-      const lPng = sliceRes.toLayerPNG({ title: res.title || slug, ...sliceOpts });
-      if (lPng && lPng.byteLength > 0) {
-        const p = resolve(outDir, `${slug}.layer.png`);
-        writeFileSync(p, lPng);
-        filesWritten.push(p);
-      }
-    }
-  }
   if (doCodemode && typeof res.toCodemode === 'function') {
     let p = resolve(outDir, `${slug}.codemode.mjs`);
     if (sourceScriptPath && p === resolve(sourceScriptPath)) {
@@ -730,6 +703,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
   const explicitPrintBed = Boolean(wantPrintBed);
   let printBedFailed = false;
+  let packedBed;
   let doBed = explicitPrintBed;
   if (wantPacket && !doBed && bedParts.length > 0) {
     doBed = res.domain === '3d_print';
@@ -751,6 +725,7 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       }
       summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, packingMode: bed.packingMode, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
       res.printBed = summary.printBed;
+      packedBed = bed;
     } catch (err) {
       const msg = String(err?.message || err);
       if (!wantPacket) throw err;
@@ -766,10 +741,14 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       }
     }
   }
+  const slice = writeSliceArtifacts(forge, res, packedBed, {
+    outDir, slug, filesWritten, sliceOpts, shop: wantPacket,
+    sliceJson: wantSlice, writeJson: opts.hasOutDir || wantPacket,
+    layerSvg: wantLayerSvg, layerPng: wantLayerPng,
+  });
+  if (slice) res.sliceSummary = slice;
+  if (wantSlice) summary.slice = slice;
   if (wantPacket) {
-    if (!res.sliceSummary && res.domain === '3d_print' && typeof res.slice === 'function') {
-      res.slice({ autoOrient: true, ...sliceOpts });
-    }
     const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown(unitOpts) : renderShopMarkdown(res, res.spec || null, unitOpts);
     const p = resolve(outDir, 'README_SHOP.md');
     writeFileSync(p, md, 'utf8');

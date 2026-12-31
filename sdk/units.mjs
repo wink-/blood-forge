@@ -3,6 +3,16 @@
 
 import { ForgeError } from './diagnostics.mjs';
 
+// Keep the usual display precision unless it would hide a difference from the limit.
+export function formatCompared(value, limit, decimals = 2) {
+  if (!Number.isFinite(limit) || value === limit) return value.toFixed(decimals);
+  for (let digits = decimals; digits <= 9; digits++) {
+    const text = value.toFixed(digits);
+    if (text !== limit.toFixed(digits)) return text;
+  }
+  return String(value);
+}
+
 function _unNum(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   if (typeof raw === 'number') {

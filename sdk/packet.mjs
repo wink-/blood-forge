@@ -1,7 +1,7 @@
 // Zero-dependency shop-ready fabrication packet Markdown renderer (`README_SHOP.md`).
 // All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
 
-import { formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
+import { formatCompared, formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
 
 function _pkEsc(s) {
   return String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -113,19 +113,14 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     }
     return '—';
   };
-  const fmtDisp = (mm) => {
+  const limit = r.review?.goals?.maxDeflectionMm ?? r.metrics?.deflectionLimitMm;
+  const fmtDisp = (mm, cell = false) => {
     if (!_pkIsNum(mm)) return '—';
     const n = Number(mm);
-    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
-    if (unitMode === 'both') return `${n.toFixed(2)} mm (${(n / 25.4).toFixed(3)}")`;
-    return `${n.toFixed(2)} mm`;
-  };
-  const fmtDispCell = (mm) => {
-    if (!_pkIsNum(mm)) return '—';
-    const n = Number(mm);
-    if (unitMode === 'in_frac') return `${(n / 25.4).toFixed(3)}"`;
-    if (unitMode === 'both') return `${n.toFixed(2)} (${(n / 25.4).toFixed(3)}")`;
-    return `${n.toFixed(2)}`;
+    const inch = formatCompared(n / 25.4, limit / 25.4, 3) + '"';
+    if (unitMode === 'in_frac') return inch;
+    const text = formatCompared(n, limit) + (cell ? '' : ' mm');
+    return unitMode === 'both' ? `${text} (${inch})` : text;
   };
   const fmtSmallDim = (mm) => {
     if (!_pkIsNum(mm)) return '—';
@@ -228,7 +223,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
       const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
-      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 998.5 && noCompBuckling)
+      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
         ? 'N/A (no compression)'
         : (g.actual ?? '—');
       lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(gActual)} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
@@ -247,8 +242,11 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     for (const [k, v] of metricEntries) {
       let label = k;
       let disp;
-      if (k === 'minBucklingSF' && Number(v) >= 998.5 && noCompBuckling) {
+      if (k === 'minBucklingSF' && Number(v) >= 999 && noCompBuckling) {
         disp = 'N/A (no compression)';
+      } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
+        label = 'Max deflection';
+        disp = fmtDisp(r.fea.summary.maxDisp);
       } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
         label = k.replace(/Mm$/, '');
         disp = fmtLen(v, 1);
@@ -286,11 +284,11 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       lines.push(`- **Peak von Mises Stress:** ${s.maxVmStress.toFixed(2)} MPa`);
       lines.push(`- **Min Safety Factor:** ${s.minSafetyFactor.toFixed(2)}`);
       if (Number.isFinite(s.minBucklingSF)) {
-        if (s.minBucklingSF >= 998.5 && !s.governingBucklingMember) {
+        if (s.minBucklingSF >= 999 && !s.governingBucklingMember) {
           lines.push('- **Min Euler Buckling SF:** N/A (no members in axial compression; sentinel 999)');
         } else {
           const bGov = s.governingBucklingMember ? ` (\`${s.governingBucklingMember}\`)` : '';
-          lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF.toFixed(2)}${bGov}`);
+          lines.push(`- **Min Euler Buckling SF:** ${s.minBucklingSF >= 999 ? '≥999' : s.minBucklingSF.toFixed(2)}${bGov}`);
         }
       }
       lines.push(`- **Max Deflection:** ${fmtDisp(s.maxDisp)}`);
@@ -317,18 +315,18 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
         lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
         for (const c of env.combos) {
           const star = c.name === env.governingStressCombo ? ' ★' : '';
-          const bsfStr = (c.minBucklingSF >= 998.5 && !c.governingBucklingMember)
+          const bsfStr = (c.minBucklingSF >= 999 && !c.governingBucklingMember)
             ? 'N/A (no compression)'
-            : (c.minBucklingSF >= 998.5 && c.governingBucklingMember
-              ? `>999 (\`${_pkEsc(c.governingBucklingMember)}\`)`
+            : (c.minBucklingSF >= 999 && c.governingBucklingMember
+              ? `≥999 (\`${_pkEsc(c.governingBucklingMember)}\`)`
               : `${c.minBucklingSF.toFixed(2)}${c.governingBucklingMember ? ` (\`${_pkEsc(c.governingBucklingMember)}\`)` : ''}`);
-          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDispCell(c.maxDisp)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
+          lines.push(`| \`${_pkEsc(c.name)}\`${star} | ${fmtDisp(c.maxDisp, true)} | ${c.maxVmStress.toFixed(2)} | ${c.minSafetyFactor.toFixed(2)} | ${bsfStr} | \`${_pkEsc(c.governingStressMember || '—')}\` |`);
         }
       }
       const bk = r.feaBuckling || r.fea.buckling;
       if (bk && Array.isArray(bk.members)) {
         const compressed = bk.members
-          .filter((m) => m && Number(m.pCompN ?? m.pComp ?? 0) > 1e-6)
+          .filter((m) => m && Number(m.pCompN ?? m.pComp ?? 0) > 1e-9)
           .sort((a, b) => (
             (Number(a.bucklingSF ?? Infinity) - Number(b.bucklingSF ?? Infinity))
             || String(a.name ?? '').localeCompare(String(b.name ?? ''))
@@ -338,6 +336,10 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           lines.push('');
           lines.push('### Euler Buckling Check (All Compressed Members)');
           lines.push('');
+          if (env?.combos?.length) {
+            lines.push('Each member uses its highest compression across all load combinations. The star above marks peak stress.');
+            lines.push('');
+          }
           lines.push('| Member | K_eff | KL/r | P_comp (N) | P_cr (N) | Buckling SF | Axis |');
           lines.push('| --- | ---: | ---: | ---: | ---: | ---: | :---: |');
           for (const m of compressed.slice(0, maxRows)) {
@@ -351,7 +353,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
             const slendStr = _pkIsNum(m.slenderness) ? Number(m.slenderness).toFixed(1) : '—';
             const pCrStr = _pkIsNum(pCrRaw) ? Number(pCrRaw).toFixed(1) : '—';
             const sfStr = _pkIsNum(m.bucklingSF)
-              ? (Number(m.bucklingSF) >= 998.5 ? '>999' : Number(m.bucklingSF).toFixed(2))
+              ? (Number(m.bucklingSF) >= 999 ? '≥999' : Number(m.bucklingSF).toFixed(2))
               : '—';
             const axisStr = _pkEsc(m.critAxis || m.axis || '—');
             lines.push(`| \`${_pkEsc(m.name || '—')}\` | ${kEffStr} | ${slendStr} | ${pComp.toFixed(1)} | ${pCrStr} | ${sfStr} | ${axisStr} |`);
@@ -535,7 +537,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           let stTxt = 'ok';
           if (vLabels.length > 0) stTxt = vLabels.join('/');
           else if (lk?.status === 'bottom_out' || lk?.status === 'over_stroke') stTxt = fmtViolKind(lk.status);
-          else if (lk?.ok === false) stTxt = 'LIMIT';
+          else if (lk?.ok === false || lk?.inRange === false) stTxt = 'LIMIT';
           const minObs = _pkIsNum(lk?.minObservedMm) ? Number(lk.minObservedMm) : null;
           const maxObs = _pkIsNum(lk?.maxObservedMm) ? Number(lk.maxObservedMm) : null;
           if (minObs !== null && maxObs !== null) {
@@ -626,8 +628,8 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   }
 
   // Print Bed Layout
-  if (r.printBed && typeof r.printBed === 'object') {
-    const pb = r.printBed;
+  const pb = opts.printBed ?? r.printBed;
+  if (pb && typeof pb === 'object') {
     lines.push('## Print Bed Layout');
     lines.push('');
     const bedParts = [];
@@ -675,10 +677,11 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   }
 
   // 2.5D Print Slice Estimate
-  if (r.sliceSummary && typeof r.sliceSummary === 'object') {
-    const sl = r.sliceSummary;
+  const sl = opts.sliceSummary ?? r.sliceSummary;
+  if (sl && typeof sl === 'object') {
     lines.push('## 3D Print Slice Estimate (2.5D)');
     lines.push('');
+    if (sl.source) lines.push(`- **Geometry:** ${sl.source === 'printBed' ? 'Packed print bed' : 'Assembly'}`);
     const slParts = Array.isArray(sl.parts) ? sl.parts : [];
     const uniformPartLoops = slParts.length > 0 && slParts.every((p) => p.wallLoops === slParts[0].wallLoops) ? slParts[0].wallLoops : null;
     const loopsText = (uniformPartLoops !== null && uniformPartLoops !== sl.wallLoops)

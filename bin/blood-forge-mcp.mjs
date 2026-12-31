@@ -25,6 +25,7 @@ import {
   serializeForgeError,
   specToCodemode,
 } from '../sdk/index.mjs';
+import { writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -350,7 +351,7 @@ const TOOLS = [
         json: { type: 'boolean' },
         codemode: { type: 'boolean' },
         shopMarkdown: { type: 'boolean' },
-        printBed: { type: 'boolean' },
+        printBed: { type: 'boolean', description: 'Pack printable parts. Slice and layer files use this layout, with additional _bed_pN files for multiple plates.' },
         sliceJson: { type: 'boolean' },
         layerSvg: { type: 'boolean' },
         layerPng: { type: 'boolean' },
@@ -1397,11 +1398,6 @@ async function callTool(name, rawArgs) {
         artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
       }
     }
-    if (wantJson) {
-      const p = resolve(absOutDir, `${slug}.report.json`);
-      writeFileSync(p, JSON.stringify(entry.json, null, 2), 'utf8');
-      filesWritten.push(p);
-    }
     if (wantCodemode) {
       const cm = entry.code || (entry.spec ? specToCodemode(entry.spec) : '');
       if (cm) {
@@ -1414,34 +1410,7 @@ async function callTool(name, rawArgs) {
     for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
       if (args[k] !== undefined) sOpts[k] = args[k];
     }
-    if (args.sliceJson || args.layerSvg || args.layerPng) {
-      const sliceRes = typeof report.slice === 'function' ? report.slice(sOpts) : forge.slice(report, sOpts);
-      report.sliceSummary = sliceRes;
-      if (args.sliceJson) {
-        const { sliceLayer: _sl, toLayerSVG: _svg, toLayerPNG: _png, ...sliceJson } = sliceRes;
-        const p = resolve(absOutDir, `${slug}.slice.json`);
-        writeFileSync(p, JSON.stringify(sliceJson, null, 2), 'utf8');
-        filesWritten.push(p);
-      }
-      if (args.layerSvg) {
-        const lSvg = sliceRes.toLayerSVG({ title: report.title || slug, ...sOpts });
-        if (lSvg) {
-          const p = resolve(absOutDir, `${slug}.layer.svg`);
-          writeFileSync(p, lSvg, 'utf8');
-          filesWritten.push(p);
-        }
-      }
-      if (args.layerPng) {
-        const lPng = sliceRes.toLayerPNG({ title: report.title || slug, ...sOpts });
-        if (lPng && lPng.byteLength > 0) {
-          const p = resolve(absOutDir, `${slug}.layer.png`);
-          writeFileSync(p, lPng);
-          filesWritten.push(p);
-        }
-      }
-    }
-
-    let printBedSummary;
+    let printBedSummary, packedBed;
     const explicitPrintBed = Boolean(wantPrintBed);
     let printBedFailed = false;
     const solids = report.printParts?.length ? report.printParts : extractSolids(report);
@@ -1467,21 +1436,30 @@ async function callTool(name, rawArgs) {
           filesWritten.push(p);
         }
         printBedSummary = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, partCount: bed.parts?.length ?? solids.length, placements: bed.placements || [] };
-        report.printBed = printBedSummary;
+        packedBed = bed;
       } catch (err) {
         const msg = String(err?.message || err);
         if (!wantPacket) throw err;
         printBedSummary = { ok: false, skipped: true, error: msg };
-        report.printBed = printBedSummary;
         artifactNotes.push(`Print bed packing skipped: ${msg}`);
         if (explicitPrintBed) printBedFailed = true;
       }
     }
+    const slice = writeSliceArtifacts(forge, report, packedBed, {
+      outDir: absOutDir, slug, filesWritten, sliceOpts: sOpts, shop: wantShopMd,
+      sliceJson: args.sliceJson, layerSvg: args.layerSvg, layerPng: args.layerPng,
+    });
+    if (wantJson) {
+      const p = resolve(absOutDir, `${slug}.report.json`);
+      const json = { ...entry.json };
+      if (printBedSummary) json.printBed = printBedSummary;
+      if (slice) json.slice = slice;
+      writeFileSync(p, JSON.stringify(json, null, 2), 'utf8');
+      filesWritten.push(p);
+    }
     if (wantShopMd) {
-      if (!report.sliceSummary && report.domain === '3d_print' && typeof report.slice === 'function') {
-        report.slice({ autoOrient: true, ...sOpts });
-      }
-      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(unitOpts) : renderShopMarkdown(report, entry.spec, unitOpts);
+      const shopOpts = { ...unitOpts, sliceSummary: slice, printBed: printBedSummary };
+      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(shopOpts) : renderShopMarkdown(report, entry.spec, shopOpts);
       const p = resolve(absOutDir, 'README_SHOP.md');
       writeFileSync(p, md, 'utf8');
       filesWritten.push(p);

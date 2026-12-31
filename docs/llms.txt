@@ -55,6 +55,8 @@ Prefer declarative JSON specs in natural human units (`"5' 6\""`, `"60 in"`, `"3
   - `keepouts[]`: `{ part_id, label, component_alias, aabb_m, centroid_m, size_m }` (present in manifest, excluded from GLB mesh nodes).
 
 ## `.bf.mjs` Authoring Template & Exact `mount` Grammar
+
+Native Node ESM and the local component loader both expose `defineComponent`, `Frame3D` and `Port` from `blood-forge/component`. They share constructor identity with the package root.
 Minimal copy-pasteable parametric component (`defineComponent`; linear RGB `[0..1]`, `internalPairs` exempts intentional mating contacts, `fixedParts`/`movingParts` splits kinematic halves; both nested `dof: { extension: { ... } }` and flat single-DOF `dof: { kind: 'prismatic', param, min, max, fromPort?, toPort? }` work, and `verifyComponent` fuzzes `0% / 50% / 100%`):
 ```js
 import { defineComponent, Frame3D, Port } from 'blood-forge/component';
@@ -134,6 +136,12 @@ node bin/blood-forge.mjs diff ./out/v1.report.json ./out/v2.report.json
 - **Welds / Bolts:** `er70s6`, `e7018`, `e6011`, `er4043` | `grade_5`, `grade_8`, `a325`, `a307`, `class_8_8`, `class_10_9`
 
 ## Outputs & Visual Self-Check (Zero Browser Needed)
+
+- `review.goalChecks` preserves the unrounded `actual` and limit for `maxDeflectionMm`. The FEA summary exposes `maxDisp` in mm. Near a threshold, diagnostic text increases precision so a failed comparison stays visible.
+- `feaEnvelopes.combos[].minBucklingSF` caps at 999. A non-null `governingBucklingMember` at the cap indicates compression with SF ≥999. Null indicates no compression. The Euler member table uses the maximum compressive load for each member across all combinations, which can differ from the combination governing stress.
+- In `check_interference.poses[name].linkages[]`, `minObservedMm` and `maxObservedMm` include both `baseLenMm` and `endLenMm` plus any intermediate samples. This is a sampled range. For a `trackBetween` linkage the base can trigger a violation at `atT: 0`. Mounted component base violations are reported at assembly level.
+- Local CLI `--print-bed` and MCP `export_artifacts({ printBed: true, sliceJson: true, layerSvg: true, layerPng: true, ... })` use packed geometry for slice and layer outputs. A successful 3D print packet uses it too, including the implicit shop estimate. Check `source` in `<slug>.slice.json` for `printBed` or `assembly`. Without a packed bed, the slice uses the assembly and the requested orientation options.
+- For multi-plate jobs the unsuffixed slice covers the layout at its tallest height. Use `plates[]` for individual counts. Requested files also appear as `<slug>_bed_pN.slice.json`, `<slug>_bed_pN.layer.svg` and `<slug>_bed_pN.layer.png`, starting at N = 1. SDK `report.toPrintBed(opts).slice({ plateIdx: 0 })` selects the first plate in local coordinates. Packing determines orientation once. Use `report.slice(opts)` or `inspect_build({ section: 'slice', buildId })` to slice the assembly separately.
 - `report.toCutListSVG/toSheetNestSVG({ theme, units, fractionDenom })` — 1D stock cut / 2D sheet-nest diagrams with `End trim`, `Part spacing:` (polygon nests) vs `Kerf:`, fractional inches, 3-dec kerf, rip notes, miter legend.
 - `report.toBlueprintSVG/PNG({ view, colorBy, edges, detail, yawDeg, pitchDeg, sectionPct, sectionY, explodePct, callouts, units, fractionDenom, pose })` — Blood-rasterized 2× SSAA views with axis-aware exploded views (`explodeDir` + horizontal ring `+Y` lift), envelope FEA heatmap (`ENV`), `feaMembers` stress mapping, material-default pose rendering, dashed cyan keep-out wireframes, and surface-snapped callouts.
 - `renderPoseComparePNG(report, { poseA, poseB, units, fractionDenom, detail, colorBy, width, height })` — side-by-side pose comparison PNG.

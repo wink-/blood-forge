@@ -3,7 +3,7 @@
 // bitmap text, HUD drawing, 2-way PNG filtering, CRC-32, Adler-32, and RFC 1951 DEFLATE run inside Blood WASM.
 // All private helpers use the `_BP_`/`_bp` prefix for pack_studio.mjs concatenation safety.
 import { getDefaultRenderApi } from './render.mjs';
-import { formatInchesFrac } from './units.mjs';
+import { formatInchesFrac, formatCompared } from './units.mjs';
 
 function _bpBytesToBase64(bytes) {
   if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
@@ -935,11 +935,15 @@ function _bpFmtEnvelope(b, units, denom, png = false) {
     : ['ENVELOPE (mm)', `${_bpRoundMm(b.sx)} × ${_bpRoundMm(b.sy)} × ${_bpRoundMm(b.sz)}`];
 }
 
-function _bpFmtMaxDisp(d, units, png = false) {
+function _bpFmtMaxDisp(input, units, png = false) {
+  const d = input.fea.summary.maxDisp;
   const v = Number.isFinite(d) ? d : 0;
-  if (units === 'in_frac') return `${(v / 25.4).toFixed(3)}"`;
-  if (units === 'both') return png ? `${v.toFixed(2)}MM (${(v / 25.4).toFixed(3)}")` : `${v.toFixed(2)} mm (${(v / 25.4).toFixed(3)}")`;
-  return png ? `${v.toFixed(2)} MM` : `${v.toFixed(2)} mm`;
+  const limit = input.review?.goals?.maxDeflectionMm ?? input.metrics?.deflectionLimitMm;
+  const inch = formatCompared(v / 25.4, limit / 25.4, 3) + '"';
+  if (units === 'in_frac') return inch;
+  const mm = formatCompared(v, limit);
+  if (units === 'both') return png ? `${mm}MM (${inch})` : `${mm} mm (${inch})`;
+  return png ? `${mm} MM` : `${mm} mm`;
 }
 
 function _bpRingArea2D(pts) {
@@ -1964,7 +1968,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)} MPa · SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, false)]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input, units, false)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% (${input.balance.inSafeBand ? 'SAFE' : 'CHECK'})`]);
@@ -2046,7 +2050,7 @@ function _bpStatPairs(input, parts, b, totalTris, units = 'mm', denom = 16) {
   ];
   if (input?.fea?.ok && input.fea.summary) {
     statPairs.push(['FEA MAX / SF', `${input.fea.summary.maxVmStress.toFixed(1)}MPA SF ${input.fea.summary.minSafetyFactor.toFixed(2)}`]);
-    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input.fea.summary.maxDisp, units, true)]);
+    statPairs.push(['MAX DISP', _bpFmtMaxDisp(input, units, true)]);
   }
   if (input?.balance) {
     statPairs.push(['TONGUE WT', `${input.balance.tongueWeightPct.toFixed(1)}% ${input.balance.inSafeBand ? 'SAFE' : 'CHK'}`]);
