@@ -11,6 +11,7 @@ import {
   ForgeError,
   VERSION,
   buildReview,
+  validateGoals,
   checkDxfClearance,
   compileCodemodeScript,
   createForge,
@@ -19,13 +20,13 @@ import {
   exportGLB,
   buildSceneManifest,
   patchSpec,
-  renderBlueprintSVG,
   renderCutListSVG,
   renderShopMarkdown,
   serializeForgeError,
   specToCodemode,
 } from '../sdk/index.mjs';
-import { writeSliceArtifacts } from './slice-artifacts.mjs';
+import { withArtifactBatch } from './artifact-batch.mjs';
+import { preparePrintExport, writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -88,12 +89,12 @@ const DOC_KIND_TO_FILE = {
 const TOOLS = [
   {
     name: 'get_catalog',
-    description: 'Return blood-forge units, materials, standard structural sections, and custom section helper info.',
+    description: 'Return units, materials, sections, welds, bolts, fasteners, and kernel versions.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'get_docs',
-    description: 'Return blood-forge documentation (llms, skill, types, or builders JSON schema).',
+    description: 'Return llms, skill, types, or builders schema.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -104,26 +105,26 @@ const TOOLS = [
   },
   {
     name: 'design',
-    description: 'Build a physical object from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly), cache it, optionally evaluate measurable goals, and return JSON report + labeled 4-view blueprint PNG.',
+    description: 'Build a declarative human-unit spec, cache it, optionally score goals, and return report + 4-view blueprint PNG.',
     inputSchema: {
       type: 'object',
       properties: {
-        spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
-        goals: { type: 'object', description: 'Optional measurable acceptance goals (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, maxFilamentG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance). When provided, returns review and stores goals for patch_design/optimize_design inheritance.', additionalProperties: true },
-        buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        spec: { type: 'object', description: 'Spec with "kind" and human-unit params.', additionalProperties: true },
+        goals: { type: 'object', description: 'Optional goals (minSafetyFactor, maxDeflectionMm, maxSheets, maxFilamentG, zeroInterference, etc.); inherited by patch/optimize.', additionalProperties: true },
+        buildId: { type: 'string', description: 'Cache key (also "latest").' },
+        projectDir: { type: 'string', description: 'Components dir override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
-        sectionPct: { type: 'number', description: 'Optional Y-axis section-cut height percentage (1..99.9).' },
+        sectionPct: { type: 'number', description: 'Y section cut % (1..99.9).' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
-        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean', description: 'Draw port markers.' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64 (returns pngSavedTo + pngBytes).' },
+        outPngPath: { type: 'string', description: 'Write PNG path.' },
       },
       required: ['spec'],
       additionalProperties: false,
@@ -131,37 +132,37 @@ const TOOLS = [
   },
   {
     name: 'patch_design',
-    description: 'Apply a surgical partial patch (addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts, removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes) to a cached declarative build, rebuild in WASM, inherit/merge goals for re-review, and return report + semantic diff + labeled PNG.',
+    description: 'Patch a cached spec, rebuild, inherit goals, and return report + diff + PNG.',
     inputSchema: {
       type: 'object',
       properties: {
-        buildId: { type: 'string', default: 'latest', description: 'Cached source build ID to patch.' },
-        newBuildId: { type: 'string', description: 'Cache key for patched build (also stored as "latest").' },
-        projectDir: { type: 'string', description: 'Override the cached build’s components directory.' },
+        buildId: { type: 'string', default: 'latest' },
+        newBuildId: { type: 'string' },
+        projectDir: { type: 'string' },
         patch: {
           type: 'object',
-          description: 'Partial spec overrides plus surgical array helpers: addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts (deep-merges slicerMeta), removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes.',
+          description: 'Overrides + array ops (*Cutouts/*Parts/*Components/*Nodes/*Members/*Joints/*Loads).',
           properties: {
-            addCutouts: { type: 'array', description: 'Append cutouts to enclosure spec.', items: { type: 'object', additionalProperties: true } },
-            updateCutouts: { description: 'Map of index->override or array of { index, ... } overrides for enclosure cutouts.' },
-            removeCutoutIndex: { description: 'Index or array of indices to remove from spec.cutouts.' },
-            addParts: { type: 'array', description: 'Append parts to assembly spec.', items: { type: 'object', additionalProperties: true } },
-            updateParts: { description: 'Map of partName->override or array of { name, ... } overrides for assembly parts (deep-merges slicerMeta).' },
-            removeParts: { type: 'array', description: 'Part names to remove from assembly spec.', items: { type: 'string' } },
-            addMembers: { type: 'array', description: 'Append members to frame spec.', items: { type: 'object', additionalProperties: true } },
-            updateMembers: { description: 'Map of memberName->override or array of { name|index, ... } overrides for frame members.' },
-            removeMembers: { type: 'array', description: 'Member names/indices to remove from frame spec.', items: { type: ['string', 'number'] } },
-            addJoints: { type: 'array', description: 'Append joints to frame spec.', items: { type: 'object', additionalProperties: true } },
-            updateJoints: { description: 'Map of jointLabel->override or array of { label|name|index, ... } overrides for frame joints.' },
-            removeJoints: { type: 'array', description: 'Joint labels/indices to remove from frame spec.', items: { type: ['string', 'number'] } },
-            addLoads: { type: 'array', description: 'Append loads to frame spec.', items: { type: 'object', additionalProperties: true } },
-            updateLoads: { description: 'Map of index/node->override or array of { index|node, ... } overrides for frame loads.' },
-            removeLoads: { type: 'array', description: 'Load indices or node IDs to remove from frame spec.', items: { type: ['string', 'number'] } },
-            removeNodes: { type: 'array', description: 'Node IDs to remove from frame spec nodes and supports.', items: { type: 'string' } },
+            addCutouts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            updateCutouts: {},
+            removeCutoutIndex: {},
+            addParts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            updateParts: { description: 'Deep-merges slicerMeta.' },
+            removeParts: { type: 'array', items: { type: 'string' } },
+            addMembers: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            updateMembers: {},
+            removeMembers: { type: 'array', items: { type: ['string', 'number'] } },
+            addJoints: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            updateJoints: {},
+            removeJoints: { type: 'array', items: { type: ['string', 'number'] } },
+            addLoads: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            updateLoads: {},
+            removeLoads: { type: 'array', items: { type: ['string', 'number'] } },
+            removeNodes: { type: 'array', items: { type: 'string' } },
           },
           additionalProperties: true,
         },
-        goals: { type: 'object', description: 'Optional measurable acceptance goals to merge with inherited goals from the source build.', additionalProperties: true },
+        goals: { type: 'object', additionalProperties: true },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
@@ -169,11 +170,11 @@ const TOOLS = [
         sectionPct: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
-        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+        outPngPath: { type: 'string' },
       },
       required: ['patch'],
       additionalProperties: false,
@@ -181,36 +182,36 @@ const TOOLS = [
   },
   {
     name: 'optimize_design',
-    description: 'Run the goal-driven WASM constraint auto-solver against a cached build, inline spec, or codemode script to meet safety factor, deflection, tongue weight, sheet/stick, mass, draft, and interference constraints.',
+    description: 'Optimize a cached build, spec, or codemode script against measurable goals.',
     inputSchema: {
       type: 'object',
       properties: {
-        buildId: { type: 'string', description: 'Optional cached build ID to optimize.' },
-        newBuildId: { type: 'string', description: 'Cache key for winning build (also stored as "latest").' },
-        projectDir: { type: 'string', description: 'Components directory, inherited from a cached build by default.' },
+        buildId: { type: 'string' },
+        newBuildId: { type: 'string' },
+        projectDir: { type: 'string' },
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
-        goals: { type: 'object', description: 'Constraints object (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG [solid est.], maxFilamentG [sliced], zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance).', additionalProperties: true },
-        objective: { type: 'string', default: 'mass', description: 'mass | filament | waste | sheets | sticks | deflection | safetyFactor | volume' },
+        goals: { type: 'object', additionalProperties: true },
+        objective: { type: 'string', default: 'mass', description: 'mass|filament|waste|sheets|sticks|deflection|safetyFactor|volume' },
         direction: { type: 'string', enum: ['min', 'max'] },
         search: { type: 'object', additionalProperties: true },
-        lock: { type: 'array', items: { type: 'string' }, description: 'Parameter names to hold fixed during default optimization search.' },
-        title: { type: 'string', description: 'Optional title override for the optimized design.' },
+        lock: { type: 'array', items: { type: 'string' } },
+        title: { type: 'string' },
         maxEvaluations: { type: 'number', default: 80 },
-        includeBlueprintPng: { type: 'boolean', default: false, description: 'Opt-in blueprint PNG (default false to keep iterative token usage low; call inspect_build({ section: "view" }) when ready).' },
+        includeBlueprintPng: { type: 'boolean', default: false },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+        outPngPath: { type: 'string' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'inspect_build',
-    description: 'Deep-inspect a cached build without re-running it: summary, goal acceptance review, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, zoomed headless PNG, or 2.5D slice / layer preview.',
+    description: 'Inspect a cached build section (summary, review, part, fea, cutlist, sheetnest, bom, codemode, shopMarkdown, view, slice, layer).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -220,23 +221,23 @@ const TOOLS = [
           enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
           default: 'summary',
         },
-        goals: { type: 'object', description: 'Optional goals override when section is "review".', additionalProperties: true },
+        goals: { type: 'object', additionalProperties: true },
         partName: { type: 'string' },
         view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back', 'pose_compare'] },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
-        yawDeg: { type: 'number', description: 'Custom camera yaw in degrees.' },
-        pitchDeg: { type: 'number', description: 'Custom camera pitch in degrees (-89..89).' },
-        sectionPct: { type: 'number', description: 'Y-axis section-cut height percentage (1..99.9).' },
-        sectionY: { type: 'number', description: 'World Y-axis section-cut height in mm.' },
+        yawDeg: { type: 'number' },
+        pitchDeg: { type: 'number' },
+        sectionPct: { type: 'number' },
+        sectionY: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
-        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
         poseA: { type: 'string' },
         poseB: { type: 'string' },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+        outPngPath: { type: 'string' },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         width: { type: 'number' },
@@ -260,7 +261,7 @@ const TOOLS = [
   },
   {
     name: 'build_and_verify',
-    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, optionally evaluate goals & prevBuildId review diff, and return JSON report plus optional blueprint PNG.',
+    description: 'Run a codemode script or file, cache report, score goals/diff, and return report + PNG.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,18 +269,18 @@ const TOOLS = [
         scriptPath: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
         buildId: { type: 'string' },
-        prevBuildId: { type: 'string', description: 'Cached build ID to compare goalsFlipped and diff against.' },
-        goals: { type: 'object', description: 'Optional measurable acceptance goals (merged with prevBuildId goals).', additionalProperties: true },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        prevBuildId: { type: 'string' },
+        goals: { type: 'object', additionalProperties: true },
+        projectDir: { type: 'string' },
         includeBlueprintPng: { type: 'boolean', default: true },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+        outPngPath: { type: 'string' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         edges: { type: 'boolean', default: true },
         detail: { type: 'string', enum: ['fast', 'high'], default: 'high' },
         sectionPct: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
-        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
@@ -289,7 +290,7 @@ const TOOLS = [
   },
   {
     name: 'diff_builds',
-    description: 'Compute a semantic diff (metrics, parts, FEA, balance, cut-list, sheet-nest, interference, warnings) between two cached or inline build reports.',
+    description: 'Semantic diff between two cached or inline build reports.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -303,7 +304,7 @@ const TOOLS = [
   },
   {
     name: 'check_interference',
-    description: 'Check solid collisions and stroke limits in the base assembly and all poses, or one named pose.',
+    description: 'Check solid collisions and stroke limits across base + poses.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -311,15 +312,15 @@ const TOOLS = [
         code: { type: 'string' },
         scriptPath: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
-        tolMm: { type: 'number', default: 0.15 },
-        pose: { type: 'string', description: 'Optional mechanism pose name; omit to check base + all poses.' },
+        tolMm: { type: 'number', minimum: 0, description: 'Collision tolerance in mm (default: verified tolerance or 0.15).' },
+        pose: { type: 'string' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'export_artifacts',
-    description: 'Export fabrication files (STL, 3MF, GLB, scene-manifest JSON, blueprint SVG/PNG, sheet-nest SVG, DXF, report JSON, codemode JS, README_SHOP.md, print-bed 3MF/STL, 2.5D slice JSON / layer SVG / PNG) or a complete shop packet (`packet: true`).',
+    description: 'Export fabrication files or shop packet. Check review.readyToShip; ok reports file output.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -331,28 +332,30 @@ const TOOLS = [
         name: { type: 'string' },
         stl: { type: 'boolean' },
         threeMf: { type: 'boolean' },
-        glb: { type: 'boolean', description: 'Export canonical +Y-up SI-meter glTF 2.0 binary (.glb) with 1-to-1 part node names.' },
-        sceneManifest: { type: 'boolean', description: 'Export Contract 2 scene manifest JSON (<slug>.scene-manifest.json) referencing GLB SHA-256, cuts, BOM, and explode vectors.' },
-        includeProxies: { type: 'boolean', description: 'Include non-exportable visual proxy parts (e.g. wet_soil_bed) in GLB/scene manifest.' },
-        slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'], description: 'Slicer-native 3MF metadata preset (default "all").' },
-        wallLoops: { type: 'number', description: 'Optional wall loops / perimeters metadata for slicer-native 3MF export.' },
-        designer: { type: 'string', description: 'Optional Designer metadata for 3MF export.' },
-        description: { type: 'string', description: 'Optional Description metadata for 3MF export.' },
+        glb: { type: 'boolean', description: '+Y-up SI-meter glTF 2.0.' },
+        sceneManifest: { type: 'boolean', description: 'Contract 2 manifest JSON.' },
+        includeProxies: { type: 'boolean' },
+        slicer: { type: 'string', enum: ['all', 'bambu', 'prusa', 'orca', 'core'] },
+        wallLoops: { type: 'number' },
+        designer: { type: 'string' },
+        description: { type: 'string' },
         blueprintSvg: { type: 'boolean' },
         blueprintPng: { type: 'boolean' },
         sheetNestSvg: { type: 'boolean' },
         cutListSvg: { type: 'boolean' },
         theme: { type: 'string', enum: ['dark', 'light'] },
         dxf: { type: 'boolean' },
-        dxfUnits: { type: 'string', enum: ['mm', 'in'], description: 'DXF output coordinate units ("mm" default or "in" with $INSUNITS = 1).' },
-        kerf: { type: 'number', description: 'Optional CNC/laser kerf compensation width in mm for DXF export.' },
-        toolRadius: { type: 'number', description: 'Optional CNC cutter radius in mm for internal corner relief.' },
-        dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'], description: 'Internal-corner CNC relief mode for DXF export.' },
+        dxfUnits: { type: 'string', enum: ['mm', 'in'] },
+        kerf: { type: 'number' },
+        toolRadius: { type: 'number' },
+        dogbone: { type: 'string', enum: ['none', 'dogbone', 'tbone_x', 'tbone_y'] },
         json: { type: 'boolean' },
         codemode: { type: 'boolean' },
         shopMarkdown: { type: 'boolean' },
-        printBed: { type: 'boolean', description: 'Pack printable parts. Slice and layer files use this layout, with additional _bed_pN files for multiple plates.' },
+        requireReady: { type: 'boolean', description: 'Skip writes unless export review passes.' },
+        printBed: { type: 'boolean', description: 'Pack printable parts; slices/layers use packed layout (+ _bed_pN).' },
         sliceJson: { type: 'boolean' },
+        printSpeedMmS: { type: 'number' },
         layerSvg: { type: 'boolean' },
         layerPng: { type: 'boolean' },
         layerHeightMm: { type: 'number' },
@@ -363,7 +366,7 @@ const TOOLS = [
         layerY: { type: 'number' },
         layerZ: { type: 'number' },
         autoOrient: { type: 'boolean' },
-        packet: { type: 'boolean', description: 'Write complete ready-to-fabricate shop packet folder (README_SHOP.md, report JSON, SVG/PNG blueprints, -fea.blueprint.png, -overhang.blueprint.png for 3d_print, -iso.png, -exploded.png, -poses-compare.png, up to 4 -pose-<name>.png, STL, 3MF, codemode JS, DXF/sheet-nest/cut-list if applicable, print-bed if fits).' },
+        packet: { type: 'boolean', description: 'Write full shop packet.' },
         bedW: { type: 'number' },
         bedD: { type: 'number' },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -374,12 +377,12 @@ const TOOLS = [
         sectionY: { type: 'number' },
         explodePct: { type: 'number' },
         callouts: { type: 'boolean' },
-        showPorts: { type: 'boolean', description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         pose: { type: 'string' },
-        poseA: { type: 'string', description: 'Optional pose A name (or "base") for -poses-compare.png when packet is true.' },
-        poseB: { type: 'string', description: 'Optional pose B name (or "base") for -poses-compare.png when packet is true.' },
+        poseA: { type: 'string' },
+        poseB: { type: 'string' },
       },
       required: ['outDir'],
       additionalProperties: false,
@@ -387,31 +390,32 @@ const TOOLS = [
   },
   {
     name: 'search_components',
-    description: 'Search or list parametric components and COTS presets across layered libraries (project > global > builtin).',
+    description: 'Search components and presets (project > global > builtin).',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Optional search query matching id, title, tags, domain, ports, brand, vendor, SKU, or ASIN.' },
+        query: { type: 'string' },
         scope: { type: 'string', enum: ['all', 'project', 'global', 'builtin'], default: 'all' },
         kind: { type: 'string', enum: ['all', 'component', 'preset'], default: 'all' },
         verifiedOnly: { type: 'boolean', default: false },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        projectDir: { type: 'string' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'inspect_component',
-    description: 'Inspect a component or preset manifest, metadata, source, live default ports, and optional blueprint PNG preview (with port markers shown by default).',
+    description: 'Inspect component/preset manifest, live ports, and optional PNG (source opt-in via includeSource).',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'Component or preset ID (or .bf.mjs / .part.json file path).' },
-        params: { type: 'object', additionalProperties: true, description: 'Optional parameter overrides when inspecting live ports/metrics/preview (e.g. { size: "nema23" }).' },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        id: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        projectDir: { type: 'string' },
+        includeSource: { type: 'boolean', default: false },
         includePreviewPng: { type: 'boolean', default: false },
-        outPngPath: { type: 'string', description: 'Write preview PNG to disk instead of inline base64.' },
-        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        outPngPath: { type: 'string' },
+        showPorts: { type: 'boolean', default: true },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -423,17 +427,17 @@ const TOOLS = [
   },
   {
     name: 'save_component',
-    description: 'Validate, corner-fuzz verify, and save a parametric .bf.mjs component source into the project or global library. Returns structured JSON on verification rejection instead of throwing.',
+    description: 'Corner-fuzz verify and save a .bf.mjs component to project/global library.',
     inputSchema: {
       type: 'object',
       properties: {
-        source: { type: 'string', description: 'Full .bf.mjs source exporting defineComponent(...).' },
+        source: { type: 'string' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
-        draft: { type: 'boolean', default: false, description: 'Save even if corner-fuzz verification fails (marked draft: true, verified: false).' },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        draft: { type: 'boolean', default: false },
+        projectDir: { type: 'string' },
         includePreviewPng: { type: 'boolean', default: false },
-        outPngPath: { type: 'string', description: 'Write preview PNG to disk instead of inline base64.' },
-        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        outPngPath: { type: 'string' },
+        showPorts: { type: 'boolean', default: true },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
       },
       required: ['source'],
@@ -442,14 +446,14 @@ const TOOLS = [
   },
   {
     name: 'save_preset',
-    description: 'Validate, verify, and save a COTS/configured .part.json preset referencing an existing component into the project or global library catalog. Returns structured JSON on verification rejection instead of throwing.',
+    description: 'Verify and save a .part.json preset to project/global catalog.',
     inputSchema: {
       type: 'object',
       properties: {
-        preset: { description: 'Preset object or JSON string matching definePreset() schema ({ id, component, title, params, sourcing?, tags?, notes? }).' },
+        preset: { description: '{id,component,title,params,sourcing?,tags?,notes?}.' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
-        draft: { type: 'boolean', default: false, description: 'Save even if verification fails (marked draft: true, verified: false).' },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        draft: { type: 'boolean', default: false },
+        projectDir: { type: 'string' },
       },
       required: ['preset'],
       additionalProperties: false,
@@ -457,22 +461,22 @@ const TOOLS = [
   },
   {
     name: 'build_component',
-    description: 'Build and verify a single component or preset by ID or path, optionally evaluate measurable goals, cache the build report, and return JSON report plus optional blueprint PNG (with port markers shown by default).',
+    description: 'Build/verify a component or preset, cache report, and return optional PNG.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'Component or preset ID (or .bf.mjs / .part.json file path).' },
-        params: { type: 'object', description: 'Optional parameter overrides (human units supported).', additionalProperties: true },
-        buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
-        goals: { type: 'object', description: 'Optional measurable acceptance goals.', additionalProperties: true },
-        projectDir: { type: 'string', description: 'Optional project components directory override.' },
+        id: { type: 'string' },
+        params: { type: 'object', additionalProperties: true },
+        buildId: { type: 'string' },
+        goals: { type: 'object', additionalProperties: true },
+        projectDir: { type: 'string' },
         units: { type: 'string', enum: ['mm', 'in_frac', 'both'] },
         fractionDenom: { type: 'number', enum: [8, 16, 32, 64] },
-        showPorts: { type: 'boolean', default: true, description: 'Overlay component port markers and axes on blueprint renders.' },
+        showPorts: { type: 'boolean', default: true },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
         view: { type: 'string', enum: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'iso', 'iso_back'] },
-        outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
+        outPngPath: { type: 'string' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -638,6 +642,13 @@ function extractSolids(report) {
   return [];
 }
 
+function resolveBedParts(res) {
+  const hasNonPrintable = Array.isArray(res.partsSummary) && res.partsSummary.some((p) => p?.printable === false);
+  return (Array.isArray(res.printParts) && (res.printParts.length > 0 || hasNonPrintable))
+    ? res.printParts
+    : extractSolids(res);
+}
+
 function cacheEntry(entry, buildId, projectDir) {
   const key = buildId || 'latest';
   // Keep library context out of the portable spec and the serialized report.
@@ -657,12 +668,14 @@ function getCachedBuild(buildId) {
   return entry;
 }
 
-function getCatalogPayload() {
+function getCatalogPayload(forge = null) {
   const sections = {};
   for (const [k, v] of Object.entries(Catalog.sections)) {
     if (k !== 'customRect') sections[k] = v;
   }
   return {
+    version: PKG_VERSION,
+    ...(forge?.versions ? { versions: forge.versions } : {}),
     units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
     materials: Catalog.materials,
     sections,
@@ -777,6 +790,7 @@ function buildPngOpts(args, defaultView = undefined) {
   if (args.units !== undefined) opts.units = args.units;
   if (args.fractionDenom !== undefined) opts.fractionDenom = args.fractionDenom;
   if (args.pose !== undefined) opts.pose = args.pose;
+  if (args.theme === 'dark' || args.theme === 'light') opts.theme = args.theme;
   return opts;
 }
 
@@ -805,7 +819,11 @@ function buildPngResponse(payload, forge, report, includePng, opts = {}, outPngP
 async function callTool(name, rawArgs) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
 
-  if (name === 'get_catalog') return jsonResult(getCatalogPayload());
+  if (args.goals !== undefined) args.goals = validateGoals(args.goals);
+  if (name === 'get_catalog') {
+    const forge = await getForge();
+    return jsonResult(getCatalogPayload(forge));
+  }
 
   if (name === 'get_docs') {
     const kind = args.kind ?? 'llms';
@@ -842,6 +860,7 @@ async function callTool(name, rawArgs) {
     const prev = getCachedBuild(args.buildId);
     if (!prev.spec) throw new Error(`Build "${args.buildId || 'latest'}" was not created from a declarative spec and cannot be patched with patch_design.`);
     const nextSpec = patchSpec(prev.spec, args.patch || {});
+    const patchSummary = nextSpec.__patchSummary || null;
     const projectDir = args.projectDir ?? prev.projectDir;
     const report = await withLibraryComponents(forge, { projectDir }, () => forge.design(nextSpec));
     const json = serializeReport(report);
@@ -862,7 +881,7 @@ async function callTool(name, rawArgs) {
     const nextInput = withDiffExtras(json, nextSlice, review);
     const diff = diffReports(prevInput, nextInput);
     const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
-    return buildPngResponse({ buildId: newBuildId, ...json, diff }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
+    return buildPngResponse({ buildId: newBuildId, ...json, diff, ...(patchSummary ? { patchSummary } : {}) }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
   if (name === 'optimize_design') {
@@ -1080,92 +1099,66 @@ async function callTool(name, rawArgs) {
     const hasPath = typeof args.scriptPath === 'string' && args.scriptPath.length > 0;
     const forge = (hasCode || hasPath) ? await getForge() : null;
     const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
-    const tolMm = args.tolMm ?? 0.15;
-    const hasCustomTol = args.tolMm !== undefined;
+    const report = entry.report;
+    const tolMm = args.tolMm === undefined ? (report.interferenceTolMm ?? 0.15) : args.tolMm;
+    if (!Number.isFinite(tolMm) || tolMm < 0) throw new Error('tolMm must be a finite, non-negative number in mm.');
+    const sameTolerance = tolMm === report.interferenceTolMm || (args.tolMm === undefined && report.interferenceTolMm === undefined);
     const exemptPairs = extractExemptPairs(entry.report);
-    const extractPoseExtras = (posed) => {
-      const sweepCount = posed?.sweepInterferenceCount ?? (Array.isArray(posed?.sweepInterferences) ? posed.sweepInterferences.length : 0);
-      const out = {};
-      if (posed?.sweepSteps !== undefined) {
-        out.sweepSteps = posed.sweepSteps;
-        out.sweepInterferenceCount = sweepCount;
-        out.sweepInterferences = posed.sweepInterferences || [];
-      }
-      if (Array.isArray(posed?.linkages) && posed.linkages.length > 0) {
-        out.linkages = posed.linkages;
-      }
-      if (Array.isArray(posed?.strokeViolations) && posed.strokeViolations.length > 0) {
-        out.strokeViolations = posed.strokeViolations;
-      }
-      return out;
-    };
-    if (args.pose !== undefined && args.pose !== '') {
-      const poseName = String(args.pose);
-      if (!entry.report.poses || !entry.report.poses[poseName]) {
-        const avail = entry.report.poses ? Object.keys(entry.report.poses) : [];
+    function checkPose(poseName) {
+      const cached = report.poses?.[poseName];
+      if (!Object.hasOwn(report.poses || {}, poseName) || !cached) {
+        const avail = Object.keys(report.poses || {});
         throw new Error(`Unknown pose "${poseName}". Available: ${avail.length ? avail.join(', ') : '(none)'}`);
       }
-      const posed = entry.report.poses[poseName];
-      const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
-      const interferences = (!hasCustomTol && Array.isArray(posed?.interferences))
-        ? posed.interferences
-        : findSolidInterferences(pSolids, tolMm, exemptPairs);
-      const extras = extractPoseExtras(posed);
-      const sweepCount = extras.sweepInterferenceCount || 0;
-      const strokeCount = extras.strokeViolations?.length || 0;
-      return jsonResult({
-        ok: interferences.length === 0 && sweepCount === 0 && strokeCount === 0,
-        pose: poseName,
+      const matches = cached.tolMm === undefined ? sameTolerance : cached.tolMm === tolMm;
+      let posed = cached;
+      if (!matches && typeof report.measurePoseInterferences === 'function') {
+        posed = report.measurePoseInterferences(poseName, tolMm);
+      } else if (!matches && (cached.sweepSteps >= 2 || cached.sweepInterferences?.length)) {
+        // Legacy/custom reports may contain only endpoint solids and old sweep totals.
+        throw new Error(`Cannot replay sweep "${poseName}" at tolMm=${tolMm}. Rebuild with assembly.verify() at the requested tolerance.`);
+      }
+      const solids = Array.isArray(posed) ? posed : posed.parts;
+      const reuse = (matches || posed !== cached) && Array.isArray(posed.interferences);
+      if (!reuse && !solids?.length) throw new Error(`Missing solids to recheck pose "${poseName}". Rebuild with assembly.verify().`);
+      const interferences = reuse ? posed.interferences : findSolidInterferences(solids, tolMm, exemptPairs);
+      const sweepCount = posed.sweepInterferenceCount ?? posed.sweepInterferences?.length ?? 0;
+      return {
+        ok: interferences.length === 0 && sweepCount === 0 && !posed.strokeViolations?.length,
+        tolMm,
         interferenceCount: interferences.length,
         interferences,
-        ...extras,
-      });
+        ...(posed.sweepSteps !== undefined ? {
+          sweepSteps: posed.sweepSteps,
+          sweepInterferenceCount: sweepCount,
+          sweepInterferences: posed.sweepInterferences || [],
+        } : {}),
+        ...(posed.linkages?.length ? { linkages: posed.linkages } : {}),
+        ...(posed.strokeViolations?.length ? { strokeViolations: posed.strokeViolations } : {}),
+      };
     }
-    const solids = extractSolids(entry.report);
-    const spec = entry.report?.spec;
-    const specChecksInterference = Boolean(spec && (
-      (spec.kind === 'assembly' && (spec.checkInterference !== false || spec.strictInterference === true))
-      || spec.kind === 'enclosure'
-      || spec.kind === 'workbench'
-      || spec.kind === 'planter'
-    ));
-    const reportInterferenceChecked = entry.report?.interferenceChecked === true
-      || (entry.report?.interferenceChecked !== false && (
-        specChecksInterference
-        || (Array.isArray(entry.report?.components) && entry.report.components.length > 0 && spec?.checkInterference !== false)
-      ));
-    const hasReportedInterferences = Array.isArray(entry.report?.interferences) && (
-      entry.report.interferences.some((it) => it?.partA || it?.partB)
-      || (entry.report.interferences.length === 0 && reportInterferenceChecked)
-    );
-    const interferences = (!hasCustomTol && hasReportedInterferences)
-      ? entry.report.interferences
-      : findSolidInterferences(solids, tolMm, exemptPairs);
+    if (args.pose !== undefined && args.pose !== '') {
+      const pose = String(args.pose);
+      return jsonResult({ pose, ...checkPose(pose) });
+    }
+    const reuseBase = sameTolerance && Array.isArray(report.interferences)
+      && (report.interferenceChecked === true || report.interferences.length > 0);
+    const interferences = reuseBase ? report.interferences
+      : typeof report.measureBaseInterferences === 'function' ? report.measureBaseInterferences(tolMm)
+      : findSolidInterferences(extractSolids(report), tolMm, exemptPairs);
     // Base stroke limits are independent of mesh collisions and named poses.
     const baseStrokes = entry.report.strokeViolations || [];
     let totalStrokeViolations = baseStrokes.length;
     let poseInterferenceCount = 0;
     const poses = {};
-    if (entry.report.poses && typeof entry.report.poses === 'object') {
-      for (const [poseName, posed] of Object.entries(entry.report.poses)) {
-        const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
-        const pHits = (!hasCustomTol && Array.isArray(posed?.interferences))
-          ? posed.interferences
-          : findSolidInterferences(pSolids, tolMm, exemptPairs);
-        const extras = extractPoseExtras(posed);
-        const sweepCount = extras.sweepInterferenceCount || 0;
-        const strokeCount = extras.strokeViolations?.length || 0;
-        poses[poseName] = {
-          ok: pHits.length === 0 && sweepCount === 0 && strokeCount === 0,
-          interferenceCount: pHits.length,
-          interferences: pHits,
-          ...extras,
-        };
-        poseInterferenceCount += pHits.length + sweepCount;
-        totalStrokeViolations += strokeCount;
-      }
+    for (const poseName of Object.keys(report.poses || {})) {
+      const result = checkPose(poseName);
+      poses[poseName] = result;
+      poseInterferenceCount += result.interferenceCount + (result.sweepInterferenceCount || 0);
+      totalStrokeViolations += result.strokeViolations?.length || 0;
     }
     return jsonResult({
+      tolMm,
       ok: interferences.length === 0 && poseInterferenceCount === 0 && totalStrokeViolations === 0,
       interferenceCount: interferences.length,
       interferences,
@@ -1179,9 +1172,13 @@ async function callTool(name, rawArgs) {
     if (typeof args.outDir !== 'string' || args.outDir.trim().length === 0) throw new Error('Missing required string argument "outDir".');
     const forge = await getForge();
     const entry = await resolveBuildInput(forge, args);
-    const report = entry.report;
+    const report = {
+      ...entry.report,
+      warnings: [...(entry.report.warnings || [])],
+      hints: [...(entry.report.hints || [])],
+      diagnostics: [...(entry.report.diagnostics || [])],
+    };
     const absOutDir = resolve(process.cwd(), args.outDir);
-    mkdirSync(absOutDir, { recursive: true });
     const slug = String(args.name || report.domain || 'model').replace(/[^a-z0-9_-]/gi, '_') || 'model';
     const filesWritten = [];
     const artifactNotes = [];
@@ -1200,7 +1197,7 @@ async function callTool(name, rawArgs) {
     const wantJson = wantPacket || Boolean(args.json);
     const wantCodemode = wantPacket || Boolean(args.codemode);
     const wantShopMd = wantPacket || Boolean(args.shopMarkdown);
-    let wantPrintBed = Boolean(args.printBed);
+    const wantPrintBed = Boolean(args.printBed);
     const unitOpts = buildUnitOpts(args);
     const expPngOpts = buildPngOpts(args);
     const expSvgOpts = { ...expPngOpts };
@@ -1225,284 +1222,279 @@ async function callTool(name, rawArgs) {
       if (!clr.ok && clr.warning) {
         report.warnings = Array.isArray(report.warnings) ? report.warnings : [];
         if (!report.warnings.includes(clr.warning)) report.warnings.push(clr.warning);
-        entry.json.warnings = Array.isArray(entry.json.warnings) ? entry.json.warnings : [];
-        if (!entry.json.warnings.includes(clr.warning)) entry.json.warnings.push(clr.warning);
         dxfWarnings.push(clr.warning);
         artifactNotes.push(clr.warning);
       }
     }
 
-    if (wantStl) {
-      const stl = typeof report.toSTL === 'function'
-        ? report.toSTL()
-        : (report.exportParts?.length ? (report.exportParts.length === 1 ? report.exportParts[0] : forge.Solid.merge(report.exportParts)).toBinarySTL() : null);
-      if (stl && stl.byteLength > 0) {
-        const p = resolve(absOutDir, `${slug}.stl`);
-        writeFileSync(p, stl);
-        filesWritten.push(p);
-      }
+    const sliceOpts = {};
+    for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'printSpeedMmS', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
+      if (args[k] !== undefined) sliceOpts[k] = args[k];
     }
-    const mfOpts = {};
-    if (args.slicer) mfOpts.slicer = args.slicer;
-    if (Number.isFinite(Number(args.wallLoops))) mfOpts.defaultWallLoops = Math.max(0, Math.round(Number(args.wallLoops)));
-    if (Number.isFinite(Number(args.infillPct))) mfOpts.defaultInfillPct = Number(args.infillPct);
-    if (args.designer) mfOpts.designer = String(args.designer);
-    if (args.description) mfOpts.description = String(args.description);
-    const hasMfOpts = Object.keys(mfOpts).length > 0;
-    if (want3mf) {
-      const mfArg = hasMfOpts ? { title: report.title || slug, ...mfOpts } : (report.title || slug);
-      const mf = typeof report.to3MF === 'function'
-        ? report.to3MF(hasMfOpts ? mfOpts : undefined)
-        : (report.exportParts?.length ? export3MF(report.exportParts, mfArg) : null);
-      if (mf && (mf.byteLength ?? mf.length ?? 0) > 0) {
-        const p = resolve(absOutDir, `${slug}.3mf`);
-        writeFileSync(p, mf);
-        filesWritten.push(p);
-      }
+    const bedOpts = {};
+    if (args.bedW !== undefined) bedOpts.bedW = args.bedW;
+    if (args.bedD !== undefined) bedOpts.bedD = args.bedD;
+    const prepared = preparePrintExport(forge, report, {
+      parts: resolveBedParts(report),
+      packet: wantPacket, printBed: wantPrintBed, shop: wantShopMd,
+      sliceRequested: args.sliceJson || args.layerSvg || args.layerPng,
+      sliceOpts, bedOpts, dxfOpts, artifactNotes, previous: entry.review,
+    });
+    const { review, bed, bedSummary: printBedSummary, slice, printBedFailed } = prepared;
+    report.review = review;
+    if (args.requireReady && !review.readyToShip) {
+      artifactNotes.push('Export skipped because requireReady is true and the export review failed.');
+      return jsonResult({ ok: false, filesWritten, review, artifactNotes });
     }
-    if (wantSvg) {
-      const svg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG(expSvgOpts) : renderBlueprintSVG(report, expSvgOpts);
-      if (typeof svg === 'string' && svg.length > 0) {
-        const p = resolve(absOutDir, `${slug}.blueprint.svg`);
-        writeFileSync(p, svg, 'utf8');
-        filesWritten.push(p);
-      }
-    }
-    if (wantPng) {
-      const png = forge.renderBlueprintPNG(report, expPngOpts);
-      if (png && png.byteLength > 0) {
-        const p = resolve(absOutDir, `${slug}.blueprint.png`);
-        writeFileSync(p, png);
-        filesWritten.push(p);
-      }
-    }
-    if (wantPacket) {
-      if (report.fea?.ok) {
-        const feaOpts = { ...expPngOpts, view: 'all', colorBy: 'fea' };
-        const feaPng = forge.renderBlueprintPNG(report, feaOpts);
-        if (feaPng && feaPng.byteLength > 0) {
-          const p = resolve(absOutDir, `${slug}-fea.blueprint.png`);
-          writeFileSync(p, feaPng);
+    withArtifactBatch(absOutDir, (stageFile) => {
+      if (wantStl) {
+        const stl = typeof report.toSTL === 'function'
+          ? report.toSTL()
+          : (report.exportParts?.length ? (report.exportParts.length === 1 ? report.exportParts[0] : forge.Solid.merge(report.exportParts)).toBinarySTL() : null);
+        if (stl && stl.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}.stl`);
+          stageFile(p, stl);
           filesWritten.push(p);
         }
       }
-      if (report.domain === '3d_print') {
-        const ovOpts = { ...expPngOpts, view: 'all', colorBy: 'overhang' };
-        const ovPng = forge.renderBlueprintPNG(report, ovOpts);
-        if (ovPng && ovPng.byteLength > 0) {
-          const p = resolve(absOutDir, `${slug}-overhang.blueprint.png`);
-          writeFileSync(p, ovPng);
+      const mfOpts = {};
+      if (args.slicer) mfOpts.slicer = args.slicer;
+      if (args.bedW !== undefined) mfOpts.bedW = args.bedW;
+      if (args.bedD !== undefined) mfOpts.bedD = args.bedD;
+      if (Number.isFinite(Number(args.wallLoops))) mfOpts.defaultWallLoops = Math.max(0, Math.round(Number(args.wallLoops)));
+      if (Number.isFinite(Number(args.infillPct))) mfOpts.defaultInfillPct = Number(args.infillPct);
+      if (args.designer) mfOpts.designer = String(args.designer);
+      if (args.description) mfOpts.description = String(args.description);
+      const hasMfOpts = Object.keys(mfOpts).length > 0;
+      if (want3mf) {
+        const mfArg = hasMfOpts ? { title: report.title || slug, ...mfOpts } : (report.title || slug);
+        const mf = typeof report.to3MF === 'function'
+          ? report.to3MF(hasMfOpts ? mfOpts : undefined)
+          : (report.exportParts?.length ? export3MF(report.exportParts, mfArg) : null);
+        if (mf && (mf.byteLength ?? mf.length ?? 0) > 0) {
+          const p = resolve(absOutDir, `${slug}.3mf`);
+          stageFile(p, mf);
           filesWritten.push(p);
         }
       }
-      const isoOpts = { ...expPngOpts, view: 'iso', colorBy: 'material' };
-      delete isoOpts.explodePct;
-      delete isoOpts.explode;
-      delete isoOpts.sectionPct;
-      delete isoOpts.sectionY;
-      delete isoOpts.yawDeg;
-      delete isoOpts.pitchDeg;
-      delete isoOpts.callouts;
-      delete isoOpts.pose;
-      const isoPng = forge.renderBlueprintPNG(report, isoOpts);
-      if (isoPng && isoPng.byteLength > 0) {
-        const p = resolve(absOutDir, `${slug}-iso.png`);
-        writeFileSync(p, isoPng);
-        filesWritten.push(p);
-      }
-      const exportableRealParts = Array.isArray(report.partsSummary) && report.partsSummary.length > 0
-        ? report.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
-        : (Array.isArray(report.exportParts)
-          ? report.exportParts.filter((s) => s?.role !== 'keepout')
-          : (Array.isArray(report.parts) ? report.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
-      if (exportableRealParts.length >= 3) {
-        const expOpts = { ...expPngOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
-        delete expOpts.sectionPct;
-        delete expOpts.sectionY;
-        delete expOpts.pose;
-        delete expOpts.explode;
-        const expPng = forge.renderBlueprintPNG(report, expOpts);
-        if (expPng && expPng.byteLength > 0) {
-          const p = resolve(absOutDir, `${slug}-exploded.png`);
-          writeFileSync(p, expPng);
+      if (wantSvg) {
+        const svg = forge.renderBlueprintSVG(report, expSvgOpts);
+        if (typeof svg === 'string' && svg.length > 0) {
+          const p = resolve(absOutDir, `${slug}.blueprint.svg`);
+          stageFile(p, svg, 'utf8');
           filesWritten.push(p);
         }
       }
-      if (report.poses && typeof report.poses === 'object' && Object.keys(report.poses).length > 0) {
-        try {
-          const pcOpts = {
-            units: expPngOpts.units,
-            fractionDenom: expPngOpts.fractionDenom,
-            detail: expPngOpts.detail,
-            colorBy: args.colorBy || 'material',
-          };
-          if (args.poseA !== undefined) pcOpts.poseA = args.poseA;
-          if (args.poseB !== undefined) pcOpts.poseB = args.poseB;
-          const pcPng = forge.renderPoseComparePNG(report, pcOpts);
-          if (pcPng && pcPng.byteLength > 0) {
-            const p = resolve(absOutDir, `${slug}-poses-compare.png`);
-            writeFileSync(p, pcPng);
+      if (wantPng) {
+        const png = forge.renderBlueprintPNG(report, expPngOpts);
+        if (png && png.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}.blueprint.png`);
+          stageFile(p, png);
+          filesWritten.push(p);
+        }
+      }
+      if (wantPacket) {
+        if (report.fea?.ok) {
+          const feaOpts = { ...expPngOpts, view: 'all', colorBy: 'fea' };
+          const feaPng = forge.renderBlueprintPNG(report, feaOpts);
+          if (feaPng && feaPng.byteLength > 0) {
+            const p = resolve(absOutDir, `${slug}-fea.blueprint.png`);
+            stageFile(p, feaPng);
             filesWritten.push(p);
           }
-        } catch (err) {
-          artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
         }
-        for (const poseName of Object.keys(report.poses).slice(0, 4)) {
+        if (report.domain === '3d_print') {
+          const ovOpts = { ...expPngOpts, view: 'all', colorBy: 'overhang' };
+          const ovPng = forge.renderBlueprintPNG(report, ovOpts);
+          if (ovPng && ovPng.byteLength > 0) {
+            const p = resolve(absOutDir, `${slug}-overhang.blueprint.png`);
+            stageFile(p, ovPng);
+            filesWritten.push(p);
+          }
+        }
+        const isoOpts = { ...expPngOpts, view: 'iso', colorBy: 'material' };
+        delete isoOpts.explodePct;
+        delete isoOpts.explode;
+        delete isoOpts.sectionPct;
+        delete isoOpts.sectionY;
+        delete isoOpts.yawDeg;
+        delete isoOpts.pitchDeg;
+        delete isoOpts.callouts;
+        delete isoOpts.pose;
+        const isoPng = forge.renderBlueprintPNG(report, isoOpts);
+        if (isoPng && isoPng.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}-iso.png`);
+          stageFile(p, isoPng);
+          filesWritten.push(p);
+        }
+        const exportableRealParts = Array.isArray(report.partsSummary) && report.partsSummary.length > 0
+          ? report.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
+          : (Array.isArray(report.exportParts)
+            ? report.exportParts.filter((s) => s?.role !== 'keepout')
+            : (Array.isArray(report.parts) ? report.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
+        if (exportableRealParts.length >= 3) {
+          const expOpts = { ...expPngOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
+          delete expOpts.sectionPct;
+          delete expOpts.sectionY;
+          delete expOpts.pose;
+          delete expOpts.explode;
+          const expPng = forge.renderBlueprintPNG(report, expOpts);
+          if (expPng && expPng.byteLength > 0) {
+            const p = resolve(absOutDir, `${slug}-exploded.png`);
+            stageFile(p, expPng);
+            filesWritten.push(p);
+          }
+        }
+        if (report.poses && typeof report.poses === 'object' && Object.keys(report.poses).length > 0) {
           try {
-            const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
-            const poseOpts = { ...expPngOpts, view: 'iso', pose: poseName, colorBy: args.colorBy || 'material' };
-            delete poseOpts.explodePct;
-            delete poseOpts.explode;
-            const posePng = forge.renderBlueprintPNG(report, poseOpts);
-            if (posePng && posePng.byteLength > 0) {
-              const p = resolve(absOutDir, `${slug}-pose-${safePose}.png`);
-              writeFileSync(p, posePng);
+            const pcOpts = {
+              units: expPngOpts.units,
+              fractionDenom: expPngOpts.fractionDenom,
+              detail: expPngOpts.detail,
+              colorBy: args.colorBy || 'material',
+              ...(expPngOpts.theme ? { theme: expPngOpts.theme } : {}),
+            };
+            if (args.poseA !== undefined) pcOpts.poseA = args.poseA;
+            if (args.poseB !== undefined) pcOpts.poseB = args.poseB;
+            const pcPng = forge.renderPoseComparePNG(report, pcOpts);
+            if (pcPng && pcPng.byteLength > 0) {
+              const p = resolve(absOutDir, `${slug}-poses-compare.png`);
+              stageFile(p, pcPng);
               filesWritten.push(p);
             }
           } catch (err) {
-            artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+            artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
+          }
+          for (const poseName of Object.keys(report.poses).slice(0, 4)) {
+            try {
+              const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
+              const poseOpts = { ...expPngOpts, view: 'iso', pose: poseName, colorBy: args.colorBy || 'material' };
+              delete poseOpts.explodePct;
+              delete poseOpts.explode;
+              const posePng = forge.renderBlueprintPNG(report, poseOpts);
+              if (posePng && posePng.byteLength > 0) {
+                const p = resolve(absOutDir, `${slug}-pose-${safePose}.png`);
+                stageFile(p, posePng);
+                filesWritten.push(p);
+              }
+            } catch (err) {
+              artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+            }
           }
         }
       }
-    }
-    const svgThemeOpts = buildSvgThemeOpts(args);
-    if (wantSheetSvg && report.sheetNest) {
-      const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(report.sheetNest, svgThemeOpts);
-      if (snSvg) {
-        const p = resolve(absOutDir, `${slug}.sheet-nest.svg`);
-        writeFileSync(p, snSvg, 'utf8');
-        filesWritten.push(p);
-      }
-    }
-    if (wantCutListSvg) {
-      if (report.cutList?.sticks?.length > 0) {
-        const clSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG(svgThemeOpts) : renderCutListSVG(report, svgThemeOpts);
-        if (clSvg) {
-          const p = resolve(absOutDir, `${slug}.cut-list.svg`);
-          writeFileSync(p, clSvg, 'utf8');
+      const svgThemeOpts = buildSvgThemeOpts(args);
+      if (wantSheetSvg && report.sheetNest) {
+        const snSvg = typeof report.toSheetNestSVG === 'function' ? report.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(report.sheetNest, svgThemeOpts);
+        if (snSvg) {
+          const p = resolve(absOutDir, `${slug}.sheet-nest.svg`);
+          stageFile(p, snSvg, 'utf8');
           filesWritten.push(p);
         }
-      } else if (args.cutListSvg) {
-        artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList.');
       }
-    }
-    if (wantDxf) {
-      let dxfStr = '';
-      if (typeof report.toDXF === 'function') dxfStr = report.toDXF(dxfOpts);
-      else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest, dxfOpts);
-      if (dxfStr && dxfStr.length > 0) {
-        const p = resolve(absOutDir, `${slug}.dxf`);
-        writeFileSync(p, dxfStr, 'utf8');
-        filesWritten.push(p);
-      } else if (args.dxf) {
-        artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
+      if (wantCutListSvg) {
+        if (report.cutList?.sticks?.length > 0) {
+          const clSvg = typeof report.toCutListSVG === 'function' ? report.toCutListSVG(svgThemeOpts) : renderCutListSVG(report, svgThemeOpts);
+          if (clSvg) {
+            const p = resolve(absOutDir, `${slug}.cut-list.svg`);
+            stageFile(p, clSvg, 'utf8');
+            filesWritten.push(p);
+          }
+        } else if (args.cutListSvg) {
+          artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList.');
+        }
       }
-    }
-    if (wantCodemode) {
-      const cm = entry.code || (entry.spec ? specToCodemode(entry.spec) : '');
-      if (cm) {
-        const p = resolve(absOutDir, `${slug}.codemode.mjs`);
-        writeFileSync(p, cm, 'utf8');
-        filesWritten.push(p);
+      if (wantDxf) {
+        let dxfStr = '';
+        if (typeof report.toDXF === 'function') dxfStr = report.toDXF(dxfOpts);
+        else if (report.sheetNest && typeof forge.exportDXF === 'function') dxfStr = forge.exportDXF(report.sheetNest, dxfOpts);
+        if (dxfStr && dxfStr.length > 0) {
+          const p = resolve(absOutDir, `${slug}.dxf`);
+          stageFile(p, dxfStr, 'utf8');
+          filesWritten.push(p);
+        } else if (args.dxf) {
+          artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
+        }
       }
-    }
-    const sOpts = {};
-    for (const k of ['layerHeightMm', 'nozzleWidthMm', 'wallLoops', 'infillPct', 'layerPct', 'layerIndex', 'layerY', 'layerZ', 'autoOrient']) {
-      if (args[k] !== undefined) sOpts[k] = args[k];
-    }
-    let printBedSummary, packedBed;
-    const explicitPrintBed = Boolean(wantPrintBed);
-    let printBedFailed = false;
-    const solids = report.printParts?.length ? report.printParts : extractSolids(report);
-    if (wantPacket && !wantPrintBed && solids.length > 0) {
-      wantPrintBed = report.domain === '3d_print';
-    }
-    if (wantPrintBed && solids.length > 0) {
-      const bedOpts = {};
-      if (args.bedW !== undefined) bedOpts.bedW = args.bedW;
-      if (args.bedD !== undefined) bedOpts.bedD = args.bedD;
-      try {
-        const bed = forge.packForPrintBed(solids, bedOpts);
+      if (wantCodemode) {
+        const cm = entry.code || (entry.spec ? specToCodemode(entry.spec) : '');
+        if (cm) {
+          const p = resolve(absOutDir, `${slug}.codemode.mjs`);
+          stageFile(p, cm, 'utf8');
+          filesWritten.push(p);
+        }
+      }
+      if (bed) {
         const bed3mf = bed.to3MF(hasMfOpts ? mfOpts : undefined);
         if (bed3mf && bed3mf.byteLength > 0) {
           const p = resolve(absOutDir, `${slug}_bed.3mf`);
-          writeFileSync(p, bed3mf);
+          stageFile(p, bed3mf);
           filesWritten.push(p);
         }
         const bedStl = bed.toSTL();
         if (bedStl && bedStl.byteLength > 0) {
           const p = resolve(absOutDir, `${slug}_bed.stl`);
-          writeFileSync(p, bedStl);
+          stageFile(p, bedStl);
           filesWritten.push(p);
         }
-        printBedSummary = { bedW: bed.bedW, bedD: bed.bedD, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, partCount: bed.parts?.length ?? solids.length, placements: bed.placements || [] };
-        packedBed = bed;
-      } catch (err) {
-        const msg = String(err?.message || err);
-        if (!wantPacket) throw err;
-        printBedSummary = { ok: false, skipped: true, error: msg };
-        artifactNotes.push(`Print bed packing skipped: ${msg}`);
-        if (explicitPrintBed) printBedFailed = true;
       }
-    }
-    const slice = writeSliceArtifacts(forge, report, packedBed, {
-      outDir: absOutDir, slug, filesWritten, sliceOpts: sOpts, shop: wantShopMd,
-      sliceJson: args.sliceJson, layerSvg: args.layerSvg, layerPng: args.layerPng,
-    });
-    if (wantJson) {
-      const p = resolve(absOutDir, `${slug}.report.json`);
-      const json = { ...entry.json };
-      if (printBedSummary) json.printBed = printBedSummary;
-      if (slice) json.slice = slice;
-      writeFileSync(p, JSON.stringify(json, null, 2), 'utf8');
-      filesWritten.push(p);
-    }
-    if (wantShopMd) {
-      const shopOpts = { ...unitOpts, sliceSummary: slice, printBed: printBedSummary };
-      const md = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(shopOpts) : renderShopMarkdown(report, entry.spec, shopOpts);
-      const p = resolve(absOutDir, 'README_SHOP.md');
-      writeFileSync(p, md, 'utf8');
-      filesWritten.push(p);
-    }
-    if (wantGlb || wantSceneManifest) {
-      const glbOpts = {
-        title: report.title || slug,
-        ...(includeProxies ? { includeProxies: true } : {}),
-        ...(args.pose ? { pose: args.pose } : {}),
-      };
-      const glbBytes = typeof report.toGLB === 'function' ? report.toGLB(glbOpts) : exportGLB(report, glbOpts);
-      if (wantGlb && glbBytes && glbBytes.byteLength > 0) {
-        const p = resolve(absOutDir, `${slug}.glb`);
-        writeFileSync(p, glbBytes);
+      writeSliceArtifacts(prepared, stageFile, {
+        outDir: absOutDir, slug, title: report.title, filesWritten,
+        sliceJson: args.sliceJson, layerSvg: args.layerSvg, layerPng: args.layerPng,
+      });
+      if (wantJson) {
+        const p = resolve(absOutDir, `${slug}.report.json`);
+        const json = { ...entry.json, review, diagnostics: report.diagnostics, warnings: report.warnings, hints: report.hints };
+        if (printBedSummary) json.printBed = printBedSummary;
+        if (slice) json.slice = slice;
+        stageFile(p, JSON.stringify(json, null, 2), 'utf8');
         filesWritten.push(p);
       }
-      if (wantSceneManifest) {
-        const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
-        const manifestOpts = {
-          ...glbOpts,
-          glbBytes,
-          glbPath: `${slug}.glb`,
-          reportPath: `${slug}.report.json`,
-          ...(unitOpts.units ? { units: unitOpts.units } : {}),
-          ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
-          artifacts: {
-            cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
-            sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
-            shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
-            threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
-            dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
-          },
+      if (wantShopMd) {
+        const shopOpts = { ...unitOpts, sliceSummary: slice, printBed: printBedSummary };
+        const md = renderShopMarkdown(report, entry.spec, shopOpts);
+        const p = resolve(absOutDir, 'README_SHOP.md');
+        stageFile(p, md, 'utf8');
+        filesWritten.push(p);
+      }
+      if (wantGlb || wantSceneManifest) {
+        const glbOpts = {
+          title: report.title || slug,
+          ...(includeProxies ? { includeProxies: true } : {}),
+          ...(args.pose ? { pose: args.pose } : {}),
         };
-        const manifest = typeof report.toSceneManifest === 'function'
-          ? report.toSceneManifest(manifestOpts)
-          : buildSceneManifest(report, manifestOpts);
-        const p = resolve(absOutDir, `${slug}.scene-manifest.json`);
-        writeFileSync(p, JSON.stringify(manifest, null, 2), 'utf8');
-        filesWritten.push(p);
+        const glbBytes = typeof report.toGLB === 'function' ? report.toGLB(glbOpts) : exportGLB(report, glbOpts);
+        if (wantGlb && glbBytes && glbBytes.byteLength > 0) {
+          const p = resolve(absOutDir, `${slug}.glb`);
+          stageFile(p, glbBytes);
+          filesWritten.push(p);
+        }
+        if (wantSceneManifest) {
+          const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
+          const manifestOpts = {
+            ...glbOpts,
+            glbBytes,
+            glbPath: `${slug}.glb`,
+            reportPath: `${slug}.report.json`,
+            ...(unitOpts.units ? { units: unitOpts.units } : {}),
+            ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
+            artifacts: {
+              cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
+              sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
+              shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
+              threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
+              dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
+            },
+          };
+          const manifest = buildSceneManifest(report, manifestOpts);
+          const p = resolve(absOutDir, `${slug}.scene-manifest.json`);
+          stageFile(p, JSON.stringify(manifest, null, 2), 'utf8');
+          filesWritten.push(p);
+        }
       }
-    }
+    });
 
-    const out = { ok: !printBedFailed, filesWritten };
+    const out = { ok: !printBedFailed, filesWritten, review };
     if (artifactNotes.length > 0) out.artifactNotes = artifactNotes;
     if (dxfWarnings.length > 0) {
       out.dxfWarnings = dxfWarnings;
@@ -1530,7 +1522,10 @@ async function callTool(name, rawArgs) {
     const lib = getLibrary(args);
     return await withLibraryComponents(forge, args, async () => {
       const safeParams = args.params && typeof args.params === 'object' && !Array.isArray(args.params) ? args.params : {};
-      const info = lib.inspect(args.id, forge, safeParams);
+      const info = lib.inspect(args.id, forge, safeParams, {
+        includeSource: Boolean(args.includeSource),
+        maskBuiltinPath: true,
+      });
       const payload = {
         id: info.id,
         kind: info.kind,
@@ -1538,10 +1533,12 @@ async function callTool(name, rawArgs) {
         file: info.file,
         verified: info.verified,
         draft: info.draft,
+        ...(info.tampered ? { tampered: true, tamperedReason: info.tamperedReason } : {}),
+        ...(info.verificationNote ? { verificationNote: info.verificationNote } : {}),
         sha256: info.sha256,
         manifest: info.manifest,
         meta: info.meta,
-        source: info.source,
+        ...(info.source !== undefined ? { source: info.source } : {}),
         ports: info.ports,
         ...(info.params !== undefined ? { params: info.params } : {}),
         ...(info.metrics !== undefined ? { metrics: info.metrics } : {}),

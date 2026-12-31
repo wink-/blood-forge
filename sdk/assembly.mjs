@@ -9,10 +9,10 @@ import { renderCutListSVG } from './cut_list.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { renderShopMarkdown } from './packet.mjs';
-import { parseLengthMm } from './units.mjs';
+import { parseLengthMm, parseAngleDeg } from './units.mjs';
 import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
 import { defaultComponentRegistry, computeHardwareBomRollup, normalizeSourcing } from './component.mjs';
-import { createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
+import { ForgeError, createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
 
 const _asIdentityMat4 = Object.freeze([
   1, 0, 0, 0,
@@ -87,7 +87,23 @@ function _asParseVec3(v, label = 'vector') {
   ];
 }
 
+const _AS_DIR_NAMES = {
+  x: [1, 0, 0], '+x': [1, 0, 0], right: [1, 0, 0],
+  '-x': [-1, 0, 0], left: [-1, 0, 0],
+  y: [0, 1, 0], '+y': [0, 1, 0], top: [0, 1, 0], up: [0, 1, 0],
+  '-y': [0, -1, 0], bottom: [0, -1, 0], down: [0, -1, 0],
+  z: [0, 0, 1], '+z': [0, 0, 1], front: [0, 0, 1],
+  '-z': [0, 0, -1], back: [0, 0, -1],
+};
+
 function _asParseDir3(v) {
+  if (typeof v === 'string') {
+    const key = v.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(_AS_DIR_NAMES, key)) {
+      return [..._AS_DIR_NAMES[key]];
+    }
+    throw new ForgeError('INPUT_INVALID_PARAM', `Unknown axis/face direction "${v}". Supported: +x, -x, +y, -y, +z, -z, top, bottom, left, right, front, back, or [dx, dy, dz].`, { validOptions: Object.keys(_AS_DIR_NAMES) });
+  }
   if (!(Array.isArray(v) || ArrayBuffer.isView(v)) || v.length !== 3) return null;
   const d = [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0];
   return _asMag(d) > 1e-9 ? _asVecNorm(d) : null;
@@ -176,7 +192,7 @@ function _asApplyFrameModifiers(frame, spec, fallbackSpec = null) {
   return out;
 }
 
-function _asResolvePointRef(ref, portLookup, xformPtByPart, bcMap = null) {
+function _asResolvePointRef(ref, portLookup, xformPtByPart, bcMap = null, bbMap = null) {
   const idPt = (pt) => [Number(pt[0] ?? 0) || 0, Number(pt[1] ?? 0) || 0, Number(pt[2] ?? 0) || 0];
   if (ref instanceof Port) {
     const p0 = [ref.origin[0], ref.origin[1], ref.origin[2]];
@@ -213,7 +229,7 @@ function _asResolvePointRef(ref, portLookup, xformPtByPart, bcMap = null) {
   }
   if (ref && typeof ref === 'object') {
     if (ref.port !== undefined && ref.port !== null) {
-      const base = _asResolvePointRef(ref.port, portLookup, xformPtByPart, bcMap);
+      const base = _asResolvePointRef(ref.port, portLookup, xformPtByPart, bcMap, bbMap);
       const frame = base.frame ? _asApplyFrameModifiers(base.frame, ref) : null;
       const pt = frame ? [frame.origin[0], frame.origin[1], frame.origin[2]] : base.pt;
       return { p0: base.p0, pt, frame, partName: base.partName, port: base.port };
@@ -224,22 +240,43 @@ function _asResolvePointRef(ref, portLookup, xformPtByPart, bcMap = null) {
         throw new Error(`Anchor references missing part "${ref.part}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
       }
       const xf = (xformPtByPart && xformPtByPart.get(ref.part)) || null;
+      const rawDir = ref.face ?? ref.axis ?? ref.normal;
+      const d0 = rawDir !== undefined ? (_asParseDir3(rawDir) || [0, 1, 0]) : null;
+      const hasNamedFace = typeof ref.face === 'string' || (typeof ref.axis === 'string' && Object.prototype.hasOwnProperty.call(_AS_DIR_NAMES, ref.axis.trim().toLowerCase()));
       let p0;
-      if (Array.isArray(ref.point) || ArrayBuffer.isView(ref.point)) {
+      if (ref.origin !== undefined) {
+        p0 = _asParseVec3(ref.origin, 'anchor.origin');
+      } else if (Array.isArray(ref.point) || ArrayBuffer.isView(ref.point)) {
         p0 = _asParseVec3(ref.point, 'anchor.point');
       } else {
         const bc = (bcMap && bcMap.get(ref.part)) || [0, 0, 0];
-        const rawLoc = ref.offset !== undefined ? ref.offset : ref.local;
-        const loc = (Array.isArray(rawLoc) || ArrayBuffer.isView(rawLoc)) ? _asParseVec3(rawLoc, 'anchor.offset') : [0, 0, 0];
-        p0 = [bc[0] + loc[0], bc[1] + loc[1], bc[2] + loc[2]];
+        const bb = bbMap && bbMap.get(ref.part);
+        if (hasNamedFace && bb && d0) {
+          p0 = [
+            d0[0] > 0.5 ? bb.max[0] : (d0[0] < -0.5 ? bb.min[0] : bc[0]),
+            d0[1] > 0.5 ? bb.max[1] : (d0[1] < -0.5 ? bb.min[1] : bc[1]),
+            d0[2] > 0.5 ? bb.max[2] : (d0[2] < -0.5 ? bb.min[2] : bc[2]),
+          ];
+        } else {
+          p0 = [bc[0], bc[1], bc[2]];
+        }
+      }
+      const rawLoc = ref.offset !== undefined ? ref.offset : ref.local;
+      if (rawLoc !== undefined && rawLoc !== null && rawLoc !== '') {
+        if (Array.isArray(rawLoc) || ArrayBuffer.isView(rawLoc)) {
+          const loc = _asParseVec3(rawLoc, 'anchor.offset');
+          p0 = [p0[0] + loc[0], p0[1] + loc[1], p0[2] + loc[2]];
+        } else {
+          const scalarOff = _asParseLen(rawLoc, 0);
+          const nDir = d0 || [0, 1, 0];
+          p0 = [p0[0] + nDir[0] * scalarOff, p0[1] + nDir[1] * scalarOff, p0[2] + nDir[2] * scalarOff];
+        }
       }
       const pt = xf ? xf(p0) : p0;
       let frame = null;
-      const rawDir = ref.axis ?? ref.normal;
       if (rawDir !== undefined) {
-        const d0 = _asParseDir3(rawDir) || [0, 1, 0];
         const xh = _asParseDir3(ref.xHint);
-        const f0 = Frame3D.fromOriginNormal(p0, d0, xh);
+        const f0 = Frame3D.fromOriginNormal(p0, d0 || [0, 1, 0], xh);
         frame = xf ? _asTransformFrameByFn(f0, xf, p0) : f0;
         frame = _asApplyFrameModifiers(frame, { flip: ref.flip, spinDeg: ref.spinDeg });
       }
@@ -485,9 +522,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let bomItems = opts.bom || [];
   const assemblyPorts = new Map(); // name -> { port: Port, partName: string|null, localFrame: Frame3D|null }
   const mountedComponents = [];
+  const unverifiedComponentWarnings = [];
   const componentInternalPairs = new Set();
   const componentLinks = [];
   const componentStrokeViolations = [];
+  const mountLinks = [];
+  const explicitConnections = [];
   const hardwareEntries = [];
   let standaloneComponentMeta = null;
 
@@ -498,6 +538,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const role = (rawRole ? String(rawRole).trim().toLowerCase() : '') || 'part';
       const isKeepout = role === 'keepout';
       const exportable = entryOpts.exportable !== undefined ? entryOpts.exportable !== false : !isKeepout;
+      const printable = entryOpts.printable !== undefined
+        ? entryOpts.printable !== false
+        : (solid.slicerMeta?.printable !== false);
       const dfm = entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (isKeepout ? false : exportable);
       const metaPatch = {};
       if (entryOpts.name) metaPatch.name = entryOpts.name;
@@ -521,7 +564,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         solid: storedSolid,
         role,
         exportable,
+        printable,
         dfm,
+        ...(entryOpts.componentAs ? { componentAs: String(entryOpts.componentAs) } : {}),
         allowFloating: entryOpts.allowFloating === true,
         allowOverlap: Boolean(entryOpts.allowOverlap),
         ...(pullAxis !== undefined ? { pullAxis } : {}),
@@ -583,6 +628,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const optsObj = (compOpts && typeof compOpts === 'object') ? compOpts : {};
       const reg = optsObj.registry || (forge && forge.components) || defaultComponentRegistry;
       const target = reg.resolve(compOrId);
+      if (target && target._libStatus && !target._libStatus.verified) {
+        const st = target._libStatus;
+        unverifiedComponentWarnings.push(
+          `Component "${st.id || target.id || compOrId}" is unverified${st.tampered ? ' (modified since last verification)' : ''}. Run \`blood-forge lib verify ${st.id || target.id}\` to re-verify.`,
+        );
+      }
       const isBuilder = typeof target.build === 'function';
       const usedAs = new Set(mountedComponents.map((c) => c.as));
       const explicitAs = optsObj.as !== undefined ? optsObj.as : optsObj.name;
@@ -608,11 +659,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         : null;
       const mountKeys = rawMount ? Object.keys(rawMount) : [];
       const bcMap = new Map();
+      const bbMap = new Map();
       for (const e of entries) {
         if (e.solid && e.solid.name && typeof e.solid.bbox === 'function') {
           try {
             const bb = e.solid.bbox();
             bcMap.set(e.solid.name, bb.center);
+            bbMap.set(e.solid.name, bb);
           } catch {
             // Skip degenerate solids without bbox.
           }
@@ -648,8 +701,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
 
         const tA = rawMount[portA];
         const tB = rawMount[portB];
-        const resA = _asResolvePointRef(tA, assemblyPorts, emptyXf, bcMap);
-        const resB = _asResolvePointRef(tB, assemblyPorts, emptyXf, bcMap);
+        const resA = _asResolvePointRef(tA, assemblyPorts, emptyXf, bcMap, bbMap);
+        const resB = _asResolvePointRef(tB, assemblyPorts, emptyXf, bcMap, bbMap);
         const diff = _asSub(resB.pt, resA.pt);
         const dist = _asMag(diff);
         if (!(dist > 1e-6)) {
@@ -751,6 +804,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           portB,
           targetA: tA,
           targetB: tB,
+          targetAPart: resA.partName || null,
+          targetBPart: resB.partName || null,
+          staticAnchor: !resA.partName && !resB.partName,
           dof: dofInfo,
           fixedNames,
           movingNames,
@@ -765,12 +821,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           initialExt,
           upHint: upHint ? [upHint[0], upHint[1], upHint[2]] : null,
         };
+        if (resA.partName) mountLinks.push({ compAs: asName, hostPart: resA.partName, kind: 'mount' });
+        if (resB.partName && resB.partName !== resA.partName) mountLinks.push({ compAs: asName, hostPart: resB.partName, kind: 'mount' });
       } else if (mountKeys.length === 1) {
         // Mode B: 1-port rigid mate.
         const [localPortName] = mountKeys;
         const srcPort = inst.getPort(localPortName);
         const tgtSpec = rawMount[localPortName];
-        const resTgt = _asResolvePointRef(tgtSpec, assemblyPorts, emptyXf, bcMap);
+        const resTgt = _asResolvePointRef(tgtSpec, assemblyPorts, emptyXf, bcMap, bbMap);
+        if (resTgt.partName) mountLinks.push({ compAs: asName, hostPart: resTgt.partName, kind: 'mount' });
         let tgtFrame = resTgt.frame || Frame3D.fromOriginNormal(resTgt.pt, [0, 1, 0]);
         // Avoid double-applying modifiers already applied by _asResolvePointRef on { port, origin, part } objects.
         const alreadyModified = Boolean(
@@ -808,6 +867,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         api.add(p, {
           name: fullName,
           role: pRole,
+          componentAs: asName,
           exportable: optsObj.exportable !== undefined ? optsObj.exportable !== false : true,
           ...(optsObj.dfm !== undefined ? { dfm: optsObj.dfm !== false } : (isCotsLike ? { dfm: false } : {})),
           allowFloating: Boolean(optsObj.allowFloating),
@@ -963,8 +1023,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
       return api;
     },
+    connect(partA, partB, kind = 'fastened') {
+      if (typeof partA === 'string' && partA && typeof partB === 'string' && partB) {
+        explicitConnections.push({ a: String(partA), b: String(partB), kind: String(kind || 'fastened') });
+      }
+      return api;
+    },
     verify(domain = 'generic', thresholds = {}) {
-      const warnings = [];
+      const warnings = unverifiedComponentWarnings.slice();
       const hints = [];
       const diagnostics = [];
       const addDiag = (code, opts = {}) => pushDiagnostic(diagnostics, createDiagnostic(code, opts), warnings, hints);
@@ -979,13 +1045,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const identityPt = (pt) => [Number(pt[0] ?? 0) || 0, Number(pt[1] ?? 0) || 0, Number(pt[2] ?? 0) || 0];
       const makeResolveAnchor = (bcMap) => (anc, xformPtByPart) => {
         if (Array.isArray(anc)) {
-          const p = [Number(anc[0] ?? 0) || 0, Number(anc[1] ?? 0) || 0, Number(anc[2] ?? 0) || 0];
+          const p = [_asParseLen(anc[0], 0), _asParseLen(anc[1], 0), _asParseLen(anc[2], 0)];
           return { p0: p, pt: p };
         }
         if (typeof anc === 'string') {
           if (!bcMap.has(anc)) {
             const avail = [...bcMap.keys()];
-            throw new Error(`trackBetween anchor "${anc}" does not match any assembly part. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
+            throw new ForgeError('INPUT_UNKNOWN_PART', `trackBetween anchor "${anc}" does not match any assembly part. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: anc, validOptions: avail });
           }
           const bc = bcMap.get(anc);
           const p0 = [bc[0], bc[1], bc[2]];
@@ -994,14 +1060,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
         if (anc && typeof anc === 'object') {
           const partName = anc.part;
+          if (partName && !bcMap.has(partName)) {
+            const avail = [...bcMap.keys()];
+            throw new ForgeError('INPUT_UNKNOWN_PART', `trackBetween anchor references unknown part "${partName}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: partName, validOptions: avail });
+          }
           const xf = (partName && xformPtByPart.get(partName)) || identityPt;
           let p0;
           if (Array.isArray(anc.point)) {
-            p0 = [Number(anc.point[0] ?? 0) || 0, Number(anc.point[1] ?? 0) || 0, Number(anc.point[2] ?? 0) || 0];
+            p0 = [_asParseLen(anc.point[0], 0), _asParseLen(anc.point[1], 0), _asParseLen(anc.point[2], 0)];
           } else {
             const bc = (partName && bcMap.get(partName)) || [0, 0, 0];
             const loc = Array.isArray(anc.local) ? anc.local : [0, 0, 0];
-            p0 = [bc[0] + (Number(loc[0] ?? 0) || 0), bc[1] + (Number(loc[1] ?? 0) || 0), bc[2] + (Number(loc[2] ?? 0) || 0)];
+            p0 = [bc[0] + _asParseLen(loc[0], 0), bc[1] + _asParseLen(loc[1], 0), bc[2] + _asParseLen(loc[2], 0)];
           }
           return { p0, pt: xf(p0) };
         }
@@ -1062,7 +1132,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           for (const job of baseTrackJobs) {
             if (!initIndex.has(job.part)) {
               const avail = [...initIndex.keys()];
-              throw new Error(`baseTrackBetween part "${job.part}" does not match any assembly part. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
+              throw new ForgeError('INPUT_UNKNOWN_PART', `baseTrackBetween part "${job.part}" does not match any assembly part. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: job.part, validOptions: avail });
             }
             const tb = job.tb;
             const { p0: A0 } = resolveInitAnchor(tb.a, emptyXf);
@@ -1080,7 +1150,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               activeEntries[bodyIdx].solid, A0, B0, endMode, isStretch, offsetA, offsetB, tb.baseAxis,
             );
             const rodName = (typeof tb.rodPart === 'string' && tb.rodPart) ? tb.rodPart : null;
-            if (rodName && initIndex.has(rodName)) {
+            if (rodName) {
+              if (!initIndex.has(rodName)) {
+                const avail = [...initIndex.keys()];
+                throw new ForgeError('INPUT_UNKNOWN_PART', `baseTrackBetween rodPart "${rodName}" (for "${job.part}") does not match any assembly part. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: rodName, validOptions: avail });
+              }
               const rodIdx = initIndex.get(rodName);
               activeEntries[rodIdx].solid = _asAlignSolidToSegment(
                 activeEntries[rodIdx].solid, A0, B0, 'b', false, offsetA, offsetB, tb.rodAxis ?? tb.baseAxis,
@@ -1095,12 +1169,16 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const partsSummary = [];
       const partsWithDfm = [];
       const exportParts = [];
+      const printParts = [];
+      let hasNonPrintable = false;
       const overhangByPart = [];
       const flaggedUnorientedParts = [];
       let totalVolMm3 = 0;
       let nonKeepoutVolMm3 = 0;
       let exportableVolMm3 = 0;
       let exportableMassG = 0;
+      let printableMassG = 0;
+      let printableVolMm3 = 0;
       let cgMassKg = 0;
       let cgSumMx = 0;
       let cgSumMy = 0;
@@ -1121,6 +1199,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let flaggedOverhangTris = 0;
       let severeOverhangTris = 0;
       let worstOverhangDeg = 0;
+      let draftPartCount = 0;
       let undercutTris = 0;
       let shallowDraftTris = 0;
       let minDraftFoundDeg = 90;
@@ -1150,6 +1229,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         const bmin = rep.bbox.min;
         const bmax = rep.bbox.max;
         const isKeepout = e.role === 'keepout';
+        const isPrintable = e.printable !== false && s.slicerMeta?.printable !== false;
+        if (!isKeepout && e.exportable && !isPrintable) hasNonPrintable = true;
         partsSummary.push({
           name: s.name,
           material: s.material,
@@ -1162,6 +1243,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           openEdges: rep.openEdges,
           ...(e.role && e.role !== 'part' ? { role: e.role } : {}),
           ...(e.exportable ? {} : { exportable: false }),
+          ...(isPrintable ? {} : { printable: false }),
           ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
           ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
           ...(s.slicerMeta ? { slicerMeta: s.slicerMeta } : {}),
@@ -1206,7 +1288,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           nkMaxZ = Math.max(nkMaxZ, bmax[2]);
         }
 
-        const needOverhang = e.dfm && (domain === '3d_print' || thresholds.checkOverhang);
+        const needOverhang = e.dfm && isPrintable && (domain === '3d_print' || thresholds.checkOverhang);
         const needDraft = e.dfm && (domain === 'cast_cement' || thresholds.checkDraft);
         const printOrientSpec = e.printOrient ?? s.printOrient ?? s.slicerMeta?.printOrient;
         const hasExplicitPrintOrient = domain === '3d_print'
@@ -1266,6 +1348,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
         if (dr) {
+          draftPartCount++;
           undercutTris += dr.undercutTris;
           shallowDraftTris += dr.flaggedTris - dr.undercutTris;
           minDraftFoundDeg = Math.min(minDraftFoundDeg, dr.minFoundDeg);
@@ -1290,6 +1373,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (e.exportable) {
           exportParts.push(s);
           if (!isKeepout) {
+            if (isPrintable) printParts.push(s);
             exportableVolMm3 += rep.volumeMm3;
             exEnvCount++;
             exMinX = Math.min(exMinX, bmin[0]);
@@ -1304,6 +1388,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               ?? (mKey.includes('petg') ? 1.27e-6 : (mKey.includes('tpu') ? 1.21e-6 : (mKey.includes('abs') ? 1.04e-6 : defaultPrintRho)));
             const partMassKg = Math.max(0, rep.volumeMm3) * rho;
             exportableMassG += partMassKg * 1000;
+            if (isPrintable) {
+              printableVolMm3 += rep.volumeMm3;
+              printableMassG += partMassKg * 1000;
+            }
             if (partMassKg > 0 && Array.isArray(rep.centerOfMass)) {
               cgMassKg += partMassKg;
               cgSumMx += partMassKg * rep.centerOfMass[0];
@@ -1342,47 +1430,188 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
-      // Detect floating/detached parts using minimum 3D AABB gap distance.
-      // Floor-seated parts with an explicit print plate are exempt (co-plated or multi-plate).
+      // Global super-node connectivity graph traversal (fixes W1-8, W1-10, W5-15, S6-12).
       const detachedParts = [];
       if (activeEntries.length > 1 && !thresholds.allowFloatingParts) {
+        const _asIsKinematic = (e) => {
+          const r = String(e.role || e.solid?.role || '').toLowerCase();
+          return r === 'kinematic' || r === 'moving';
+        };
+        const _asBboxGap = (bi, bj) => {
+          const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
+          const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
+          const dz = Math.max(0, bi.min[2] - bj.max[2], bj.min[2] - bi.max[2]);
+          return Math.hypot(dx, dy, dz);
+        };
+        const superMap = new Map(); // id -> superNode
+        const partToSuper = new Map();
+        const compToSuper = new Map();
         for (let i = 0; i < activeEntries.length; i++) {
-          if (activeEntries[i].allowFloating || activeEntries[i].role === 'keepout') continue;
-          const bi = partReports[i].bbox;
-          const plateI = activeEntries[i].solid.slicerMeta?.plate;
+          const e = activeEntries[i];
+          if (e.role === 'keepout' || !e.exportable) continue;
+          const b = partReports[i].bbox;
+          const vol = Math.max(0, partReports[i].volumeMm3 || 0);
+          const isComp = Boolean(e.componentAs);
+          const snId = isComp ? `comp:${e.componentAs}` : `part:${partReports[i].name}`;
+          let sn = superMap.get(snId);
+          if (!sn) {
+            sn = {
+              id: snId,
+              name: isComp ? e.componentAs : partReports[i].name,
+              isComponent: isComp,
+              entryIndices: [],
+              minY: b.min[1],
+              totalVol: 0,
+              groundedToBed: false,
+              allAllowFloating: true,
+            };
+            superMap.set(snId, sn);
+            if (isComp) compToSuper.set(e.componentAs, snId);
+          }
+          sn.entryIndices.push(i);
+          sn.minY = Math.min(sn.minY, b.min[1]);
+          sn.totalVol += vol;
+          if (!e.allowFloating) sn.allAllowFloating = false;
+          const plateI = e.solid.slicerMeta?.plate;
           const hasExplicitPlate = plateI !== undefined && plateI !== null;
-          if (hasExplicitPlate && Math.abs(bi.min[1]) <= 0.5) continue;
-          let minGap = Infinity;
-          let nearestPart = '';
-          let checkedPeers = 0;
-          for (let j = 0; j < activeEntries.length; j++) {
-            if (i === j) continue;
-            if (activeEntries[j].role === 'keepout') continue;
-            // Non-exportable visual/load proxies (e.g. wet_soil_bed, water_surface) must not hold up real structural parts.
-            if (activeEntries[i].exportable && !activeEntries[j].exportable) continue;
-            checkedPeers++;
-            const bj = partReports[j].bbox;
-            const dx = Math.max(0, bi.min[0] - bj.max[0], bj.min[0] - bi.max[0]);
-            const dy = Math.max(0, bi.min[1] - bj.max[1], bj.min[1] - bi.max[1]);
-            const dz = Math.max(0, bi.min[2] - bj.max[2], bj.min[2] - bi.max[2]);
-            const gap = Math.hypot(dx, dy, dz);
-            if (gap < minGap) {
-              minGap = gap;
-              nearestPart = partReports[j].name;
+          if ((domain === '3d_print' || hasExplicitPlate) && Math.abs(b.min[1]) <= 0.5) {
+            sn.groundedToBed = true;
+          }
+          partToSuper.set(partReports[i].name, snId);
+        }
+        const superNodes = [...superMap.values()];
+        if (superNodes.length > 1) {
+          const snAdj = superNodes.map(() => new Set());
+          const pairMinGap = (u, v) => {
+            let best = Infinity;
+            let bestPeer = '';
+            let hasKin = false;
+            for (const ei of superNodes[u].entryIndices) {
+              const bi = partReports[ei].bbox;
+              const ki = _asIsKinematic(activeEntries[ei]);
+              for (const ej of superNodes[v].entryIndices) {
+                const bj = partReports[ej].bbox;
+                const g = _asBboxGap(bi, bj);
+                if (g < best) {
+                  best = g;
+                  bestPeer = partReports[ej].name;
+                }
+                if (ki || _asIsKinematic(activeEntries[ej])) hasKin = true;
+              }
+            }
+            return { gap: best, nearestPart: bestPeer, hasKin };
+          };
+          const explicitEdgeSet = new Set();
+          for (const ml of mountLinks) {
+            const uId = compToSuper.get(ml.compAs);
+            const vId = partToSuper.get(ml.hostPart);
+            if (uId && vId && uId !== vId) {
+              explicitEdgeSet.add(_asPairKey(uId, vId));
             }
           }
-          if (checkedPeers === 0) continue;
-          if (minGap > floatingTolMm) {
-            const gRounded = r1(minGap);
-            detachedParts.push({ part: partReports[i].name, nearestPart, gapMm: gRounded });
-            addDiag('GEOM_FLOATING_PART', {
-              target: partReports[i].name,
-              actual: gRounded,
-              expected: `<= ${floatingTolMm} mm`,
-              message: `Part "${partReports[i].name}" is floating ${gRounded} mm away from nearest part "${nearestPart}".`,
-              fix: `Seat "${partReports[i].name}" with .placeOnTopOf() or .align(), or pass { allowFloating: true } if intentionally exploded.`,
-              meta: { nearestPart },
-            });
+          for (const ec of explicitConnections) {
+            const uId = partToSuper.get(ec.a) || compToSuper.get(ec.a);
+            const vId = partToSuper.get(ec.b) || compToSuper.get(ec.b);
+            if (uId && vId && uId !== vId) {
+              explicitEdgeSet.add(_asPairKey(uId, vId));
+            }
+          }
+          const nearestInfo = superNodes.map(() => ({ gap: Infinity, nearestPart: '' }));
+          let totalEdges = 0;
+          for (let u = 0; u < superNodes.length; u++) {
+            for (let v = u + 1; v < superNodes.length; v++) {
+              const { gap, nearestPart: peerForU, hasKin } = pairMinGap(u, v);
+              const { nearestPart: peerForV } = pairMinGap(v, u);
+              if (gap < nearestInfo[u].gap) {
+                nearestInfo[u].gap = gap;
+                nearestInfo[u].nearestPart = peerForU;
+              }
+              if (gap < nearestInfo[v].gap) {
+                nearestInfo[v].gap = gap;
+                nearestInfo[v].nearestPart = peerForV;
+              }
+              const isExplicit = explicitEdgeSet.has(_asPairKey(superNodes[u].id, superNodes[v].id));
+              const tol = isExplicit ? 15.0 : (hasKin ? 12.0 : floatingTolMm);
+              if (gap <= tol) {
+                snAdj[u].add(v);
+                snAdj[v].add(u);
+                totalEdges++;
+              }
+            }
+          }
+          const visited = new Uint8Array(superNodes.length);
+          const comps = [];
+          for (let u = 0; u < superNodes.length; u++) {
+            if (visited[u]) continue;
+            const q = [u];
+            visited[u] = 1;
+            const members = [];
+            let minY = Infinity;
+            let totalVol = 0;
+            let bedGrounded = false;
+            let hasFloatingExemption = false;
+            while (q.length > 0) {
+              const cur = q.shift();
+              members.push(cur);
+              const sn = superNodes[cur];
+              if (sn.minY < minY) minY = sn.minY;
+              totalVol += sn.totalVol;
+              if (sn.groundedToBed) bedGrounded = true;
+              if (sn.allAllowFloating) hasFloatingExemption = true;
+              for (const nxt of snAdj[cur]) {
+                if (!visited[nxt]) {
+                  visited[nxt] = 1;
+                  q.push(nxt);
+                }
+              }
+            }
+            comps.push({ members, minY, totalVol, bedGrounded, hasFloatingExemption });
+          }
+          const minGlobalY = Math.min(...superNodes.map((sn) => sn.minY));
+          const allEqualFloorSingletons = domain !== '3d_print'
+            && totalEdges === 0
+            && comps.every((c) => c.members.length === 1 && Math.abs(c.minY - minGlobalY) <= 0.5 && !c.bedGrounded && !c.hasFloatingExemption);
+          const groundedSet = new Set();
+          if (allEqualFloorSingletons) {
+            // Leave groundedSet empty so all isolated equal-minY singletons are flagged (preserves proxy-bridge test).
+          } else if (comps.some((c) => c.bedGrounded)) {
+            for (const c of comps) {
+              if (c.bedGrounded) for (const idx of c.members) groundedSet.add(idx);
+            }
+          } else if (comps.length > 1) {
+            const floorCands = comps.filter((c) => Math.abs(c.minY - minGlobalY) <= 0.5);
+            const pool = floorCands.length > 0 ? floorCands : comps;
+            pool.sort((a, b) => (b.members.length - a.members.length) || (b.totalVol - a.totalVol));
+            for (const idx of pool[0].members) groundedSet.add(idx);
+          } else {
+            for (const idx of comps[0].members) groundedSet.add(idx);
+          }
+          for (let u = 0; u < superNodes.length; u++) {
+            const sn = superNodes[u];
+            if (sn.allAllowFloating || groundedSet.has(u)) continue;
+            const gRounded = Number.isFinite(nearestInfo[u].gap) ? r1(nearestInfo[u].gap) : 0;
+            const nearestPart = nearestInfo[u].nearestPart || '';
+            if (sn.isComponent) {
+              detachedParts.push({ part: sn.name, component: sn.name, nearestPart, gapMm: gRounded });
+              addDiag('GEOM_FLOATING_COMPONENT', {
+                target: sn.name,
+                actual: gRounded,
+                expected: `<= ${floatingTolMm} mm`,
+                message: `Component "${sn.name}" is disconnected (${gRounded} mm away from nearest part "${nearestPart}").`,
+                fix: `Seat component "${sn.name}" onto a host part port/surface within contact tolerance, or pass { allowFloating: true } if intentionally standalone.`,
+                meta: { nearestPart, component: sn.name },
+              });
+            } else {
+              detachedParts.push({ part: sn.name, nearestPart, gapMm: gRounded });
+              addDiag('GEOM_FLOATING_PART', {
+                target: sn.name,
+                actual: gRounded,
+                expected: `<= ${floatingTolMm} mm`,
+                message: `Part "${sn.name}" is floating ${gRounded} mm away from nearest part "${nearestPart}".`,
+                fix: `Seat "${sn.name}" with .placeOnTopOf() or .align(), mark role: "kinematic" for moving clearances, or pass { allowFloating: true } if intentionally exploded.`,
+                meta: { nearestPart },
+              });
+            }
           }
         }
       }
@@ -1391,7 +1620,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         addDiag('DFM_OVERHANG', {
           actual: severeOverhangTris,
           expected: 0,
-          message: `${severeOverhangTris} triangles exceed ${maxOverhangDeg + 10}° overhang.`,
+          message: `${severeOverhangTris} severe overhang triangle(s) exceed ${maxOverhangDeg + 10}° (flagged threshold ${maxOverhangDeg}°, ${flaggedOverhangTris} total flagged).`,
           fix: 'Add chamfers, split the part, or rotate the print orientation to eliminate severe overhangs.',
         });
       }
@@ -1413,7 +1642,45 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let fea = null;
       let feaEnvelopes = null;
       let feaComboList = null;
+      let feaTopologyFailed = false;
       if (frameModel) {
+        if (typeof frameModel.analyzeTopology === 'function') {
+          const topo = frameModel.analyzeTopology(1.0);
+          if (topo.coincidentPairs.length > 0) {
+            feaTopologyFailed = true;
+            for (const cp of topo.coincidentPairs) {
+              addDiag('FEA_COINCIDENT_NODES', {
+                severity: 'blocker',
+                target: `${cp.nodeA}<->${cp.nodeB}`,
+                actual: cp.distMm,
+                expected: '>= 1.0 mm (or single shared node)',
+                message: `FEA nodes "${cp.nodeA}" and "${cp.nodeB}" are coincident (${cp.distMm} mm apart) and will not share loads.`,
+                fix: `Merge "${cp.nodeB}" into "${cp.nodeA}" in fea.nodes and update member endpoints to use one shared node name.`,
+              });
+            }
+          }
+          if (topo.orphanNodes.length > 0) {
+            for (const on of topo.orphanNodes) {
+              addDiag('FEA_ORPHAN_NODE', {
+                severity: 'warning',
+                target: on,
+                message: `FEA node "${on}" has no attached members (degree 0).`,
+                fix: `Connect node "${on}" with a member or remove it from fea.nodes.`,
+              });
+            }
+          }
+          if (topo.disconnectedUnsupported.length > 0) {
+            feaTopologyFailed = true;
+            for (const dc of topo.disconnectedUnsupported) {
+              addDiag('FEA_DISCONNECTED_GRAPH', {
+                severity: 'blocker',
+                target: dc.nodes.join(','),
+                message: `Disconnected FEA subgraph (${dc.members.length} member(s): ${dc.members.slice(0, 5).join(', ')}) has no supported node.`,
+                fix: `Connect nodes [${dc.nodes.slice(0, 5).join(', ')}] to the supported frame or add supports.`,
+              });
+            }
+          }
+        }
         if (isMultiCombo && typeof frameModel.solveEnvelopes === 'function') {
           feaComboList = Array.isArray(frameCombo)
             ? frameCombo
@@ -1428,7 +1695,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               fea.summary.governingStressCombo = feaEnvelopes.governingStressCombo;
               fea.summary.governingDispCombo = feaEnvelopes.governingDispCombo;
               fea.summary.governingBucklingCombo = feaEnvelopes.governingBucklingCombo;
-              const govBCombo = feaEnvelopes.combos.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
+              const govBCombo = feaEnvelopes.combos?.find((c) => c.name === feaEnvelopes.governingBucklingCombo);
               fea.summary.minBucklingSF = feaEnvelopes.summary.minBucklingSF;
               fea.summary.governingBucklingMember = govBCombo?.governingBucklingMember ?? null;
               if (Array.isArray(feaEnvelopes.members) && feaEnvelopes.members.length > 0) {
@@ -1724,6 +1991,36 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
       }
+      if (entries.length > 0) {
+        const knownMembers = frameModel ? new Set(frameModel.members.map((m) => m.name)) : null;
+        for (const e of entries) {
+          const s = e.solid;
+          const refs = [];
+          if (typeof s?.feaMember === 'string' && s.feaMember) refs.push(s.feaMember);
+          else if (Array.isArray(s?.feaMember)) {
+            for (const fmName of s.feaMember) if (typeof fmName === 'string' && fmName) refs.push(fmName);
+          }
+          if (Array.isArray(s?.feaMembers)) {
+            for (const fmName of s.feaMembers) if (typeof fmName === 'string' && fmName) refs.push(fmName);
+          }
+          if (refs.length === 0) continue;
+          if (!knownMembers) {
+            addDiag('INPUT_UNKNOWN_MEMBER', {
+              severity: 'warning',
+              target: s.name,
+              message: `Part "${s.name}" sets feaMember (${refs.join(', ')}), but no FEA frame model is attached to this assembly.`,
+              fix: 'Attach an fea block to the assembly or remove feaMember/feaMembers from this part.',
+            });
+          } else {
+            const avail = [...knownMembers];
+            for (const ref of refs) {
+              if (!knownMembers.has(ref)) {
+                throw new ForgeError('INPUT_UNKNOWN_MEMBER', `Part "${s.name}" references unknown feaMember "${ref}". Available members: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: ref, validOptions: avail });
+              }
+            }
+          }
+        }
+      }
       if (fea?.ok && entries.length > 0) {
         const mappedFea = new Set();
         for (const e of entries) {
@@ -1780,21 +2077,30 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       } : null;
 
       // Pairwise 3D BVH + Moller interference detection across assembly parts.
-      const interferences = [];
-      const interferenceTolMm = thresholds.interferenceTolMm ?? 0.15;
+      const interferenceTolMm = thresholds.interferenceTolMm === undefined ? 0.15 : thresholds.interferenceTolMm;
+      const validateTolerance = (tolMm) => {
+        if (typeof tolMm !== 'number' || !Number.isFinite(tolMm) || tolMm < 0) {
+          throw new Error(`Invalid interference tolerance tolMm (${String(tolMm)}): must be a finite, non-negative number in mm.`);
+        }
+      };
+      validateTolerance(interferenceTolMm);
+      // Keep the verified pair exclusions even if the caller later edits the assembly.
+      const excludedPairs = new Set(componentInternalPairs);
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
-      if (interferenceChecked) {
+      const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
+        validateTolerance(tolMm);
+        const found = [];
         for (let i = 0; i < activeEntries.length; i++) {
           if (activeEntries[i].allowOverlap) continue;
           for (let j = i + 1; j < activeEntries.length; j++) {
             if (activeEntries[j].allowOverlap) continue;
             if (activeEntries[i].role === 'keepout' && activeEntries[j].role === 'keepout') continue;
             if (baseSleevePairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            if (componentInternalPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, interferenceTolMm);
+            if (excludedPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
+            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, tolMm);
             if (hit.collides) {
               const keepoutTag = (activeEntries[i].role === 'keepout' || activeEntries[j].role === 'keepout') ? ' [keepout]' : '';
-              interferences.push({
+              found.push({
                 partA: activeEntries[i].solid.name,
                 partB: activeEntries[j].solid.name,
                 intersectingTris: hit.intersectingTris,
@@ -1802,22 +2108,26 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 samplePoint: hit.samplePoint,
                 maxPenetration: hit.maxPenetration,
               });
-              addDiag('GEOM_INTERFERENCE', {
-                severity: thresholds.strictInterference ? 'blocker' : 'warning',
-                target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
-                message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
-                fix: `Separate "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`,
-                meta: {
-                  partA: activeEntries[i].solid.name,
-                  partB: activeEntries[j].solid.name,
-                  intersectingTris: hit.intersectingTris,
-                  contained: hit.contained,
-                },
-              });
+              if (emitDiagnostics) {
+                addDiag('GEOM_INTERFERENCE', {
+                  severity: thresholds.strictInterference ? 'blocker' : 'warning',
+                  target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
+                  message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
+                  fix: `Separate "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`,
+                  meta: {
+                    partA: activeEntries[i].solid.name,
+                    partB: activeEntries[j].solid.name,
+                    intersectingTris: hit.intersectingTris,
+                    contained: hit.contained,
+                  },
+                });
+              }
             }
           }
         }
-      }
+        return found;
+      };
+      const interferences = interferenceChecked ? measureBaseInterferences(interferenceTolMm, true) : [];
       if (componentStrokeViolations.length > 0) {
         for (const sv of componentStrokeViolations) {
           addDiag('POSE_STROKE_LIMIT', {
@@ -1844,13 +2154,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const rodriguesMat = _asRodriguesMat;
       const makeRigidXform = (ov, baseCenter, t) => {
         const rot = Array.isArray(ov?.rotate) ? ov.rotate : null;
-        const rx = (Number(rot?.[0] ?? 0) || 0) * t;
-        const ry = (Number(rot?.[1] ?? 0) || 0) * t;
-        const rz = (Number(rot?.[2] ?? 0) || 0) * t;
+        const rx = parseAngleDeg(rot?.[0], 0) * t;
+        const ry = parseAngleDeg(rot?.[1], 0) * t;
+        const rz = parseAngleDeg(rot?.[2], 0) * t;
         const tr = Array.isArray(ov?.translate) ? ov.translate : null;
-        const tx = (Number(tr?.[0] ?? 0) || 0) * t;
-        const ty = (Number(tr?.[1] ?? 0) || 0) * t;
-        const tz = (Number(tr?.[2] ?? 0) || 0) * t;
+        const tx = _asParseLen(tr?.[0], 0) * t;
+        const ty = _asParseLen(tr?.[1], 0) * t;
+        const tz = _asParseLen(tr?.[2], 0) * t;
         const hasRot = Math.abs(rx) > 1e-12 || Math.abs(ry) > 1e-12 || Math.abs(rz) > 1e-12;
         const hasTr = Math.abs(tx) > 1e-12 || Math.abs(ty) > 1e-12 || Math.abs(tz) > 1e-12;
         let px = 0, py = 0, pz = 0;
@@ -1858,9 +2168,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           if (ov.pivot === 'center') {
             px = baseCenter[0]; py = baseCenter[1]; pz = baseCenter[2];
           } else if (Array.isArray(ov.pivot)) {
-            px = Number(ov.pivot[0] ?? 0) || 0;
-            py = Number(ov.pivot[1] ?? 0) || 0;
-            pz = Number(ov.pivot[2] ?? 0) || 0;
+            px = _asParseLen(ov.pivot[0], 0);
+            py = _asParseLen(ov.pivot[1], 0);
+            pz = _asParseLen(ov.pivot[2], 0);
           }
         }
         const hasPivot = hasRot && (Math.abs(px) > 1e-12 || Math.abs(py) > 1e-12 || Math.abs(pz) > 1e-12);
@@ -1898,11 +2208,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         return { xformPt, applyToSolid, moved };
       };
       const baseCenterByPart = new Map();
+      const baseBboxByPart = new Map();
       const entryIndexByName = new Map();
       for (let i = 0; i < activeEntries.length; i++) {
         const b = partReports[i].bbox;
         const bc = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, (b.min[2] + b.max[2]) * 0.5];
         baseCenterByPart.set(activeEntries[i].solid.name, bc);
+        baseBboxByPart.set(activeEntries[i].solid.name, b);
         entryIndexByName.set(activeEntries[i].solid.name, i);
       }
       const resolveAnchor = makeResolveAnchor(baseCenterByPart);
@@ -1949,6 +2261,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         return t;
       };
       const evalPoseAt = (partOverrides, t, poseStages, includePorts = false) => {
+        const availParts = [...entryIndexByName.keys()];
+        for (const pKey of Object.keys(partOverrides || {})) {
+          if (!entryIndexByName.has(pKey)) {
+            throw new ForgeError('INPUT_UNKNOWN_PART', `Pose transform references unknown part "${pKey}". Available parts: ${availParts.length ? availParts.join(', ') : '(none)'}.`, { target: pKey, validOptions: availParts });
+          }
+        }
         const rodPartNames = new Set();
         const pass2Names = new Set();
         const compLinkPartNames = new Set();
@@ -1970,6 +2288,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           if (tb && typeof tb === 'object') {
             pass2Names.add(e.solid.name);
             if (typeof tb.rodPart === 'string' && tb.rodPart) {
+              if (!entryIndexByName.has(tb.rodPart)) {
+                throw new ForgeError('INPUT_UNKNOWN_PART', `Pose trackBetween rodPart "${tb.rodPart}" (for "${e.solid.name}") does not match any assembly part. Available parts: ${availParts.length ? availParts.join(', ') : '(none)'}.`, { target: tb.rodPart, validOptions: availParts });
+              }
               rodPartNames.add(tb.rodPart);
             }
           }
@@ -2135,8 +2456,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
 
         // Pass 2b: re-solve 2-port kinematic component links across poses & sweepSteps.
         for (const cl of componentLinks) {
-          const resA = _asResolvePointRef(cl.targetA, assemblyPorts, xformPtByPart, baseCenterByPart);
-          const resB = _asResolvePointRef(cl.targetB, assemblyPorts, xformPtByPart, baseCenterByPart);
+          const resA = _asResolvePointRef(cl.targetA, assemblyPorts, xformPtByPart, baseCenterByPart, baseBboxByPart);
+          const resB = _asResolvePointRef(cl.targetB, assemblyPorts, xformPtByPart, baseCenterByPart, baseBboxByPart);
           const pA = resA.pt;
           const pB = resB.pt;
           const diff = _asSub(pB, pA);
@@ -2229,6 +2550,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             rodPart: cl.movingNames[0] || null,
             mode: 'component',
             anchorEnd: 'a',
+            staticAnchor: Boolean(cl.staticAnchor),
             L0: cl.initialLen,
             L1: span,
             minLen: cl.dof && Number.isFinite(cl.dof.compressedLen) ? cl.dof.compressedLen : null,
@@ -2279,200 +2601,204 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let totalSweepInterferences = 0;
       let totalStrokeViolations = componentStrokeViolations.length;
       let anyStrokeViolation = componentStrokeViolations.length > 0;
-      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
-        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
-          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
-          const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : posesOpts.sweepSteps;
-          const stepsNum = Number(rawSteps);
-          const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
-          const poseStages = rawPoseCfg.stages;
-          const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
-            ? rawPoseCfg.transforms
-            : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
+      let anyStaticLink = false;
+      const poseChecks = new Map();
+      const defaultSteps = posesOpts.sweepSteps;
+      const measurePose = (rawPoseCfg, tolMm = interferenceTolMm, emitDiagnostics = false, poseName = '') => {
+        validateTolerance(tolMm);
+        const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : defaultSteps;
+        const stepsNum = Number(rawSteps);
+        const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
+        const poseStages = rawPoseCfg.stages;
+        const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
+          ? rawPoseCfg.transforms
+          : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
 
-          const sweepMap = new Map();
-          const linkStatsMap = new Map();
-          const strokeViolMap = new Map();
-          const checkStroke = (ls, length, t, tol) => {
-            const low = ls.minLen !== null && length < ls.minLen - tol;
-            const high = ls.maxLen !== null && length > ls.maxLen + tol;
-            if (!low && !high) return;
-            const kind = low ? 'bottom_out' : 'over_stroke';
-            const key = `${ls.part}\0${kind}`;
-            const prev = strokeViolMap.get(key);
-            if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
-            strokeViolMap.set(key, {
-              part: ls.part,
-              ...(ls.component ? { component: ls.component } : {}),
-              ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-              kind,
-              actualLen: Number(length.toFixed(2)),
-              limitLen: low ? ls.minLen : ls.maxLen,
-              atT: Number(t.toFixed(3)),
-              rawLen: length,
-            });
-          };
-          const recordLinkSamples = (samples, isEnd) => {
-            for (const ls of samples) {
-              const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
-              let rec = linkStatsMap.get(ls.part);
-              if (!rec) {
-                rec = {
-                  part: ls.part,
-                  ...(ls.component ? { component: ls.component } : {}),
-                  ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                  mode: ls.mode,
-                  anchorEnd: ls.anchorEnd,
-                  baseLenMm: Number(ls.L0.toFixed(2)),
-                  endLenMm: Number(ls.L1.toFixed(2)),
-                  minObservedMm: ls.L0,
-                  maxObservedMm: ls.L0,
-                  ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
-                  ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
-                  _tol: lsTol,
-                };
-                linkStatsMap.set(ls.part, rec);
-                // Mounted component base faults are counted once at assembly level.
-                if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
-              }
-              rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
-              rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
-              if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
-              checkStroke(ls, ls.L1, ls.t, lsTol);
+        const sweepMap = new Map();
+        const linkStatsMap = new Map();
+        const strokeViolMap = new Map();
+        const checkStroke = (ls, length, t, tol) => {
+          const low = ls.minLen !== null && length < ls.minLen - tol;
+          const high = ls.maxLen !== null && length > ls.maxLen + tol;
+          if (!low && !high) return;
+          const kind = low ? 'bottom_out' : 'over_stroke';
+          const key = `${ls.part}\0${kind}`;
+          const prev = strokeViolMap.get(key);
+          if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
+          strokeViolMap.set(key, {
+            part: ls.part,
+            ...(ls.component ? { component: ls.component } : {}),
+            ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+            kind,
+            actualLen: Number(length.toFixed(2)),
+            limitLen: low ? ls.minLen : ls.maxLen,
+            atT: Number(t.toFixed(3)),
+            rawLen: length,
+          });
+        };
+        const recordLinkSamples = (samples, isEnd) => {
+          for (const ls of samples) {
+            const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
+            let rec = linkStatsMap.get(ls.part);
+            if (!rec) {
+              rec = {
+                part: ls.part,
+                ...(ls.component ? { component: ls.component } : {}),
+                ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                mode: ls.mode,
+                anchorEnd: ls.anchorEnd,
+                ...(ls.staticAnchor ? { staticAnchor: true } : {}),
+                baseLenMm: Number(ls.L0.toFixed(2)),
+                endLenMm: Number(ls.L1.toFixed(2)),
+                minObservedMm: ls.L0,
+                maxObservedMm: ls.L0,
+                ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
+                ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
+                _tol: lsTol,
+              };
+              linkStatsMap.set(ls.part, rec);
+              // Mounted component base faults are counted once at assembly level.
+              if (!ls.component && !ls.staticAnchor) checkStroke(ls, ls.L0, 0, lsTol);
             }
-          };
+            rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
+            rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
+            if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+            if (!ls.staticAnchor) checkStroke(ls, ls.L1, ls.t, lsTol);
+          }
+        };
 
-          if (steps >= 2) {
-            for (let k = 1; k < steps; k++) {
-              const t = k / steps;
-              const stepRes = evalPoseAt(partOverrides, t, poseStages);
-              recordLinkSamples(stepRes.linkSamples, false);
-              const se = stepRes.posedEntries;
-              for (let i = 0; i < se.length; i++) {
-                if (se[i].allowOverlap) continue;
-                for (let j = i + 1; j < se.length; j++) {
-                  if (se[j].allowOverlap) continue;
-                  if (!se[i].moved && !se[j].moved) continue;
-                  if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
-                  const pk = pairKey(se[i].solid.name, se[j].solid.name);
-                  if (stepRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-                  const hit = se[i].solid.intersects(se[j].solid, interferenceTolMm);
-                  if (hit.collides) {
-                    const pen = Number(hit.maxPenetration ?? 0) || 0;
-                    const rec = sweepMap.get(pk);
-                    if (!rec) {
-                      sweepMap.set(pk, {
-                        partA: se[i].solid.name,
-                        partB: se[j].solid.name,
-                        firstT: Number(t.toFixed(3)),
-                        worstT: Number(t.toFixed(3)),
-                        maxPenetration: pen,
-                        hitSteps: 1,
-                        samplePoint: hit.samplePoint,
-                      });
-                    } else {
-                      rec.hitSteps += 1;
-                      if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
-                        rec.maxPenetration = pen;
-                        rec.worstT = Number(t.toFixed(3));
-                        rec.samplePoint = hit.samplePoint;
-                      }
+        if (steps >= 2) {
+          for (let k = 1; k < steps; k++) {
+            const t = k / steps;
+            const stepRes = evalPoseAt(partOverrides, t, poseStages);
+            recordLinkSamples(stepRes.linkSamples, false);
+            const se = stepRes.posedEntries;
+            for (let i = 0; i < se.length; i++) {
+              if (se[i].allowOverlap) continue;
+              for (let j = i + 1; j < se.length; j++) {
+                if (se[j].allowOverlap) continue;
+                if (!se[i].moved && !se[j].moved) continue;
+                if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
+                const pk = pairKey(se[i].solid.name, se[j].solid.name);
+                if (stepRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+                const hit = se[i].solid.intersects(se[j].solid, tolMm);
+                if (hit.collides) {
+                  const pen = Number(hit.maxPenetration ?? 0) || 0;
+                  const rec = sweepMap.get(pk);
+                  if (!rec) {
+                    sweepMap.set(pk, {
+                      partA: se[i].solid.name,
+                      partB: se[j].solid.name,
+                      firstT: Number(t.toFixed(3)),
+                      worstT: Number(t.toFixed(3)),
+                      maxPenetration: pen,
+                      hitSteps: 1,
+                      samplePoint: hit.samplePoint,
+                    });
+                  } else {
+                    rec.hitSteps += 1;
+                    if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
+                      rec.maxPenetration = pen;
+                      rec.worstT = Number(t.toFixed(3));
+                      rec.samplePoint = hit.samplePoint;
                     }
                   }
                 }
               }
             }
           }
+        }
 
-          const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
-          recordLinkSamples(endRes.linkSamples, true);
-          const posedEntries = endRes.posedEntries;
-          const posedSolids = endRes.posedSolids;
+        const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
+        recordLinkSamples(endRes.linkSamples, true);
+        const posedEntries = endRes.posedEntries;
+        const posedSolids = endRes.posedSolids;
 
-          const pInts = [];
-          for (let i = 0; i < posedEntries.length; i++) {
-            if (posedEntries[i].allowOverlap) continue;
-            for (let j = i + 1; j < posedEntries.length; j++) {
-              if (posedEntries[j].allowOverlap) continue;
-              if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
-              const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
-              if (endRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-              const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
-              if (hit.collides) {
-                pInts.push({
-                  partA: posedEntries[i].solid.name,
-                  partB: posedEntries[j].solid.name,
-                  intersectingTris: hit.intersectingTris,
-                  contained: hit.contained,
-                  samplePoint: hit.samplePoint,
-                  maxPenetration: hit.maxPenetration,
-                });
-              }
+        const pInts = [];
+        for (let i = 0; i < posedEntries.length; i++) {
+          if (posedEntries[i].allowOverlap) continue;
+          for (let j = i + 1; j < posedEntries.length; j++) {
+            if (posedEntries[j].allowOverlap) continue;
+            if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
+            const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
+            if (endRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+            const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, tolMm);
+            if (hit.collides) {
+              pInts.push({
+                partA: posedEntries[i].solid.name,
+                partB: posedEntries[j].solid.name,
+                intersectingTris: hit.intersectingTris,
+                contained: hit.contained,
+                samplePoint: hit.samplePoint,
+                maxPenetration: hit.maxPenetration,
+              });
             }
           }
+        }
 
-          let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
-          let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
-          let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
-          let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
-          let nkPCount = 0;
-          for (const pe of posedEntries) {
-            const b = pe.solid.bbox();
-            if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
-            if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
-            if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
-            if (pe.role !== 'keepout') {
-              nkPCount++;
-              if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
-              if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
-              if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
-            }
+        let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+        let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+        let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
+        let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
+        let nkPCount = 0;
+        for (const pe of posedEntries) {
+          const b = pe.solid.bbox();
+          if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
+          if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
+          if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
+          if (pe.role !== 'keepout') {
+            nkPCount++;
+            if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
+            if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
+            if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
           }
-          const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
-            ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
-            : (posedSolids.length > 0 && Number.isFinite(pMinX)
-              ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
-              : [0, 0, 0]);
-          const poseDims = posedSolids.length > 0
-            ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
-            : '0 × 0 × 0';
+        }
+        const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
+          ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
+          : (posedSolids.length > 0 && Number.isFinite(pMinX)
+            ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
+            : [0, 0, 0]);
+        const poseDims = posedSolids.length > 0
+          ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
+          : '0 × 0 × 0';
 
-          const sweepPairs = [...sweepMap.values()];
-          const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
-            const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
-            const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
-              && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
+        const sweepPairs = [...sweepMap.values()];
+        const staticLinks = [];
+        const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
+          if (rec.staticAnchor) {
+            staticLinks.push(rec);
             return {
               ...rec,
               minObservedMm: Number(rec.minObservedMm.toFixed(2)),
               maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
-              ...(hasLimit ? { inRange } : {}),
+              inRange: null,
             };
-          });
-          const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
-
-          const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
-          const basePoseMeta = {
-            ok: poseOk,
-            interferenceCount: pInts.length,
-            interferences: pInts,
-            dimensionsMm: poseDims,
-            sizeMm,
-            ...(steps >= 2 ? {
-              sweepSteps: steps,
-              sweepInterferenceCount: sweepPairs.length,
-              sweepInterferences: sweepPairs,
-            } : {}),
-            ...(linkages.length > 0 ? { linkages } : {}),
-            ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+          }
+          const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
+          const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
+            && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
+          return {
+            ...rec,
+            minObservedMm: Number(rec.minObservedMm.toFixed(2)),
+            maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
+            ...(hasLimit ? { inRange } : {}),
           };
-          poses[poseName] = { ...basePoseMeta, parts: posedSolids, ...(endRes.posedPorts ? { ports: endRes.posedPorts } : {}) };
-          poseSummary[poseName] = basePoseMeta;
-          poseInterferences += pInts.length + sweepPairs.length;
-          totalSweepInterferences += sweepPairs.length;
-          totalStrokeViolations += strokeViolations.length;
-          if (strokeViolations.length > 0) anyStrokeViolation = true;
+        });
+        const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
 
+        const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0 && staticLinks.length === 0;
+        if (emitDiagnostics) {
+          if (staticLinks.length > 0) {
+            for (const sl of staticLinks) {
+              addDiag('POSE_STATIC_LINK', {
+                severity: 'blocker',
+                target: `${poseName}:${sl.part}`,
+                message: `Pose "${poseName}": 2-port kinematic component "${sl.part}" has neither anchor bound to a part (static world { origin, normal }), so stroke tracking cannot follow moving parts.`,
+                fix: 'Bind at least one mount anchor to a moving part ({ part: "<partName>", local/origin, normal }) or a part-bound port.',
+                meta: { pose: poseName, component: sl.part },
+              });
+            }
+          }
           if (pInts.length > 0) {
             for (const pi of pInts) {
               addDiag('POSE_COLLISION', {
@@ -2508,6 +2834,38 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               });
             }
           }
+        }
+        const basePoseMeta = {
+          tolMm,
+          ok: poseOk,
+          interferenceCount: pInts.length,
+          interferences: pInts,
+          dimensionsMm: poseDims,
+          sizeMm,
+          ...(steps >= 2 ? {
+            sweepSteps: steps,
+            sweepInterferenceCount: sweepPairs.length,
+            sweepInterferences: sweepPairs,
+          } : {}),
+          ...(linkages.length > 0 ? { linkages } : {}),
+          ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+        };
+        return { summary: basePoseMeta, parts: posedSolids, ports: endRes.posedPorts, ...(staticLinks.length > 0 ? { hasStaticLink: true } : {}) };
+      };
+      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
+        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
+          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
+          const config = _asClonePlain(rawPoseCfg);
+          const { summary: basePoseMeta, parts, ports, hasStaticLink } = measurePose(config, interferenceTolMm, true, poseName);
+          if (hasStaticLink) anyStaticLink = true;
+          poseChecks.set(poseName, (tolMm = interferenceTolMm) => measurePose(config, tolMm, false, poseName).summary);
+          const { interferences: pInts, sweepInterferences: sweepPairs = [], strokeViolations = [] } = basePoseMeta;
+          poses[poseName] = { ...basePoseMeta, parts, ...(ports ? { ports } : {}) };
+          poseSummary[poseName] = basePoseMeta;
+          poseInterferences += pInts.length + sweepPairs.length;
+          totalSweepInterferences += sweepPairs.length;
+          totalStrokeViolations += strokeViolations.length;
+          if (strokeViolations.length > 0) anyStrokeViolation = true;
         }
       }
       const poseCount = Object.keys(poses).length;
@@ -2622,6 +2980,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
         if (!Number.isFinite(minTippingSF)) minTippingSF = 0;
+        const cgInsideSupport = cases.length > 0 && cases.every((c) => c.edgeDistMm >= 0);
+        const hasHorizontalDemand = tippingForceN > 0;
         const stabOk = minTippingSF >= minTippingSFTarget;
         stability = {
           ok: stabOk,
@@ -2632,6 +2992,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           governingDirection,
           minTippingSFTarget,
           tippingForceN,
+          cgInsideSupport,
+          hasHorizontalDemand,
+          ...(!hasHorizontalDemand && cgInsideSupport ? { note: 'No horizontal tipping force supplied (tippingForceN = 0); tipping SF 999 is a no-demand sentinel.' } : {}),
           heightYMm: r1(heightYMm),
           cases,
         };
@@ -2647,25 +3010,27 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
+      const draft = (domain === 'cast_cement' || thresholds.checkDraft) ? {
+        mode: 'mold_draft',
+        draftPartCount,
+        minDraftReqDeg: minDraftDeg,
+        minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
+        undercutTris,
+        shallowDraftTris,
+      } : null;
       const dfm = (domain === '3d_print' || thresholds.checkOverhang)
         ? {
             mode: 'overhang',
+            ...(draft ? { draft } : {}),
             maxAllowedDeg: maxOverhangDeg,
+            severeThresholdDeg: maxOverhangDeg + 10,
             flaggedTris: flaggedOverhangTris,
             severeTris: severeOverhangTris,
             worstAngleDeg: Number(worstOverhangDeg.toFixed(1)),
             ...(overhangByPart.length > 0 ? { byPart: overhangByPart } : {}),
             ...(printOrientedSummary ? { printOrientedSummary } : {}),
           }
-        : (domain === 'cast_cement' || thresholds.checkDraft)
-          ? {
-              mode: 'mold_draft',
-              minDraftReqDeg: minDraftDeg,
-              minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
-              undercutTris,
-              shallowDraftTris,
-            }
-          : null;
+        : draft;
 
       const useExBounds = exEnvCount > 0 && Number.isFinite(exMinX);
       const useNkBounds = !useExBounds && nkEnvCount > 0 && Number.isFinite(nkMinX);
@@ -2682,8 +3047,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         openEdges,
         nonManifoldEdges,
       };
-      if (domain === '3d_print' && exportableVolMm3 > 0) {
-        metrics.estimatedMassG = Number(exportableMassG.toFixed(1));
+      if (domain === '3d_print' && (hasNonPrintable ? printableVolMm3 > 0 : exportableVolMm3 > 0)) {
+        metrics.estimatedMassG = Number((hasNonPrintable ? printableMassG : exportableMassG).toFixed(1));
       }
       if (fea?.ok) {
         metrics.maxVmStressMpa = Number(fea.summary.maxVmStress.toFixed(2));
@@ -2736,6 +3101,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
 
       const ok = allManifold
         && detachedParts.length === 0
+        && !anyStaticLink
+        && !feaTopologyFailed
         && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0 && !anyStrokeViolation))
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
         && (!feaJoints || (feaJoints.ok !== false && feaJoints.summary.minJointSF >= minJointSF))
@@ -2749,11 +3116,19 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         defaultMode: fea?.ok ? 'fea' : (domain === 'cast_cement' ? 'mold_draft' : 'pbr'),
         parts: partsWithDfm,
         exportParts,
+        printParts,
         partReports,
         partsSummary,
         detachedParts,
         interferences,
         interferenceChecked,
+        interferenceTolMm,
+        measureBaseInterferences: (tolMm) => measureBaseInterferences(tolMm === undefined ? interferenceTolMm : tolMm, false),
+        measurePoseInterferences(name, tolMm = interferenceTolMm) {
+          const check = poseChecks.get(name);
+          if (!check) throw new Error(`Unknown pose "${name}".`);
+          return check(tolMm);
+        },
         ...(poseCount > 0 ? { poses, poseSummary } : {}),
         ...(componentStrokeViolations.length > 0 ? { strokeViolations: componentStrokeViolations.slice() } : {}),
         ports: portsJson,
@@ -2790,6 +3165,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             detachedParts: report.detachedParts,
             interferences: report.interferences,
             interferenceChecked: report.interferenceChecked,
+            interferenceTolMm: report.interferenceTolMm,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
             ports: report.ports,
@@ -2856,9 +3232,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           };
         },
         toSTL(stlOpts = {}) {
-          if (!exportParts.length) return new Uint8Array(0);
-          const merged = exportParts.length === 1 ? exportParts[0] : forge.Solid.merge(exportParts);
           const optsObj = stlOpts && typeof stlOpts === 'object' ? stlOpts : {};
+          const partsToExport = (hasNonPrintable && !optsObj.includeNonPrintable)
+            ? printParts
+            : exportParts;
+          if (!partsToExport.length) return new Uint8Array(0);
+          const merged = partsToExport.length === 1 ? partsToExport[0] : forge.Solid.merge(partsToExport);
           const zUp = optsObj.zUp !== undefined ? Boolean(optsObj.zUp) : (domain === '3d_print');
           return merged.toBinarySTL({ ...optsObj, zUp });
         },
@@ -2872,7 +3251,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             : (mfOpts && typeof mfOpts === 'object'
               ? { title, ...defaultBed, ...mfOpts }
               : (hasDefaultBed ? { title, ...defaultBed } : title));
-          const partsToExport = report.printParts?.length ? report.printParts : exportParts;
+          const includeNonPrintable = Boolean(mfOpts && typeof mfOpts === 'object' && mfOpts.includeNonPrintable);
+          const partsToExport = (hasNonPrintable && !includeNonPrintable)
+            ? printParts
+            : (report.printParts?.length ? report.printParts : exportParts);
           return export3MF(partsToExport, arg, forge.render);
         },
         toGLB(glbOpts = {}) {
@@ -2953,16 +3335,32 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           return typeof sheetNest.toCutSVG === 'function' ? sheetNest.toCutSVG(cutOpts) : exportCutSVG(sheetNest, cutOpts, forge.poly);
         },
         toPrintBed(pbOpts = {}) {
-          const partsToPack = report.printParts?.length ? report.printParts : exportParts;
-          return packForPrintBed(forge, partsToPack, pbOpts);
+          const optsObj = pbOpts && typeof pbOpts === 'object' ? pbOpts : {};
+          const partsToPack = (hasNonPrintable && !optsObj.includeNonPrintable)
+            ? printParts
+            : (report.printParts?.length ? report.printParts : exportParts);
+          return packForPrintBed(forge, partsToPack, optsObj);
         },
         toShopMarkdown(mdOpts = {}) {
           return renderShopMarkdown(report, report.spec || null, mdOpts);
         },
         slice(sliceOpts = {}) {
-          const partsToSlice = report.printParts?.length ? report.printParts : exportParts;
-          const sr = forge.slice(partsToSlice, { title, ...sliceOpts });
+          const optsObj = sliceOpts && typeof sliceOpts === 'object' ? sliceOpts : {};
+          const partsToSlice = (hasNonPrintable && !optsObj.includeNonPrintable)
+            ? printParts
+            : (report.printParts?.length ? report.printParts : exportParts);
+          const sr = forge.slice(partsToSlice, { title, ...optsObj });
           report.sliceSummary = sr;
+          report._sliceOptsKey = JSON.stringify(sliceOpts);
+          if (sr && sr.ok === false && sr.thinWallLayerCount > 0 && !report.diagnostics.some((d) => d.code === 'SLICE_THIN_WALLS')) {
+            pushDiagnostic(report.diagnostics, createDiagnostic('SLICE_THIN_WALLS', {
+              severity: 'blocker',
+              actual: sr.minWallThicknessMm ?? sr.thinWallLayerCount,
+              expected: `>= ${sr.nozzleWidthMm} mm wall`,
+              message: `Thin walls detected (< ${sr.nozzleWidthMm} mm nozzle) across ${sr.thinWallLayerCount} sliced layer(s)${sr.minWallThicknessMm !== null ? ` (min ${sr.minWallThicknessMm} mm)` : ''}.`,
+              fix: `Thicken walls to >= ${(sr.nozzleWidthMm * 2).toFixed(2)} mm (2 perimeters) or reduce nozzleWidthMm.`,
+            }), report.warnings, report.hints);
+          }
           return sr;
         },
         toLayerSVG(layerOpts = {}) {

@@ -579,6 +579,7 @@ export function createStiffApi(ex) {
       const ni = this.nodeMap.get(nodeName);
       const d = NODAL_DIR[dir];
       if (ni === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid nodal load (${nodeName}, ${dir}). Valid dirs: ${Object.keys(NODAL_DIR).join(', ')}`, { target: nodeName, validOptions: Object.keys(NODAL_DIR) });
+      if (!Number.isFinite(mag)) throw new ForgeError('INPUT_INVALID_PARAM', `nodal load "${nodeName}" (${dir}) mag must be a finite number (got ${mag}).`, { target: nodeName });
       this.nodalLoads.push({ ni, dir: d, mag, caseId: this._caseId(caseName) });
       return this;
     }
@@ -586,6 +587,7 @@ export function createStiffApi(ex) {
       const mi = this.memberMap.get(memName);
       const d = PT_DIR[dir];
       if (mi === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid pt load (${memName}, ${dir}). Valid dirs: ${Object.keys(PT_DIR).join(', ')}`, { target: memName, validOptions: Object.keys(PT_DIR) });
+      if (!Number.isFinite(mag)) throw new ForgeError('INPUT_INVALID_PARAM', `memberPoint load "${memName}" (${dir}) mag must be a finite number (got ${mag}).`, { target: memName });
       this.ptLoads.push({ mi, dir: d, mag, x, caseId: this._caseId(caseName) });
       return this;
     }
@@ -593,6 +595,7 @@ export function createStiffApi(ex) {
       const mi = this.memberMap.get(memName);
       const d = DIST_DIR[dir];
       if (mi === undefined || d === undefined) throw new ForgeError('INPUT_INVALID_PARAM', `Invalid dist load (${memName}, ${dir}). Valid dirs: ${Object.keys(DIST_DIR).join(', ')}`, { target: memName, validOptions: Object.keys(DIST_DIR) });
+      if (!Number.isFinite(w1) || !Number.isFinite(w2)) throw new ForgeError('INPUT_INVALID_PARAM', `memberDist load "${memName}" (${dir}) w1/w2 must be finite numbers (N/mm) (got w1=${w1}, w2=${w2}).`, { target: memName });
       const m = this.members[mi];
       const ni = this.nodes[m.ni], nj = this.nodes[m.nj];
       const L = Math.hypot(nj.x - ni.x, nj.y - ni.y, nj.z - ni.z);
@@ -719,7 +722,7 @@ export function createStiffApi(ex) {
               node: nodeName,
               dof,
               pivot: failVal,
-              hint: `Node "${nodeName}" is unrestrained or part of a mechanism in ${dof} (pivot=${failVal.toExponential(2)}). Add support via defSupport('${nodeName}', ...) or brace connected members.`,
+              hint: `Node "${nodeName}" is unrestrained or part of a mechanism in ${dof} (pivot=${failVal.toExponential(2)}). Add support via defSupport('${nodeName}', ...), add a rotation-only support at co-planar joints (e.g. RY), or brace connected members.`,
             };
           } else if (failKind === 2) {
             const memName = this.members[failIdx]?.name ?? `#${failIdx}`;
@@ -1714,6 +1717,59 @@ export function createStiffApi(ex) {
         };
       });
     }
+    analyzeTopology(coincidentTolMm = 1.0) {
+      const tol = Number.isFinite(coincidentTolMm) && coincidentTolMm > 0 ? coincidentTolMm : 1.0;
+      const coincidentPairs = [];
+      for (let i = 0; i < this.nodes.length; i++) {
+        const a = this.nodes[i];
+        for (let j = i + 1; j < this.nodes.length; j++) {
+          const b = this.nodes[j];
+          const dist = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+          if (dist < tol) {
+            coincidentPairs.push({ nodeA: a.name, nodeB: b.name, distMm: Number(dist.toFixed(4)) });
+          }
+        }
+      }
+      const adj = this.nodes.map(() => []);
+      const memByNode = this.nodes.map(() => []);
+      for (let mi = 0; mi < this.members.length; mi++) {
+        const m = this.members[mi];
+        adj[m.ni].push(m.nj);
+        adj[m.nj].push(m.ni);
+        memByNode[m.ni].push(mi);
+        memByNode[m.nj].push(mi);
+      }
+      const orphanNodes = [];
+      for (let i = 0; i < this.nodes.length; i++) {
+        if (memByNode[i].length === 0) orphanNodes.push(this.nodes[i].name);
+      }
+      const visited = new Uint8Array(this.nodes.length);
+      const components = [];
+      for (let i = 0; i < this.nodes.length; i++) {
+        if (visited[i] || memByNode[i].length === 0) continue;
+        const queue = [i];
+        visited[i] = 1;
+        const cNodes = [];
+        const cMemSet = new Set();
+        let hasSupport = false;
+        while (queue.length > 0) {
+          const u = queue.shift();
+          const nd = this.nodes[u];
+          cNodes.push(nd.name);
+          if (nd.sup.some((s) => s !== 0)) hasSupport = true;
+          for (const mi of memByNode[u]) cMemSet.add(this.members[mi].name);
+          for (const v of adj[u]) {
+            if (!visited[v]) {
+              visited[v] = 1;
+              queue.push(v);
+            }
+          }
+        }
+        components.push({ nodes: cNodes, members: [...cMemSet], hasSupport });
+      }
+      const disconnectedUnsupported = components.filter((c) => c.members.length > 0 && !c.hasSupport);
+      return { coincidentPairs, orphanNodes, components, disconnectedUnsupported };
+    }
     solveEnvelopes(combos, nStations = 11) {
       const { nn, nm, nodesArr, matsArr, secsArr, memsArr, kArr, nlArr, plArr, dlArr } = this._packBase();
       const comboList = Array.isArray(combos)
@@ -1762,12 +1818,35 @@ export function createStiffApi(ex) {
           const dofNames = ['DX', 'DY', 'DZ', 'RX', 'RY', 'RZ'];
           let diagnostic = { kind: status === 1 ? 'UNSTABLE' : 'INVALID', hint: 'Inspect supports and sections.' };
           if (failKind === 1) {
+            const nodeName = this.nodes[failIdx]?.name ?? `#${failIdx}`;
+            const dof = dofNames[failDof] ?? `#${failDof}`;
             diagnostic = {
               kind: 'SINGULAR_DOF',
-              node: this.nodes[failIdx]?.name ?? `#${failIdx}`,
-              dof: dofNames[failDof] ?? `#${failDof}`,
+              node: nodeName,
+              dof,
               pivot: rs[3],
-              hint: `Node "${this.nodes[failIdx]?.name ?? `#${failIdx}`}" is unrestrained in ${dofNames[failDof] ?? failDof}.`,
+              hint: `Node "${nodeName}" is unrestrained in ${dof} (pivot=${rs[3].toExponential(2)}). Add support via defSupport('${nodeName}', ...), add a rotation-only support at co-planar joints (e.g. RY), or brace connected members.`,
+            };
+          } else if (failKind === 2) {
+            const memName = this.members[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'SINGULAR_MEMBER_RELEASE',
+              member: memName,
+              hint: `Member "${memName}" has unstable end releases (e.g., torsion or axial released at both ends).`,
+            };
+          } else if (failKind === 3) {
+            const memName = this.members[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'ZERO_LENGTH_MEMBER',
+              member: memName,
+              hint: `Member "${memName}" connects coincident nodes (length ≈ 0).`,
+            };
+          } else if (failKind === 4) {
+            const secName = this.sections[failIdx]?.name ?? `#${failIdx}`;
+            diagnostic = {
+              kind: 'DEGENERATE_SECTION',
+              section: secName,
+              hint: `Section "${secName}" has zero or non-positive A, Iy, Iz, or J. Use a valid Catalog section or customRect(b, h, t) with b>0, h>0.`,
             };
           }
           return { ok: false, status: status === 1 ? 'UNSTABLE' : 'INVALID', statusCode: status, diagnostic, warnings: envWarnings };

@@ -260,8 +260,8 @@ export function createBuildPlan(spec) {
   const rawActionDemo = spec.actionDemoMeta && typeof spec.actionDemoMeta === 'object' ? spec.actionDemoMeta : null;
   const actionDemoMeta = rawActionDemo ? {
     title: String(rawActionDemo.title || 'Interactive Mechanism Check'),
-    subtitle: String(rawActionDemo.subtitle || 'Clearance verified across full motion range.'),
-    fastenerLine: String(rawActionDemo.fastenerLine || 'Clearance verified across full motion range'),
+    subtitle: String(rawActionDemo.subtitle || 'Review clearance throughout the motion.'),
+    fastenerLine: String(rawActionDemo.fastenerLine || 'Review clearance throughout the motion'),
     sequence: Array.isArray(rawActionDemo.sequence)
       ? rawActionDemo.sequence.map((q) => ({
         actionId: String(q.actionId),
@@ -273,28 +273,28 @@ export function createBuildPlan(spec) {
   } : null;
 
   const rawVer = spec.verification && typeof spec.verification === 'object' ? spec.verification : {};
-  const verOk = rawVer.ok !== undefined ? Boolean(rawVer.ok) : true;
-  const verSeverity = rawVer.severity === 'fail' || rawVer.severity === 'warn' || rawVer.severity === 'pass'
-    ? rawVer.severity
-    : (verOk ? 'pass' : 'warn');
+  const known = typeof rawVer.ok === 'boolean';
+  const verOk = rawVer.ok === true && rawVer.severity !== 'fail' && rawVer.severity !== 'warn';
+  const verSeverity = verOk ? 'pass' : rawVer.severity === 'fail' ? 'fail' : 'warn';
   const verWarnings = Array.isArray(rawVer.warnings) ? rawVer.warnings.map(String).filter(Boolean) : [];
   const verification = {
     ok: verOk,
+    hasResult: known,
     severity: verSeverity,
     warnings: verWarnings,
-    closingBadge: String(rawVer.closingBadge || (
+    closingBadge: String((verOk && rawVer.closingBadge) || (
       verOk
         ? 'BLOOD FORGE VERIFIED BUILD PACKET'
         : (verSeverity === 'fail'
           ? 'VERIFICATION FAILED — DO NOT BUILD AS-IS'
-          : 'BUILD PACKET — REVIEW STRUCTURAL WARNINGS')
+          : known ? 'BUILD PACKET — REVIEW STRUCTURAL WARNINGS' : 'UNVERIFIED BUILD PACKET')
     )),
-    closingLabel: String(rawVer.closingLabel || (
+    closingLabel: String((verOk && rawVer.closingLabel) || (
       verOk
         ? 'Verified Spec'
-        : (verSeverity === 'fail' ? 'Failed Spec' : 'Review Warnings')
+        : (verSeverity === 'fail' ? 'Failed Spec' : known ? 'Review Warnings' : 'Unverified')
     )),
-    closingColor: String(rawVer.closingColor || (
+    closingColor: String((verOk && rawVer.closingColor) || (
       verOk
         ? '#22c55e'
         : (verSeverity === 'fail' ? '#ef4444' : '#f59e0b')
@@ -321,7 +321,9 @@ export function createBuildPlan(spec) {
     closingNote: spec.closingNote ? String(spec.closingNote) : 'Interactive cuts, 1:1 templates & BOM ready in Studio v2',
     actionDemoMeta,
     verification,
-    verificationBadge: String(rawVer.badge || spec.verificationBadge || 'Verified Watertight · 0 Clashes'),
+    verificationBadge: verOk
+      ? String(rawVer.badge || spec.verificationBadge || 'Verification passed')
+      : verification.closingLabel,
     getPartBySolid(solidName) {
       const k = solidToPartKey[solidName];
       return k ? partDirectory[k] : null;
@@ -412,7 +414,7 @@ export function buildTimeline(buildPlan, opts = {}) {
     camera: { yawDeg: 28, pitchDeg: 24, distScale: 1.24, focus: videoFocus },
   });
 
-  const ver = buildPlan.verification || { ok: true, closingLabel: 'Verified Spec', closingColor: '#22c55e' };
+  const ver = buildPlan.verification || { ok: false, closingLabel: 'Unverified', closingColor: '#f59e0b' };
   pushChapter({
     id: 'closing_verified',
     kind: 'closing_verified',
@@ -612,11 +614,11 @@ export function sampleTimeline(timeline, rawTSec) {
       mode: 'action',
       badge: 'LIVE MECHANISM CHECK',
       title: bp.actionDemoMeta?.title || 'Interactive Mechanism Check',
-      subtitle: bp.actionDemoMeta?.subtitle || 'Clearance verified across full motion range.',
+      subtitle: bp.actionDemoMeta?.subtitle || 'Review clearance throughout the motion.',
       stepNumber: bp.steps.length,
       totalSteps: bp.steps.length,
       activePartChips: [],
-      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Clearance verified across full motion range',
+      fastenerLine: bp.actionDemoMeta?.fastenerLine || 'Review clearance throughout the motion',
       tip: null,
       safety: null,
     };
@@ -624,10 +626,10 @@ export function sampleTimeline(timeline, rawTSec) {
     showAll();
     camera.yawDeg = chapter.camera.yawDeg + chapterT * 24;
     const ver = bp.verification || {
-      ok: true,
-      severity: 'pass',
+      ok: false,
+      severity: 'warn',
       warnings: [],
-      closingBadge: 'BLOOD FORGE VERIFIED BUILD PACKET',
+      closingBadge: 'UNVERIFIED BUILD PACKET',
     };
     hud = {
       mode: 'closing',
@@ -687,7 +689,7 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
   if (!bp) throw new Error('renderPrintableShopPacketHtml requires a build result with buildPlan.');
   const units = opts.units || res.params?.units || 'in_frac';
   const fracDenom = Number.isFinite(Number(opts.fractionDenom)) ? Math.round(Number(opts.fractionDenom)) : 32;
-  const ver = bp.verification || { ok: true, severity: 'pass', warnings: [] };
+  const ver = bp.verification || { ok: false, hasResult: false, severity: 'warn', warnings: [] };
   const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
   const title = bp.project?.title || 'Blood Forge Build Packet';
   const cm = res.cutsMeta || {};
@@ -752,6 +754,7 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
   const bannerCls = sev === 'fail' ? 'fail' : (ver.ok ? 'pass' : 'warn');
   const bannerTitle = sev === 'fail'
     ? 'VERIFICATION FAILED — DO NOT CUT OR BUILD AS-IS'
+    : ver.hasResult === false ? 'UNVERIFIED — REVIEW BEFORE CUTTING'
     : (ver.ok ? 'VERIFIED — READY FOR SHOP' : 'WARNING — REVIEW STRUCTURAL NOTES BEFORE CUTTING');
   const warningsList = ver.warnings && ver.warnings.length
     ? `<ul>${ver.warnings.map((w) => `<li>${_bpEsc(w)}</li>`).join('')}</ul>`

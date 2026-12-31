@@ -1,6 +1,7 @@
 // Zero-dependency shop-ready fabrication packet Markdown renderer (`README_SHOP.md`).
 // All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
 
+import { reportReadyToShip } from './diagnostics.mjs';
 import { formatCompared, formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
 
 function _pkEsc(s) {
@@ -144,18 +145,18 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   const metrics = r.metrics || {};
   const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
-  const reviewNotReady = ok && r.review && r.review.readyToShip === false;
+  const ready = reportReadyToShip(r);
   const failedGoalsCount = Array.isArray(r.review?.failedGoals)
     ? r.review.failedGoals.length
     : Array.isArray(r.review?.goalChecks)
-      ? r.review.goalChecks.filter((g) => (g.status ? g.status !== 'PASS' : !(g.pass ?? g.ok))).length
+      ? r.review.goalChecks.filter((g) => (g.outcome ? (g.outcome === 'fail' || g.outcome === 'missing') : (g.status ? (g.status === 'FAIL' || g.status === 'NA') : !(g.pass ?? g.ok)))).length
       : 0;
   const statusLabel = !ok
     ? 'CHECK WARNINGS'
-    : interCount > 0
-      ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
-      : reviewNotReady
-        ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'goals unmet'})`
+    : !ready
+      ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'review blockers'})`
+      : interCount > 0
+        ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
         : warnCount > 0
           ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
           : 'PASS';
@@ -215,18 +216,22 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
     lines.push('## Goal Acceptance Review');
     lines.push('');
-    lines.push(`- **Ready to Ship:** ${r.review.readyToShip ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
+    lines.push(`- **Ready to Ship:** ${ready ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
     lines.push('');
     lines.push('| Goal | Status | Actual | Target | Hint |');
     lines.push('| --- | :---: | --- | --- | --- |');
     const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
-      const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
-      const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
-        ? 'N/A (no compression)'
-        : (g.actual ?? '—');
-      lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(gActual)} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(g.hint ?? '')} |`);
+      const gStatus = g.status ?? g.outcome?.toUpperCase() ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
+      const isNA = gStatus === 'NA' || gStatus === 'MISSING' || gStatus === 'INAPPLICABLE';
+      const gActual = (gStatus === 'NA' || gStatus === 'MISSING')
+        ? 'N/A'
+        : ((gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
+          ? 'N/A (no compression)'
+          : (g.actual ?? '—'));
+      const gHint = isNA ? (g.naReason || g.hint || '') : (g.hint ?? '');
+      lines.push(`| \`${_pkEsc(gName)}\` | ${_pkEsc(gStatus)} | ${_pkEsc(gActual)} | ${_pkEsc(g.target ?? '—')} | ${_pkEsc(gHint)} |`);
     }
     lines.push('');
   }
@@ -235,6 +240,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   const metricEntries = Object.entries(metrics);
   if (metricEntries.length > 0) {
     const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
+    const noTipDemand = r.stability && !r.stability.hasHorizontalDemand && r.stability.tippingForceN === 0 && r.stability.cgInsideSupport !== false;
     lines.push('## Engineering Metrics');
     lines.push('');
     lines.push('| Metric | Value |');
@@ -244,6 +250,8 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       let disp;
       if (k === 'minBucklingSF' && Number(v) >= 999 && noCompBuckling) {
         disp = 'N/A (no compression)';
+      } else if (k === 'minTippingSF' && noTipDemand && Number(v) >= 998.5) {
+        disp = 'N/A (no horizontal demand)';
       } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
         label = 'Max deflection';
         disp = fmtDisp(r.fea.summary.maxDisp);
@@ -267,9 +275,11 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     lines.push('| ---: | --- | --- | --- | ---: |');
     r.partsSummary.forEach((p, idx) => {
       const sz = fmtSize3(p.size);
-      const refTag = p.role === 'keepout'
-        ? ' *(keep-out)*'
-        : (p.exportable === false ? ' *(ref)*' : '');
+      const tags = [];
+      if (p.role === 'keepout') tags.push('*(keep-out)*');
+      else if (p.exportable === false) tags.push('*(ref)*');
+      else if (p.printable === false) tags.push('*(non-printable)*');
+      const refTag = tags.length ? ` ${tags.join(' ')}` : '';
       lines.push(`| ${idx + 1} | \`${_pkEsc(p.name)}\`${refTag} | ${_pkEsc(p.material || 'generic')} | ${sz} | ${p.volumeCm3 !== undefined ? Number(p.volumeCm3).toFixed(2) : '—'} |`);
     });
     lines.push('');
@@ -597,8 +607,11 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     }
     if (_pkIsNum(st.minTippingSF)) {
       const sfVal = Number(st.minTippingSF);
-      const sfStr = sfVal >= 998.5 ? '>999' : sfVal.toFixed(2);
-      const tgtStr = _pkIsNum(st.minTippingSFTarget) ? ` (target ≥ ${Number(st.minTippingSFTarget).toFixed(2)})` : '';
+      const noTipDemand = !st.hasHorizontalDemand && st.tippingForceN === 0 && st.cgInsideSupport !== false;
+      const sfStr = (noTipDemand && sfVal >= 998.5)
+        ? 'N/A (no horizontal demand)'
+        : (sfVal >= 998.5 ? '>999' : sfVal.toFixed(2));
+      const tgtStr = (!noTipDemand && _pkIsNum(st.minTippingSFTarget)) ? ` (target ≥ ${Number(st.minTippingSFTarget).toFixed(2)})` : '';
       lines.push(`- **Min Tipping SF:** ${sfStr}${tgtStr}`);
     }
     if (st.governingDirection !== undefined && st.governingDirection !== null) {

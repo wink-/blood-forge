@@ -89,14 +89,14 @@ export const hydraulicCylinderComponent = defineComponent({
   },
   params: {
     bore: { type: 'length', default: '2 in', min: '0.75 in', max: '12 in', label: 'Bore Diameter' },
-    rodDia: { type: 'length', default: '1 in', min: '0.375 in', max: (p) => p.bore * 0.85, label: 'Rod Diameter' },
+    rodDia: { type: 'length', default: '1 in', min: '0.375 in', max: (p) => p.bore * 0.85, maxFormula: 'bore * 0.85', dependsOn: ['bore'], label: 'Rod Diameter' },
     stroke: { type: 'length', default: '12 in', min: '2 in', max: '120 in', label: 'Stroke' },
     pressurePsi: { type: 'number', default: 2500, min: 100, max: 6000, label: 'Working Pressure (PSI)' },
     wallThickness: { type: 'length', default: '0.25 in', min: '0.125 in', max: '1.5 in', label: 'Wall Thickness' },
     pinDia: { type: 'length', default: '0.75 in', min: '0.375 in', max: '4 in', label: 'Pin Diameter' },
     mountA: { type: 'enum', default: 'clevis', options: ['clevis', 'tang'], label: 'Base Mount' },
     mountB: { type: 'enum', default: 'clevis', options: ['clevis', 'tang'], label: 'Rod Mount' },
-    extension: { type: 'length', default: 0, min: 0, max: (p) => p.stroke, label: 'Extension' },
+    extension: { type: 'length', default: 0, min: 0, max: (p) => p.stroke, maxFormula: 'stroke', dependsOn: ['stroke'], label: 'Extension' },
   },
   build(forge, p) {
     const { Solid, CrossSection } = forge;

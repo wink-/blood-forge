@@ -42,13 +42,30 @@ export function packForPrintBed(forge, parts, opts = {}) {
     let chosen = upright;
     let flipped = false;
     let orientation = null;
-    if (autoOrient) {
+    let orientationSource = 'design';
+    const partOrient = s.slicerMeta?.printOrient ?? s.printOrient;
+    if (Array.isArray(partOrient) && partOrient.length >= 3 && partOrient.slice(0, 3).every((v) => Number.isFinite(Number(v)))) {
+      const rx = Number(partOrient[0]);
+      const ry = Number(partOrient[1]);
+      const rz = Number(partOrient[2]);
+      let rotS = s;
+      if (Math.abs(rx) > 1e-6) rotS = rotS.rotateX(rx);
+      if (Math.abs(ry) > 1e-6) rotS = rotS.rotateY(ry);
+      if (Math.abs(rz) > 1e-6) rotS = rotS.rotateZ(rz);
+      chosen = rotS.restOnFloor(0);
+      orientationSource = 'manual_orient';
+      orientation = {
+        tiltDeg: Number(Math.min(180, Math.hypot(rx, rz)).toFixed(2)),
+        manualOrient: [rx, ry, rz],
+      };
+    } else if (autoOrient || partOrient === 'auto') {
       const orient = upright.autoOrient({
         maxOverhangDeg: opts.maxOverhangDeg ?? 45,
         bedYTol: opts.bedYTol ?? 0.35,
       });
       chosen = orient.solid;
       flipped = orient.flipped;
+      orientationSource = 'auto_orient';
       orientation = {
         downDir: orient.downDir,
         tiltDeg: orient.tiltDeg,
@@ -62,7 +79,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
     }
     // Guarantee min.y === 0 regardless of orientation branch.
     chosen = chosen.restOnFloor(0);
-    oriented.push({ solid: chosen, flipped, orientation });
+    oriented.push({ solid: chosen, flipped, orientation, orientationSource });
   }
 
   if (oriented.length === 0) {
@@ -172,6 +189,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
         rotated: Boolean(p.rotated),
         rotDeg: r2(rotDeg),
         flipped: gItem.flipped,
+        orientationSource: gItem.orientationSource || 'design',
         ...(gItem.orientation ? { orientation: gItem.orientation } : {}),
         name: solid.name,
       };
@@ -311,7 +329,7 @@ export function packForPrintBed(forge, parts, opts = {}) {
         list.push(part.withSlicerMeta({ plate: plateNumber }));
       }
       // The 3MF already fixes the orientation, including any bed rotation.
-      return forge.slice(list, { title, ...sliceOpts, autoOrient: false });
+      return forge.slice(list, { title, ...sliceOpts, autoOrient: false, orientationSource: 'print_bed' });
     },
   };
 }

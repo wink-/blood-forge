@@ -10,6 +10,7 @@
   - Discover schemas compactly first: `node bin/blood-forge.mjs builders <kind>` (avoid bare `builders` if terminal output is limited), `design --help`, `catalog`.
   - Design / optimize / export packet: `node bin/blood-forge.mjs design --spec spec.json --optimize goals.json --title "Name" --out-dir ./out --out-name slug --packet`
   - Failed `--optimize` exits `1` (`ok: false`), skips writing deliverable files, and reports `artifactNotes`.
+  - Check `review.readyToShip` on the final export. Local MCP `export_artifacts` returns the review for the actual slice and bed. Use `requireReady: true` or CLI `--require-ready` only when diagnostic writes should be skipped.
   - Written `<slug>.report.json` includes `optimization` and `diff`; `--kerf MM` offsets DXF `CUT` polylines outward by `kerf/2` per side.
 - Local MCP caches the component directory with the build. `patch_design` and `optimize_design` inherit it unless you supply another `projectDir`.
 - When checking a mechanism, inspect `check_interference.ok`. A stroke violation can fail the check even when `interferenceCount` is zero.
@@ -25,5 +26,5 @@
 - Keep zero runtime npm dependencies and zero WASM imports. Sum the gzip-9 sizes of all three shaken WASM files. Warn above the **256 KB soft target** and require **< 500 KB** (1 KB = 1024 bytes). Use `scripts/wasm_budget.mjs` for the shared check.
 - Run sequentially (avoid CPU contention between tests and SwiftShader):
   - `npm run pack` (rebuilds `docs/index.html` and syncs `docs/llms.txt`, `docs/SKILL.md`, `docs/types.d.ts`, `docs/builders.json`)
-  - `npm test` (35 suites)
+  - `npm test` (37 suites)
   - `python3 tests/verify_webgpu.py` (real Dawn WebGPU check)

@@ -2,10 +2,10 @@
 // All private helpers use the `_op` prefix for pack_studio.mjs concatenation safety.
 import { buildDesign, patchSpec } from './builders.mjs';
 import { compileCodemodeScript, diffReports } from './codemode.mjs';
-import { parseLengthMm, parseMassKg, parseForceN } from './units.mjs';
+import { parseLengthMm, parseMassKg, parseForceN, parseDistributedLoadNPerMm, parseMomentNmm } from './units.mjs';
 import { Catalog } from './stiff.mjs';
 import { checkDxfClearance } from './export_dxf.mjs';
-import { appendReportDiagnostic } from './diagnostics.mjs';
+import { ForgeError, appendReportDiagnostic, verificationEvidence } from './diagnostics.mjs';
 
 function _opExpandRange(spec) {
   if (Array.isArray(spec)) return spec;
@@ -47,7 +47,7 @@ function _opExtractMetric(report, objective, evalOpts = {}) {
   if (objective === 'deflection') return Number(report?.fea?.summary?.maxDisp ?? m.maxDeflectionMm ?? Infinity);
   if (objective === 'safetyFactor') return Number(report?.fea?.summary?.minSafetyFactor ?? m.safetyFactor ?? 0);
   if (objective === 'filament') {
-    const ss = _opEnsureSlice(report, evalOpts?.sliceOpts);
+    const ss = _opEnsureSlice(report, evalOpts?.sliceOpts, evalOpts);
     if (Number.isFinite(ss?.massG?.total)) return ss.massG.total;
     return Number(m.estimatedMassG ?? Infinity);
   }
@@ -150,37 +150,52 @@ function _opNormalizeLock(lock) {
   return out;
 }
 
+function _opFmtTarget(v, digits = 3) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return v;
+  return Number(n.toFixed(digits));
+}
+
 function _opValidateGoalSpec(goalSpec) {
   const gs = goalSpec && typeof goalSpec === 'object' ? goalSpec : {};
   for (const k of Object.keys(gs)) {
     if (_opValidGoalTopKeys.has(k)) continue;
     if (_opValidConstraintKeys.has(k) || _opConstraintAliases[k]) {
       const target = _opConstraintAliases[k] || k;
-      throw new Error(`Unknown optimize option "${k}". Put constraint keys inside "goals" or "constraints": { goals: { ${target}: ... } }.`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `Unknown optimize option "${k}". Put constraint keys inside "goals" or "constraints": { goals: { ${target}: ... } }.`, { target: k });
     }
     const sug = _opSuggestKey(k, _opValidGoalTopKeys);
-    throw new Error(`Unknown optimize option "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid options: ${[..._opValidGoalTopKeys].join(', ')}.`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `Unknown optimize option "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid options: ${[..._opValidGoalTopKeys].join(', ')}.`, { target: k, validOptions: [..._opValidGoalTopKeys] });
   }
   if (gs.constraints !== undefined && (typeof gs.constraints !== 'object' || Array.isArray(gs.constraints) || !gs.constraints)) {
-    throw new Error('Optimize option "constraints" must be a plain object.');
+    throw new ForgeError('INPUT_INVALID_PARAM', 'Optimize option "constraints" must be a plain object.');
   }
   if (gs.goals !== undefined && (typeof gs.goals !== 'object' || Array.isArray(gs.goals) || !gs.goals)) {
-    throw new Error('Optimize option "goals" must be a plain object.');
+    throw new ForgeError('INPUT_INVALID_PARAM', 'Optimize option "goals" must be a plain object.');
+  }
+  if (gs.constraints !== undefined && gs.goals !== undefined) {
+    throw new ForgeError('INPUT_INVALID_PARAM', 'Specify either "goals" or "constraints" in an optimize request.');
+  }
+  if (gs.maxEvaluations !== undefined) {
+    const me = Number(gs.maxEvaluations);
+    if (!Number.isInteger(me) || me < 1) {
+      throw new ForgeError('INPUT_INVALID_PARAM', `Optimize option "maxEvaluations" must be an integer >= 1 (got ${JSON.stringify(gs.maxEvaluations)}).`, { target: 'maxEvaluations' });
+    }
   }
   const constraints = gs.constraints || gs.goals || {};
   for (const k of Object.keys(constraints)) {
     if (_opValidConstraintKeys.has(k)) continue;
     const sug = _opSuggestKey(k, _opValidConstraintKeys, _opConstraintAliases);
-    throw new Error(`Unknown optimize constraint "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid constraints: ${[..._opValidConstraintKeys].join(', ')}.`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `Unknown optimize constraint "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid constraints: ${[..._opValidConstraintKeys].join(', ')}.`, { target: k, validOptions: [..._opValidConstraintKeys] });
   }
   if (gs.direction !== undefined && gs.direction !== 'min' && gs.direction !== 'max') {
-    throw new Error(`Invalid optimize direction "${gs.direction}". Valid: min, max.`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `Invalid optimize direction "${gs.direction}". Valid: min, max.`, { target: 'direction', validOptions: ['min', 'max'] });
   }
   const lockList = _opNormalizeLock(gs.lock);
   if (gs.search && typeof gs.search === 'object') {
     for (const k of lockList) {
       if (Object.prototype.hasOwnProperty.call(gs.search, k)) {
-        throw new Error(`Optimize parameter "${k}" cannot appear in both "lock" and "search".`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Optimize parameter "${k}" cannot appear in both "lock" and "search".`, { target: k });
       }
     }
   }
@@ -193,27 +208,32 @@ function _opIsPlainObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
-function _opEnsureSlice(report, sliceOpts = null) {
+function _opEnsureSlice(report, sliceOpts = null, opts = null) {
+  if (opts?.exportSlice !== undefined) return opts.exportSlice;
   const hasCustom = _opIsPlainObject(sliceOpts) && Object.keys(sliceOpts).length > 0;
-  const key = hasCustom ? JSON.stringify(sliceOpts) : '';
+  const resolved = { autoOrient: true, ...(hasCustom ? sliceOpts : {}) };
+  const key = JSON.stringify(resolved);
   const cached = (report?.sliceSummary && typeof report.sliceSummary === 'object')
     ? report.sliceSummary
     : ((report?.slice && typeof report.slice === 'object') ? report.slice : null);
-  if (cached && (!hasCustom || report?._sliceOptsKey === key)) return cached;
+  if (cached && (cached.orientationSource === 'print_bed' || report?._sliceOptsKey === key || (!hasCustom && typeof report?.slice !== 'function' && !report?._sliceOptsKey))) {
+    return cached;
+  }
   if (typeof report?.slice === 'function') {
     try {
-      const ss = report.slice({ autoOrient: true, ...(hasCustom ? sliceOpts : {}) });
+      const ss = report.slice(resolved);
       if (ss && typeof ss === 'object') {
         report.sliceSummary = ss;
-        if (hasCustom) report._sliceOptsKey = key;
+        report._sliceOptsKey = key;
         return ss;
       }
     } catch { /* ignore */ }
   }
-  return cached;
+  return null;
 }
 
 function _opEnsurePrintBed(report, constraints = {}, opts = {}) {
+  if (opts?.exportBed !== undefined) return opts.exportBed;
   const bedW = constraints.bedW ?? opts?.bedOpts?.bedW ?? 250;
   const bedD = constraints.bedD ?? opts?.bedOpts?.bedD ?? 210;
   const hasExplicitBed = constraints.bedW !== undefined || constraints.bedD !== undefined
@@ -238,13 +258,13 @@ function _opEnsurePrintBed(report, constraints = {}, opts = {}) {
       return { fitsSinglePlate: false, platesUsed: Infinity };
     }
   }
-  return report?.printBed || { fitsSinglePlate: Boolean(report?.metrics?.fitsSinglePrintPlate), platesUsed: Infinity };
+  return hasExplicitBed ? null : (report?.printBed || null);
 }
 
 function _opParseGrams(val, label) {
   if (val === undefined || val === null || val === '') return NaN;
   if (typeof val === 'number') {
-    if (!Number.isFinite(val)) throw new Error(`Invalid mass "${val}" for ${label}.`);
+    if (!Number.isFinite(val)) throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass "${val}" for ${label}.`, { target: label });
     return val;
   }
   if (typeof val === 'string') {
@@ -252,29 +272,58 @@ function _opParseGrams(val, label) {
     if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(t)) return Number(t);
     return parseMassKg(t, NaN) * 1000;
   }
-  throw new Error(`Invalid mass "${val}" for ${label}. Use grams or a mass string like "140 g" / "0.3 lb".`);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass ${JSON.stringify(val)} for ${label}. Use grams or a mass string like "140 g" / "0.3 lb".`, { target: label });
 }
 
+const _opBooleanGoals = new Set([
+  'ok', 'zeroInterference', 'zeroUndercuts', 'zeroShallowDraft', 'fitsSinglePrintPlate', 'zeroWarnings', 'zeroThinWalls',
+]);
+
 function _opNormalizeConstraints(raw) {
-  const out = { ...raw };
-  if (out.maxDeflectionMm !== undefined) {
-    out.maxDeflectionMm = parseLengthMm(out.maxDeflectionMm, NaN);
-  }
-  if (out.maxWeightKg !== undefined) {
-    out.maxWeightKg = parseMassKg(out.maxWeightKg, NaN);
-  }
-  if (out.maxMassG !== undefined) {
-    out.maxMassG = _opParseGrams(out.maxMassG, 'maxMassG');
-  }
-  if (out.maxFilamentG !== undefined) {
-    out.maxFilamentG = _opParseGrams(out.maxFilamentG, 'maxFilamentG');
+  const out = {};
+  for (const [key, value] of Object.entries(raw || {})) {
+    const invalid = (example) => {
+      throw new ForgeError('INPUT_INVALID_PARAM', `Invalid goals.${key}. Expected ${example}.`, {
+        target: `goals.${key}`,
+        fix: `Set ${key} to ${example}.`,
+      });
+    };
+    if (_opBooleanGoals.has(key)) {
+      if (typeof value !== 'boolean') invalid('a boolean, e.g. true');
+      out[key] = value;
+    } else if (key === 'tongueWeightRange') {
+      if (!Array.isArray(value) || value.length !== 2 || !Number.isFinite(value[0])
+          || !Number.isFinite(value[1]) || value[0] > value[1]) {
+        invalid('two ordered finite percentages, e.g. [10, 15]');
+      }
+      out[key] = [...value];
+    } else if (key === 'dxfClearance') {
+      if (typeof value !== 'boolean' && (!_opIsPlainObject(value) || !Number.isFinite(value.toolRadius)
+          || value.toolRadius <= 0 || (value.kerf !== undefined && (!Number.isFinite(value.kerf) || value.kerf < 0)))) {
+        invalid('a boolean or cutter dimensions in mm, e.g. { toolRadius: 3, kerf: 0.2 }');
+      }
+      out[key] = value;
+    } else {
+      let n = value;
+      try {
+        if (key === 'maxDeflectionMm' || key === 'bedW' || key === 'bedD') n = parseLengthMm(value, NaN);
+        if (key === 'maxWeightKg') n = parseMassKg(value, NaN);
+        if (key === 'maxMassG' || key === 'maxFilamentG') n = _opParseGrams(value, key);
+      } catch (err) {
+        err.message = `Invalid goals.${key}. ${err.message}`;
+        throw err;
+      }
+      if (!Number.isFinite(n)) invalid('a finite number, e.g. 1');
+      if ((key === 'bedW' || key === 'bedD') && n <= 0) invalid('a positive length, e.g. 250');
+      out[key] = n;
+    }
   }
   return out;
 }
 
 export function validateGoals(rawGoals) {
   if (!_opIsPlainObject(rawGoals)) {
-    throw new Error('Goals must be a plain object.');
+    throw new ForgeError('INPUT_INVALID_PARAM', 'Goals must be a plain object.');
   }
   let flat = rawGoals;
   const hasGoals = Object.prototype.hasOwnProperty.call(rawGoals, 'goals');
@@ -282,313 +331,422 @@ export function validateGoals(rawGoals) {
   if (hasGoals || hasConstraints) {
     for (const tk of Object.keys(rawGoals)) {
       if (tk !== 'goals' && tk !== 'constraints') {
-        throw new Error(`Unknown goal wrapper option "${tk}". Put goal keys inside "goals" or "constraints".`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Unknown goal wrapper option "${tk}". Put goal keys inside "goals" or "constraints".`, { target: tk });
       }
     }
     if (hasGoals && hasConstraints && rawGoals.goals !== undefined && rawGoals.constraints !== undefined) {
-      throw new Error('Goal wrapper cannot specify both "goals" and "constraints".');
+      throw new ForgeError('INPUT_INVALID_PARAM', 'Goal wrapper cannot specify both "goals" and "constraints".');
     }
     const inner = rawGoals.goals !== undefined ? rawGoals.goals : rawGoals.constraints;
     if (!_opIsPlainObject(inner)) {
-      throw new Error('Goal wrapper property "goals"/"constraints" must be a plain object.');
+      throw new ForgeError('INPUT_INVALID_PARAM', 'Goal wrapper property "goals"/"constraints" must be a plain object.');
     }
     flat = inner;
   }
   for (const k of Object.keys(flat)) {
     if (_opValidConstraintKeys.has(k)) continue;
     const sug = _opSuggestKey(k, _opValidConstraintKeys, _opConstraintAliases);
-    throw new Error(`Unknown goal "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid goals: ${[..._opValidConstraintKeys].join(', ')}.`);
+    throw new ForgeError('INPUT_INVALID_PARAM', `Unknown goal "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}. Valid goals: ${[..._opValidConstraintKeys].join(', ')}.`, { target: k, validOptions: [..._opValidConstraintKeys] });
   }
   return _opNormalizeConstraints(flat);
 }
 
-function _opCountPoseIssues(report) {
-  let poseCnt = 0;
-  let strokeCnt = 0;
-  const hasPoseMetric = Number.isFinite(report?.metrics?.poseInterferences);
-  const hasStrokeMetric = Number.isFinite(report?.metrics?.strokeViolationCount);
-  if (hasPoseMetric) poseCnt = Math.max(0, report.metrics.poseInterferences);
-  if (hasStrokeMetric) strokeCnt = Math.max(0, report.metrics.strokeViolationCount);
-  if ((!hasPoseMetric || !hasStrokeMetric) && report?.poseSummary && typeof report.poseSummary === 'object') {
-    let sumPose = 0;
-    let sumStroke = 0;
-    for (const p of Object.values(report.poseSummary)) {
-      if (!p || typeof p !== 'object') continue;
-      const ic = Number.isFinite(p.interferenceCount) ? p.interferenceCount : (Array.isArray(p.interferences) ? p.interferences.length : 0);
-      const sc = Number.isFinite(p.sweepInterferenceCount) ? p.sweepInterferenceCount : (Array.isArray(p.sweepInterferences) ? p.sweepInterferences.length : 0);
-      sumPose += Math.max(0, ic) + Math.max(0, sc);
-      sumStroke += Array.isArray(p.strokeViolations) ? p.strokeViolations.length : 0;
-    }
-    if (!hasPoseMetric) poseCnt = sumPose;
-    if (!hasStrokeMetric) strokeCnt = sumStroke;
-  }
-  const baseCnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;
-  return { baseCnt, poseCnt, strokeCnt, totalCnt: baseCnt + poseCnt + strokeCnt };
-}
-
-function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
-  const constraints = _opNormalizeConstraints(rawConstraints || {});
+function _opCheckConstraints(report, constraints = {}, opts = {}) {
   const checks = [];
-  const add = (name, pass, actual, target, hint = null) => {
+  const slice = () => (opts?.exportSlice !== undefined ? opts.exportSlice : _opEnsureSlice(report, opts?.sliceOpts, opts));
+  const add = (name, pass, actual, target, hint = null, explicitOutcome = null) => {
+    if (explicitOutcome === 'inapplicable') {
+      checks.push({
+        name,
+        pass: true,
+        outcome: 'inapplicable',
+        status: 'INAPPLICABLE',
+        applicable: false,
+        actual: actual ?? null,
+        target,
+        hint: hint || null,
+      });
+      return;
+    }
+    const missing = explicitOutcome === 'missing'
+      || actual == null
+      || (typeof actual === 'number' && !Number.isFinite(actual));
+    if (missing) {
+      const reason = hint || null;
+      checks.push({
+        name,
+        pass: false,
+        outcome: 'missing',
+        status: 'NA',
+        applicable: false,
+        actual: null,
+        target,
+        hint: reason,
+        naReason: reason,
+      });
+      return;
+    }
     const ok = Boolean(pass);
-    checks.push({ name, pass: ok, actual, target, hint: ok ? null : (hint || null) });
+    checks.push({
+      name,
+      pass: ok,
+      outcome: ok ? 'pass' : 'fail',
+      status: ok ? 'PASS' : 'FAIL',
+      applicable: true,
+      actual,
+      target,
+      hint: ok ? null : (hint || null),
+    });
   };
 
-  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
-  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const { blocked, blockers, prohibitedJoints, poseCnt, strokeCnt } = verificationEvidence(report);
   const prohibitedHint = prohibitedJoints.length > 0
     ? `Prohibited joint(s): ${prohibitedJoints.map((j) => `${j.label} (${j.prohibitedReason || j.mode})`).join('; ')}.${Array.isArray(report?.hints) && report.hints.length > 0 ? ` ${report.hints.find((h) => /prohibited|pocket|non-wood|mdf/i.test(h)) || report.hints[0]}` : ''}`
     : null;
 
-  if (constraints.ok !== false) {
+  if (constraints.ok !== false || blocked) {
     add(
       'ok',
-      Boolean(report?.ok),
-      Boolean(report?.ok),
+      report?.ok === true && !blocked,
+      report?.ok === true && !blocked,
       true,
-      prohibitedHint || (Array.isArray(report?.hints) && report.hints.length > 0
+      prohibitedHint || blockers.find((d) => d.fix)?.fix || (Array.isArray(report?.hints) && report.hints.length > 0
         ? `Fix build errors before shipping: ${report.hints[0]}`
         : 'Fix build errors, geometry failures, or interferences in report.warnings before shipping.'),
     );
   }
   if (constraints.minSafetyFactor !== undefined) {
-    const sf = report?.fea?.ok ? report.fea.summary.minSafetyFactor : (report?.metrics?.safetyFactor ?? 0);
+    const sf = report?.fea?.ok ? report.fea.summary?.minSafetyFactor : (report?.feaSummary?.minSafetyFactor ?? report?.metrics?.safetyFactor);
+    const tgt = _opFmtTarget(constraints.minSafetyFactor);
     add(
       'minSafetyFactor',
       sf >= constraints.minSafetyFactor,
-      Number(Number(sf).toFixed(2)),
-      `>= ${constraints.minSafetyFactor}`,
-      `Increase member/wall cross-section, choose a stronger material, or reduce load to achieve SF >= ${constraints.minSafetyFactor}.`,
+      Number.isFinite(sf) ? Number(sf.toFixed(2)) : null,
+      `>= ${tgt}`,
+      Number.isFinite(sf)
+        ? `Increase member/wall cross-section, choose a stronger material, or reduce load to achieve SF >= ${tgt}.`
+        : 'Builder report has no FEA solver output.',
     );
   }
   if (constraints.minBucklingSF !== undefined) {
-    const bsf = report?.fea?.ok ? (report.fea.summary.minBucklingSF ?? 999) : (report?.metrics?.minBucklingSF ?? 0);
+    const bsf = report?.fea?.ok ? report.fea.summary?.minBucklingSF : (report?.feaSummary?.minBucklingSF ?? report?.metrics?.minBucklingSF);
+    const tgt = _opFmtTarget(constraints.minBucklingSF);
     add(
       'minBucklingSF',
       bsf >= constraints.minBucklingSF,
-      Number(Number(bsf).toFixed(2)),
-      `>= ${constraints.minBucklingSF}`,
-      `Increase compression member section stiffness or add bracing to achieve buckling SF >= ${constraints.minBucklingSF}.`,
+      Number.isFinite(bsf) ? Number(bsf.toFixed(2)) : null,
+      `>= ${tgt}`,
+      Number.isFinite(bsf)
+        ? `Increase compression member section stiffness or add bracing to achieve buckling SF >= ${tgt}.`
+        : 'Builder report has no buckling analysis output.',
     );
   }
   if (constraints.minJointSF !== undefined) {
-    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary.minJointSF : (report?.metrics?.minJointSF ?? 0);
+    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary?.minJointSF : report?.metrics?.minJointSF;
+    const tgt = _opFmtTarget(constraints.minJointSF);
     add(
       'minJointSF',
       prohibitedJoints.length === 0 && jsf >= constraints.minJointSF,
-      Number(Number(jsf).toFixed(2)),
-      `>= ${constraints.minJointSF}`,
-      prohibitedHint || `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${constraints.minJointSF}.`,
+      Number.isFinite(jsf) ? Number(jsf.toFixed(2)) : null,
+      `>= ${tgt}`,
+      prohibitedHint || (Number.isFinite(jsf)
+        ? `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${tgt}.`
+        : 'Builder report has no FEA joint check output.'),
     );
   }
   if (constraints.minTippingSF !== undefined) {
-    const tsf = report?.stability?.minTippingSF ?? report?.metrics?.minTippingSF ?? 0;
-    add(
-      'minTippingSF',
-      Number.isFinite(tsf) && tsf >= constraints.minTippingSF,
-      Number.isFinite(tsf) ? Number(tsf.toFixed(2)) : null,
-      `>= ${constraints.minTippingSF}`,
-      `Widen the support base, lower the center of gravity, add ballast, or reduce tipping force to achieve tipping SF >= ${constraints.minTippingSF}.`,
-    );
+    const tgt = _opFmtTarget(constraints.minTippingSF);
+    const st = report?.stability;
+    const noDemand = !st
+      || st.hasHorizontalDemand === false
+      || (Number.isFinite(st.tippingForceN) && st.tippingForceN <= 0);
+    if (noDemand) {
+      add(
+        'minTippingSF',
+        false,
+        null,
+        `>= ${tgt}`,
+        !st
+          ? `Builder "${report?.domain || 'design'}" has no stability solver output; add stability config on an assembly spec.`
+          : 'No horizontal tippingForceN was supplied (tippingForceN <= 0); tipping SF cannot be meaningfully checked against a no-demand sentinel.',
+        'missing',
+      );
+    } else {
+      const tsf = st.minTippingSF ?? report?.metrics?.minTippingSF;
+      add(
+        'minTippingSF',
+        Number.isFinite(tsf) && tsf >= constraints.minTippingSF,
+        Number.isFinite(tsf) ? Number(tsf.toFixed(2)) : null,
+        `>= ${tgt}`,
+        `Widen the support base, lower the center of gravity, add ballast, or reduce tipping force to achieve tipping SF >= ${tgt}.`,
+      );
+    }
   }
   if (constraints.maxDeflectionMm !== undefined) {
-    const d = report?.fea?.ok ? report.fea.summary.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm ?? Infinity);
     const targetDisp = constraints.maxDeflectionMm;
+    const d = report?.fea?.ok ? report.fea.summary?.maxDisp : (report?.feaSummary?.maxDisp ?? report?.metrics?.maxDeflectionMm);
     add(
       'maxDeflectionMm',
       d <= targetDisp,
-      d,
+      Number.isFinite(d) ? d : null,
       `<= ${targetDisp}`,
-      `Use a stiffer/deeper section, reduce span, or add support to keep deflection <= ${targetDisp} mm.`,
+      Number.isFinite(d)
+        ? `Use a stiffer/deeper section, reduce span, or add support to keep deflection <= ${targetDisp} mm.`
+        : 'Builder report has no FEA deflection output.',
     );
   }
   if (Array.isArray(constraints.tongueWeightRange) && constraints.tongueWeightRange.length === 2) {
     const [lo, hi] = constraints.tongueWeightRange;
-    const tw = report?.balance?.tongueWeightPct ?? report?.metrics?.tongueWeightPct ?? NaN;
+    const tw = report?.balance?.tongueWeightPct ?? report?.metrics?.tongueWeightPct;
     add(
       'tongueWeightRange',
       Number.isFinite(tw) && tw >= lo && tw <= hi,
       Number.isFinite(tw) ? Number(tw.toFixed(2)) : null,
       `[${lo}, ${hi}]%`,
-      `Adjust axleOffsetPct or payload position to bring tongue weight within [${lo}, ${hi}]%.`,
+      Number.isFinite(tw)
+        ? `Adjust axleOffsetPct or payload position to bring tongue weight within [${lo}, ${hi}]%.`
+        : 'Builder report has no trailer balance output.',
     );
   }
   if (constraints.maxSheets !== undefined) {
-    const sh = report?.sheetNest?.sheetsUsed ?? report?.metrics?.sheets4x8Needed ?? report?.metrics?.sheetsNeeded ?? Infinity;
-    add(
-      'maxSheets',
-      Number.isFinite(sh) && sh > 0 && sh <= constraints.maxSheets,
-      sh,
-      `<= ${constraints.maxSheets}`,
-      sh === 0
-        ? 'Sheet nest produced 0 sheets (check sheetNest/polyNest item schema — expected rings, outer/polygon, or w/h).'
-        : `Reduce panel sizes, plies, or shelf count (or adjust sheetGap/sheet size) to fit within ${constraints.maxSheets} sheet(s).`,
-    );
+    if (!report?.sheetNest) {
+      add('maxSheets', false, null, `<= ${constraints.maxSheets}`, 'Builder report has no 2D sheetNest output.', 'missing');
+    } else {
+      const sh = report.sheetNest.sheetsUsed ?? report?.metrics?.sheets4x8Needed ?? report?.metrics?.sheetsNeeded;
+      add(
+        'maxSheets',
+        Number.isFinite(sh) && sh > 0 && sh <= constraints.maxSheets,
+        Number.isFinite(sh) ? sh : null,
+        `<= ${constraints.maxSheets}`,
+        !Number.isFinite(sh)
+          ? 'Builder report has no valid sheet count in sheetNest.'
+          : (sh === 0
+            ? 'Sheet nest produced 0 sheets (check sheetNest/polyNest item schema — expected rings, outer/polygon, or w/h).'
+            : `Reduce panel sizes, plies, or shelf count (or adjust sheetGap/sheet size) to fit within ${constraints.maxSheets} sheet(s).`),
+      );
+    }
   }
   if (constraints.maxSticks !== undefined) {
-    const st = report?.cutList?.sticksUsed ?? report?.metrics?.sticksNeeded ?? report?.metrics?.boards8ftNeeded ?? Infinity;
-    add(
-      'maxSticks',
-      Number.isFinite(st) && st > 0 && st <= constraints.maxSticks,
-      st,
-      `<= ${constraints.maxSticks}`,
-      st === 0
-        ? 'Cut-list produced 0 sticks (check cutList.items).'
-        : `Shorten member lengths, adjust layout, or use longer stock to fit within ${constraints.maxSticks} stick(s).`,
-    );
+    if (!report?.cutList) {
+      add('maxSticks', false, null, `<= ${constraints.maxSticks}`, 'Builder report has no 1D cutList output.', 'missing');
+    } else {
+      const st = report.cutList.sticksUsed ?? report?.metrics?.sticksNeeded ?? report?.metrics?.boards8ftNeeded;
+      add(
+        'maxSticks',
+        Number.isFinite(st) && st > 0 && st <= constraints.maxSticks,
+        Number.isFinite(st) ? st : null,
+        `<= ${constraints.maxSticks}`,
+        !Number.isFinite(st)
+          ? 'Builder report has no valid stick count in cutList.'
+          : (st === 0
+            ? 'Cut-list produced 0 sticks (check cutList.items).'
+            : `Shorten member lengths, adjust layout, or use longer stock to fit within ${constraints.maxSticks} stick(s).`),
+      );
+    }
   }
   if (constraints.maxWeightKg !== undefined) {
-    const wt = report?.metrics?.curedWeightKg ?? report?.metrics?.frameMassKg ?? report?.fea?.summary?.totalMassKg ?? report?.metrics?.wetSoilWeightKg ?? Infinity;
+    const tgt = _opFmtTarget(constraints.maxWeightKg);
+    const wt = report?.metrics?.curedWeightKg ?? report?.metrics?.frameMassKg ?? report?.fea?.summary?.totalMassKg ?? report?.metrics?.wetSoilWeightKg;
     add(
       'maxWeightKg',
       wt <= constraints.maxWeightKg,
-      wt,
-      `<= ${constraints.maxWeightKg}`,
-      `Reduce section/wall thickness, switch to a lighter material, or trim dimensions to stay <= ${constraints.maxWeightKg} kg.`,
+      Number.isFinite(wt) ? Number(Number(wt).toFixed(2)) : null,
+      `<= ${tgt}`,
+      Number.isFinite(wt)
+        ? `Reduce section/wall thickness, switch to a lighter material, or trim dimensions to stay <= ${tgt} kg.`
+        : 'Builder report has no weight/mass output.',
     );
   }
   if (constraints.maxMassG !== undefined) {
+    const tgt = _opFmtTarget(constraints.maxMassG);
     const mg = report?.metrics?.estimatedMassG
       ?? (report?.domain === '3d_print' && Number.isFinite(report?.metrics?.volumeCm3)
         ? Number((report.metrics.volumeCm3 * 1.24).toFixed(1))
-        : Infinity);
+        : undefined);
     add(
       'maxMassG',
       mg <= constraints.maxMassG,
-      mg,
-      `<= ${constraints.maxMassG}`,
-      `Reduce wall/floor/lid thickness or part volume to keep estimated mass <= ${constraints.maxMassG} g.`,
+      Number.isFinite(mg) ? mg : null,
+      `<= ${tgt}`,
+      Number.isFinite(mg)
+        ? `Reduce wall/floor/lid thickness or part volume to keep estimated mass <= ${tgt} g.`
+        : 'Builder report has no mass estimate output.',
     );
   }
   if (constraints.maxFilamentG !== undefined) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
-    const fg = Number.isFinite(ss?.massG?.total) ? ss.massG.total : Infinity;
+    const tgt = _opFmtTarget(constraints.maxFilamentG);
+    const ss = slice();
+    const fg = Number.isFinite(ss?.massG?.total) ? ss.massG.total : null;
     add(
       'maxFilamentG',
-      fg <= constraints.maxFilamentG,
-      Number.isFinite(fg) ? Number(fg.toFixed(2)) : null,
-      `<= ${constraints.maxFilamentG}`,
-      `Reduce wall thickness/loops, lower infill, re-orient to reduce supports, or trim dimensions to stay <= ${constraints.maxFilamentG} g filament.`,
+      fg !== null && fg <= constraints.maxFilamentG,
+      fg !== null ? Number(fg.toFixed(2)) : null,
+      `<= ${tgt}`,
+      fg !== null
+        ? `Reduce wall thickness/loops, lower infill, re-orient to reduce supports, or trim dimensions to stay <= ${tgt} g filament.`
+        : 'Slice output unavailable to measure filament mass.',
     );
   }
   if (constraints.zeroInterference) {
-    const { baseCnt, poseCnt, strokeCnt, totalCnt } = _opCountPoseIssues(report);
+    // A disabled preview check is not evidence. Live assemblies can check on demand
+    // without changing the cached build, its warning policy or the agent's spec.
+    const partList = Array.isArray(report?.partsSummary)
+      ? report.partsSummary
+      : (Array.isArray(report?.parts) ? report.parts : null);
+    const count = partList
+      ? partList.filter((p) => String(p?.role || p?.solid?.role || 'part').trim().toLowerCase() !== 'keepout').length
+      : (Number.isFinite(report?.metrics?.partCount) ? report.metrics.partCount : undefined);
+    const single = count === 1;
+    let hits = report?.interferences;
+    if (!single && !hits?.length && report?.interferenceChecked !== true) {
+      hits = report?.measureBaseInterferences?.();
+    }
+    const baseCnt = single ? 0 : (Array.isArray(hits) ? hits.length : undefined);
     const details = [];
     if (baseCnt > 0) details.push(`${baseCnt} base interference(s)`);
     if (poseCnt > 0) details.push(`${poseCnt} pose/sweep collision(s)`);
     if (strokeCnt > 0) details.push(`${strokeCnt} stroke violation(s)`);
-    add(
-      'zeroInterference',
-      totalCnt === 0,
-      totalCnt,
-      0,
-      details.length > 0
-        ? `Eliminate ${details.join(', ')} by adjusting part positions, pivots, travel paths, clearances, or stroke limits.`
-        : 'Adjust part positions, clearances, or cutouts to eliminate all solid interferences.',
-    );
+    if (details.length) {
+      add(
+        'zeroInterference',
+        false,
+        (baseCnt ?? 0) + poseCnt + strokeCnt,
+        0,
+        `Eliminate ${details.join(', ')} by adjusting part positions, pivots, travel paths, clearances, or stroke limits.`,
+      );
+    } else if (single) {
+      add('zeroInterference', true, 0, 0, 'One part has no pairs to check.', 'inapplicable');
+    } else {
+      add('zeroInterference', baseCnt === 0, baseCnt, 0, 'Rebuild with checkInterference: true to verify pairwise clearance.');
+    }
   }
+  const analysis = report?.dfm?.mode === 'mold_draft' ? report.dfm : report?.dfm?.draft;
+  const draft = analysis?.draftPartCount === 0 ? null : analysis;
+  const draftHint = 'Run mold draft analysis with checkDraft: true or use the cast_cement domain with DFM enabled.';
   if (constraints.zeroUndercuts) {
-    const uc = Number(report?.dfm?.undercutTris ?? 0);
+    const uc = draft?.undercutTris;
     add(
       'zeroUndercuts',
       uc === 0,
       uc,
       0,
-      'Remove overhangs or undercuts along the mold pull axis so the cast part releases cleanly.',
+      uc == null
+        ? draftHint
+        : 'Remove overhangs or undercuts along the mold pull axis so the cast part releases cleanly.',
     );
   }
   if (constraints.zeroShallowDraft) {
-    const sd = Number(report?.dfm?.shallowDraftTris ?? 0);
+    const sd = draft?.shallowDraftTris;
     add(
       'zeroShallowDraft',
       sd === 0,
       sd,
       0,
-      'Increase draft angle on steep walls to eliminate shallow draft triangles.',
+      sd == null
+        ? draftHint
+        : 'Increase draft angle on steep walls to eliminate shallow draft triangles.',
     );
   }
   if (constraints.minDraftDeg !== undefined) {
-    const deg = Number(report?.dfm?.minFoundDeg ?? report?.metrics?.appliedDraftDeg ?? 0);
+    const tgt = _opFmtTarget(constraints.minDraftDeg);
+    const deg = draft?.minFoundDeg;
     add(
       'minDraftDeg',
       Number.isFinite(deg) && deg >= constraints.minDraftDeg - 0.01,
       Number.isFinite(deg) ? Number(deg.toFixed(2)) : null,
-      `>= ${constraints.minDraftDeg}`,
-      `Increase draftDeg to at least ${constraints.minDraftDeg} deg for reliable mold release.`,
+      `>= ${tgt}`,
+      deg == null
+        ? draftHint
+        : `Increase draftDeg to at least ${tgt} deg for reliable mold release.`,
     );
   }
   if (constraints.fitsSinglePrintPlate) {
     const pb = _opEnsurePrintBed(report, constraints, opts);
-    const fits = Boolean(pb?.fitsSinglePlate);
+    const fits = pb?.fitsSinglePlate;
     add(
       'fitsSinglePrintPlate',
       fits,
-      fits,
+      typeof fits === 'boolean' ? fits : null,
       true,
-      'Shrink part footprints, split oversized parts, or increase bedW/bedD so all parts fit on one plate.',
+      typeof fits === 'boolean'
+        ? 'Shrink part footprints, split oversized parts, or increase bedW/bedD so all parts fit on one plate.'
+        : 'Print-bed packing output unavailable.',
     );
   }
   if (constraints.zeroThinWalls) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
+    const ss = slice();
     const twc = Number.isFinite(ss?.thinWallLayerCount) ? ss.thinWallLayerCount : null;
     add(
       'zeroThinWalls',
       twc === 0,
       twc,
       0,
-      'Thicken walls, floor, or lid (or reduce nozzle width) to eliminate thin-wall layers.',
+      twc === null
+        ? 'Slice output unavailable to measure thin walls.'
+        : 'Thicken walls, floor, or lid (or reduce nozzle width) to eliminate thin-wall layers.',
     );
   }
   if (constraints.maxPrintTimeMin !== undefined) {
-    const ss = _opEnsureSlice(report, opts?.sliceOpts);
+    const tgt = _opFmtTarget(constraints.maxPrintTimeMin);
+    const ss = slice();
     const tm = Number(ss?.timeMin?.total ?? (typeof ss?.timeMin === 'number' ? ss.timeMin : NaN));
     add(
       'maxPrintTimeMin',
       Number.isFinite(tm) && tm <= constraints.maxPrintTimeMin,
       Number.isFinite(tm) ? Number(tm.toFixed(2)) : null,
-      `<= ${constraints.maxPrintTimeMin}`,
-      `Reduce wall loops, infill, print volume, or support volume (try autoOrient) to keep print time <= ${constraints.maxPrintTimeMin} min.`,
+      `<= ${tgt}`,
+      Number.isFinite(tm)
+        ? `Reduce wall loops, infill, print volume, or support volume (try autoOrient) to keep print time <= ${tgt} min.`
+        : 'Slice output unavailable to measure print time.',
     );
   }
   if (constraints.maxCutWastePct !== undefined) {
-    const cw = Number(report?.cutList?.wastePct ?? report?.metrics?.cutWastePct ?? Infinity);
+    const tgt = _opFmtTarget(constraints.maxCutWastePct);
+    const cw = report?.cutList?.wastePct ?? report?.metrics?.cutWastePct;
     add(
       'maxCutWastePct',
-      cw <= constraints.maxCutWastePct,
+      Number.isFinite(cw) && cw <= constraints.maxCutWastePct,
       Number.isFinite(cw) ? Number(cw.toFixed(2)) : null,
-      `<= ${constraints.maxCutWastePct}%`,
-      `Adjust member lengths or stock lengths to improve linear nesting and keep cut waste <= ${constraints.maxCutWastePct}%.`,
+      `<= ${tgt}%`,
+      Number.isFinite(cw)
+        ? `Adjust member lengths or stock lengths to improve linear nesting and keep cut waste <= ${tgt}%.`
+        : 'Builder report has no 1D cutList output.',
     );
   }
   if (constraints.maxSheetWastePct !== undefined) {
-    const sw = Number(report?.sheetNest?.wastePct ?? report?.metrics?.sheetWastePct ?? Infinity);
+    const tgt = _opFmtTarget(constraints.maxSheetWastePct);
+    const sw = report?.sheetNest?.wastePct ?? report?.metrics?.sheetWastePct;
     add(
       'maxSheetWastePct',
-      sw <= constraints.maxSheetWastePct,
+      Number.isFinite(sw) && sw <= constraints.maxSheetWastePct,
       Number.isFinite(sw) ? Number(sw.toFixed(2)) : null,
-      `<= ${constraints.maxSheetWastePct}%`,
-      `Resize panels, adjust plies/shelves, or tune sheet gap/size to keep sheet waste <= ${constraints.maxSheetWastePct}%.`,
+      `<= ${tgt}%`,
+      Number.isFinite(sw)
+        ? `Resize panels, adjust plies/shelves, or tune sheet gap/size to keep sheet waste <= ${tgt}%.`
+        : 'Builder report has no 2D sheetNest output.',
     );
   }
   if (constraints.maxPlates !== undefined) {
     const pb = _opEnsurePrintBed(report, constraints, opts);
-    const ss = report?.sliceSummary || (report?.slice && typeof report.slice === 'object' ? report.slice : null);
-    const pl = Number.isFinite(pb?.platesUsed) ? pb.platesUsed : (ss?.plates?.length ?? (pb?.fitsSinglePlate ? 1 : Infinity));
+    const pl = pb?.platesUsed ?? (pb?.fitsSinglePlate ? 1 : undefined);
     add(
       'maxPlates',
-      pl <= constraints.maxPlates,
+      Number.isFinite(pl) && pl > 0 && pl <= constraints.maxPlates,
       Number.isFinite(pl) ? pl : null,
       `<= ${constraints.maxPlates}`,
-      `Shrink part footprints, split/re-pack parts, or increase bedW/bedD to fit within ${constraints.maxPlates} print plate(s).`,
+      Number.isFinite(pl)
+        ? `Shrink part footprints, split/re-pack parts, or increase bedW/bedD to fit within ${constraints.maxPlates} print plate(s).`
+        : 'Print-bed packing output unavailable to count plates.',
     );
   }
   // Run dxfClearance before zeroWarnings so emitted clearance warnings turn zeroWarnings red immediately.
   if (constraints.dxfClearance) {
-    const dxfOpts = _opIsPlainObject(constraints.dxfClearance)
-      ? constraints.dxfClearance
-      : (opts?.dxfOpts || {});
-    const clr = checkDxfClearance(report?.sheetNest, dxfOpts);
-    if (!clr.ok && clr.warning && report && typeof report === 'object') {
+    const dxfOpts = { ...(_opIsPlainObject(constraints.dxfClearance) ? constraints.dxfClearance : {}), ...opts?.dxfOpts };
+    const hasNest = Array.isArray(report?.sheetNest?.sheets) && report.sheetNest.sheets.length > 0;
+    const clr = hasNest && Number.isFinite(dxfOpts.toolRadius) && dxfOpts.toolRadius > 0
+      ? checkDxfClearance(report.sheetNest, dxfOpts)
+      : null;
+    if (clr && !clr.ok && clr.warning && report && typeof report === 'object') {
       appendReportDiagnostic(report, 'DFM_DXF_CLEARANCE', {
         actual: clr.clearGapMm ?? undefined,
         expected: clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm` : 'clear',
@@ -596,22 +754,24 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
         fix: 'Increase sheetGap/kerf or reduce toolDiameterMm so nested parts have >= toolDiameter clearance.',
       });
     }
-    add(
-      'dxfClearance',
-      clr.ok,
-      clr.clearGapMm ?? null,
-      clr.toolDiameterMm ? `>= ${clr.toolDiameterMm} mm clear` : 'clear',
-      clr.ok ? null : clr.warning,
-    );
+    if (!clr) {
+      add('dxfClearance', false, null, 'clear', 'Provide a sheet nest and a positive toolRadius in mm.', 'missing');
+    } else if (clr.clearGapMm == null) {
+      add('dxfClearance', true, 'no adjacent parts', 'clear', 'No sheet has two parts.', 'inapplicable');
+    } else {
+      add('dxfClearance', clr.ok, clr.clearGapMm, `>= ${clr.toolDiameterMm} mm clear`, clr.warning);
+    }
   }
   if (constraints.zeroWarnings) {
-    const wc = Array.isArray(report?.warnings) ? report.warnings.length : 0;
+    const wc = Array.isArray(report?.warnings) ? report.warnings.length : null;
     add(
       'zeroWarnings',
       wc === 0,
       wc,
       0,
-      'Resolve advisory/structural warnings reported in report.warnings before shipping.',
+      wc === null
+        ? 'Builder report has no warnings array to verify.'
+        : 'Resolve advisory/structural warnings reported in report.warnings before shipping.',
     );
   }
   return checks;
@@ -619,21 +779,39 @@ function _opCheckConstraints(report, rawConstraints = {}, opts = {}) {
 
 export function evaluateGoals(report, rawGoals, opts = {}) {
   if (rawGoals === null || rawGoals === undefined) {
-    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+    return {
+      goals: {},
+      metAllGoals: report?.ok === true && !verificationEvidence(report).blocked,
+      passedCount: 0,
+      totalCount: 0,
+      failedGoals: [],
+      naGoals: [],
+      checks: [],
+    };
   }
   const goals = validateGoals(rawGoals);
   if (Object.keys(goals).length === 0) {
-    return { goals: {}, metAllGoals: Boolean(report?.ok), passedCount: 0, totalCount: 0, failedGoals: [], checks: [] };
+    return {
+      goals: {},
+      metAllGoals: report?.ok === true && !verificationEvidence(report).blocked,
+      passedCount: 0,
+      totalCount: 0,
+      failedGoals: [],
+      naGoals: [],
+      checks: [],
+    };
   }
   const checks = _opCheckConstraints(report, goals, opts);
   const failedGoals = checks.filter((c) => !c.pass).map((c) => c.name);
-  const passedCount = checks.length - failedGoals.length;
+  const naGoals = checks.filter((c) => c.outcome === 'missing').map((c) => c.name);
+  const passedCount = checks.filter((c) => c.pass).length;
   return {
     goals,
-    metAllGoals: failedGoals.length === 0,
+    metAllGoals: failedGoals.length === 0 && naGoals.length === 0,
     passedCount,
     totalCount: checks.length,
     failedGoals,
+    naGoals,
     checks,
   };
 }
@@ -698,11 +876,8 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     const ev = evaluateGoals(report, rawGoals, opts);
     if (ev.totalCount > 0 || Object.keys(ev.goals).length > 0) goalEval = ev;
   }
-  const { poseCnt: poseInts, strokeCnt: strokeViols } = _opCountPoseIssues(report);
-  const jointsArr = report?.feaJoints?.joints || report?.fea?.joints?.joints || [];
-  const prohibitedJoints = Array.isArray(jointsArr) ? jointsArr.filter((j) => j && j.prohibited) : [];
+  const { poseCnt: poseInts, strokeCnt: strokeViols, prohibitedJoints, blockers: blockerDiags, blocked } = verificationEvidence(report);
   const diags = Array.isArray(report?.diagnostics) ? report.diagnostics : [];
-  const blockerDiags = diags.filter((d) => d && d.severity === 'blocker');
   const blockerCodes = [...new Set(blockerDiags.map((d) => d.code))];
   const diagnosticCounts = diags.length > 0 ? {
     blocker: blockerDiags.length,
@@ -715,8 +890,18 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   }
   if (poseInts > 0) blockers.push(`${poseInts} pose/sweep collision(s)`);
   if (strokeViols > 0) blockers.push(`${strokeViols} linkage stroke violation(s)`);
-  const poseClear = poseInts === 0 && strokeViols === 0;
-  const readyToShip = Boolean(report?.ok) && poseClear && prohibitedJoints.length === 0 && (goalEval ? goalEval.metAllGoals : true);
+  if (goalEval && Array.isArray(goalEval.naGoals) && goalEval.naGoals.length > 0) {
+    blockers.push(`${goalEval.naGoals.length} uncheckable/N/A goal(s): ${goalEval.naGoals.join(', ')}`);
+  }
+  const packingFailed = opts.exportBed?.ok === false;
+  if (packingFailed) {
+    blockers.push('print-bed packing failed');
+  }
+  const sliceFail = (opts.exportSlice !== undefined ? opts.exportSlice : report?.sliceSummary)?.ok === false;
+  if (sliceFail) {
+    blockers.push('slicer check failed (thin walls below nozzle width)');
+  }
+  const readyToShip = report?.ok === true && !blocked && !packingFailed && !sliceFail && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
   const thresholdChanged = [];
@@ -729,12 +914,19 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     for (const c of prevChecks) {
       if (c && typeof c.name === 'string') prevMap.set(c.name, c);
     }
+    const isSkipped = (c) => (
+      c.status === 'NA'
+      || c.status === 'INAPPLICABLE'
+      || c.outcome === 'missing'
+      || c.outcome === 'inapplicable'
+    );
     const passed = [];
     const regressed = [];
     const stillFailing = [];
     for (const c of goalEval.checks) {
-      if (!prevMap.has(c.name)) continue;
+      if (!prevMap.has(c.name) || isSkipped(c)) continue;
       const prevC = prevMap.get(c.name);
+      if (isSkipped(prevC)) continue;
       const was = Boolean(prevC.pass);
       const now = Boolean(c.pass);
       if (prevC.target !== undefined && c.target !== undefined && String(prevC.target) !== String(c.target)) {
@@ -755,7 +947,7 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   const recommendedViews = recommendViews(report);
   const warningCount = Array.isArray(report?.warnings) ? report.warnings.length : 0;
   let nextAction;
-  if (!report?.ok) {
+  if (!report?.ok || blockerDiags.length) {
     const topHint = (
       blockerDiags.find((d) => typeof d.code === 'string' && d.code.startsWith('JOINT_PROHIBITED_') && d.fix)?.fix
       || blockerDiags.find((d) => d.fix)?.fix
@@ -766,6 +958,9 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
       : 'Fix build errors/warnings in report.warnings and rebuild before re-evaluating goals.';
   } else if (!readyToShip) {
     const parts = [];
+    if (packingFailed) parts.push('Repack on a larger bed or split the oversized parts');
+    const missing = goalEval?.checks.find((c) => c.outcome === 'missing');
+    if (missing?.hint) parts.push(missing.hint);
     if (goalEval && goalEval.failedGoals.length > 0) {
       parts.push(`Address failed goal(s) [${goalEval.failedGoals.join(', ')}] via patch or optimize`);
     }
@@ -785,10 +980,11 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     status,
     warningCount,
     goals: goalEval ? goalEval.goals : {},
-    metAllGoals: goalEval ? goalEval.metAllGoals : Boolean(report?.ok),
+    metAllGoals: goalEval ? goalEval.metAllGoals : readyToShip,
     passedGoals: goalEval ? goalEval.passedCount : 0,
     totalGoals: goalEval ? goalEval.totalCount : 0,
     failedGoals: goalEval ? goalEval.failedGoals : [],
+    ...(goalEval && goalEval.naGoals?.length > 0 ? { naGoals: goalEval.naGoals } : {}),
     goalChecks: goalEval ? goalEval.checks : [],
     goalsFlipped,
     thresholdChanged,
@@ -1485,9 +1681,15 @@ function _opScoreWasmFrame(forge, baseSpec, candidates, constraints, objective, 
   for (const ld of (baseSpec.loads || [])) {
     const cname = ld.caseName || 'Default';
     if (!combo[cname] && baseSpec.combo === undefined && baseSpec.combos === undefined) combo[cname] = 1.0;
-    if (ld.kind === 'nodal') fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), cname);
-    else if (ld.kind === 'memberPoint') fm.addMemberPtLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), parseLengthMm(ld.x, 0), cname);
-    else if (ld.kind === 'memberDist') fm.addMemberDistLoad(ld.target, ld.dir, Number(ld.w1 ?? 0), Number(ld.w2 ?? ld.w1 ?? 0), parseLengthMm(ld.x1, 0), ld.x2 ?? null, cname);
+    const ldDir = String(ld.dir || '');
+    const isMom = /^m[xyz]$/i.test(ldDir);
+    if (ld.kind === 'nodal') fm.addNodalLoad(ld.target, ld.dir, isMom ? parseMomentNmm(ld.mag, 0) : parseForceN(ld.mag, 0), cname);
+    else if (ld.kind === 'memberPoint') fm.addMemberPtLoad(ld.target, ld.dir, isMom ? parseMomentNmm(ld.mag, 0) : parseForceN(ld.mag, 0), parseLengthMm(ld.x, 0), cname);
+    else if (ld.kind === 'memberDist') {
+      const w1 = parseDistributedLoadNPerMm(ld.w1, 0);
+      const w2 = ld.w2 !== undefined && ld.w2 !== null ? parseDistributedLoadNPerMm(ld.w2, w1) : w1;
+      fm.addMemberDistLoad(ld.target, ld.dir, w1, w2, parseLengthMm(ld.x1, 0), ld.x2 !== undefined && ld.x2 !== null ? parseLengthMm(ld.x2, 0) : null, cname);
+    }
   }
   const variants = candidates.map((patch) => {
     const sp = patchSpec(baseSpec, patch);

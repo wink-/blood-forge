@@ -176,17 +176,26 @@ function _cmParseBound(name, schema, rawBound, boundKind) {
   return _cmZero(rawBound);
 }
 
-function _cmCheckBounds(name, schema, val, minVal, maxVal) {
+function _cmCheckBounds(name, schema, val, minVal, maxVal, resolved = null) {
   if (val === null) return;
   if (schema.type !== 'length' && schema.type !== 'angle' && schema.type !== 'number' && schema.type !== 'int') {
     return;
   }
+  const formatDepNote = (formula, op) => {
+    if (!formula) return '';
+    const deps = Array.isArray(schema.dependsOn) && resolved
+      ? schema.dependsOn
+          .filter((d) => Object.prototype.hasOwnProperty.call(resolved, d) && resolved[d] !== null && resolved[d] !== undefined)
+          .map((d) => `${d}=${resolved[d]}`)
+      : [];
+    return ` (constraint: ${name} ${op} ${formula}${deps.length ? `; current: ${deps.join(', ')}` : ''})`;
+  };
   const tol = (schema.type === 'length' || schema.type === 'angle') ? _cmEps : 0;
   if (minVal !== null && val < minVal - tol) {
-    throw new Error(`Parameter "${name}" (${val}) is below minimum (${minVal}).`);
+    throw new Error(`Parameter "${name}" (${val}) is below minimum (${minVal})${formatDepNote(schema.minFormula, '>=')}.`);
   }
   if (maxVal !== null && val > maxVal + tol) {
-    throw new Error(`Parameter "${name}" (${val}) exceeds maximum (${maxVal}).`);
+    throw new Error(`Parameter "${name}" (${val}) exceeds maximum (${maxVal})${formatDepNote(schema.maxFormula, '<=')}.`);
   }
 }
 
@@ -216,6 +225,9 @@ function _cmValidateParamSpec(name, raw) {
     default: raw.default,
     min: raw.min,
     max: raw.max,
+    minFormula: _cmOptStr(raw.minFormula),
+    maxFormula: _cmOptStr(raw.maxFormula),
+    dependsOn: Array.isArray(raw.dependsOn) ? raw.dependsOn.map(String) : undefined,
     step: raw.step,
     options: type === 'enum' ? raw.options.slice() : undefined,
     label: _cmOptStr(raw.label),
@@ -235,6 +247,9 @@ function _cmSerializeParamSchema(schema) {
   if (schema.max !== undefined) {
     out.max = typeof schema.max === 'function' ? 'dynamic' : _cmClonePlain(schema.max);
   }
+  if (schema.minFormula) out.minFormula = schema.minFormula;
+  if (schema.maxFormula) out.maxFormula = schema.maxFormula;
+  if (schema.dependsOn && schema.dependsOn.length > 0) out.dependsOn = schema.dependsOn.slice();
   if (schema.step !== undefined) out.step = _cmClonePlain(schema.step);
   if (schema.options) out.options = schema.options.slice();
   if (schema.label) out.label = schema.label;
@@ -700,7 +715,7 @@ export function defineComponent(spec) {
         const maxVal = schema.max !== undefined
           ? _cmParseBound(key, schema, typeof schema.max === 'function' ? schema.max(resolved) : schema.max, 'max')
           : null;
-        _cmCheckBounds(key, schema, resolved[key], minVal, maxVal);
+        _cmCheckBounds(key, schema, resolved[key], minVal, maxVal, resolved);
       }
 
       return Object.freeze(resolved);

@@ -26,12 +26,12 @@ function _bpFmt(n) {
 function _bpExtractPartEntries(input, opts = {}) {
   if (!input) return [];
   let raw;
-  if (opts?.pose) {
-    if (input.poses && !input.poses[opts.pose]) {
-      const avail = Object.keys(input.poses);
+  if (opts?.pose && opts.pose !== 'base' && opts.pose !== 'default') {
+    if (!input.poses || !input.poses[opts.pose]) {
+      const avail = input.poses ? Object.keys(input.poses) : [];
       throw new Error(`Unknown pose "${opts.pose}". Available: ${avail.length ? avail.join(', ') : '(none)'}`);
     }
-    const posed = input.poses?.[opts.pose];
+    const posed = input.poses[opts.pose];
     if (posed?.parts) {
       raw = posed.parts;
     } else if (Array.isArray(posed)) {
@@ -1813,8 +1813,74 @@ function _bpRenderPortsPng(ports, allParts, box, pad, bboxDiag, drawLine, drawTe
   }
 }
 
+function _bpThemePalette(theme) {
+  if (theme === 'light') {
+    return {
+      isLight: true,
+      bg: '#ffffff',
+      bgRgb: [255, 255, 255],
+      panelBg: '#f8fafc',
+      panelBgRgb: [248, 250, 252],
+      border: '#cbd5e1',
+      borderRgb: [203, 213, 225],
+      title: '#0f172a',
+      titleRgb: [15, 23, 42],
+      labelBgRgb: [241, 245, 249],
+      labelTextHex: '#334155',
+      labelTextRgb: [51, 65, 85],
+      footerBg: '#f8fafc',
+      footerBgRgb: [248, 250, 252],
+      footerKey: '#475569',
+      footerKeyRgb: [71, 85, 105],
+      footerVal: '#0f172a',
+      footerValRgb: [15, 23, 42],
+      divider: '#e2e8f0',
+      dividerRgb: [226, 232, 240],
+      statusOk: '#15803d',
+      statusOkRgb: [21, 128, 61],
+      statusWarn: '#b45309',
+      statusWarnRgb: [180, 83, 9],
+      statusErr: '#dc2626',
+      statusErrRgb: [220, 38, 38],
+      legendTextHex: '#334155',
+      legendTextRgb: [51, 65, 85],
+    };
+  }
+  return {
+    isLight: false,
+    bg: '#0b0e14',
+    bgRgb: [11, 14, 20],
+    panelBg: '#0f1520',
+    panelBgRgb: [15, 21, 32],
+    border: '#253145',
+    borderRgb: [37, 49, 69],
+    title: '#f1f5f9',
+    titleRgb: [241, 245, 249],
+    labelBgRgb: [11, 14, 20],
+    labelTextHex: '#94a3b8',
+    labelTextRgb: [148, 163, 184],
+    footerBg: '#101723',
+    footerBgRgb: [16, 23, 35],
+    footerKey: '#7f91aa',
+    footerKeyRgb: [127, 145, 170],
+    footerVal: '#e2e8f0',
+    footerValRgb: [226, 232, 240],
+    divider: '#232f42',
+    dividerRgb: [35, 47, 66],
+    statusOk: '#4ade80',
+    statusOkRgb: [74, 222, 128],
+    statusWarn: '#fbbf24',
+    statusWarnRgb: [251, 191, 36],
+    statusErr: '#f87171',
+    statusErrRgb: [248, 113, 113],
+    legendTextHex: '#cbd5e1',
+    legendTextRgb: [203, 213, 225],
+  };
+}
+
 export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi = null) {
   const r = renderApi || opts.renderApi || getDefaultRenderApi();
+  const pal = _bpThemePalette(opts.theme);
   const rawEntries = _bpExtractPartEntries(input, opts);
   const rawParts = rawEntries.map((e) => e.solid);
   const realRawParts = rawParts.filter((s) => s?.role !== 'keepout');
@@ -1845,7 +1911,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
   const hasOverlapWarn = ok && nInter > 0;
   const reviewNotReady = ok && input?.review && input.review.readyToShip === false;
   const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
-  const statusColor = !ok ? '#f87171' : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? '#fbbf24' : '#4ade80');
+  const statusColor = !ok ? pal.statusErr : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? pal.statusWarn : pal.statusOk);
   const statusLabel = !ok
     ? 'CHECK'
     : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (reviewNotReady ? 'NEEDS CHANGES' : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS')));
@@ -1880,8 +1946,8 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
 
   // Single WASM arena pass across all 4 SVG panels (zero 4x geometry re-marshaling)
   const panelRes = typeof r.rasterPanelsPng === 'function'
-    ? r.rasterPanelsPng(renderParts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays: renderRisks })
-    : boxes.map((box) => r.rasterPanelPng(renderParts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays: renderRisks }));
+    ? r.rasterPanelsPng(renderParts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays: renderRisks, theme: opts.theme })
+    : boxes.map((box) => r.rasterPanelPng(renderParts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays: renderRisks, theme: opts.theme }));
 
   const edgeCache = hasKeepouts ? new Map() : null;
   const realRenderParts = hasKeepouts ? renderParts.filter((s) => s?.role !== 'keepout') : renderParts;
@@ -1953,13 +2019,13 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
 
   const viewSvg = (box, content, dims = '') => `
     <g>
-      <rect x="${_bpFmt(box.x)}" y="${_bpFmt(box.y)}" width="${_bpFmt(box.w)}" height="${_bpFmt(box.h)}" rx="4" fill="#0f1520" stroke="#253145" stroke-width="1"/>
+      <rect x="${_bpFmt(box.x)}" y="${_bpFmt(box.y)}" width="${_bpFmt(box.w)}" height="${_bpFmt(box.h)}" rx="4" fill="${pal.panelBg}" stroke="${pal.border}" stroke-width="1"/>
       <clipPath id="clip_${box.key}"><rect x="${_bpFmt(box.x + 1)}" y="${_bpFmt(box.y + 1)}" width="${_bpFmt(box.w - 2)}" height="${_bpFmt(box.h - 2)}" rx="3"/></clipPath>
       <g clip-path="url(#clip_${box.key})">
         ${content}
         ${dims}
       </g>
-      <text x="${_bpFmt(box.x + 10)}" y="${_bpFmt(box.y + 16)}" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10" font-weight="700" letter-spacing="0.06em">${_bpEscXml(box.label)}</text>
+      <text x="${_bpFmt(box.x + 10)}" y="${_bpFmt(box.y + 16)}" fill="${pal.labelTextHex}" font-family="ui-monospace,monospace" font-size="10" font-weight="700" letter-spacing="0.06em">${_bpEscXml(box.label)}</text>
     </g>`;
 
   const statPairs = [
@@ -1994,10 +2060,20 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     const cx = 14 + i * colW;
     const vLen = String(v).length;
     const valFs = vLen * 7.8 <= availValW ? 13 : Math.max(7.5, Number((availValW / (vLen * 0.62)).toFixed(1)));
-    return `<line x1="${_bpFmt(cx - 2)}" y1="${H - footerH + 8}" x2="${_bpFmt(cx - 2)}" y2="${H - 14}" stroke="#232f42" stroke-width="${i === 0 ? 0 : 1}"/>` +
-      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 26}" fill="#7f91aa" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_bpEscXml(k)}</text>` +
-      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 46}" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="${valFs}" font-weight="700">${_bpEscXml(v)}</text>`;
+    return `<line x1="${_bpFmt(cx - 2)}" y1="${H - footerH + 8}" x2="${_bpFmt(cx - 2)}" y2="${H - 14}" stroke="${pal.divider}" stroke-width="${i === 0 ? 0 : 1}"/>` +
+      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 26}" fill="${pal.footerKey}" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">${_bpEscXml(k)}</text>` +
+      `<text x="${_bpFmt(cx + 8)}" y="${H - footerH + 46}" fill="${pal.footerVal}" font-family="ui-monospace,monospace" font-size="${valFs}" font-weight="700">${_bpEscXml(v)}</text>`;
   }).join('');
+
+  const svgBadgeText = `${domain.toUpperCase()} · ${statusLabel} · ${_bpFmtHeaderUnits(units, denom) + poseTag}`;
+  const svgBadgeW = svgBadgeText.length * 6.8 + 24;
+  const availSvgTitleW = Math.max(120, W - 30 - svgBadgeW);
+  let titleFs = 15;
+  if (title.length * (15 * 0.58) > availSvgTitleW) titleFs = 13;
+  if (title.length * (13 * 0.58) > availSvgTitleW) titleFs = 11;
+  let svgTitle = title;
+  const maxSvgChars = Math.max(8, Math.floor(availSvgTitleW / (titleFs * 0.58)));
+  if (svgTitle.length > maxSvgChars) svgTitle = `${svgTitle.slice(0, Math.max(1, maxSvgChars - 1))}…`;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -2006,15 +2082,15 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
       <path d="M0,1 L6,3 L0,5 Z" fill="#38bdf8"/>
     </marker>
   </defs>
-  <rect width="${W}" height="${H}" fill="#0b0e14"/>
-  <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="#253145"/>
-  <text x="14" y="25" fill="#f1f5f9" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700">${_bpEscXml(title)}</text>
-  <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(domain.toUpperCase())} · ${statusLabel} · ${_bpEscXml(_bpFmtHeaderUnits(units, denom) + poseTag)}</text>
+  <rect width="${W}" height="${H}" fill="${pal.bg}"/>
+  <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" fill="none" stroke="${pal.border}"/>
+  <text x="14" y="25" fill="${pal.title}" font-family="ui-sans-serif,system-ui,sans-serif" font-size="${titleFs}" font-weight="700">${_bpEscXml(svgTitle)}</text>
+  <text x="${W - 16}" y="25" fill="${statusColor}" font-family="ui-monospace,monospace" font-size="11" font-weight="700" text-anchor="end">${_bpEscXml(svgBadgeText)}</text>
   ${viewSvg(boxes[0], panels[0].svg, dimsTop)}
   ${viewSvg(boxes[1], panels[1].svg, isoCalloutsSvg)}
   ${viewSvg(boxes[2], panels[2].svg, dimsFront)}
   ${viewSvg(boxes[3], panels[3].svg, dimsRight)}
-  <rect x="8" y="${H - footerH}" width="${W - 16}" height="${footerH - 8}" rx="4" fill="#101723" stroke="#253145"/>
+  <rect x="8" y="${H - footerH}" width="${W - 16}" height="${footerH - 8}" rx="4" fill="${pal.footerBg}" stroke="${pal.border}"/>
   ${footerCells}
 </svg>`;
 }
@@ -2177,18 +2253,22 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       ops.push(5, Math.round(x), Math.round(y), scale, align, rgb[0], rgb[1], rgb[2], off, len);
     };
 
+    const pal = _bpThemePalette(opts.theme);
     const nWarn = Array.isArray(input?.warnings) ? input.warnings.length : 0;
     const reviewNotReady = ok && input?.review && input.review.readyToShip === false;
     const hasAdvisoryWarn = ok && !hasOverlapWarn && nWarn > 0;
-    const borderCol = [37, 49, 69];
-    const okCol = !ok ? [248, 113, 113] : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? [251, 191, 36] : [74, 222, 128]);
+    const borderCol = pal.borderRgb;
+    const okCol = !ok ? pal.statusErrRgb : ((hasOverlapWarn || reviewNotReady || hasAdvisoryWarn) ? pal.statusWarnRgb : pal.statusOkRgb);
     const statusLabel = !ok
       ? 'CHECK'
       : (hasOverlapWarn ? `CHECK (${nInter} OVERLAP${nInter === 1 ? '' : 'S'})` : (reviewNotReady ? 'NEEDS CHANGES' : (hasAdvisoryWarn ? `PASS (${nWarn} WARN)` : 'PASS')));
+    const rightHdr = `${domain.toUpperCase()} - ${statusLabel} - ${_bpFmtHeaderUnits(units, denom)}${poseTag}`;
+    const availTitleW = Math.max(100, W - 30 - _bpTextWidth(rightHdr, 1) - 16);
+    const titleScale = _bpTextWidth(title, 2) <= availTitleW ? 2 : 1;
     fillRect(0, 0, W, 3, okCol);
     strokeRect(0, 0, W, H, borderCol);
-    drawText(14, 14, title, [241, 245, 249], 2, 0);
-    drawText(W - 16, 17, `${domain.toUpperCase()} - ${statusLabel} - ${_bpFmtHeaderUnits(units, denom)}${poseTag}`, okCol, 1, 2);
+    drawText(14, titleScale === 2 ? 14 : 17, _bpFitText(title, titleScale, availTitleW), pal.titleRgb, titleScale, 0);
+    drawText(W - 16, 17, rightHdr, okCol, 1, 2);
 
     const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
     const edgeCache = hasKeepouts ? new Map() : null;
@@ -2232,39 +2312,39 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         for (const c of items) {
           drawLine(c.ax, c.ay, c.tx, c.ty, [56, 189, 248]);
           fillRect(c.tx - 2, c.ty - 2, 5, 5, [56, 189, 248]);
-          fillRect(c.bx, c.by, c.bw, c.bh, [11, 14, 20]);
+          fillRect(c.bx, c.by, c.bw, c.bh, pal.labelBgRgb);
           strokeRect(c.bx, c.by, c.bw, c.bh, [56, 189, 248]);
-          drawText(c.bx + c.bw * 0.5, c.by + 3, c.label, [226, 232, 240], 1, 1);
+          drawText(c.bx + c.bw * 0.5, c.by + 3, c.label, pal.footerValRgb, 1, 1);
         }
       }
       if (box.legend && hasKeepouts) {
         const kx = box.x + 6;
         const ky = box.y + box.h - 22;
-        fillRect(kx, ky, 68, 16, [11, 14, 20]);
+        fillRect(kx, ky, 68, 16, pal.labelBgRgb);
         strokeRect(kx, ky, 68, 16, borderCol);
         drawLine(kx + 5, ky + 8, kx + 10, ky + 8, [56, 189, 248]);
         drawLine(kx + 13, ky + 8, kx + 18, ky + 8, [56, 189, 248]);
-        drawText(kx + 22, ky + 5, 'KEEPOUT', [125, 211, 252], 1, 0);
+        drawText(kx + 22, ky + 5, 'KEEPOUT', pal.isLight ? [2, 132, 199] : [125, 211, 252], 1, 0);
       }
       if (box.legend && hasPorts) {
         const px = hasKeepouts ? box.x + 78 : box.x + 6;
         const py = box.y + box.h - 22;
-        fillRect(px, py, 58, 16, [11, 14, 20]);
+        fillRect(px, py, 58, 16, pal.labelBgRgb);
         strokeRect(px, py, 58, 16, borderCol);
         drawLine(px + 6, py + 8, px + 14, py + 8, [236, 72, 153]);
         drawLine(px + 10, py + 4, px + 10, py + 12, [236, 72, 153]);
-        drawText(px + 19, py + 5, 'PORTS', [249, 168, 212], 1, 0);
+        drawText(px + 19, py + 5, 'PORTS', pal.isLight ? [190, 24, 93] : [249, 168, 212], 1, 0);
       }
       if (box.legend && colorMode === 0 && box.fea) {
         const rightW = _bpTextWidth(feaLegendRight, 1);
         const boxW = Math.max(162, 124 + rightW);
         const lx = box.x + box.w - boxW - 4;
         const ly = box.y + box.h - 22;
-        fillRect(lx - 6, ly - 5, boxW, 20, [11, 14, 20]);
+        fillRect(lx - 6, ly - 5, boxW, 20, pal.labelBgRgb);
         strokeRect(lx - 6, ly - 5, boxW, 20, borderCol);
-        drawText(lx, ly + 1, '0%', [148, 163, 184], 1, 0);
+        drawText(lx, ly + 1, '0%', pal.labelTextRgb, 1, 0);
         ops.push(6, Math.round(lx + 18), Math.round(ly + 1), 90, 7);
-        drawText(lx + 114, ly + 1, feaLegendRight, [248, 113, 113], 1, 0);
+        drawText(lx + 114, ly + 1, feaLegendRight, pal.statusErrRgb, 1, 0);
       } else if (box.legend && (colorMode === 1 || colorMode === 2 || colorMode === 3)) {
         const isDraft = colorMode === 2;
         const leftLbl = isDraft ? 'DRAFT' : 'SAFE';
@@ -2272,15 +2352,15 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         const boxW = isDraft ? 204 : 186;
         const lx = box.x + box.w - boxW - 4;
         const ly = box.y + box.h - 22;
-        fillRect(lx - 6, ly - 5, boxW, 20, [11, 14, 20]);
+        fillRect(lx - 6, ly - 5, boxW, 20, pal.labelBgRgb);
         strokeRect(lx - 6, ly - 5, boxW, 20, borderCol);
-        drawText(lx, ly + 1, leftLbl, [74, 222, 128], 1, 0);
+        drawText(lx, ly + 1, leftLbl, pal.statusOkRgb, 1, 0);
         const barX = lx + _bpTextWidth(leftLbl, 1) + 6;
         ops.push(9, Math.round(barX), Math.round(ly + 1), 90, 7, isDraft ? 1 : 0);
-        drawText(barX + 96, ly + 1, rightLbl, isDraft ? [224, 36, 199] : [248, 113, 113], 1, 0);
+        drawText(barX + 96, ly + 1, rightLbl, isDraft ? [224, 36, 199] : pal.statusErrRgb, 1, 0);
       }
-      fillRect(box.x + 6, box.y + 5, _bpTextWidth(box.label, 1) + 8, 13, [11, 14, 20]);
-      drawText(box.x + 10, box.y + 8, box.label, [148, 163, 184], 1, 0);
+      fillRect(box.x + 6, box.y + 5, _bpTextWidth(box.label, 1) + 8, 13, pal.labelBgRgb);
+      drawText(box.x + 10, box.y + 8, box.label, pal.labelTextRgb, 1, 0);
     }
     // Compact callout index legend strip above footer for 4-view callout PNGs (avoids overlapping ISO FEA/DFM legend).
     if (multiCallouts && multiCallouts.length > 0) {
@@ -2289,16 +2369,16 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       if (rows.length > 0) {
         const stripH = rows.length * 10 + 6;
         const sy = H - footerH - stripH - 4;
-        fillRect(12, sy, W - 24, stripH, [11, 14, 20]);
+        fillRect(12, sy, W - 24, stripH, pal.labelBgRgb);
         strokeRect(12, sy, W - 24, stripH, borderCol);
         rows.forEach((rt, ri) => {
-          drawText(18, sy + 4 + ri * 10, rt, [203, 213, 225], 1, 0);
+          drawText(18, sy + 4 + ri * 10, rt, pal.legendTextRgb, 1, 0);
         });
       }
     }
 
     // Footer engineering stats table
-    fillRect(8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
+    fillRect(8, H - footerH, W - 16, footerH - 8, pal.footerBgRgb);
     strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
     const cols = _bpStatPairs(input, rawParts, b, totalTris, units, denom);
     const colW = (W - 24) / Math.max(1, cols.length);
@@ -2308,9 +2388,9 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     for (let i = 0; i < cols.length; i++) {
       const [k, v] = cols[i];
       const cx = Math.round(14 + i * colW);
-      if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, [35, 47, 66]);
-      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), [127, 145, 170], 1, 0);
-      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), [226, 232, 240], valScale, 0);
+      if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, pal.dividerRgb);
+      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), pal.footerKeyRgb, 1, 0);
+      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), pal.footerValRgb, valScale, 0);
     }
     return { ops, text };
   };
@@ -2320,6 +2400,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     colorMode,
     partColoring,
     riskArrays: renderRisks,
+    theme: opts.theme,
   });
 }
 
@@ -2595,14 +2676,18 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
       ops.push(5, Math.round(x), Math.round(y), scale, align, rgb[0], rgb[1], rgb[2], off, len);
     };
 
-    const borderCol = [37, 49, 69];
+    const pal = _bpThemePalette(opts.theme);
+    const borderCol = pal.borderRgb;
     const allOk = sideA.status.ok && sideB.status.ok;
-    const topCol = allOk ? [74, 222, 128] : [248, 113, 113];
+    const topCol = allOk ? pal.statusOkRgb : pal.statusErrRgb;
     const topStatus = allOk ? 'CLEAR' : 'CHECK';
+    const rightHdr = `POSE COMPARE - ${topStatus} - ${_bpFmtHeaderUnits(units, denom)}`;
+    const availTitleW = Math.max(100, W - 30 - _bpTextWidth(rightHdr, 1) - 16);
+    const titleScale = _bpTextWidth(title, 2) <= availTitleW ? 2 : 1;
     fillRect(0, 0, W, 3, topCol);
     strokeRect(0, 0, W, H, borderCol);
-    drawText(14, 14, title, [241, 245, 249], 2, 0);
-    drawText(W - 16, 17, `POSE COMPARE - ${topStatus} - ${_bpFmtHeaderUnits(units, denom)}`, topCol, 1, 2);
+    drawText(14, titleScale === 2 ? 14 : 17, _bpFitText(title, titleScale, availTitleW), pal.titleRgb, titleScale, 0);
+    drawText(W - 16, 17, rightHdr, topCol, 1, 2);
 
     const edgeCache = new Map();
     for (let i = 0; i < 2; i++) {
@@ -2615,18 +2700,19 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
 
       const badgeText = `${side.headerTitle} - ${side.status.label}`;
       const badgeW = _bpTextWidth(badgeText, 1) + 10;
-      fillRect(box.x + 6, box.y + 5, badgeW, 14, [11, 14, 20]);
+      const sideCol = side.status.ok ? pal.statusOkRgb : pal.statusErrRgb;
+      fillRect(box.x + 6, box.y + 5, badgeW, 14, pal.labelBgRgb);
       strokeRect(box.x + 6, box.y + 5, badgeW, 14, borderCol);
-      drawText(box.x + 11, box.y + 9, badgeText, side.status.color, 1, 0);
+      drawText(box.x + 11, box.y + 9, badgeText, sideCol, 1, 0);
 
       if (side.keepoutParts.length > 0) {
         const kx = box.x + 6;
         const ky = box.y + box.h - 22;
-        fillRect(kx, ky, 68, 16, [11, 14, 20]);
+        fillRect(kx, ky, 68, 16, pal.labelBgRgb);
         strokeRect(kx, ky, 68, 16, borderCol);
         drawLine(kx + 5, ky + 8, kx + 10, ky + 8, [56, 189, 248]);
         drawLine(kx + 13, ky + 8, kx + 18, ky + 8, [56, 189, 248]);
-        drawText(kx + 22, ky + 5, 'KEEPOUT', [125, 211, 252], 1, 0);
+        drawText(kx + 22, ky + 5, 'KEEPOUT', pal.isLight ? [2, 132, 199] : [125, 211, 252], 1, 0);
       }
     }
 
@@ -2641,7 +2727,7 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
       [`${sideB.shortName} ENV${envUnitTag}`, envValB],
       ['SWEEP / LINKAGES', sweepSummary],
     ];
-    fillRect(8, H - footerH, W - 16, footerH - 8, [16, 23, 35]);
+    fillRect(8, H - footerH, W - 16, footerH - 8, pal.footerBgRgb);
     strokeRect(8, H - footerH, W - 16, footerH - 8, borderCol);
     const colW = (W - 24) / cols.length;
     const maxW = colW - 20;
@@ -2650,12 +2736,12 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
     for (let i = 0; i < cols.length; i++) {
       const [k, v] = cols[i];
       const cx = Math.round(14 + i * colW);
-      if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, [35, 47, 66]);
-      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), [127, 145, 170], 1, 0);
-      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), [226, 232, 240], valScale, 0);
+      if (i > 0) fillRect(cx - 2, H - footerH + 8, 1, footerH - 22, pal.dividerRgb);
+      drawText(cx + 10, H - footerH + 16, _bpFitText(k, 1, maxW), pal.footerKeyRgb, 1, 0);
+      drawText(cx + 10, vy, _bpFitText(v, valScale, maxW), pal.footerValRgb, valScale, 0);
     }
     return { ops, text };
   };
 
-  return r.renderMultiSceneCompositePng(W, H, panels, buildHudOps, edges, 42);
+  return r.renderMultiSceneCompositePng(W, H, panels, buildHudOps, edges, 42, { theme: opts.theme });
 }

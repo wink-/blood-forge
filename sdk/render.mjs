@@ -373,7 +373,8 @@ export function createRenderApi(ex) {
     }
   };
 
-  const _rnBuildProjCfg = (box, pw, ph, dstX, dstY, dstStride, pad, edges, section, colorMode) => {
+  const _rnBuildProjCfg = (box, pw, ph, dstX, dstY, dstStride, pad, edges, section, colorMode, bgRgb = null) => {
+    const bg = Array.isArray(bgRgb) && bgRgb.length === 3 ? bgRgb : [15, 21, 32];
     const cfg = new Float64Array(26);
     cfg.set(box.mat, 0);
     cfg.set(box.dir, 9);
@@ -381,7 +382,7 @@ export function createRenderApi(ex) {
     cfg[16] = dstX; cfg[17] = dstY; cfg[18] = dstStride;
     cfg[19] = pad;
     cfg[20] = edges ? 1.0 : 0.0;
-    cfg[21] = (15 << 16) | (21 << 8) | 32;
+    cfg[21] = (bg[0] << 16) | (bg[1] << 8) | bg[2];
     cfg[22] = section?.enabled ? 1.0 : 0.0;
     cfg[23] = section?.enabled ? Number(section.y) : 0.0;
     cfg[24] = section?.rimBand > 0 ? Number(section.rimBand) : 2.0;
@@ -398,6 +399,7 @@ export function createRenderApi(ex) {
     const colorMode = opts.colorMode || 0;
     const partColoring = Boolean(opts.partColoring);
     const riskArrays = opts.riskArrays || null;
+    const panelBg = opts.panelBg || (opts.theme === 'light' ? [248, 250, 252] : null);
 
     const scene = _rnPackRasterScene(parts, { feaByName, colorMode, partColoring, riskArrays });
     const vIn = a.f64In(scene.flatVerts);
@@ -425,7 +427,7 @@ export function createRenderApi(ex) {
       const { pw, ph } = dims[i];
       _rnUpdateMetaForPanel(scene.partMeta, scene.partColors, Boolean(box.fea) && colorMode === 0 && !partColoring, Boolean(feaByName));
       const mIn = a.f64In(scene.partMeta);
-      const cfg = _rnBuildProjCfg(box, pw, ph, 0, 0, pw, pad, edges, section, colorMode);
+      const cfg = _rnBuildProjCfg(box, pw, ph, 0, 0, pw, pad, edges, section, colorMode, panelBg);
       const cIn = a.f64In(cfg);
       const ok = ex.render_raster_panel(
         vIn.ptr, vIn.len,
@@ -467,6 +469,8 @@ export function createRenderApi(ex) {
     const colorMode = extraOpts.colorMode || 0;
     const partColoring = Boolean(extraOpts.partColoring);
     const riskArrays = extraOpts.riskArrays || null;
+    const isLight = extraOpts?.theme === 'light';
+    const panelBg = extraOpts.panelBg || (isLight ? [248, 250, 252] : null);
 
     const canvasOut = a.u8Out(W * H * 3);
     const enc = new TextEncoder();
@@ -479,8 +483,8 @@ export function createRenderApi(ex) {
       if (!ok) throw new Error('render_canvas_draw failed');
     };
 
-    // 1. Background clear (#0b0e14)
-    runOps([1, 11, 14, 20], '');
+    // 1. Background clear (#0b0e14 dark, #ffffff light)
+    runOps(isLight ? [1, 255, 255, 255] : [1, 11, 14, 20], '');
 
     // 2. Pack scene geometry ONCE inside WASM arena & rasterize every panel straight into canvasOut
     const scene = _rnPackRasterScene(parts, { feaByName, colorMode, partColoring, riskArrays });
@@ -495,7 +499,7 @@ export function createRenderApi(ex) {
       const ph = Math.max(20, Math.round(box.h - 2));
       _rnUpdateMetaForPanel(scene.partMeta, scene.partColors, Boolean(box.fea) && colorMode === 0 && !partColoring, Boolean(feaByName));
       const mIn = a.f64In(scene.partMeta);
-      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pad, edges, section, colorMode);
+      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pad, edges, section, colorMode, panelBg);
       const cIn = a.f64In(cfg);
       const ok = ex.render_raster_panel(
         vIn.ptr, vIn.len,
@@ -525,7 +529,9 @@ export function createRenderApi(ex) {
   });
 
   // Single-arena compositor for side-by-side panels with distinct part sets (e.g. pose compare).
-  const renderMultiSceneCompositePng = (W, H, panels, buildHudOps, edges = true, pad = 42) => withArena(ex, (a) => {
+  const renderMultiSceneCompositePng = (W, H, panels, buildHudOps, edges = true, pad = 42, extraOpts = {}) => withArena(ex, (a) => {
+    const isLight = extraOpts?.theme === 'light';
+    const panelBg = extraOpts?.panelBg || (isLight ? [248, 250, 252] : null);
     const canvasOut = a.u8Out(W * H * 3);
     const enc = new TextEncoder();
 
@@ -537,7 +543,7 @@ export function createRenderApi(ex) {
       if (!ok) throw new Error('render_canvas_draw failed');
     };
 
-    runOps([1, 11, 14, 20], '');
+    runOps(isLight ? [1, 255, 255, 255] : [1, 11, 14, 20], '');
 
     const rectOut = a.f64Out(4);
     const panelRects = [];
@@ -561,7 +567,7 @@ export function createRenderApi(ex) {
       const mIn = a.f64In(scene.partMeta);
       const pw = Math.max(20, Math.round(box.w - 2));
       const ph = Math.max(20, Math.round(box.h - 2));
-      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pPad, pEdges, pSection, pColorMode);
+      const cfg = _rnBuildProjCfg(box, pw, ph, box.x + 1, box.y + 1, W, pPad, pEdges, pSection, pColorMode, panelBg);
       const cIn = a.f64In(cfg);
       const ok = ex.render_raster_panel(
         vIn.ptr, vIn.len,

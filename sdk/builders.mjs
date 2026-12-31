@@ -1,44 +1,68 @@
 // Declarative human-unit physical-world builders + patcher + codemode ejector.
 // All private helpers use the `_bd` prefix for pack_studio.mjs concatenation safety.
-import { parseLengthMm, parseMassKg, parseForceN, parseAngleDeg, formatCompared } from './units.mjs';
+import { parseLengthMm, parseMassKg, parseForceN, parseDistributedLoadNPerMm, parseMomentNmm, parseAngleDeg, formatCompared } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
 import { VERSION } from './version.mjs';
 import { ForgeError, appendReportDiagnostic } from './diagnostics.mjs';
 
 export const BUILDER_SCHEMAS = {
   version: VERSION,
-  unitsNote: 'All lengths accept mm numbers or strings like "60 in", "5\' 6\\"", "3/4 in". Masses accept kg or "3000 lb". Forces accept N or "400 lbf". Angles accept deg or "0.2 rad".',
+  unitsNote: 'Lengths: mm or "60 in", "5\' 6\\"", "3/4 in". Masses: kg or "3000 lb". Forces: N or "400 lbf". Angles: deg or "0.2 rad".',
+  conventions: {
+    axes: 'Right-handed Y-up (+Y) in specs/reports/GLB/poses; STL/3MF auto-convert to Z-up.',
+    printOrient: 'Euler deg [rx,ry,rz] or "auto" (NOT a direction vector).',
+    transforms: 'Order: primitive -> rotate [rx,ry,rz] about local origin (X,Y,Z; box center, cyl/hexNut/revolve start) -> chamfer/fillet/shell -> restOnFloor/placeOnTopOf/align/translate -> booleans.',
+    mount1Port: 'Aligns port normals parallel; pass flip:true for outward-normal "sit on top" mates.',
+    mountTargetObj: '{part,offset?,normal?} defaults to part center, normal [0,1,0]; offset is [dx,dy,dz].',
+    variables: 'vars supports exact "$name" and negated "-$name".',
+    portKinds: ['pin', 'bolt_pattern', 'shaft', 'face', 'pipe', 'generic'],
+    nonPrintable: 'printable:false (or exportable:false) excludes hardware from 3MF/STL/bed/slice.',
+    sheetNestAllowRotate: 'Default true; false locks grain.',
+  },
+  patchOps: {
+    order: 'deep-merge -> updateLoads/updateCutouts -> removes -> adds -> named updates',
+    ops: [
+      'addParts', 'updateParts', 'removeParts',
+      'addComponents', 'updateComponents', 'removeComponents',
+      'addCutouts', 'updateCutouts', 'removeCutoutIndex',
+      'addNodes', 'updateNodes', 'removeNodes',
+      'addMembers', 'updateMembers', 'removeMembers',
+      'addJoints', 'updateJoints', 'removeJoints',
+      'addLoads', 'updateLoads', 'removeLoads',
+    ],
+    notes: 'Unknown keys throw with hint. Assembly FEA ops route to fea.*; cutout ops take {part:...}, [{part,...}], or single wallWithCutouts; *Parts match component aliases; removes fail closed.',
+  },
   builders: {
     enclosure: {
-      description: '3D-printed electronics enclosure with optional wall/top/bottom cutouts (including rounded corners via 3D boolean CSG), screw bosses, recessed/flat lid, mounting ears, print-bed fit check, optional 3D edgeChamfer/edgeFillet, single-manifold boolean-unioned dual-extruder printParts, and strict 0-interference verification.',
+      description: '3D-printed enclosure: cutouts, bosses, lid, ears, bed check, chamfer/fillet, dual-extruder printParts.',
       params: {
         title: { type: 'string', default: 'Electronics Enclosure' },
         length: { type: 'length', default: 110 },
         width: { type: 'length', default: 76 },
-        height: { type: 'length', default: 36, note: 'Body height only; total outer height = height + lidThickness + lidGap.' },
+        height: { type: 'length', default: 36, note: 'Body only; outer H = height + lidThickness + lidGap.' },
         wall: { type: 'length', default: 2.6 },
         floor: { type: 'length', default: 'max(2.4, wall)' },
-        cornerR: { type: 'length', default: 6, note: 'Applied with or without side cutouts via 3D boolean CSG (cornerR=0 uses fast square 4-wall construction).' },
-        edgeChamfer: { type: 'length', default: 0, note: 'Optional 3D edge chamfer (mm) applied to both display and printParts.' },
-        edgeFillet: { type: 'length', default: 0, note: 'Optional 3D edge fillet radius (mm) applied to both display and printParts.' },
+        cornerR: { type: 'length', default: 6, note: '3D CSG fillet (0 = square walls).' },
+        edgeChamfer: { type: 'length', default: 0 },
+        edgeFillet: { type: 'length', default: 0 },
         material: { type: 'MaterialId', default: 'pla' },
-        bodyColor: { type: '[r,g,b] | "#rrggbb"', default: 'material.color', note: 'Optional body color override (0-1 or 0-255 RGB array, or hex string).' },
+        bodyColor: { type: '[r,g,b] | "#rrggbb"', default: 'material.color' },
         lidMaterial: { type: 'MaterialId', default: 'petg' },
-        lidColor: { type: '[r,g,b] | "#rrggbb"', default: 'lidMaterial.color', note: 'Optional lid color override (0-1 or 0-255 RGB array, or hex string).' },
+        lidColor: { type: '[r,g,b] | "#rrggbb"', default: 'lidMaterial.color' },
         lidType: { type: "'recessed' | 'flat' | 'none'", default: 'recessed' },
         lidThickness: { type: 'length', default: 3.0 },
         lidClearance: { type: 'length', default: 0.35 },
         lidGap: { type: 'length', default: 0 },
         mountingEars: { type: 'boolean', default: false },
         earHoleDia: { type: 'length', default: 4.4 },
-        bosses: { type: "'corners' | false | Array<{x,z,h?,insert?}>", default: 'corners', note: 'Default "corners" builds full-height corner standoffs; pass [{x,z,h?,insert?}] for exact PCB patterns (e.g. Pi 5: 58x49, h:5).' },
-        pcbBosses: { type: 'Array<{x,z,h?,screw?,insert?}>', default: [], note: 'Optional internal PCB standoff bosses rendered separately from lid-screw bosses so both corner lid fasteners and PCB standoffs coexist in one enclosure.' },
-        bossGussets: { type: 'boolean', default: false, note: 'When true, ties corner bosses to the nearest inner walls with thin vertical gusset ribs trimmed cleanly against inner walls and below recessed lid lips.' },
+        bosses: { type: "'corners' | false | Array<{x,z,h?,insert?}>", default: 'corners', note: 'Or exact PCB [{x,z,h?,insert?}].' },
+        pcbBosses: { type: 'Array<{x,z,h?,screw?,insert?}>', default: [], note: 'Separate internal PCB standoffs.' },
+        bossGussets: { type: 'boolean', default: false, note: 'Corner boss gusset ribs.' },
         bossScrew: { type: "'M2' | 'M2.5' | 'M3' | 'M4' | 'M5' | 'M6'", default: 'M3' },
-        bossInsert: { type: 'boolean', default: false, note: 'When true, builds brass heat-set insert bosses via Solid.heatSetBoss(bossScrew, h).' },
-        bossMode: { type: "'standoff' | 'lid'", default: 'standoff', note: "'lid' extends bosses flush to lid underside (Y=H), drills aligned top lid clearance holes, and labels BOM as Lid Fasteners." },
-        lidCounterbore: { type: 'boolean', default: false, note: 'When bossMode is "lid" and lidThickness >= 2 mm, cuts screw-head counterbore pockets into top of lid.' },
-        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom', type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop', x, y, w?, h?, r?, len?, width?, rotDeg?, overhangDeg?}>", default: [], note: 'Faces: front=+Z, back=-Z, left=-X, right=+X, top=+Y, bottom=-Y. Side faces: x=0 centered, y=0 at floor top. Top/bottom: (x,y)->(X,Z).' },
+        bossInsert: { type: 'boolean', default: false, note: 'Brass heat-set insert bosses.' },
+        bossMode: { type: "'standoff' | 'lid'", default: 'standoff', note: "'lid' reaches Y=H w/ lid holes." },
+        lidCounterbore: { type: 'boolean', default: false, note: 'Counterbore lid holes (bossMode=lid).' },
+        cutouts: { type: "Array<{face:'front'|'back'|'left'|'right'|'top'|'bottom',type:'rect'|'roundedRect'|'circle'|'slot'|'teardrop',x,y,w?,h?,r?,len?,width?,rotDeg?,overhangDeg?}>", default: [], note: 'front=+Z,back=-Z,left=-X,right=+X,top=+Y,bottom=-Y; side x=0 center, y=0 floor top.' },
         bedW: { type: 'length', default: 250 },
         bedD: { type: 'length', default: 210 },
         strictInterference: { type: 'boolean', default: true },
@@ -60,7 +84,7 @@ export const BUILDER_SCHEMAS = {
       },
     },
     workbench: {
-      description: 'Timber workbench with flush non-overlapping 4x4/2x4 framing, laminated plywood top & corner-notched shelf, 3D FEA (L/360 deflection + racking), optional knee bracing, per-section 1D lumber cut-lists, and real 2D sheet-goods nesting.',
+      description: 'Timber workbench: 4x4/2x4 frame, laminated top/shelf, 3D FEA, cut-lists, 2D sheet nest.',
       params: {
         title: { type: 'string', default: 'Workshop Bench' },
         length: { type: 'length', default: 1524 },
@@ -72,20 +96,20 @@ export const BUILDER_SCHEMAS = {
         plyThickness: { type: 'length', default: 19.05 },
         legSection: { type: 'SectionId', default: 'lumber_4x4' },
         apronSection: { type: 'SectionId', default: 'lumber_2x4' },
-        material: { type: 'MaterialId', default: 'douglas_fir', note: 'Framing wood (default douglas_fir).' },
+        material: { type: 'MaterialId', default: 'douglas_fir' },
         lowerShelf: { type: 'boolean', default: true },
         shelfHeight: { type: 'length', default: 200 },
-        effectiveLengthK: { type: 'number', default: null, note: 'Optional explicit buckling effective length factor K (> 0) applied to upper leg segments L1b..L4b.' },
-        bracing: { type: "'none' | 'knee'", default: 'none', note: "When 'knee', adds 4 diagonal front/back knee braces (FEA + flush mitered solids + cut-list) to clear sway-column warnings." },
+        effectiveLengthK: { type: 'number', default: null, note: 'Buckling K for L1b..L4b.' },
+        bracing: { type: "'none' | 'knee'", default: 'none', note: "'knee' adds 4 diagonal braces." },
         lumberStockLen: { type: 'length', default: 2438 },
         sheetW: { type: 'length', default: 2440 },
         sheetH: { type: 'length', default: 1220 },
         kerf: { type: 'length', default: 3.2 },
-        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
-        sheetGap: { type: 'length', default: null, note: 'Optional CNC spacing between nested sheet panels (overrides nest kerf without changing lumber cut-list kerf).' },
+        endTrim: { type: 'length', default: 0 },
+        sheetGap: { type: 'length', default: null, note: 'Overrides sheet nest kerf.' },
         sheetMargin: { type: 'length', default: 6 },
-        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Live: 1.0, Rack: 1.0 }' },
-        joints: { type: 'Array<JointSpec>', default: '2 leg-apron carriage bolt checks', note: 'Members: L1a..L4b, AF1/AF2, AB1/AB2, AL/AR, CM, SF/SB (SF1..3/SB1..3 knee), SL/SR, KB_*.' },
+        combos: { type: 'Array<{name,factors}> | Record<string,number|Record<string,number>>', default: '{Live:1,Rack:1}' },
+        joints: { type: 'Array<JointSpec>', default: '2 bolt checks', note: 'L1a..L4b,AF1/2,AB1/2,AL/AR,CM,SF/SB,SL/SR,KB_*.' },
         minSafetyFactor: { type: 'number', default: 2.0 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
@@ -95,7 +119,7 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'workbench', length: '5 ft', depth: '24 in', height: '34 in', load: '400 lbf', racking: '100 lbf' },
     },
     trailer: {
-      description: 'Welded HSS steel utility trailer frame with mitered A-frame tongue, payload-scaled running gear, 3D FEA under dynamic road + optional braking/sway loads, real CG & tongue-weight % solver, and per-section 20 ft tube cut-lists.',
+      description: 'Welded HSS steel utility trailer: tongue, running gear, FEA, CG balance, 20 ft cut-list.',
       params: {
         title: { type: 'string', default: 'Welded Trailer FEA' },
         deckLength: { type: 'length', default: 2438 },
@@ -103,22 +127,22 @@ export const BUILDER_SCHEMAS = {
         tongueLength: { type: 'length', default: 1150 },
         axleOffsetPct: { type: 'number', default: 63 },
         payload: { type: 'mass', default: 1134 },
-        frontPayload: { type: 'mass', default: 0, note: 'Optional tongue-mounted cargo mass (e.g. toolbox/propane) included in both FEA and CG/tongue-weight balance.' },
-        frontPayloadX: { type: 'length', default: '-tongueLength * 0.45', note: 'Optional X coordinate of frontPayload (mm; hitch is at -tongueLength, deck front at 0).' },
-        brakeG: { type: 'number', default: 0, note: 'Optional longitudinal braking deceleration in g (adds horizontal FX "Brake" load case/combo to exercise tongue compression buckling).' },
-        swayG: { type: 'number', default: 0, note: 'Optional lateral cornering/sway acceleration in g (adds horizontal FZ "Sway" load case/combo).' },
+        frontPayload: { type: 'mass', default: 0, note: 'Tongue cargo mass.' },
+        frontPayloadX: { type: 'length', default: '-tongueLength * 0.45', note: 'Hitch=-tongueLength, deck front=0.' },
+        brakeG: { type: 'number', default: 0, note: 'Longitudinal FX brake g.' },
+        swayG: { type: 'number', default: 0, note: 'Lateral FZ sway g.' },
         dynFactor: { type: 'number', default: 1.5 },
         railSection: { type: 'SectionId', default: 'rhs_2x3x0120' },
         crossSection: { type: 'SectionId', default: 'shs_2x2x0120' },
         material: { type: 'MaterialId', default: 'steel_a500b' },
-        tireDiameter: { type: 'length', default: '530 (<500 kg) | 650', note: 'Optional tire outer diameter override (mm or length string).' },
-        tireWidth: { type: 'length', default: '145 (<500 kg) | 175', note: 'Optional tire section width override (mm or length string).' },
-        fenders: { type: 'boolean', default: false, note: 'When true, adds non-overlapping 3-panel welded steel fenders + mounting brackets clearing the tires by >= 50 mm vertically and radially.' },
+        tireDiameter: { type: 'length', default: '530 (<500 kg) | 650' },
+        tireWidth: { type: 'length', default: '145 (<500 kg) | 175' },
+        fenders: { type: 'boolean', default: false, note: '3-panel welded fenders.' },
         steelStockLen: { type: 'length', default: 6096 },
         kerf: { type: 'length', default: 3.2 },
-        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
-        combos: { type: 'Array<{name, factors}> | Record<string, number|Record<string, number>>', default: '{ Dead: 1.0, Payload: dynFactor } (adds Brake, Sway, Brake+Sway, Bump_Brake_Sway when brakeG/swayG > 0)' },
-        joints: { type: 'Array<JointSpec>', default: '3 fillet weld checks (tongue_L, tongue_R, cross_0)' },
+        endTrim: { type: 'length', default: 0 },
+        combos: { type: 'Array<{name,factors}> | Record<string,Record<string,number>>', default: '{Dead:1,Payload:dynFactor}' },
+        joints: { type: 'Array<JointSpec>', default: '3 fillet welds' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
@@ -128,28 +152,28 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'trailer', deckLength: '8 ft', deckWidth: '5 ft', payload: '3000 lb', axleOffsetPct: 63 },
     },
     planter: {
-      description: 'Raised lumber planter box with non-overlapping slats, floor ledger cleats, actual 1×4 drainage slats, mitered 45° top cap rails, wet soil gravity + K0 lateral pressure FEA, default #10 SS screw joint checks, and per-section 1D stock cut-lists.',
+      description: 'Raised lumber planter: slats, cleats, drain floor, top cap, wet-soil FEA, cut-list.',
       params: {
         title: { type: 'string', default: 'Cedar Planter Box' },
-        length: { type: 'length', default: 1200, note: 'Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall).' },
-        width: { type: 'length', default: 500, note: 'Frame footprint; mitered top cap overhangs +14 mm/side (+28 mm overall).' },
-        height: { type: 'length', default: 480, note: 'Overall height (top of cap). Omit when using interiorDepth to auto-size height = floorTopY + interiorDepth.' },
-        interiorDepth: { type: 'length', default: null, note: 'Optional planting cavity depth above drainage floor to top rim; when set without height, auto-sizes overall height = floorTopY + interiorDepth.' },
-        soilDepth: { type: 'length', default: null, note: 'Optional wet soil depth for gravity + K0 lateral pressure FEA (defaults to cavity minus ~29 mm below cap). Fails ok=false if exceeding planting cavity.' },
-        legClearance: { type: 'length', default: 40, note: 'Ground clearance below bottom wall slat and floor ledger cleats (set 0 for low-profile ground-contact box).' },
+        length: { type: 'length', default: 1200, note: 'Frame (+28mm w/ cap).' },
+        width: { type: 'length', default: 500, note: 'Frame (+28mm w/ cap).' },
+        height: { type: 'length', default: 480, note: 'Overall; omit if interiorDepth set.' },
+        interiorDepth: { type: 'length', default: null, note: 'Cavity depth above floor.' },
+        soilDepth: { type: 'length', default: null, note: 'Wet soil depth (<= cavity).' },
+        legClearance: { type: 'length', default: 40 },
         material: { type: 'MaterialId', default: 'cedar_western_red' },
-        postMaterial: { type: 'MaterialId', default: 'material', note: 'Optional separate material for corner posts (e.g. "pressure_treated" while slats remain "cedar_western_red").' },
-        postSection: { type: 'SectionId', default: 'lumber_4x4', note: 'Rectangular posts orient wide face along Z when interiorW - 2*postWide >= 40 mm, else flip wide face along X to preserve drainage floor clearance.' },
-        slatSection: { type: 'SectionId', default: 'lumber_1x6', note: 'Auto-selects 2.5" screws (1x) or 3" screws (2x); rips slats to fit height cleanly when needed.' },
-        slatGap: { type: 'length', default: 3, note: 'Vertical gap/reveal between horizontal wall slats (mm; 0 for tight edge-to-edge).' },
-        capSection: { type: 'SectionId | "none"', default: 'lumber_2x4', note: 'Top cap profile (+14 mm/side overhang, +28 mm overall). Pass "none" to omit top cap rails.' },
-        capJoinery: { type: "'miter' | 'butt'", default: 'miter', note: "Use 'butt' for zero-miter 90° circular-saw top cap rails." },
-        drainSection: { type: 'SectionId', default: 'lumber_1x4', note: 'Section used for floor ledger cleats and drainage slats (e.g. "cedar_picket", "lumber_1x2" for narrow boxes).' },
+        postMaterial: { type: 'MaterialId', default: 'material' },
+        postSection: { type: 'SectionId', default: 'lumber_4x4' },
+        slatSection: { type: 'SectionId', default: 'lumber_1x6' },
+        slatGap: { type: 'length', default: 3 },
+        capSection: { type: 'SectionId | "none"', default: 'lumber_2x4' },
+        capJoinery: { type: "'miter' | 'butt'", default: 'miter' },
+        drainSection: { type: 'SectionId', default: 'lumber_1x4' },
         stockLen: { type: 'length', default: 2438 },
         kerf: { type: 'length', default: 3.2 },
-        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
-        endTrimBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section end-trim overrides (e.g. { lumber_2x4: "1 in", cedar_picket: 0 }).' },
-        joints: { type: 'Array<JointSpec>', default: '2 bottom-rail post fastener checks (#10 SS deck screws)' },
+        endTrim: { type: 'length', default: 0 },
+        endTrimBySection: { type: 'Record<string,length>', default: null },
+        joints: { type: 'Array<JointSpec>', default: '2 screw checks' },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
@@ -157,54 +181,58 @@ export const BUILDER_SCHEMAS = {
       example: { kind: 'planter', length: '4 ft', width: '20 in', height: '19 in' },
     },
     fountain: {
-      description: 'Cast-concrete revolved garden fountain basin with optional pedestal tier or elevated birdbath pedestal, 2-part split casting mold (revolved or 3D boolean cavity) with per-part pullAxis, and mold-draft / undercut DFM.',
+      description: 'Cast-concrete fountain basin, optional pedestal, 2-part mold w/ pullAxis & draft DFM.',
       params: {
         title: { type: 'string', default: 'Cement Fountain + Mold' },
         basinRadius: { type: 'length', default: 210 },
         basinHeight: { type: 'length', default: 175 },
         wallThick: { type: 'length', default: 28 },
         draftDeg: { type: 'angle', default: 6 },
-        minDraftDeg: { type: 'angle', default: 3, note: 'Minimum required mold draft angle (deg) for mold_draft DFM check.' },
+        minDraftDeg: { type: 'angle', default: 3 },
         includePedestal: { type: 'boolean', default: true },
-        pedestalMode: { type: "'base' | 'elevated'", default: 'base', note: "Use 'elevated' (or provide pedestalHeight) to place a tapered pedestal from Y=0 to Y=pedestalHeight under the basin." },
-        pedestalHeight: { type: 'length', default: null, note: 'Optional elevated pedestal height; triggers elevated pedestal mode when set.' },
-        pedestalBottomRadius: { type: 'length', default: null, note: 'Optional bottom radius of elevated tapered pedestal.' },
-        pedestalTopRadius: { type: 'length', default: null, note: 'Optional top radius of elevated tapered pedestal.' },
+        pedestalMode: { type: "'base' | 'elevated'", default: 'base' },
+        pedestalHeight: { type: 'length', default: null },
+        pedestalBottomRadius: { type: 'length', default: null },
+        pedestalTopRadius: { type: 'length', default: null },
         includeMold: { type: 'boolean', default: true },
-        moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: "'boolean' subtracts the filled exterior basin contour from a cylindrical flask and splits left/right. Sets per-part pullAxis (±Z revolve, ±X boolean)." },
+        moldMode: { type: "'revolve' | 'boolean'", default: 'revolve', note: 'pullAxis: ±Z revolve, ±X boolean.' },
         moldGap: { type: 'length', default: 70 },
       },
       example: { kind: 'fountain', basinRadius: '8.5 in', basinHeight: '7 in', draftDeg: 6 },
     },
     frame: {
-      description: 'General declarative 3D structural frame with auto-generated watertight beam solids, optional flat or sloped deck plate, FEA solver (incl. dual-axis Ky/Kz buckling), and per-section 1D stock cut-lists with continuousGroups / mergeCollinearCuts and realistic diagonal miter angles.',
+      description: '3D structural frame: beams, optional flat/sloped deck, FEA + Ky/Kz buckling, cut-lists w/ miters.',
       params: {
         title: { type: 'string', default: 'Structural Frame' },
-        domain: { type: 'DomainKind', default: 'auto ("wood_frame" if all member materials are wood, else "steel_frame")' },
-        nodes: { type: 'Record<string, [x, y, z]>', default: {} },
-        supports: { type: "Record<string, 'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
+        domain: { type: 'DomainKind', default: 'auto (wood_frame/steel_frame)' },
+        nodes: { type: 'Record<string,[x,y,z]>', default: {} },
+        supports: { type: "Record<string,'fixed'|'pinned'|'roller_y'|'roller_yz'|boolean[6]>", default: {} },
         material: { type: 'MaterialId', default: 'steel_a500b' },
-        section: { type: 'SectionId | {b, h, t?}', default: 'rhs_2x3x0120' },
-        sections: { type: 'Record<string, {b, h, t?} | SectionProps>', default: null, note: 'Optional named custom rectangular/HSS sections converted via Catalog.sections.customRect(b, h, t).' },
-        members: { type: 'Array<{name, ni, nj, material?, section?, rotationDeg?, releases?, effectiveLengthK?, effectiveLengthKy?, effectiveLengthKz?, miterStart?, miterEnd?}>', default: [], note: 'rotationDeg=0 puts section height h vertical in the XY bending plane; section accepts a Catalog ID, key in sections, or inline {b,h,t?}. effectiveLengthK accepts a number or {k?, ky?, kz?}. Cut-lists use node-to-node centerlines (isCenterline=true) and auto-compute acute diagonal miter angles preferring vertical-coplanar/orthogonal peers within [0, 65] deg.' },
-        continuousGroups: { type: 'string[][]', default: null, note: 'Explicit chains of same-section members merged into single continuous cut items summing lengths with outer end miters.' },
-        mergeCollinearCuts: { type: 'boolean', default: false, note: 'When true, auto-merges collinear (|dot| > 0.999) same-section same-material member chains sharing degree-2 nodes into continuous cut items.' },
-        loads: { type: "Array<{kind:'nodal'|'memberPoint'|'memberDist', target, dir, mag?|w1?, w2?, x?, x1?, x2?, caseName?}>", default: [] },
-        addSelfWeight: { type: 'boolean', default: false, note: 'Applies member gravity distributed loads under caseName "Dead" (or per-member caseName). Include "Dead" in combo/combos factors to activate.' },
-        combo: { type: 'Record<string, number>', default: { Default: 1.0 } },
-        combos: { type: 'Array<{name, factors}> | Record<string, Record<string, number>>', default: null },
-        joints: { type: 'Array<{label?, type?:"weld"|"bolt"|"pin"|"wood_screw"|"lag_bolt"|"pocket_screw"|"pocket_hole", fastener?, stockThickMm?, member, end?:"i"|"j", forces?, legMm?, weldGrade?, fExx?, pattern?:"all_around"|"two_parallel"|"single", connectedMember?, matingWallMm?, b?, h?, length?, diaMm?, count?, shearPlanes?, grade?, fUb?, threadsInShear?, axialInShear?, plateThickMm?, plateFu?, spacingMm?, embedMm?, woodSg?, woodCheck?}>', default: null, note: 'Welds: AWS D1.1 0.6*FEXX. Pins: type:"pin". Wood/pocket: fastener, stockThickMm, NDS withdrawal/Z/prying/15°.' },
+        section: { type: 'SectionId | {b,h,t?}', default: 'rhs_2x3x0120' },
+        sections: { type: 'Record<string,{b,h,t?}|SectionProps>', default: null },
+        members: { type: 'Array<{name,ni,nj,material?,section?,rotationDeg?,releases?,effectiveLengthK?,effectiveLengthKy?,effectiveLengthKz?,miterStart?,miterEnd?}>', default: [], note: 'rot=0: h vertical in XY. K: num or {k,ky,kz}.' },
+        continuousGroups: { type: 'string[][]', default: null },
+        mergeCollinearCuts: { type: 'boolean', default: false },
+        loads: {
+          type: "Array<{kind:'nodal'|'memberPoint'|'memberDist',target,dir,mag?|w1?,w2?,x?,x1?,x2?,caseName?}>",
+          default: [],
+          note: 'Units OK: "lbf/in", "lb/ft", "lbf*in". Ex: {kind:"memberDist",target:"beam",dir:"FY",w1:"-1 lbf/in",w2:"-1 lbf/in"}.',
+        },
+        addSelfWeight: { type: 'boolean', default: false, note: 'caseName "Dead".' },
+        combo: { type: 'Record<string,number>', default: { Default: 1.0 } },
+        combos: { type: 'Array<{name,factors}> | Record<string,Record<string,number>>', default: null },
+        joints: { type: 'Array<{label?,type?:"weld"|"bolt"|"pin"|"wood_screw"|"lag_bolt"|"pocket_screw"|"pocket_hole",fastener?,stockThickMm?,member,end?:"i"|"j",forces?,legMm?,weldGrade?,fExx?,pattern?,connectedMember?,matingWallMm?,b?,h?,length?,diaMm?,count?,shearPlanes?,grade?,fUb?,threadsInShear?,axialInShear?,plateThickMm?,plateFu?,spacingMm?,embedMm?,woodSg?,woodCheck?}>', default: null },
         stockLen: { type: 'length', default: 6096 },
-        stockLenBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section stock length overrides (e.g. { shs_2x2x0188: "4 ft" }).' },
-        deck: { type: '{thickness, material?, xMin?, xMax?, zMin?, zMax?, y?, slopeDeg?, slopeAxis?, pitch?, yFront?, yBack?, yLeft?, yRight?}', default: null, note: 'Optional solid flat or sloped deck plate resting on top of the frame/rafters (computes sloped length dx/cos or dz/cos and rotates via rotateX/rotateZ; sets allowOverlap when explicit y or sloped).' },
+        stockLenBySection: { type: 'Record<string,length>', default: null },
+        deck: { type: "{thickness,material?,xMin?,xMax?,zMin?,zMax?,y?,yRef?:'centerline'|'bottom'|'top',slopeDeg?,slopeAxis?,pitch?,yFront?,yBack?,yLeft?,yRight?}", default: null, note: 'yRef default centerline if y* set; bottom seats underside.' },
         kerf: { type: 'length', default: 3.2 },
-        endTrim: { type: 'length', default: 0, note: 'Total end-trim deducted per stock length before packing.' },
-        endTrimBySection: { type: 'Record<string, length>', default: null, note: 'Optional per-section end-trim overrides.' },
+        endTrim: { type: 'length', default: 0 },
+        endTrimBySection: { type: 'Record<string,length>', default: null },
         minSafetyFactor: { type: 'number', default: 1.5 },
         minBucklingSF: { type: 'number', default: 'minSafetyFactor' },
         minJointSF: { type: 'number', default: 1.0 },
-        maxDeflectionRatio: { type: 'number', default: 180, note: 'Advisory L/180 serviceability guideline; enforced (ok=false) when explicitly provided.' },
-        maxDeflectionMm: { type: 'length', default: null, note: 'Optional explicit deflection hard limit in mm.' },
+        maxDeflectionRatio: { type: 'number', default: 180, note: 'L/180; >3x blocks.' },
+        maxDeflectionMm: { type: 'length', default: null },
       },
       example: {
         kind: 'frame',
@@ -220,62 +248,43 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'General declarative multi-part CAD assembly supporting $vars, sectionGroups, boxes, cylinders, spheres, extrusions (incl. teardrop & pre-extrude CNC dogbones), revolves, wallWithCutouts, beams, hardware/fastener primitives, 3D boolean CSG, chamfer/fillet/shell modifiers, slicer/DFM/explode metadata (pullAxis, printOrient, explodeDir), slicer-native 3MF metadata, placement helpers, named ports, reusable parametric/COTS components (via components[] or parts[] {use}), optional fea/poses (multi-stage & parent-child)/cutList (incl. fromBeams)/sheetNest/polyNest (incl. fromParts)/trailerBalance/stability.',
+      description: 'Multi-part CAD: $vars, 13 shapes, topo-sort, ports/components, FEA, poses, cut/nest, balance/stability.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
-        vars: { type: 'Record<string, any>', default: null, note: 'Optional parametric variables; exact string "$varName" anywhere inside parts/ports/components/fea/cutList/sheetNest/polyNest/poses/stability/trailerBalance is recursively substituted.' },
-        sectionGroups: { type: 'Record<string, SectionId | {b,h,t?}>', default: null, note: 'Named section groups inherited by parts and FEA members specifying sectionGroup. Also automatically swept by optimizeDesign().' },
-        ports: {
-          type: 'Array<{name, origin, axis?, normal?, xHint?, part?, kind?, dia?, thread?, clearLen?, meta?}>',
-          default: [],
-          note: 'Optional named 3D attachment ports registered via asm.addPort(name, spec); origin/dia/clearLen accept mm numbers or length strings.',
-        },
-        components: {
-          type: 'Array<{use, as?, params?, at?, mount?, flip?, spinDeg?, offset?, upHint?, allowFloating?}>',
-          default: [],
-          note: 'Optional registered parametric/COTS component or preset instances placed via asm.addComponent(use, params, opts).',
-        },
-        parts: {
-          type: 'Array<{name, shape, sectionGroup?, ...} | {use, as?, params?, at?, mount?, flip?, spinDeg?, offset?, upHint?, allowFloating?}>',
-          default: [],
-          note: 'Entries with {use: "<componentOrPresetId>", ...} delegate to asm.addComponent(). shape:"extrude" extrudes along +Y and supports dogbone ("dogbone"|"tbone_x"|"tbone_y"|{mode,toolRadius}) + toolRadius applied before extrude. shape:"revolve" requires rings (or profile) as [[r,y],...]. sectionGroup inherits from top-level sectionGroups. Forwarded metadata: pullAxis, printOrient, explodeDir. Order: primitive -> rotate -> chamfer/fillet/shell -> placement -> inline booleans -> slicerMeta.',
-        },
-        fea: {
-          type: '{nodes, supports, material?, section?, sections?, members, loads?, addSelfWeight?, combo?, combos?, joints?, minSafetyFactor?, minBucklingSF?, minJointSF?, maxDeflectionMm?, maxDeflectionRatio?}',
-          default: null,
-          note: 'Optional 3D FEA solved with assembly; members support sectionGroup and effectiveLengthKy/effectiveLengthKz (or effectiveLengthK:{k,ky,kz}). fea.sections defines custom {b,h,t?} profiles.',
-        },
-        poseSweepSteps: { type: 'number', default: 0, note: 'Default pose sweep steps (0..24).' },
-        poses: { type: 'Record<string, PoseCfg>', default: null, note: 'Flat part map or {sweepSteps?, stages?, transforms:{part:{pivot?, rotate?, translate?, tRange?, stage?, stages?, parent?, visible?, hidden?, trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}.' },
-        cutList: {
-          type: '{items?, fromBeams?, stockLen, stockLenBySection?, kerf?, endTrim?, endTrimBySection?}',
-          default: null,
-          note: 'items: Array<number | lengthString | {label?, name?, length|len, qty?|count?, section?, miterStart?, miterEnd?, material?, note?}>. fromBeams:true auto-collects non-keepout shape:"beam" parts routed through _bdOptimizeCutListsBySection.',
-        },
-        sheetNest: {
-          type: '{items, sheetW, sheetH, kerf?, sheetGap?, margin?, allowRotate?}',
-          default: null,
-          note: 'items: Array<{label?, name?, w|width, h|height, qty?|count?, allowRotate?, material?, note?}>. Lengths accept numbers (mm) or unit strings; qty/count must be integer >= 1.',
-        },
-        polyNest: {
-          type: '{items?, fromParts?, qty?, qtyByPart?, sheetW, sheetH, kerf?, sheetGap?, margin?, rotationSteps?, allowHoles?}',
-          default: null,
-          note: 'fromParts: true or part name array extracts 2D profiles via solid.extractProfile2D() (preserving boolean cutouts & dogbones). items accepts rings/outer/polygon/profile [+ holes], crossSection, xy/offsets, or w/h.',
-        },
-        trailerBalance: {
-          type: '{components?|masses?, hitchX, axleX}',
-          default: null,
-          note: 'Declarative axle/hitch CG & tongue-weight solver wired to asm.withTrailerBalance(). masses/components accept {name?, massKg|mass, x} with unit strings.',
-        },
-        stability: {
-          type: '{loads?, tippingForceN?|tippingForce?, heightY?|height?, directions?, minTippingSF?}',
-          default: null,
-          note: 'Declarative CG tipping / stability check wired to asm.withStability(). loads accept {name?, massKg|mass, pos:[x,y,z]}.',
-        },
-        bom: { type: 'Array<{item, qty, note?}>', default: [] },
+        vars: { type: 'Record<string,any>', default: null },
+        sectionGroups: { type: 'Record<string,SectionId|{b,h,t?}>', default: null },
+        ports: { type: 'Array<{name,origin,axis?,normal?,xHint?,part?,kind?,dia?,thread?,clearLen?,meta?}>', default: [] },
+        components: { type: 'Array<{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>', default: [] },
+        parts: { type: 'Array<{name,shape,sectionGroup?,printable?,role?,...}|{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>', default: [], note: 'Topo-sorted on placeOnTopOf/booleans. See assembly.shapes.' },
+        fea: { type: '{nodes,supports,material?,section?,sections?,members,loads?,addSelfWeight?,combo?,combos?,joints?,minSafetyFactor?,minBucklingSF?,minJointSF?,maxDeflectionMm?,maxDeflectionRatio?}', default: null, note: 'Unit loads OK; coincident nodes emit FEA_COINCIDENT_NODES.' },
+        poseSweepSteps: { type: 'number', default: 0 },
+        poses: { type: 'Record<string,PoseCfg>', default: null, note: 'Part map or {sweepSteps?,stages?,transforms:{p:{pivot?,rotate?,translate?,tRange?,stage?,parent?,visible?,hidden?,trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}.' },
+        cutList: { type: '{items?,fromBeams?,stockLen,stockLenBySection?,kerf?,endTrim?,endTrimBySection?}', default: null },
+        sheetNest: { type: '{items,sheetW,sheetH,kerf?,sheetGap?,margin?,allowRotate?}', default: null },
+        polyNest: { type: '{items?,fromParts?,qty?,qtyByPart?,sheetW,sheetH,kerf?,sheetGap?,margin?,rotationSteps?,allowHoles?}', default: null },
+        trailerBalance: { type: '{components?|masses?,hitchX,axleX}', default: null },
+        stability: { type: '{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?}', default: null, note: 'Needs tippingForceN>0 for minTippingSF.' },
+        bom: { type: 'Array<{item,qty,note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
+        interferenceTolMm: { type: 'number', default: 0.15, min: 0 },
+        checkDraft: { type: 'boolean', default: false, note: 'Also measure mold draft alongside overhang.' },
         strictInterference: { type: 'boolean', default: false },
+      },
+      shapes: {
+        box: { params: 'sx|w,sy|h,sz|d,centered?(true)', anchor: 'center (or corner if centered:false)', axis: 'X=w,Y=h,Z=d', example: { name: 'base', shape: 'box', sx: 80, sy: 10, sz: 40, restOnFloor: 0 } },
+        cylinder: { params: 'h|height,r|radius|od|d,rBot?,rTop?,id?,segs?,centered?(false)', anchor: 'bottom center y=0', axis: '+Y', example: { name: 'sleeve', shape: 'cylinder', od: 50, id: 32, height: 40, restOnFloor: 0 } },
+        sphere: { params: 'r|radius|od|d,segs?,stacks?', anchor: 'center', axis: 'isotropic', example: { name: 'knob', shape: 'sphere', d: 24, translate: [0, 12, 0] } },
+        extrude: { params: 'profile(circle|teardrop|roundedRect|pts),rings?,r?,w?,h?,overhangDeg?,segs?,dogbone?,toolRadius?,height|depth', anchor: 'y=0 plane', axis: '+Y; 2D (x,y)->(X,-Z)', example: { name: 'plate', shape: 'extrude', profile: 'roundedRect', w: 60, h: 40, r: 6, height: 8, restOnFloor: 0 } },
+        revolve: { params: 'rings|profile([[r,y],...] units OK),segs?,deg?', anchor: 'r=0 on Y', axis: '+Y lathe', example: { name: 'bowl', shape: 'revolve', rings: [[0, 0], [30, 0], [35, 25], [28, 25], [24, 6], [0, 6]], segs: 32 } },
+        wallWithCutouts: { params: 'w|width,h|height,t|thickness,cutouts:[{type,x,y,w?,h?,r?,len?,width?,rotDeg?,overhangDeg?}]', anchor: 'x centered, y from bottom, Z centered', axis: 'XY plane, thick Z', example: { name: 'wall', shape: 'wallWithCutouts', w: 80, h: 40, t: 4, cutouts: [{ type: 'circle', x: 0, y: 20, r: 6 }] } },
+        counterbore: { params: 'fastener,depth|height|h,headDepth?,extraTop?,extraBot?,segs?', anchor: 'y=0 start', axis: '+Y (tool)', example: { name: 'cb_m5', shape: 'counterbore', fastener: 'm5', depth: 12, toolOnly: true } },
+        countersink: { params: 'fastener,depth|height|h,extraTop?,extraBot?,segs?', anchor: 'y=0 start', axis: '+Y (tool)', example: { name: 'cs_m4', shape: 'countersink', fastener: 'm4', depth: 10, toolOnly: true } },
+        heatSetBoss: { params: 'fastener,height|h|depth,od?,id?,wallThick?,boreDepth?,through?,segs?', anchor: 'y=0 base', axis: '+Y', example: { name: 'boss_m3', shape: 'heatSetBoss', fastener: 'm3', height: 8, restOnFloor: 0 } },
+        hexNutPocket: { params: 'fastener,depth|height|h?,af?,rotDeg?,ceilingConeDeg?,clearanceDia?,blind?', anchor: 'y=0 start', axis: '+Y (tool)', example: { name: 'nut_m3', shape: 'hexNutPocket', fastener: 'm3', depth: 3.2, blind: false, toolOnly: true } },
+        pocketHole: { params: 'fastener,stockThickMm|thickness|t|depth,pilotDia?,boreDia?,pilotLen?,boreLen?,angleDeg?,extraBot?,tilt?,segs?', anchor: 'entry @ origin, 15°', axis: '15° tilt (tool)', example: { name: 'ph_1', shape: 'pocketHole', fastener: 'pocket_screw_coarse', stockThickMm: '3/4 in', toolOnly: true } },
+        beam: { params: 'p0,p1,section?|b|w|width?,h|height?,t|thickness?(0 solid),rotationDeg?', anchor: 'centerline p0->p1', axis: '+X along p1-p0', example: { name: 'rail', shape: 'beam', p0: [0, 0, 0], p1: [500, 0, 0], section: 'shs_1_5x1_5x0120' } },
+        boolean: { params: 'op(union|subtract|intersect),base|a,tools|b', anchor: 'base world coords', axis: 'Y-up (topo-sorted)', example: { name: 'drilled', shape: 'boolean', op: 'subtract', base: 'plate', tools: ['hole_1'] } },
       },
       example: {
         kind: 'assembly',
@@ -296,6 +305,40 @@ function _bdClone(v) {
 
 function _bdNumLen(v, def) {
   return parseLengthMm(v, def);
+}
+
+function _bdPosLen(raw, key, fallback, { maxMm = 50000, nullable = false } = {}) {
+  if (raw === undefined) return fallback;
+  if (raw === null) {
+    if (nullable) return null;
+    throw new ForgeError('INPUT_INVALID_PARAM', `Parameter "${key}" cannot be null.`, { target: key });
+  }
+  const v = parseLengthMm(raw, NaN);
+  if (!Number.isFinite(v) || v <= 0) {
+    throw new ForgeError('INPUT_INVALID_PARAM', `Parameter "${key}" must be > 0 mm (got ${JSON.stringify(raw)}).`, { target: key });
+  }
+  if (v > maxMm) {
+    throw new ForgeError('INPUT_INVALID_PARAM', `Parameter "${key}" (${v.toFixed(1)} mm) exceeds maximum supported bound (${maxMm} mm / ${maxMm / 1000} m). Check units.`, { target: key });
+  }
+  return v;
+}
+
+function _bdAssertArray(raw, key) {
+  if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
+    throw new ForgeError('INPUT_INVALID_PARAM', `Parameter "${key}" must be an array (got ${typeof raw}).`, { target: key });
+  }
+}
+
+function _bdSuggestKey(key, validKeys) {
+  const lk = String(key || '').toLowerCase();
+  let best = null;
+  let bestD = Infinity;
+  for (const vk of validKeys) {
+    const lvk = vk.toLowerCase();
+    const d = _bdLevenshtein(lk, lvk);
+    if (d <= 4 && d < bestD) { bestD = d; best = vk; }
+  }
+  return best;
 }
 
 function _bdRound(n, dp = 2) {
@@ -496,10 +539,11 @@ function _bdWarnUnknownKeys(kind, rawSpec, report) {
     'kind', 'id', 'loadN', 'rackingN', 'payloadKg',
     'addCutouts', 'removeCutoutIndex', 'updateCutouts',
     'addParts', 'removeParts', 'updateParts',
+    'addComponents', 'removeComponents', 'updateComponents',
+    'addNodes', 'updateNodes', 'removeNodes',
     'addMembers', 'removeMembers', 'updateMembers',
     'addJoints', 'removeJoints', 'updateJoints',
     'addLoads', 'removeLoads', 'updateLoads',
-    'removeNodes',
   ]);
   for (const key of Object.keys(rawSpec)) {
     if (allowed.has(key)) continue;
@@ -541,19 +585,202 @@ function _bdAttachHelpers(report, normSpec, forge = null) {
   return report;
 }
 
+function _bdFeaTarget(specObj, createIfMissing = false) {
+  if (String(specObj?.kind || '').toLowerCase() === 'assembly') {
+    if (!_bdIsPlainObj(specObj.fea)) {
+      if (!createIfMissing) return null;
+      specObj.fea = {};
+    }
+    return specObj.fea;
+  }
+  return specObj;
+}
+
+function _bdJointKeyMatches(j, key) {
+  if (!j || typeof j !== 'object') return false;
+  if (j.label !== undefined && String(j.label) === key) return true;
+  if (j.name !== undefined && String(j.name) === key) return true;
+  if (j.member !== undefined && `${j.member}_${j.end || 'i'}` === key) return true;
+  return false;
+}
+
+function _bdJointDisplayKeys(list) {
+  return (Array.isArray(list) ? list : []).map((j, i) => {
+    if (!j || typeof j !== 'object') return String(i);
+    if (j.label) return String(j.label);
+    if (j.name) return String(j.name);
+    if (j.member) return `${j.member}_${j.end || 'i'}`;
+    return String(i);
+  });
+}
+
+function _bdFindUniqueWallPart(parts) {
+  const walls = (Array.isArray(parts) ? parts : []).filter((it) => it && it.shape === 'wallWithCutouts');
+  return walls;
+}
+
+function _bdResolvePartCutoutTarget(out, partName, opName) {
+  const parts = Array.isArray(out.parts) ? out.parts : [];
+  const idx = parts.findIndex((it) => it && it.name === partName);
+  if (idx === -1) {
+    const avail = parts.map((it) => it?.name).filter(Boolean);
+    throw new ForgeError('INPUT_UNKNOWN_PART', `patchSpec: ${opName} references unknown part "${partName}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: partName, validOptions: avail });
+  }
+  return parts[idx];
+}
+
+function _bdApplyIndexedUpdatesStrict(arr, updates, kindLabel) {
+  const entries = [];
+  if (Array.isArray(updates)) {
+    for (const item of updates) {
+      if (!_bdIsPlainObj(item)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update ${kindLabel} array entry must be a plain object with integer "index".`, { target: kindLabel });
+      }
+      const { index: rawIdx, ...rest } = item;
+      entries.push([rawIdx, rest, rawIdx]);
+    }
+  } else if (_bdIsPlainObj(updates)) {
+    for (const [k, v] of Object.entries(updates)) {
+      if (!_bdIsPlainObj(v)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for ${kindLabel} index "${k}" must be a plain object.`, { target: kindLabel });
+      }
+      const parsed = /^(?:0|[1-9]\d*)$/.test(k) ? Number(k) : NaN;
+      const { index: _omitIdx, ...rest } = v;
+      entries.push([parsed, rest, Number.isInteger(parsed) ? parsed : k]);
+    }
+  } else {
+    return { list: arr, count: 0 };
+  }
+  if (entries.length === 0) return { list: arr, count: 0 };
+  const list = Array.isArray(arr) ? arr.slice() : [];
+  let count = 0;
+  for (const [rawIdx, partial, displayIdx] of entries) {
+    const idx = typeof rawIdx === 'number' && Number.isInteger(rawIdx) ? rawIdx : -1;
+    if (idx < 0 || idx >= list.length) {
+      const range = list.length > 0 ? `0..${list.length - 1}` : 'none (empty array)';
+      throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: invalid ${kindLabel} index ${String(displayIdx)} (valid range: ${range}).`, { target: kindLabel });
+    }
+    list[idx] = _bdDeepMerge(list[idx], partial);
+    count++;
+  }
+  return { list, count };
+}
+
+function _bdApplyLoadUpdates(loadsArr, updates) {
+  const list = Array.isArray(loadsArr) ? loadsArr.slice() : [];
+  if (updates === undefined || updates === null) return { list, count: 0 };
+  let count = 0;
+  const matchLoadIdx = (matcher, desc) => {
+    const hits = [];
+    for (let i = 0; i < list.length; i++) {
+      const ld = list[i];
+      if (!ld || typeof ld !== 'object') continue;
+      if (matcher.target !== undefined && ld.target !== matcher.target) continue;
+      if (matcher.caseName !== undefined && ld.caseName !== matcher.caseName) continue;
+      hits.push(i);
+    }
+    if (hits.length === 0) {
+      const avail = list.map((ld, i) => `${i}:${ld?.target ?? '?'}${ld?.caseName ? `[${ld.caseName}]` : ''}`);
+      throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: updateLoads selector ${desc} matched 0 loads. Available loads: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: 'updateLoads', validOptions: avail });
+    }
+    return hits;
+  };
+
+  if (Array.isArray(updates)) {
+    for (const item of updates) {
+      if (!_bdIsPlainObj(item)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: updateLoads array entry must be a plain object.', { target: 'updateLoads' });
+      }
+      if (Object.prototype.hasOwnProperty.call(item, 'index')) {
+        const idx = typeof item.index === 'number' && Number.isInteger(item.index) ? item.index : -1;
+        if (idx < 0 || idx >= list.length) {
+          const range = list.length > 0 ? `0..${list.length - 1}` : 'none (empty array)';
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: invalid load index ${String(item.index)} (valid range: ${range}).`, { target: 'updateLoads' });
+        }
+        const { index: _omit, ...rest } = item;
+        list[idx] = _bdDeepMerge(list[idx], rest);
+        count++;
+      } else if (_bdIsPlainObj(item.match) && (item.match.target !== undefined || item.match.caseName !== undefined)) {
+        const { match, ...rest } = item;
+        const hits = matchLoadIdx(match, JSON.stringify(match));
+        for (const idx of hits) {
+          list[idx] = _bdDeepMerge(list[idx], rest);
+          count++;
+        }
+      } else if (item.target !== undefined) {
+        const matcher = { target: item.target, ...(item.caseName !== undefined ? { caseName: item.caseName } : {}) };
+        const hits = matchLoadIdx(matcher, JSON.stringify(matcher));
+        for (const idx of hits) {
+          list[idx] = _bdDeepMerge(list[idx], item);
+          count++;
+        }
+      } else {
+        throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: invalid load index undefined (expected integer "index", "match: { target, caseName? }", or "target").', { target: 'updateLoads' });
+      }
+    }
+  } else if (_bdIsPlainObj(updates)) {
+    for (const [k, v] of Object.entries(updates)) {
+      if (!_bdIsPlainObj(v)) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for load index "${k}" must be a plain object.`, { target: 'updateLoads' });
+      }
+      const parsed = /^(?:0|[1-9]\d*)$/.test(k) ? Number(k) : NaN;
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed >= list.length) {
+        const range = list.length > 0 ? `0..${list.length - 1}` : 'none (empty array)';
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: invalid load index ${k} (valid range: ${range}).`, { target: 'updateLoads' });
+      }
+      const { index: _omit, ...rest } = v;
+      list[parsed] = _bdDeepMerge(list[parsed], rest);
+      count++;
+    }
+  }
+  return { list, count };
+}
+
 export function patchSpec(baseSpec, patch = {}) {
   const out = _bdClone(baseSpec || {});
   const p = patch && typeof patch === 'object' ? patch : {};
   const specialKeys = new Set([
     'addCutouts', 'removeCutoutIndex', 'updateCutouts',
     'addParts', 'removeParts', 'updateParts',
+    'addComponents', 'removeComponents', 'updateComponents',
+    'addNodes', 'updateNodes', 'removeNodes',
     'addMembers', 'removeMembers', 'updateMembers',
     'addJoints', 'removeJoints', 'updateJoints',
     'addLoads', 'removeLoads', 'updateLoads',
-    'removeNodes',
+  ]);
+  const kind = String(out.kind || '').toLowerCase();
+  const isAssembly = kind === 'assembly';
+  const schemaEntry = BUILDER_SCHEMAS.builders[kind] || null;
+  const validOverrideKeys = new Set([
+    ...Object.keys(schemaEntry?.params || {}),
+    ...Object.keys(out),
+    'kind', 'id', 'loadN', 'rackingN', 'payloadKg',
   ]);
 
-  // Apply order: non-special deep-merge -> updates on existing items -> removes -> adds.
+  // Reject unknown patch keys loudly (including typos like updatePart / updateBom / removeComponent).
+  for (const k of Object.keys(p)) {
+    if (specialKeys.has(k)) continue;
+    const isUnknown = schemaEntry
+      ? !validOverrideKeys.has(k)
+      : /^(add|remove|update)[A-Z]/.test(k);
+    if (isUnknown) {
+      const sug = _bdSuggestKey(k, [...specialKeys, ...validOverrideKeys]);
+      throw new ForgeError(
+        'INPUT_INVALID_PARAM',
+        `patchSpec: unknown patch key "${k}"${sug ? ` (did you mean "${sug}"?)` : ''}.`,
+        { target: k, validOptions: [...specialKeys] },
+      );
+    }
+  }
+
+  const summary = { kind: kind || null, overrides: [], added: {}, updated: {}, removed: {}, totalChanges: 0 };
+  const bump = (bucket, key, n = 1) => {
+    if (!n) return;
+    summary[bucket][key] = (summary[bucket][key] || 0) + n;
+    summary.totalChanges += n;
+  };
+
+  // Step 1: non-special deep-merge overrides.
   for (const [k, v] of Object.entries(p)) {
     if (specialKeys.has(k)) continue;
     if (_bdIsPlainObj(v) && _bdIsPlainObj(out[k])) {
@@ -561,74 +788,530 @@ export function patchSpec(baseSpec, patch = {}) {
     } else {
       out[k] = _bdClone(v);
     }
+    summary.overrides.push(k);
+    summary.totalChanges += 1;
   }
 
-  // Updates on existing items (evaluated before removes/adds so names and indices match baseSpec).
-  if (p.updateCutouts !== undefined && p.updateCutouts !== null) {
-    const next = _bdApplyIndexedUpdates(out.cutouts, p.updateCutouts, 'cutout');
-    if (next !== undefined) out.cutouts = next;
-  }
-  if (p.updateParts !== undefined && p.updateParts !== null) {
-    const next = _bdApplyNamedUpdates(out.parts, p.updateParts, 'name', 'part');
-    if (next !== undefined) out.parts = next;
-  }
-  if (p.updateMembers !== undefined && p.updateMembers !== null) {
-    const next = _bdApplyNamedUpdates(out.members, p.updateMembers, 'name', 'member');
-    if (next !== undefined) out.members = next;
-  }
-  if (p.updateJoints !== undefined && p.updateJoints !== null) {
-    const next = _bdApplyNamedUpdates(out.joints, p.updateJoints, 'label', 'joint');
-    if (next !== undefined) out.joints = next;
-  }
+  // Step 2: indexed updates BEFORE index-shifting removes.
   if (p.updateLoads !== undefined && p.updateLoads !== null) {
-    const next = _bdApplyIndexedUpdates(out.loads, p.updateLoads, 'load');
-    if (next !== undefined) out.loads = next;
+    const feaTarget = _bdFeaTarget(out, false);
+    if (!feaTarget || !Array.isArray(feaTarget.loads)) {
+      throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: updateLoads found no loads array on spec (on assembly specs loads live under fea.loads).', { target: 'updateLoads' });
+    }
+    const upd = _bdApplyLoadUpdates(feaTarget.loads, p.updateLoads);
+    feaTarget.loads = upd.list;
+    bump('updated', 'loads', upd.count);
   }
-
-  // Removes.
-  if (Array.isArray(p.removeCutoutIndex) || typeof p.removeCutoutIndex === 'number') {
-    const rm = new Set(Array.isArray(p.removeCutoutIndex) ? p.removeCutoutIndex : [p.removeCutoutIndex]);
-    out.cutouts = (Array.isArray(out.cutouts) ? out.cutouts : []).filter((_, i) => !rm.has(i));
-  }
-  if (Array.isArray(p.removeParts) && p.removeParts.length > 0) {
-    const rm = new Set(p.removeParts);
-    out.parts = (Array.isArray(out.parts) ? out.parts : []).filter((item) => !rm.has(item?.name));
-  }
-  if (Array.isArray(p.removeMembers) && p.removeMembers.length > 0 && Array.isArray(out.members)) {
-    const rm = new Set(p.removeMembers);
-    out.members = out.members.filter((item) => !rm.has(item?.name));
-  }
-  if (Array.isArray(p.removeJoints) && p.removeJoints.length > 0 && Array.isArray(out.joints)) {
-    const rm = new Set(p.removeJoints);
-    out.joints = out.joints.filter((item) => !rm.has(item?.label));
-  }
-  if (Array.isArray(p.removeLoads) && p.removeLoads.length > 0 && Array.isArray(out.loads)) {
-    const rm = new Set(p.removeLoads);
-    out.loads = out.loads.filter((_, i) => !rm.has(i));
-  }
-  if (Array.isArray(p.removeNodes) && p.removeNodes.length > 0) {
-    for (const nodeName of p.removeNodes) {
-      if (_bdIsPlainObj(out.nodes)) delete out.nodes[nodeName];
-      if (_bdIsPlainObj(out.supports)) delete out.supports[nodeName];
+  if (p.updateCutouts !== undefined && p.updateCutouts !== null) {
+    if (isAssembly) {
+      if (_bdIsPlainObj(p.updateCutouts)) {
+        const keys = Object.keys(p.updateCutouts);
+        const allDigits = keys.length > 0 && keys.every((k) => /^(?:0|[1-9]\d*)$/.test(k));
+        if (allDigits) {
+          const walls = _bdFindUniqueWallPart(out.parts);
+          if (walls.length !== 1) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: updateCutouts index map on assembly requires exactly 1 wallWithCutouts part (found ${walls.length}). Pass { "<partName>": { 0: { ... } } } instead.`, { target: 'updateCutouts' });
+          }
+          const upd = _bdApplyIndexedUpdatesStrict(walls[0].cutouts, p.updateCutouts, `cutout on "${walls[0].name}"`);
+          walls[0].cutouts = upd.list;
+          bump('updated', 'cutouts', upd.count);
+        } else {
+          for (const [partName, subUpd] of Object.entries(p.updateCutouts)) {
+            const part = _bdResolvePartCutoutTarget(out, partName, 'updateCutouts');
+            const upd = _bdApplyIndexedUpdatesStrict(part.cutouts, subUpd, `cutout on "${partName}"`);
+            part.cutouts = upd.list;
+            bump('updated', 'cutouts', upd.count);
+          }
+        }
+      } else if (Array.isArray(p.updateCutouts)) {
+        const hasPartField = p.updateCutouts.some((it) => _bdIsPlainObj(it) && it.part !== undefined);
+        if (hasPartField) {
+          for (const item of p.updateCutouts) {
+            if (!_bdIsPlainObj(item) || typeof item.part !== 'string') {
+              throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: updateCutouts array entry on assembly must include "part" and "index".', { target: 'updateCutouts' });
+            }
+            const { part: partName, index: rawIdx, ...rest } = item;
+            const part = _bdResolvePartCutoutTarget(out, partName, 'updateCutouts');
+            const upd = _bdApplyIndexedUpdatesStrict(part.cutouts, [{ index: rawIdx, ...rest }], `cutout on "${partName}"`);
+            part.cutouts = upd.list;
+            bump('updated', 'cutouts', upd.count);
+          }
+        } else {
+          const walls = _bdFindUniqueWallPart(out.parts);
+          if (walls.length !== 1) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: updateCutouts on assembly requires "part" on entries or exactly 1 wallWithCutouts part (found ${walls.length}).`, { target: 'updateCutouts' });
+          }
+          const upd = _bdApplyIndexedUpdatesStrict(walls[0].cutouts, p.updateCutouts, `cutout on "${walls[0].name}"`);
+          walls[0].cutouts = upd.list;
+          bump('updated', 'cutouts', upd.count);
+        }
+      }
+    } else {
+      const upd = _bdApplyIndexedUpdatesStrict(out.cutouts, p.updateCutouts, 'cutout');
+      out.cutouts = upd.list;
+      bump('updated', 'cutouts', upd.count);
     }
   }
 
-  // Adds.
+  // Step 3: fail-closed removes (before adds so replace-same-name/alias in one patch works).
+  if (p.removeCutoutIndex !== undefined && p.removeCutoutIndex !== null) {
+    const removeIdxFromList = (list, rawIndices, label) => {
+      const arr = Array.isArray(list) ? list : [];
+      const idxs = Array.isArray(rawIndices) ? rawIndices : [rawIndices];
+      const rm = new Set();
+      for (const ri of idxs) {
+        if (typeof ri !== 'number' || !Number.isInteger(ri) || ri < 0 || ri >= arr.length) {
+          const range = arr.length > 0 ? `0..${arr.length - 1}` : 'none (empty array)';
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: invalid ${label} index ${String(ri)} (valid range: ${range}).`, { target: 'removeCutoutIndex' });
+        }
+        rm.add(ri);
+      }
+      return { next: arr.filter((_, i) => !rm.has(i)), count: rm.size };
+    };
+    if (isAssembly && _bdIsPlainObj(p.removeCutoutIndex)) {
+      for (const [partName, rawIdx] of Object.entries(p.removeCutoutIndex)) {
+        const part = _bdResolvePartCutoutTarget(out, partName, 'removeCutoutIndex');
+        const r = removeIdxFromList(part.cutouts, rawIdx, `cutout on "${partName}"`);
+        part.cutouts = r.next;
+        bump('removed', 'cutouts', r.count);
+      }
+    } else if (isAssembly) {
+      const walls = _bdFindUniqueWallPart(out.parts);
+      if (walls.length !== 1) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: removeCutoutIndex on assembly requires { "<partName>": index } or exactly 1 wallWithCutouts part (found ${walls.length}).`, { target: 'removeCutoutIndex' });
+      }
+      const r = removeIdxFromList(walls[0].cutouts, p.removeCutoutIndex, `cutout on "${walls[0].name}"`);
+      walls[0].cutouts = r.next;
+      bump('removed', 'cutouts', r.count);
+    } else {
+      const r = removeIdxFromList(out.cutouts, p.removeCutoutIndex, 'cutout');
+      out.cutouts = r.next;
+      bump('removed', 'cutouts', r.count);
+    }
+  }
+  if (Array.isArray(p.removeLoads) && p.removeLoads.length > 0) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const loads = feaTarget && Array.isArray(feaTarget.loads) ? feaTarget.loads : [];
+    const rm = new Set();
+    for (const ri of p.removeLoads) {
+      if (!feaTarget || typeof ri !== 'number' || !Number.isInteger(ri) || ri < 0 || ri >= loads.length) {
+        const range = loads.length > 0 ? `0..${loads.length - 1}` : 'none (empty array)';
+        throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: invalid load index ${String(ri)} (valid range: ${range}).`, { target: 'removeLoads' });
+      }
+      rm.add(ri);
+    }
+    feaTarget.loads = loads.filter((_, i) => !rm.has(i));
+    bump('removed', 'loads', rm.size);
+  }
+  if (Array.isArray(p.removeComponents) && p.removeComponents.length > 0) {
+    const comps = Array.isArray(out.components) ? out.components.slice() : [];
+    const parts = Array.isArray(out.parts) ? out.parts.slice() : [];
+    for (const t of p.removeComponents) {
+      const key = String(t);
+      const nextComps = comps.filter((c) => !(c && (c.as === key || c.name === key)));
+      const nextParts = parts.filter((it) => !(it && typeof it.use === 'string' && (it.as === key || it.name === key)));
+      const removedHere = (comps.length - nextComps.length) + (parts.length - nextParts.length);
+      if (removedHere === 0) {
+        const avail = [
+          ...comps.map((c) => c?.as || c?.name || c?.use).filter(Boolean),
+          ...parts.filter((it) => it && typeof it.use === 'string').map((it) => it.as || it.name || it.use).filter(Boolean),
+        ];
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: component "${key}" not found. Available components: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: key, validOptions: avail },
+        );
+      }
+      comps.length = 0; comps.push(...nextComps);
+      parts.length = 0; parts.push(...nextParts);
+      bump('removed', 'components', removedHere);
+    }
+    if (Array.isArray(out.components)) out.components = comps;
+    if (Array.isArray(out.parts)) out.parts = parts;
+  }
+  if (Array.isArray(p.removeParts) && p.removeParts.length > 0) {
+    const parts = Array.isArray(out.parts) ? out.parts.slice() : [];
+    const comps = Array.isArray(out.components) ? out.components.slice() : [];
+    for (const t of p.removeParts) {
+      const key = String(t);
+      const nextParts = parts.filter((it) => !(it && (it.name === key || (typeof it.use === 'string' && it.as === key))));
+      let removedHere = parts.length - nextParts.length;
+      let nextComps = comps;
+      if (removedHere === 0 && comps.length > 0) {
+        nextComps = comps.filter((c) => !(c && (c.as === key || c.name === key)));
+        removedHere = comps.length - nextComps.length;
+      }
+      if (removedHere === 0) {
+        const avail = [
+          ...parts.map((it) => it?.name || (typeof it?.use === 'string' ? it.as : null)).filter(Boolean),
+          ...comps.map((c) => c?.as || c?.name).filter(Boolean),
+        ];
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: part "${key}" not found. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: key, validOptions: avail },
+        );
+      }
+      parts.length = 0; parts.push(...nextParts);
+      if (nextComps !== comps) { comps.length = 0; comps.push(...nextComps); }
+      bump('removed', 'parts', removedHere);
+    }
+    if (Array.isArray(out.parts)) out.parts = parts;
+    if (Array.isArray(out.components)) out.components = comps;
+  }
+  if (Array.isArray(p.removeMembers) && p.removeMembers.length > 0) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const members = feaTarget && Array.isArray(feaTarget.members) ? feaTarget.members.slice() : [];
+    for (const t of p.removeMembers) {
+      const key = String(t);
+      const next = members.filter((m) => !(m && m.name === key));
+      if (!feaTarget || next.length === members.length) {
+        const avail = members.map((m) => m?.name).filter(Boolean);
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: member "${key}" not found. Available members: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: key, validOptions: avail },
+        );
+      }
+      members.length = 0; members.push(...next);
+      bump('removed', 'members', 1);
+    }
+    feaTarget.members = members;
+  }
+  if (Array.isArray(p.removeJoints) && p.removeJoints.length > 0) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const joints = feaTarget && Array.isArray(feaTarget.joints) ? feaTarget.joints.slice() : [];
+    const rmIdx = new Set();
+    for (const t of p.removeJoints) {
+      let idx = -1;
+      if (typeof t === 'number' && Number.isInteger(t) && t >= 0 && t < joints.length) {
+        idx = t;
+      } else {
+        const key = String(t);
+        idx = joints.findIndex((j) => _bdJointKeyMatches(j, key));
+      }
+      if (!feaTarget || idx === -1) {
+        const avail = _bdJointDisplayKeys(joints);
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: joint "${String(t)}" not found. Available joints: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: String(t), validOptions: avail },
+        );
+      }
+      rmIdx.add(idx);
+    }
+    feaTarget.joints = joints.filter((_, i) => !rmIdx.has(i));
+    bump('removed', 'joints', rmIdx.size);
+  }
+  if (Array.isArray(p.removeNodes) && p.removeNodes.length > 0) {
+    const feaTarget = _bdFeaTarget(out, false);
+    for (const nodeName of p.removeNodes) {
+      if (!feaTarget || !_bdIsPlainObj(feaTarget.nodes) || !Object.prototype.hasOwnProperty.call(feaTarget.nodes, nodeName)) {
+        const avail = feaTarget && _bdIsPlainObj(feaTarget.nodes) ? Object.keys(feaTarget.nodes) : [];
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: node "${nodeName}" not found. Available nodes: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: nodeName, validOptions: avail },
+        );
+      }
+      delete feaTarget.nodes[nodeName];
+      if (_bdIsPlainObj(feaTarget.supports)) delete feaTarget.supports[nodeName];
+      bump('removed', 'nodes', 1);
+    }
+  }
+
+  // Step 4: adds (after removes so replace-same-name/alias in one patch works).
+  if (p.addNodes !== undefined && p.addNodes !== null) {
+    const feaTarget = _bdFeaTarget(out, true);
+    if (!_bdIsPlainObj(feaTarget.nodes)) feaTarget.nodes = {};
+    if (_bdIsPlainObj(p.addNodes)) {
+      for (const [nName, pos] of Object.entries(p.addNodes)) {
+        feaTarget.nodes[nName] = _bdClone(pos);
+        bump('added', 'nodes', 1);
+      }
+    } else if (Array.isArray(p.addNodes)) {
+      for (const item of p.addNodes) {
+        if (!_bdIsPlainObj(item) || !item.name) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: addNodes array entry must be { name, pos }.', { target: 'addNodes' });
+        }
+        feaTarget.nodes[String(item.name)] = _bdClone(item.pos ?? item.coords ?? item.point);
+        bump('added', 'nodes', 1);
+      }
+    } else {
+      throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: addNodes must be an object { nodeName: [x,y,z] } or array [{ name, pos }].', { target: 'addNodes' });
+    }
+  }
   if (Array.isArray(p.addCutouts) && p.addCutouts.length > 0) {
-    out.cutouts = [...(Array.isArray(out.cutouts) ? out.cutouts : []), ..._bdClone(p.addCutouts)];
+    if (isAssembly) {
+      const hasPartField = p.addCutouts.some((it) => _bdIsPlainObj(it) && it.part !== undefined);
+      if (hasPartField) {
+        for (const item of p.addCutouts) {
+          if (!_bdIsPlainObj(item) || typeof item.part !== 'string') {
+            throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: addCutouts array entry on assembly must include "part".', { target: 'addCutouts' });
+          }
+          const { part: partName, ...cutoutObj } = item;
+          const part = _bdResolvePartCutoutTarget(out, partName, 'addCutouts');
+          part.cutouts = [...(Array.isArray(part.cutouts) ? part.cutouts : []), _bdClone(cutoutObj)];
+          bump('added', 'cutouts', 1);
+        }
+      } else {
+        const walls = _bdFindUniqueWallPart(out.parts);
+        if (walls.length !== 1) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: addCutouts on assembly requires { "<partName>": [...] }, { part: "<partName>", ... }, or exactly 1 wallWithCutouts part (found ${walls.length}).`, { target: 'addCutouts' });
+        }
+        walls[0].cutouts = [...(Array.isArray(walls[0].cutouts) ? walls[0].cutouts : []), ..._bdClone(p.addCutouts)];
+        bump('added', 'cutouts', p.addCutouts.length);
+      }
+    } else {
+      out.cutouts = [...(Array.isArray(out.cutouts) ? out.cutouts : []), ..._bdClone(p.addCutouts)];
+      bump('added', 'cutouts', p.addCutouts.length);
+    }
+  } else if (_bdIsPlainObj(p.addCutouts) && isAssembly) {
+    for (const [partName, rawCuts] of Object.entries(p.addCutouts)) {
+      const part = _bdResolvePartCutoutTarget(out, partName, 'addCutouts');
+      const addList = Array.isArray(rawCuts) ? rawCuts : [rawCuts];
+      part.cutouts = [...(Array.isArray(part.cutouts) ? part.cutouts : []), ..._bdClone(addList)];
+      bump('added', 'cutouts', addList.length);
+    }
   }
   if (Array.isArray(p.addParts) && p.addParts.length > 0) {
     out.parts = [...(Array.isArray(out.parts) ? out.parts : []), ..._bdClone(p.addParts)];
+    bump('added', 'parts', p.addParts.length);
+  }
+  if (Array.isArray(p.addComponents) && p.addComponents.length > 0) {
+    out.components = [...(Array.isArray(out.components) ? out.components : []), ..._bdClone(p.addComponents)];
+    bump('added', 'components', p.addComponents.length);
   }
   if (Array.isArray(p.addMembers) && p.addMembers.length > 0) {
-    out.members = [...(Array.isArray(out.members) ? out.members : []), ..._bdClone(p.addMembers)];
+    const feaTarget = _bdFeaTarget(out, true);
+    feaTarget.members = [...(Array.isArray(feaTarget.members) ? feaTarget.members : []), ..._bdClone(p.addMembers)];
+    bump('added', 'members', p.addMembers.length);
   }
   if (Array.isArray(p.addJoints) && p.addJoints.length > 0) {
-    out.joints = [...(Array.isArray(out.joints) ? out.joints : []), ..._bdClone(p.addJoints)];
+    const feaTarget = _bdFeaTarget(out, true);
+    feaTarget.joints = [...(Array.isArray(feaTarget.joints) ? feaTarget.joints : []), ..._bdClone(p.addJoints)];
+    bump('added', 'joints', p.addJoints.length);
   }
   if (Array.isArray(p.addLoads) && p.addLoads.length > 0) {
-    out.loads = [...(Array.isArray(out.loads) ? out.loads : []), ..._bdClone(p.addLoads)];
+    const feaTarget = _bdFeaTarget(out, true);
+    feaTarget.loads = [...(Array.isArray(feaTarget.loads) ? feaTarget.loads : []), ..._bdClone(p.addLoads)];
+    bump('added', 'loads', p.addLoads.length);
   }
+
+  // Step 5: named updates (after adds so updating newly-added or existing named items works cleanly).
+  if (p.updateNodes !== undefined && p.updateNodes !== null) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const nodes = feaTarget && _bdIsPlainObj(feaTarget.nodes) ? feaTarget.nodes : null;
+    const entries = [];
+    if (_bdIsPlainObj(p.updateNodes)) {
+      for (const [nName, pos] of Object.entries(p.updateNodes)) entries.push([nName, pos]);
+    } else if (Array.isArray(p.updateNodes)) {
+      for (const item of p.updateNodes) {
+        if (!_bdIsPlainObj(item) || !item.name) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: updateNodes array entry must be { name, pos }.', { target: 'updateNodes' });
+        }
+        entries.push([String(item.name), item.pos ?? item.coords ?? item.point]);
+      }
+    }
+    for (const [nName, pos] of entries) {
+      if (!nodes || !Object.prototype.hasOwnProperty.call(nodes, nName)) {
+        const avail = nodes ? Object.keys(nodes) : [];
+        throw new ForgeError('INPUT_UNKNOWN_PART', `patchSpec: node "${nName}" not found. Available nodes: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: nName, validOptions: avail });
+      }
+      nodes[nName] = _bdClone(pos);
+      bump('updated', 'nodes', 1);
+    }
+  }
+  if (p.updateComponents !== undefined && p.updateComponents !== null) {
+    const entries = [];
+    if (Array.isArray(p.updateComponents)) {
+      for (const item of p.updateComponents) {
+        const key = item?.as ?? item?.name;
+        if (!_bdIsPlainObj(item) || !key) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: updateComponents array entry must be an object with "as" or "name".', { target: 'updateComponents' });
+        }
+        entries.push([String(key), item]);
+      }
+    } else if (_bdIsPlainObj(p.updateComponents)) {
+      for (const [k, v] of Object.entries(p.updateComponents)) {
+        if (!_bdIsPlainObj(v)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for component "${k}" must be a plain object.`, { target: 'updateComponents' });
+        }
+        entries.push([k, v]);
+      }
+    }
+    const comps = Array.isArray(out.components) ? out.components.slice() : [];
+    const parts = Array.isArray(out.parts) ? out.parts.slice() : [];
+    for (const [key, partial] of entries) {
+      const cIdx = comps.findIndex((c) => c && (c.as === key || c.name === key));
+      if (cIdx !== -1) {
+        comps[cIdx] = _bdDeepMerge(comps[cIdx], partial);
+        bump('updated', 'components', 1);
+        continue;
+      }
+      const pIdx = parts.findIndex((it) => it && typeof it.use === 'string' && (it.as === key || it.name === key));
+      if (pIdx !== -1) {
+        parts[pIdx] = _bdDeepMerge(parts[pIdx], partial);
+        bump('updated', 'components', 1);
+        continue;
+      }
+      const avail = [
+        ...comps.map((c) => c?.as || c?.name || c?.use).filter(Boolean),
+        ...parts.filter((it) => it && typeof it.use === 'string').map((it) => it.as || it.name || it.use).filter(Boolean),
+      ];
+      throw new ForgeError('INPUT_UNKNOWN_PART', `patchSpec: component "${key}" not found. Available components: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: key, validOptions: avail });
+    }
+    if (Array.isArray(out.components)) out.components = comps;
+    if (Array.isArray(out.parts)) out.parts = parts;
+  }
+  if (p.updateParts !== undefined && p.updateParts !== null) {
+    const entries = [];
+    if (Array.isArray(p.updateParts)) {
+      for (const item of p.updateParts) {
+        const key = item?.name ?? item?.as;
+        if (!_bdIsPlainObj(item) || key === undefined || key === null || key === '') {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: update part array entry must be an object with "name" (or "as").', { target: 'updateParts' });
+        }
+        entries.push([String(key), item]);
+      }
+    } else if (_bdIsPlainObj(p.updateParts)) {
+      for (const [k, v] of Object.entries(p.updateParts)) {
+        if (!_bdIsPlainObj(v)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for part "${k}" must be a plain object.`, { target: 'updateParts' });
+        }
+        entries.push([k, v]);
+      }
+    }
+    const parts = Array.isArray(out.parts) ? out.parts.slice() : [];
+    const comps = Array.isArray(out.components) ? out.components.slice() : [];
+    for (const [key, partial] of entries) {
+      const pIdx = parts.findIndex((it) => it && (it.name === key || (typeof it.use === 'string' && it.as === key)));
+      if (pIdx !== -1) {
+        parts[pIdx] = _bdDeepMerge(parts[pIdx], partial);
+        bump('updated', 'parts', 1);
+        continue;
+      }
+      const cIdx = comps.findIndex((c) => c && (c.as === key || c.name === key));
+      if (cIdx !== -1) {
+        comps[cIdx] = _bdDeepMerge(comps[cIdx], partial);
+        bump('updated', 'components', 1);
+        continue;
+      }
+      const avail = [
+        ...parts.map((it) => it?.name || (typeof it?.use === 'string' ? it.as : null)).filter(Boolean),
+        ...comps.map((c) => c?.as || c?.name).filter(Boolean),
+      ];
+      throw new ForgeError(
+        'INPUT_UNKNOWN_PART',
+        `patchSpec: part "${key}" not found. Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`,
+        { target: key, validOptions: avail },
+      );
+    }
+    if (Array.isArray(out.parts)) out.parts = parts;
+    if (Array.isArray(out.components)) out.components = comps;
+  }
+  if (p.updateMembers !== undefined && p.updateMembers !== null) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const members = feaTarget && Array.isArray(feaTarget.members) ? feaTarget.members.slice() : [];
+    const entries = [];
+    if (Array.isArray(p.updateMembers)) {
+      for (const item of p.updateMembers) {
+        if (!_bdIsPlainObj(item)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: update member array entry must be a plain object with "name" or "index".', { target: 'updateMembers' });
+        }
+        const key = item.name !== undefined ? String(item.name) : item.index;
+        entries.push([key, item]);
+      }
+    } else if (_bdIsPlainObj(p.updateMembers)) {
+      for (const [k, v] of Object.entries(p.updateMembers)) {
+        if (!_bdIsPlainObj(v)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for member "${k}" must be a plain object.`, { target: 'updateMembers' });
+        }
+        entries.push([k, v]);
+      }
+    }
+    for (const [key, partial] of entries) {
+      let idx = -1;
+      if (typeof key === 'number' && Number.isInteger(key) && key >= 0 && key < members.length) {
+        idx = key;
+      } else {
+        idx = members.findIndex((m) => m && m.name === String(key));
+        if (idx === -1 && /^(?:0|[1-9]\d*)$/.test(String(key))) {
+          const ni = Number(key);
+          if (ni >= 0 && ni < members.length) idx = ni;
+        }
+      }
+      if (!feaTarget || idx === -1) {
+        const avail = members.map((m) => m?.name).filter(Boolean);
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: member "${String(key)}" not found. Available members: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: String(key), validOptions: avail },
+        );
+      }
+      const cleanPartial = { ...partial };
+      if (!Object.prototype.hasOwnProperty.call(members[idx], 'index')) delete cleanPartial.index;
+      members[idx] = _bdDeepMerge(members[idx], cleanPartial);
+      bump('updated', 'members', 1);
+    }
+    feaTarget.members = members;
+  }
+  if (p.updateJoints !== undefined && p.updateJoints !== null) {
+    const feaTarget = _bdFeaTarget(out, false);
+    const joints = feaTarget && Array.isArray(feaTarget.joints) ? feaTarget.joints.slice() : [];
+    const entries = [];
+    if (Array.isArray(p.updateJoints)) {
+      for (const item of p.updateJoints) {
+        if (!_bdIsPlainObj(item)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: update joint array entry must be a plain object.', { target: 'updateJoints' });
+        }
+        const rawKey = item.label ?? item.name ?? item.index;
+        if (rawKey === undefined || rawKey === null || rawKey === '') {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'patchSpec: update joint array entry must have "label", "name", or integer "index".', { target: 'updateJoints' });
+        }
+        entries.push([rawKey, item]);
+      }
+    } else if (_bdIsPlainObj(p.updateJoints)) {
+      for (const [k, v] of Object.entries(p.updateJoints)) {
+        if (!_bdIsPlainObj(v)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `patchSpec: update for joint "${k}" must be a plain object.`, { target: 'updateJoints' });
+        }
+        entries.push([k, v]);
+      }
+    }
+    for (const [rawKey, partial] of entries) {
+      let idx = -1;
+      if (typeof rawKey === 'number' && Number.isInteger(rawKey) && rawKey >= 0 && rawKey < joints.length) {
+        idx = rawKey;
+      } else {
+        const keyStr = String(rawKey);
+        idx = joints.findIndex((j) => _bdJointKeyMatches(j, keyStr));
+        if (idx === -1 && /^(?:0|[1-9]\d*)$/.test(keyStr)) {
+          const ni = Number(keyStr);
+          if (ni >= 0 && ni < joints.length) idx = ni;
+        }
+      }
+      if (!feaTarget || idx === -1) {
+        const avail = _bdJointDisplayKeys(joints);
+        throw new ForgeError(
+          'INPUT_UNKNOWN_PART',
+          `patchSpec: joint "${String(rawKey)}" not found. Available joints: ${avail.length ? avail.join(', ') : '(none)'}.`,
+          { target: String(rawKey), validOptions: avail },
+        );
+      }
+      const { index: _omitIdx, ...rest } = partial;
+      joints[idx] = _bdDeepMerge(joints[idx], rest);
+      bump('updated', 'joints', 1);
+    }
+    feaTarget.joints = joints;
+  }
+
+  Object.defineProperty(out, '__patchSummary', {
+    value: summary,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
   return out;
 }
 
@@ -789,11 +1472,11 @@ function _bdCutoutCrossSection(CrossSection, c) {
 
 function _bdBuildEnclosure(forge, raw) {
   const { CrossSection, Solid, Catalog } = forge;
-  const L = _bdNumLen(raw.length, 110);
-  const W = _bdNumLen(raw.width, 76);
-  const H = _bdNumLen(raw.height, 36);
-  const t = Math.max(1.0, _bdNumLen(raw.wall, 2.6));
-  const floorT = Math.max(1.2, _bdNumLen(raw.floor, Math.max(2.4, t)));
+  const L = _bdPosLen(raw.length, 'length', 110);
+  const W = _bdPosLen(raw.width, 'width', 76);
+  const H = _bdPosLen(raw.height, 'height', 36);
+  const t = Math.max(1.0, _bdPosLen(raw.wall, 'wall', 2.6, { maxMm: 500 }));
+  const floorT = Math.max(1.2, _bdPosLen(raw.floor, 'floor', Math.max(2.4, t), { maxMm: 500 }));
   const R = Math.max(0, Math.min(_bdNumLen(raw.cornerR, 6), Math.min(L, W) * 0.28));
   const matId = raw.material || 'pla';
   const lidMatId = raw.lidMaterial || 'petg';
@@ -802,11 +1485,11 @@ function _bdBuildEnclosure(forge, raw) {
   const bodyCol = _bdParseColor(raw.bodyColor, mat.color);
   const lidCol = _bdParseColor(raw.lidColor, lidMat.color);
   const lidType = raw.lidType || 'recessed';
-  const lidThick = Math.max(1.2, _bdNumLen(raw.lidThickness, 3.0));
+  const lidThick = Math.max(1.2, _bdPosLen(raw.lidThickness, 'lidThickness', 3.0, { maxMm: 500 }));
   const lidClear = Math.max(0.1, _bdNumLen(raw.lidClearance, 0.35));
   const lidGap = Math.max(0, _bdNumLen(raw.lidGap, 0));
   const mountingEars = Boolean(raw.mountingEars);
-  const earHoleDia = Math.max(2.0, _bdNumLen(raw.earHoleDia, 4.4));
+  const earHoleDia = Math.max(2.0, _bdPosLen(raw.earHoleDia, 'earHoleDia', 4.4, { maxMm: 500 }));
   const bossScrew = String(raw.bossScrew || 'M3').toUpperCase();
   const bossInsert = Boolean(raw.bossInsert);
   const bossGussets = Boolean(raw.bossGussets);
@@ -828,10 +1511,12 @@ function _bdBuildEnclosure(forge, raw) {
     return { screw, f, dims };
   };
   const { f: bossF, dims: bossDims } = resolveBossFastener(bossScrew, bossInsert);
+  _bdAssertArray(raw.pcbBosses, 'pcbBosses');
   const rawPcbBosses = Array.isArray(raw.pcbBosses) ? raw.pcbBosses : [];
-  const bedW = _bdNumLen(raw.bedW, 250);
-  const bedD = _bdNumLen(raw.bedD, 210);
+  const bedW = _bdPosLen(raw.bedW, 'bedW', 250, { maxMm: 5000 });
+  const bedD = _bdPosLen(raw.bedD, 'bedD', 210, { maxMm: 5000 });
   const strictInterference = raw.strictInterference !== false;
+  _bdAssertArray(raw.cutouts, 'cutouts');
   const cutouts = Array.isArray(raw.cutouts) ? raw.cutouts.map(_bdParseCutout) : [];
 
   const title = raw.title || 'Electronics Enclosure';
@@ -1349,13 +2034,13 @@ function _bdBuildEnclosure(forge, raw) {
 
 function _bdBuildWorkbench(forge, raw) {
   const { CrossSection, Solid, FrameModel, Catalog } = forge;
-  const L = _bdNumLen(raw.length, 1524);
-  const D = _bdNumLen(raw.depth, 610);
-  const H = _bdNumLen(raw.height, 865);
+  const L = _bdPosLen(raw.length, 'length', 1524);
+  const D = _bdPosLen(raw.depth, 'depth', 610);
+  const H = _bdPosLen(raw.height, 'height', 865);
   const loadN = parseForceN(raw.load ?? raw.loadN, 1800);
   const rackN = parseForceN(raw.racking ?? raw.rackingN, 450);
   const topPlies = Math.max(1, Math.round(Number(raw.topPlies ?? 2)));
-  const plyT = _bdNumLen(raw.plyThickness, 19.05);
+  const plyT = _bdPosLen(raw.plyThickness, 'plyThickness', 19.05, { maxMm: 500 });
   const legSecId = raw.legSection || 'lumber_4x4';
   const apronSecId = raw.apronSection || 'lumber_2x4';
   const legSec = Catalog.sections[legSecId] || Catalog.sections.lumber_4x4;
@@ -1366,9 +2051,9 @@ function _bdBuildWorkbench(forge, raw) {
     ? Number(raw.effectiveLengthK)
     : 0;
   const bracing = String(raw.bracing || 'none').toLowerCase() === 'knee' ? 'knee' : 'none';
-  const lumberStockLen = _bdNumLen(raw.lumberStockLen, 2438);
-  const sheetW = _bdNumLen(raw.sheetW, 2440);
-  const sheetH = _bdNumLen(raw.sheetH, 1220);
+  const lumberStockLen = _bdPosLen(raw.lumberStockLen, 'lumberStockLen', 2438);
+  const sheetW = _bdPosLen(raw.sheetW, 'sheetW', 2440);
+  const sheetH = _bdPosLen(raw.sheetH, 'sheetH', 1220);
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const sheetSpacing = Math.max(kerf, _bdNumLen(raw.sheetGap, 0));
@@ -1691,9 +2376,9 @@ function _bdBuildWorkbench(forge, raw) {
 
 function _bdBuildTrailer(forge, raw) {
   const { CrossSection, Solid, FrameModel, Catalog } = forge;
-  const L = _bdNumLen(raw.deckLength, 2438);
-  const W = _bdNumLen(raw.deckWidth, 1524);
-  const tongueL = _bdNumLen(raw.tongueLength, 1150);
+  const L = _bdPosLen(raw.deckLength, 'deckLength', 2438);
+  const W = _bdPosLen(raw.deckWidth, 'deckWidth', 1524);
+  const tongueL = _bdPosLen(raw.tongueLength, 'tongueLength', 1150);
   const axleOffsetPct = Number(raw.axleOffsetPct ?? 63);
   const payloadKg = parseMassKg(raw.payload ?? raw.payloadKg, 1134);
   const frontPayloadKg = Math.max(0, parseMassKg(raw.frontPayload, 0));
@@ -1704,7 +2389,7 @@ function _bdBuildTrailer(forge, raw) {
   const railSecId = raw.railSection || 'rhs_2x3x0120';
   const crossSecId = raw.crossSection || 'shs_2x2x0120';
   const matId = raw.material || 'steel_a500b';
-  const steelStockLen = _bdNumLen(raw.steelStockLen, 6096);
+  const steelStockLen = _bdPosLen(raw.steelStockLen, 'steelStockLen', 6096);
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const minSF = Number(raw.minSafetyFactor ?? 1.5);
@@ -2110,8 +2795,8 @@ function _bdBuildTrailer(forge, raw) {
 
 function _bdBuildPlanter(forge, raw) {
   const { CrossSection, Solid, FrameModel, Catalog } = forge;
-  const L = _bdNumLen(raw.length, 1200);
-  const W = _bdNumLen(raw.width, 500);
+  const L = _bdPosLen(raw.length, 'length', 1200);
+  const W = _bdPosLen(raw.width, 'width', 500);
   const matId = raw.material || 'cedar_western_red';
   const postMatId = raw.postMaterial || matId;
   const postSecId = raw.postSection || 'lumber_4x4';
@@ -2120,7 +2805,11 @@ function _bdBuildPlanter(forge, raw) {
   const capSecId = hasCap ? (raw.capSection || 'lumber_2x4') : 'none';
   const capJoinery = String(raw.capJoinery || 'miter').toLowerCase() === 'butt' ? 'butt' : 'miter';
   const drainSecId = raw.drainSection || 'lumber_1x4';
-  const stockLen = _bdNumLen(raw.stockLen, 2438);
+  if (!Catalog.sections[drainSecId]) {
+    const sug = _bdSuggestKey(drainSecId, Object.keys(Catalog.sections));
+    throw new ForgeError('INPUT_UNKNOWN_SECTION', `Unknown planter drainSection "${drainSecId}"${sug ? ` (did you mean "${sug}"?)` : ''}.`, { target: drainSecId, validOptions: Object.keys(Catalog.sections) });
+  }
+  const stockLen = _bdPosLen(raw.stockLen, 'stockLen', 2438);
   const kerf = _bdNumLen(raw.kerf, 3.2);
   const endTrim = Math.max(0, _bdNumLen(raw.endTrim, 0));
   const endTrimBySection = _bdIsPlainObj(raw.endTrimBySection) ? raw.endTrimBySection : null;
@@ -2134,7 +2823,7 @@ function _bdBuildPlanter(forge, raw) {
   const postSec = Catalog.sections[postSecId] || Catalog.sections.lumber_4x4;
   const slatSec = Catalog.sections[slatSecId] || Catalog.sections.lumber_1x6;
   const capSec = hasCap ? (Catalog.sections[capSecId] || Catalog.sections.lumber_2x4) : null;
-  const drainSec = Catalog.sections[drainSecId] || Catalog.sections.lumber_1x4;
+  const drainSec = Catalog.sections[drainSecId];
   const postThick = Math.min(postSec.b, postSec.h);
   const postWide = Math.max(postSec.b, postSec.h);
   const isRectPost = Math.abs(postSec.b - postSec.h) > 1e-3;
@@ -2149,9 +2838,9 @@ function _bdBuildPlanter(forge, raw) {
   const cleatT = drainT;
   const floorBottomY = legClearance + cleatT;
   const floorTopY = floorBottomY + drainT;
-  const reqInterior = raw.interiorDepth !== undefined && raw.interiorDepth !== null ? _bdNumLen(raw.interiorDepth, null) : null;
+  const reqInterior = raw.interiorDepth !== undefined && raw.interiorDepth !== null ? _bdPosLen(raw.interiorDepth, 'interiorDepth', null, { nullable: true }) : null;
   const hasExplicitH = raw.height !== undefined && raw.height !== null;
-  const H = (reqInterior !== null && !hasExplicitH) ? (floorTopY + reqInterior) : _bdNumLen(raw.height, 480);
+  const H = (reqInterior !== null && !hasExplicitH) ? (floorTopY + reqInterior) : _bdPosLen(raw.height, 'height', 480);
 
   const availH = Math.max(40, H - capT - legClearance);
   const hasSlatGap = raw.slatGap !== undefined && raw.slatGap !== null;
@@ -2159,11 +2848,18 @@ function _bdBuildPlanter(forge, raw) {
   const slatRows = hasSlatGap
     ? Math.max(1, Math.ceil((availH + reveal) / (slatH + reveal)))
     : Math.max(2, Math.ceil(availH / (slatH + 4)));
+  if (slatRows > 200) {
+    throw new ForgeError('INPUT_INVALID_PARAM', `Planter height (${H.toFixed(1)} mm) would generate ${slatRows} slat rows (max 200). Check units.`, { target: 'height' });
+  }
   const sh = Math.max(10, Math.min(slatH, (availH - reveal * (slatRows - 1)) / slatRows));
   const pitch = slatRows > 1 ? (availH - sh) / (slatRows - 1) : availH;
 
   const interiorL = Math.max(60, L - 2 * slatT);
   const interiorW = Math.max(60, W - 2 * slatT);
+  const estDrainCount = Math.floor((interiorW + 2) / (Math.min(drainW, Math.max(20, interiorW - 4)) + 4));
+  if (estDrainCount > 500) {
+    throw new ForgeError('INPUT_INVALID_PARAM', `Planter width (${W.toFixed(1)} mm) would generate ${estDrainCount} drainage slats (max 500). Check units.`, { target: 'width' });
+  }
   let postX, postZ, hx, hz, xPostInner, zPostInner, longSlatLen, shortSlatLen, postAlongZ;
   if (!isRectPost) {
     postX = postWide;
@@ -2505,9 +3201,9 @@ function _bdBuildPlanter(forge, raw) {
 
 function _bdBuildFountain(forge, raw) {
   const { CrossSection, Solid, Catalog } = forge;
-  const R = _bdNumLen(raw.basinRadius, 210);
-  const H = _bdNumLen(raw.basinHeight, 175);
-  const tw = _bdNumLen(raw.wallThick, 28);
+  const R = _bdPosLen(raw.basinRadius, 'basinRadius', 210);
+  const H = _bdPosLen(raw.basinHeight, 'basinHeight', 175);
+  const tw = _bdPosLen(raw.wallThick, 'wallThick', 28, { maxMm: 5000 });
   const draftDeg = parseAngleDeg(raw.draftDeg, 6);
   const draftRad = (draftDeg * Math.PI) / 180;
   const hasPedH = raw.pedestalHeight !== undefined && raw.pedestalHeight !== null && raw.pedestalHeight !== '';
@@ -2869,16 +3565,19 @@ function _bdPopulateFrameModel(forge, fm, cfg) {
     }
   }
 
+  _bdAssertArray(cfg.loads, 'loads');
   for (const ld of (cfg.loads || [])) {
     const caseName = ld.caseName || 'Default';
     if (!combo[caseName] && cfg.combo === undefined && cfg.combos === undefined) combo[caseName] = 1.0;
+    const ldDir = String(ld.dir || '');
+    const isMom = /^m[xyz]$/i.test(ldDir);
     if (ld.kind === 'nodal') {
-      fm.addNodalLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), caseName);
+      fm.addNodalLoad(ld.target, ld.dir, isMom ? parseMomentNmm(ld.mag, 0) : parseForceN(ld.mag, 0), caseName);
     } else if (ld.kind === 'memberPoint') {
-      fm.addMemberPtLoad(ld.target, ld.dir, parseForceN(ld.mag, 0), _bdNumLen(ld.x, 0), caseName);
+      fm.addMemberPtLoad(ld.target, ld.dir, isMom ? parseMomentNmm(ld.mag, 0) : parseForceN(ld.mag, 0), _bdNumLen(ld.x, 0), caseName);
     } else if (ld.kind === 'memberDist') {
-      const w1 = Number(ld.w1 ?? 0);
-      const w2 = Number(ld.w2 ?? w1);
+      const w1 = parseDistributedLoadNPerMm(ld.w1, 0);
+      const w2 = ld.w2 !== undefined && ld.w2 !== null ? parseDistributedLoadNPerMm(ld.w2, w1) : w1;
       fm.addMemberDistLoad(ld.target, ld.dir, w1, w2, _bdNumLen(ld.x1, 0), ld.x2 !== undefined && ld.x2 !== null ? _bdNumLen(ld.x2, 0) : null, caseName);
     }
   }
@@ -2904,14 +3603,16 @@ function _bdApplyDeflectionCheck(report, cfg, refSpanMm) {
     report.metrics.deflectionLimitMm = Number(limitText);
     report.metrics.maxDeflectionMm = Number(actualText);
     if (actual > deflLimitMm) {
+      const severeExceed = !hasExplicitDefl && actual > deflLimitMm * 3;
+      const isBlocker = hasExplicitDefl || severeExceed;
       appendReportDiagnostic(report, 'FEA_DEFLECTION_LIMIT', {
-        severity: hasExplicitDefl ? 'blocker' : 'warning',
+        severity: isBlocker ? 'blocker' : 'warning',
         actual,
         expected: `<= ${limitText} mm`,
-        message: `Max deflection ${actualText} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${limitText} mm, span ${Math.round(refSpanMm)} mm).`,
+        message: `Max deflection ${actualText} mm exceeds ${hasExplicitMm ? 'limit' : `L/${deflRatio} serviceability guideline`} (${limitText} mm, span ${Math.round(refSpanMm)} mm)${severeExceed ? ` by >3× (${(actual / deflLimitMm).toFixed(1)}×)` : ''}.`,
         fix: 'Increase bending stiffness (deeper section, add knee braces/guys, or shorten cantilever span) to reduce deflection.',
       });
-      if (hasExplicitDefl) report.ok = false;
+      if (isBlocker) report.ok = false;
     }
   }
   return { hasExplicitMm, hasExplicitRatio, deflRatio, deflLimitMm };
@@ -3063,7 +3764,7 @@ function _bdBuildFrame(forge, raw) {
     const rotDeg = parseAngleDeg(m.rotationDeg, 0);
     asm.add(Solid.beamBetween(pA, pB, sec.b, sec.h, sec.t, 0, 0, {
       name: m.name, color: mat.color, roughness: mat.roughness ?? 0.34, metalness: mat.metalness ?? 0.85, material: mat.name,
-    }, rotDeg), { allowOverlap: true });
+    }, rotDeg));
     const dx = pB[0] - pA[0];
     const dy = pB[1] - pA[1];
     const dz = pB[2] - pA[2];
@@ -3077,6 +3778,16 @@ function _bdBuildFrame(forge, raw) {
       ? parseAngleDeg(m.miterEnd, 0)
       : autoMiterAtNode(m.nj, [-uSelf[0], -uSelf[1], -uSelf[2]], dx, dy, dz, len);
     memberRecords.push({ name: m.name, ni: m.ni, nj: m.nj, matKey, secKey, len, u: uSelf, miterStart, miterEnd });
+  }
+  // Pairwise exemptions ONLY for members that share a node (welded/bolted joint overlap).
+  for (let i = 0; i < memberRecords.length; i++) {
+    for (let j = i + 1; j < memberRecords.length; j++) {
+      const a = memberRecords[i];
+      const b = memberRecords[j];
+      if (a.ni === b.ni || a.ni === b.nj || a.nj === b.ni || a.nj === b.nj) {
+        asm.exemptPair(a.name, b.name);
+      }
+    }
   }
 
   // Merge explicit continuousGroups and optional collinear degree-2 chains into continuous shop cuts.
@@ -3207,6 +3918,10 @@ function _bdBuildFrame(forge, raw) {
     const deckThick = Math.max(1, _bdNumLen(deckSpec.thickness, 19.05));
     const deckMatKey = deckSpec.material || 'baltic_birch_ply';
     const deckMat = Catalog.materials[deckMatKey] || Catalog.materials.baltic_birch_ply;
+    const rawYRef = deckSpec.yRef !== undefined && deckSpec.yRef !== null ? String(deckSpec.yRef).toLowerCase() : null;
+    if (rawYRef !== null && !['centerline', 'bottom', 'top'].includes(rawYRef)) {
+      throw new ForgeError('INPUT_INVALID_PARAM', `frame deck.yRef must be "centerline", "bottom", or "top" (got "${deckSpec.yRef}").`, { target: 'deck.yRef', validOptions: ['centerline', 'bottom', 'top'] });
+    }
     const xMin = deckSpec.xMin !== undefined && deckSpec.xMin !== null ? _bdNumLen(deckSpec.xMin, minNX) : minNX;
     const xMax = deckSpec.xMax !== undefined && deckSpec.xMax !== null ? _bdNumLen(deckSpec.xMax, maxNX) : maxNX;
     const zMin = deckSpec.zMin !== undefined && deckSpec.zMin !== null ? _bdNumLen(deckSpec.zMin, minNZ) : minNZ;
@@ -3306,11 +4021,36 @@ function _bdBuildFrame(forge, raw) {
       const tanA = sinA / cosA;
       deckSlopeDegApplied = _bdRound((slopeRad * 180) / Math.PI, 2);
       const isZ = slopeAxis === 'z';
+      let minClearPerp = topHalfH;
+      if (!hasExplicitY && rawYRef === null) {
+        for (let mi = 0; mi < members.length; mi++) {
+          const m = members[mi];
+          const pA = nodeCoords[m.ni];
+          const pB = nodeCoords[m.nj];
+          if (!pA || !pB) continue;
+          const mdx = Math.abs(pB[0] - pA[0]);
+          const mdy = Math.abs(pB[1] - pA[1]);
+          const mdz = Math.abs(pB[2] - pA[2]);
+          if (mdy > 1) continue;
+          // Only horizontal members perpendicular to the slope axis have corners poking into the sloped plane.
+          const isHorizPerp = isZ ? mdx > mdz : mdz > mdx;
+          if (!isHorizPerp) continue;
+          const secKey = memberSecKeys[mi] || defSecId;
+          const sec = resolvedSections.get(secKey) || Catalog.sections[secKey] || Catalog.sections.rhs_2x3x0120;
+          const rotDeg = parseAngleDeg(m.rotationDeg, 0);
+          const swapped = Math.abs(Math.abs(rotDeg) - 90) < 1;
+          const effH = swapped ? sec.b : sec.h;
+          const effB = swapped ? sec.h : sec.b;
+          const cornerPerp = (effH * 0.5) * cosA + (effB * 0.5) * Math.abs(sinA);
+          if (cornerPerp > minClearPerp) minClearPerp = cornerPerp;
+        }
+      }
       let yCenterCL;
-      let perpOffset = topHalfH + deckThick * 0.5;
+      let perpOffset = minClearPerp + deckThick * 0.5;
       if (hasExplicitY) {
         yCenterCL = _bdNumLen(deckSpec.y, maxNY);
-        perpOffset = deckThick * 0.5;
+        perpOffset = rawYRef === 'top' ? -deckThick * 0.5 : (rawYRef === 'bottom' ? deckThick * 0.5 : topHalfH + deckThick * 0.5);
+        if (rawYRef === null) perpOffset = deckThick * 0.5;
       } else if (hasYFB) {
         const yBack = _bdNumLen(deckSpec.yBack, maxNY);
         const yFront = _bdNumLen(deckSpec.yFront, maxNY);
@@ -3322,7 +4062,9 @@ function _bdBuildFrame(forge, raw) {
         yCenterCL = yBack + ((cz - zRef0) / Math.max(1e-3, zRef1 - zRef0)) * (yFront - yBack);
         const backNodeYs = Object.values(nodeCoords).filter((c) => Math.abs(c[2] - zRef0) <= 5).map((c) => c[1]);
         const maxBackNodeY = backNodeYs.length > 0 ? Math.max(...backNodeYs) : -Infinity;
-        if (Number.isFinite(maxBackNodeY) && yBack >= maxBackNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
+        if (rawYRef === 'top') perpOffset = -deckThick * 0.5;
+        else if (rawYRef === 'bottom') perpOffset = deckThick * 0.5;
+        else if (Number.isFinite(maxBackNodeY) && yBack >= maxBackNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
       } else if (hasYLR) {
         const yLeft = _bdNumLen(deckSpec.yLeft, maxNY);
         const yRight = _bdNumLen(deckSpec.yRight, maxNY);
@@ -3334,7 +4076,9 @@ function _bdBuildFrame(forge, raw) {
         yCenterCL = yLeft + ((cx - xRef0) / Math.max(1e-3, xRef1 - xRef0)) * (yRight - yLeft);
         const leftNodeYs = Object.values(nodeCoords).filter((c) => Math.abs(c[0] - xRef0) <= 5).map((c) => c[1]);
         const maxLeftNodeY = leftNodeYs.length > 0 ? Math.max(...leftNodeYs) : -Infinity;
-        if (Number.isFinite(maxLeftNodeY) && yLeft >= maxLeftNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
+        if (rawYRef === 'top') perpOffset = -deckThick * 0.5;
+        else if (rawYRef === 'bottom') perpOffset = deckThick * 0.5;
+        else if (Number.isFinite(maxLeftNodeY) && yLeft >= maxLeftNodeY + topHalfH * 0.5) perpOffset = deckThick * 0.5;
       } else {
         const cRef = isZ ? (minNZ + maxNZ) * 0.5 : (minNX + maxNX) * 0.5;
         let maxPlane0 = -Infinity;
@@ -3350,6 +4094,8 @@ function _bdBuildFrame(forge, raw) {
         }
         if (!Number.isFinite(maxPlane0)) maxPlane0 = maxNY;
         yCenterCL = maxPlane0 + ((isZ ? cz : cx) - cRef) * tanA;
+        if (rawYRef === 'top') perpOffset = -deckThick * 0.5;
+        else if (rawYRef === 'bottom') perpOffset = deckThick * 0.5;
       }
       const slopeDeg = (slopeRad * 180) / Math.PI;
       const sxBox = isZ ? dx : dx / cosA;
@@ -3364,16 +4110,19 @@ function _bdBuildFrame(forge, raw) {
         // rotateZ(+slopeDeg) lifts +X (right) upward in right-handed Y-up coords; normal = (-sin, cos, 0).
         solid = solid.rotateZ(slopeDeg).translate(cx - perpOffset * sinA, yCenterCL + perpOffset * cosA, cz);
       }
-      asm.add(solid, { allowOverlap: true });
+      asm.add(solid);
       deckMassKg = sxBox * deckThick * szBox * (deckMat.rho || 0.68e-6);
       deckMatName = deckMat.name;
       deckThickMm = deckThick;
       deckDimsTxt = `${Math.round(sxBox)}×${Math.round(szBox)} mm (${deckSlopeDegApplied}° slope)`;
     } else {
-      const deckY = hasExplicitY ? _bdNumLen(deckSpec.y, maxNY + topHalfH) : (maxNY + topHalfH);
+      const refY = hasExplicitY ? _bdNumLen(deckSpec.y, maxNY + topHalfH) : (maxNY + topHalfH);
+      const centerY = rawYRef === 'centerline'
+        ? refY
+        : (rawYRef === 'top' ? refY - deckThick * 0.5 : refY + deckThick * 0.5);
       asm.add(Solid.box(dx, deckThick, dz, true, {
         name: 'deck_plate', color: deckMat.color, roughness: deckMat.roughness ?? 0.62, metalness: deckMat.metalness ?? 0.0, material: deckMat.name,
-      }).translate(cx, deckY + deckThick * 0.5, cz), { allowOverlap: hasExplicitY });
+      }).translate(cx, centerY, cz));
       deckMassKg = dx * deckThick * dz * (deckMat.rho || 0.68e-6);
       deckMatName = deckMat.name;
       deckThickMm = deckThick;
@@ -3387,6 +4136,7 @@ function _bdBuildFrame(forge, raw) {
     minSafetyFactor: minSF,
     minBucklingSF: raw.minBucklingSF ?? minSF,
     minJointSF: raw.minJointSF ?? 1.0,
+    checkInterference: true,
   });
   for (const mw of mergeWarnings) {
     appendReportDiagnostic(report, 'GEOM_MODIFIER_DEGRADED', { message: mw });
@@ -3447,18 +4197,53 @@ const _bdAssemblyPartKeys = new Set([
   'stockThickMm', 'pilotDia', 'boreDia', 'pilotLen', 'boreLen', 'angleDeg', 'tilt',
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'pullAxis', 'printOrient', 'explodeDir',
-  'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
+  'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta', 'printable',
   'feaMember', 'feaMembers',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
   'color', 'material', 'roughness', 'metalness', 'role', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
 ]);
+const _bdAssemblyCommonPartKeys = new Set([
+  'name', 'shape', 'sectionGroup', 'color', 'material', 'roughness', 'metalness', 'role',
+  'allowFloating', 'allowOverlap', 'exportable', 'printable', 'dfm',
+  'pullAxis', 'printOrient', 'explodeDir', 'feaMember', 'feaMembers', 'toolOnly',
+  'rotate', 'chamfer', 'fillet', 'shell', 'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'translate',
+  'subtract', 'unionWith', 'intersectWith',
+  'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
+]);
+const _bdAssemblyShapeKeys = {
+  box: new Set(['sx', 'sy', 'sz', 'w', 'h', 'd', 'centered']),
+  cylinder: new Set(['h', 'height', 'r', 'radius', 'rBot', 'rTop', 'od', 'd', 'id', 'segs', 'centered']),
+  sphere: new Set(['r', 'radius', 'od', 'd', 'segs', 'stacks']),
+  extrude: new Set(['profile', 'rings', 'r', 'w', 'h', 'overhangDeg', 'segs', 'dogbone', 'toolRadius', 'height', 'depth']),
+  revolve: new Set(['rings', 'profile', 'segs', 'deg']),
+  wallWithCutouts: new Set(['w', 'width', 'h', 'height', 't', 'thickness', 'cutouts']),
+  counterbore: new Set(['fastener', 'depth', 'height', 'h', 'headDepth', 'extraTop', 'extraBot', 'segs']),
+  countersink: new Set(['fastener', 'depth', 'height', 'h', 'extraTop', 'extraBot', 'segs']),
+  heatSetBoss: new Set(['fastener', 'height', 'h', 'depth', 'od', 'id', 'wallThick', 'boreDepth', 'through', 'segs']),
+  hexNutPocket: new Set(['fastener', 'depth', 'height', 'h', 'af', 'rotDeg', 'rotationDeg', 'ceilingConeDeg', 'clearanceDia', 'blind']),
+  pocketHole: new Set(['fastener', 'stockThickMm', 'thickness', 't', 'depth', 'pilotDia', 'boreDia', 'pilotLen', 'boreLen', 'angleDeg', 'extraBot', 'tilt', 'segs']),
+  beam: new Set(['section', 'p0', 'p1', 'b', 'w', 'width', 'h', 'height', 't', 'thickness', 'rotationDeg', 'rotDeg']),
+  boolean: new Set(['op', 'base', 'a', 'tools', 'b']),
+};
 const _bdAssemblyPartAliases = {
   size: 'sx/sy/sz',
   at: 'translate',
   pos: 'translate',
   position: 'translate',
   rot: 'rotate',
+  dia: 'd/od/r',
 };
+const _bdAssemblyCompKeys = new Set([
+  'use', 'as', 'name', 'params', 'at', 'mount', 'flip', 'spinDeg', 'offset', 'upHint',
+  'role', 'exportable', 'printable', 'allowFloating', 'allowOverlap', 'slicerMeta', 'color', 'material',
+]);
+const _bdAssemblyPortKeys = new Set([
+  'name', 'origin', 'axis', 'normal', 'xAxis', 'xHint', 'part', 'face', 'offset', 'local',
+  'kind', 'dia', 'thread', 'clearLen', 'meta', 'flip', 'spinDeg',
+]);
+const _bdAssemblySlicerMetaKeys = new Set([
+  'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'printOrient', 'printable',
+]);
 
 const _BD_CUT_LIST_ITEM_KEYS = new Set([
   'label', 'name', 'length', 'len', 'qty', 'count', 'section', 'miterStart', 'miterEnd', 'material', 'note',
@@ -3525,9 +4310,22 @@ function _bdParsePositiveQty(rawQty, ctxLabel) {
 function _bdResolveVars(val, vars, depth = 0) {
   if (!vars || depth > 20) return val;
   if (typeof val === 'string') {
-    const m = val.match(/^\$([A-Za-z_][A-Za-z0-9_]*)$/);
-    if (m && Object.prototype.hasOwnProperty.call(vars, m[1])) {
-      return _bdResolveVars(_bdClone(vars[m[1]]), vars, depth + 1);
+    const m = val.match(/^(-?)\$([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (m) {
+      const neg = m[1] === '-';
+      const vName = m[2];
+      if (!Object.prototype.hasOwnProperty.call(vars, vName)) {
+        const avail = Object.keys(vars);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Unknown variable "$${vName}". Available vars: ${avail.length ? avail.join(', ') : '(none)'}.`, { target: `$${vName}`, validOptions: avail });
+      }
+      const resolved = _bdResolveVars(_bdClone(vars[vName]), vars, depth + 1);
+      if (!neg) return resolved;
+      if (typeof resolved === 'number' && Number.isFinite(resolved)) return -resolved;
+      if (typeof resolved === 'string') {
+        const tr = resolved.trim();
+        return tr.startsWith('-') ? tr.slice(1).trim() : `-${tr}`;
+      }
+      throw new ForgeError('INPUT_INVALID_PARAM', `Cannot negate non-numeric variable "$${vName}" (${JSON.stringify(resolved)}).`, { target: `-$${vName}` });
     }
     return val;
   }
@@ -3545,6 +4343,10 @@ function _bdBuildAssembly(forge, raw) {
   const title = raw.title || 'Custom Assembly';
   const domain = raw.domain || 'generic';
   const varsObj = _bdIsPlainObj(raw.vars) ? raw.vars : null;
+  _bdAssertArray(raw.parts, 'parts');
+  _bdAssertArray(raw.ports, 'ports');
+  _bdAssertArray(raw.components, 'components');
+  _bdAssertArray(raw.bom, 'bom');
   const secGroups = _bdIsPlainObj(raw.sectionGroups)
     ? (varsObj ? _bdResolveVars(raw.sectionGroups, varsObj) : _bdClone(raw.sectionGroups))
     : null;
@@ -3584,30 +4386,94 @@ function _bdBuildAssembly(forge, raw) {
   const partMetaMap = new Map();
   const beamCuts = [];
   const modWarnings = [];
+  const booleanWarnings = [];
   const partKeyWarnings = [];
   const partKeyHints = [];
+  const partKeyDiagnostics = [];
   const deferredPartComponents = [];
   const isFlatSheetKit = Boolean(resolvedPolyNest?.items || resolvedPolyNest?.fromParts || resolvedSheetNest?.items);
 
+  const nonCompParts = [];
   for (let i = 0; i < resolvedParts.length; i++) {
     const p = resolvedParts[i];
     if (p && typeof p.use === 'string') {
       deferredPartComponents.push(p);
       continue;
     }
-    const name = p.name || `part_${i + 1}`;
-    _bdWarnItemKeys(
-      `assembly part "${name}"`,
-      p,
-      _bdAssemblyPartKeys,
-      _bdAssemblyPartAliases,
-      partKeyWarnings,
-      partKeyHints,
-      'BUILDER_SCHEMAS.builders.assembly.params.parts',
+    nonCompParts.push({ part: p, origIdx: i, name: p?.name || `part_${i + 1}` });
+  }
+  const _bdNameToIdx = new Map();
+  for (let idx = 0; idx < nonCompParts.length; idx++) {
+    const nm = nonCompParts[idx].name;
+    if (nm && !_bdNameToIdx.has(nm)) _bdNameToIdx.set(nm, idx);
+  }
+  const _bdAdj = Array.from({ length: nonCompParts.length }, () => []);
+  const _bdInDeg = new Array(nonCompParts.length).fill(0);
+  const _bdEdgeSeen = new Set();
+  const _bdAddDep = (curIdx, depRaw) => {
+    if (depRaw === undefined || depRaw === null) return;
+    const list = Array.isArray(depRaw) ? depRaw : [depRaw];
+    for (const d of list) {
+      if (typeof d !== 'string' || !d) continue;
+      if (!_bdNameToIdx.has(d)) continue;
+      const depIdx = _bdNameToIdx.get(d);
+      if (depIdx === curIdx) continue;
+      const ek = `${depIdx}->${curIdx}`;
+      if (_bdEdgeSeen.has(ek)) continue;
+      _bdEdgeSeen.add(ek);
+      _bdAdj[depIdx].push(curIdx);
+      _bdInDeg[curIdx]++;
+    }
+  };
+  for (let idx = 0; idx < nonCompParts.length; idx++) {
+    const pt = nonCompParts[idx].part;
+    if (!pt || typeof pt !== 'object') continue;
+    if (typeof pt.placeOnTopOf === 'string') _bdAddDep(idx, pt.placeOnTopOf);
+    if ((pt.shape || 'box') === 'boolean') {
+      _bdAddDep(idx, pt.base);
+      _bdAddDep(idx, pt.a);
+      _bdAddDep(idx, pt.tools);
+      _bdAddDep(idx, pt.b);
+    }
+    _bdAddDep(idx, pt.subtract);
+    _bdAddDep(idx, pt.unionWith);
+    _bdAddDep(idx, pt.intersectWith);
+  }
+  const _bdAvailable = [];
+  for (let idx = 0; idx < nonCompParts.length; idx++) {
+    if (_bdInDeg[idx] === 0) _bdAvailable.push(idx);
+  }
+  const _bdSortedParts = [];
+  while (_bdAvailable.length > 0) {
+    _bdAvailable.sort((a, b) => nonCompParts[a].origIdx - nonCompParts[b].origIdx);
+    const cur = _bdAvailable.shift();
+    _bdSortedParts.push(nonCompParts[cur]);
+    for (const nxt of _bdAdj[cur]) {
+      _bdInDeg[nxt]--;
+      if (_bdInDeg[nxt] === 0) _bdAvailable.push(nxt);
+    }
+  }
+  if (_bdSortedParts.length < nonCompParts.length) {
+    const cycleNames = nonCompParts
+      .filter((_, idx) => _bdInDeg[idx] > 0)
+      .map((it) => it.name);
+    throw new ForgeError(
+      'INPUT_INVALID_PARAM',
+      `Cyclic part dependency detected in assembly parts: ${cycleNames.join(', ')}.`,
+      { target: cycleNames[0] },
     );
+  }
+
+  for (let i = 0; i < _bdSortedParts.length; i++) {
+    const p = _bdSortedParts[i].part;
+    const name = _bdSortedParts[i].name;
+    const sh = p.shape || 'box';
+    const consumed = new Set();
+    const markUsed = (k) => { if (p[k] !== undefined) consumed.add(k); return p[k]; };
     if (p.sectionGroup !== undefined && p.sectionGroup !== null && p.sectionGroup !== '') {
+      consumed.add('sectionGroup');
       if (secGroups && Object.prototype.hasOwnProperty.call(secGroups, p.sectionGroup)) {
-        if (p.section === undefined || p.section === null) {
+        if (sh === 'beam' && (p.section === undefined || p.section === null)) {
           p.section = _bdClone(secGroups[p.sectionGroup]);
         }
       } else {
@@ -3630,21 +4496,58 @@ function _bdBuildAssembly(forge, raw) {
       ...(p.explodeDir !== undefined ? { explodeDir: p.explodeDir } : {}),
     };
     let s;
-    const sh = p.shape || 'box';
     if (sh === 'box') {
-      s = Solid.box(_bdNumLen(p.sx ?? p.w, 40), _bdNumLen(p.sy ?? p.h, 20), _bdNumLen(p.sz ?? p.d, 40), p.centered !== false, meta);
+      s = Solid.box(
+        _bdPosLen(p.sx ?? p.w, `${name}.sx`, 40),
+        _bdPosLen(p.sy ?? p.h, `${name}.sy`, 20),
+        _bdPosLen(p.sz ?? p.d, `${name}.sz`, 40),
+        p.centered !== false,
+        meta,
+      );
+      ['sx', 'sy', 'sz', 'w', 'h', 'd', 'centered'].forEach(markUsed);
     } else if (sh === 'cylinder') {
-      s = Solid.cylinder(_bdNumLen(p.h ?? p.height, 40), _bdNumLen(p.rBot ?? p.r, 15), _bdNumLen(p.rTop ?? p.rBot ?? p.r, 15), p.segs || 32, Boolean(p.centered), meta);
+      const hasOd = p.od !== undefined && p.od !== null && p.od !== '';
+      const hasD = p.d !== undefined && p.d !== null && p.d !== '';
+      const baseR = p.rBot !== undefined
+        ? _bdPosLen(p.rBot, `${name}.rBot`, 15)
+        : (p.r !== undefined
+          ? _bdPosLen(p.r, `${name}.r`, 15)
+          : (p.radius !== undefined
+            ? _bdPosLen(p.radius, `${name}.radius`, 15)
+            : (hasOd
+              ? _bdPosLen(p.od, `${name}.od`, 30) * 0.5
+              : (hasD ? _bdPosLen(p.d, `${name}.d`, 30) * 0.5 : 15))));
+      const topR = p.rTop !== undefined ? _bdPosLen(p.rTop, `${name}.rTop`, baseR) : baseR;
+      const cylH = _bdPosLen(p.h ?? p.height, `${name}.h`, 40);
+      const isCentered = Boolean(p.centered);
+      s = Solid.cylinder(cylH, baseR, topR, p.segs || 32, isCentered, meta);
+      if (p.id !== undefined && p.id !== null && p.id !== '') {
+        const innerR = _bdPosLen(p.id, `${name}.id`, 0) * 0.5;
+        if (innerR >= Math.min(baseR, topR)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `Cylinder "${name}" inner diameter id (${(innerR * 2).toFixed(2)} mm) must be < outer diameter (${(Math.min(baseR, topR) * 2).toFixed(2)} mm).`, { target: name });
+        }
+        const hole = Solid.cylinder(cylH + 0.4, innerR, innerR, p.segs || 32, isCentered);
+        s = s.subtract(isCentered ? hole : hole.translate(0, -0.2, 0)).withMeta(meta);
+      }
+      ['h', 'height', 'r', 'radius', 'rBot', 'rTop', 'od', 'd', 'id', 'segs', 'centered'].forEach(markUsed);
     } else if (sh === 'sphere') {
-      s = Solid.sphere(_bdNumLen(p.r ?? p.radius, 20), p.segs || 28, p.stacks || 16, meta);
+      const sphR = p.r !== undefined
+        ? _bdPosLen(p.r, `${name}.r`, 20)
+        : (p.radius !== undefined
+          ? _bdPosLen(p.radius, `${name}.radius`, 20)
+          : (p.od !== undefined
+            ? _bdPosLen(p.od, `${name}.od`, 40) * 0.5
+            : (p.d !== undefined ? _bdPosLen(p.d, `${name}.d`, 40) * 0.5 : 20)));
+      s = Solid.sphere(sphR, p.segs || 28, p.stacks || 16, meta);
+      ['r', 'radius', 'od', 'd', 'segs', 'stacks'].forEach(markUsed);
     } else if (sh === 'extrude') {
       let cs;
       if (p.profile === 'circle') {
-        cs = CrossSection.circle(_bdNumLen(p.r, 20), p.segs || 32);
+        cs = CrossSection.circle(_bdPosLen(p.r, `${name}.r`, 20), p.segs || 32);
       } else if (p.profile === 'teardrop') {
-        cs = CrossSection.teardrop(_bdNumLen(p.r, 5), parseAngleDeg(p.overhangDeg, 45), p.segs || 24);
+        cs = CrossSection.teardrop(_bdPosLen(p.r, `${name}.r`, 5), parseAngleDeg(p.overhangDeg, 45), p.segs || 24);
       } else if (p.profile === 'roundedRect') {
-        cs = CrossSection.roundedRect(_bdNumLen(p.w, 60), _bdNumLen(p.h, 40), _bdNumLen(p.r, 5), 6, true);
+        cs = CrossSection.roundedRect(_bdPosLen(p.w, `${name}.w`, 60), _bdPosLen(p.h, `${name}.h`, 40), _bdNumLen(p.r, 5), 6, true);
       } else if (Array.isArray(p.profile) || Array.isArray(p.rings)) {
         const src = Array.isArray(p.profile) ? p.profile : p.rings;
         if (src.length === 0) {
@@ -3652,12 +4555,23 @@ function _bdBuildAssembly(forge, raw) {
         }
         const isMultiRing = Array.isArray(src[0]?.[0]);
         const ringList = isMultiRing ? src : [src];
-        for (const ring of ringList) {
-          if (!Array.isArray(ring) || ring.length < 3 || !ring.every((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))) {
-            throw new Error(`Assembly part "${name}" (shape: "extrude") has invalid profile/rings geometry. Each ring must be an array of at least 3 finite [x, y] coordinate pairs.`);
+        const parsedRings = ringList.map((ring) => {
+          if (!Array.isArray(ring) || ring.length < 3) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "extrude") has invalid profile/rings geometry. Each ring must be an array of at least 3 [x, y] coordinate pairs.`, { target: name });
           }
-        }
-        cs = CrossSection.from(src);
+          return ring.map((pt, pi) => {
+            if (!Array.isArray(pt) || pt.length < 2) {
+              throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "extrude") point[${pi}] must be [x, y].`, { target: name });
+            }
+            const x = _bdNumLen(pt[0], NaN);
+            const y = _bdNumLen(pt[1], NaN);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) {
+              throw new ForgeError('INPUT_UNIT_PARSE', `Assembly part "${name}" (shape: "extrude") point[${pi}] contains non-finite coordinate (${JSON.stringify(pt)}).`, { target: name });
+            }
+            return [x, y];
+          });
+        });
+        cs = CrossSection.from(isMultiRing ? parsedRings : parsedRings[0]);
         if (cs.isEmpty()) {
           throw new Error(`Assembly part "${name}" (shape: "extrude") produced an empty CrossSection from profile/rings.`);
         }
@@ -3681,45 +4595,76 @@ function _bdBuildAssembly(forge, raw) {
           }
         }
       }
-      s = cs.extrude(_bdNumLen(p.height ?? p.depth, 10)).withMeta(meta);
+      s = cs.extrude(_bdPosLen(p.height ?? p.depth, `${name}.height`, 10)).withMeta(meta);
+      ['profile', 'rings', 'r', 'w', 'h', 'overhangDeg', 'segs', 'dogbone', 'toolRadius', 'height', 'depth'].forEach(markUsed);
     } else if (sh === 'revolve') {
       const revSrc = p.rings ?? p.profile;
       const isRevObj = Boolean(revSrc && typeof revSrc === 'object' && !Array.isArray(revSrc) && revSrc.xy && revSrc.offsets);
       if (!isRevObj && (!Array.isArray(revSrc) || revSrc.length === 0)) {
-        throw new Error(`Assembly part "${name}" (shape: "revolve") requires "rings" (or "profile") as [[r, y], ...].`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "revolve") requires "rings" (or "profile") as [[r, y], ...].`, { target: name });
       }
+      let revInput = revSrc;
       if (Array.isArray(revSrc)) {
         const isMultiRev = Array.isArray(revSrc[0]?.[0]);
         const revRingList = isMultiRev ? revSrc : [revSrc];
-        for (const ring of revRingList) {
-          if (!Array.isArray(ring) || ring.length < 3 || !ring.every((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))) {
-            throw new Error(`Assembly part "${name}" (shape: "revolve") has invalid rings/profile geometry. Each ring must be an array of at least 3 finite [r, y] coordinate pairs.`);
+        const parsedRevRings = revRingList.map((ring) => {
+          if (!Array.isArray(ring) || ring.length < 3) {
+            throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "revolve") has invalid rings/profile geometry. Each ring must be an array of at least 3 [r, y] coordinate pairs.`, { target: name });
           }
-        }
+          return ring.map((pt, pi) => {
+            if (!Array.isArray(pt) || pt.length < 2) {
+              throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "revolve") point[${pi}] must be [r, y].`, { target: name });
+            }
+            const r = _bdNumLen(pt[0], NaN);
+            const y = _bdNumLen(pt[1], NaN);
+            if (!Number.isFinite(r) || !Number.isFinite(y)) {
+              throw new ForgeError('INPUT_UNIT_PARSE', `Assembly part "${name}" (shape: "revolve") point[${pi}] contains non-finite coordinate (${JSON.stringify(pt)}).`, { target: name });
+            }
+            return [r, y];
+          });
+        });
+        revInput = isMultiRev ? parsedRevRings : parsedRevRings[0];
       }
-      const revCs = CrossSection.from(revSrc);
+      const revCs = CrossSection.from(revInput);
       if (revCs.isEmpty()) {
-        throw new Error(`Assembly part "${name}" (shape: "revolve") produced an empty CrossSection from rings/profile.`);
+        throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" (shape: "revolve") produced an empty CrossSection from rings/profile.`, { target: name });
       }
       s = revCs.revolve(p.segs || 36, parseAngleDeg(p.deg, 360)).withMeta(meta);
+      ['rings', 'profile', 'segs', 'deg'].forEach(markUsed);
     } else if (sh === 'wallWithCutouts') {
+      _bdAssertArray(p.cutouts, `${name}.cutouts`);
       const cuts = (p.cutouts || []).map(_bdParseCutout);
-      s = Solid.wallWithCutouts(_bdNumLen(p.w ?? p.width, 80), _bdNumLen(p.h ?? p.height, 30), _bdNumLen(p.t ?? p.thickness, 3), cuts, meta);
+      const wallW = _bdPosLen(p.w ?? p.width, `${name}.w`, 80);
+      const wallH = _bdPosLen(p.h ?? p.height, `${name}.h`, 30);
+      const wallT = _bdPosLen(p.t ?? p.thickness, `${name}.t`, 3, { maxMm: 5000 });
+      s = Solid.wallWithCutouts(wallW, wallH, wallT, cuts, meta);
+      if (Array.isArray(s._noopCutouts) && s._noopCutouts.length > 0) {
+        for (const nc of s._noopCutouts) {
+          booleanWarnings.push({
+            target: name,
+            message: `wallWithCutouts "${name}" cutout[${nc.index}] (x=${nc.x}, y=${nc.y}) fell outside wall bounds (x centered [-${(wallW * 0.5).toFixed(1)}, +${(wallW * 0.5).toFixed(1)}], y from bottom [0, ${wallH.toFixed(1)}]) and removed no material.`,
+            fix: 'Note wallWithCutouts convention: x is centered at 0, y is measured upward from the bottom edge (0 to h).',
+          });
+        }
+      }
+      ['w', 'width', 'h', 'height', 't', 'thickness', 'cutouts'].forEach(markUsed);
     } else if (sh === 'counterbore') {
-      s = Solid.counterboreHole(p.fastener || 'm3', _bdNumLen(p.depth ?? p.height ?? p.h, 10), {
+      s = Solid.counterboreHole(p.fastener || 'm3', _bdPosLen(p.depth ?? p.height ?? p.h, `${name}.depth`, 10), {
         ...(p.headDepth !== undefined ? { headDepth: _bdNumLen(p.headDepth, 3.2) } : {}),
         ...(p.extraTop !== undefined ? { extraTop: _bdNumLen(p.extraTop, 0.5) } : {}),
         ...(p.extraBot !== undefined ? { extraBot: _bdNumLen(p.extraBot, 0.5) } : {}),
         ...(p.segs !== undefined ? { segs: p.segs } : {}),
       }, meta);
+      ['fastener', 'depth', 'height', 'h', 'headDepth', 'extraTop', 'extraBot', 'segs'].forEach(markUsed);
     } else if (sh === 'countersink') {
-      s = Solid.countersinkHole(p.fastener || 'm3', _bdNumLen(p.depth ?? p.height ?? p.h, 10), {
+      s = Solid.countersinkHole(p.fastener || 'm3', _bdPosLen(p.depth ?? p.height ?? p.h, `${name}.depth`, 10), {
         ...(p.extraTop !== undefined ? { extraTop: _bdNumLen(p.extraTop, 0.5) } : {}),
         ...(p.extraBot !== undefined ? { extraBot: _bdNumLen(p.extraBot, 0.5) } : {}),
         ...(p.segs !== undefined ? { segs: p.segs } : {}),
       }, meta);
+      ['fastener', 'depth', 'height', 'h', 'extraTop', 'extraBot', 'segs'].forEach(markUsed);
     } else if (sh === 'heatSetBoss') {
-      s = Solid.heatSetBoss(p.fastener || 'm3', _bdNumLen(p.height ?? p.h ?? p.depth, 8), {
+      s = Solid.heatSetBoss(p.fastener || 'm3', _bdPosLen(p.height ?? p.h ?? p.depth, `${name}.height`, 8), {
         ...(p.od !== undefined ? { od: _bdNumLen(p.od, 8.2) } : {}),
         ...(p.id !== undefined ? { id: _bdNumLen(p.id, 4.6) } : {}),
         ...(p.wallThick !== undefined ? { wallThick: _bdNumLen(p.wallThick, 1.8) } : {}),
@@ -3727,16 +4672,18 @@ function _bdBuildAssembly(forge, raw) {
         ...(p.through !== undefined ? { through: Boolean(p.through) } : {}),
         ...(p.segs !== undefined ? { segs: p.segs } : {}),
       }, meta);
+      ['fastener', 'height', 'h', 'depth', 'od', 'id', 'wallThick', 'boreDepth', 'through', 'segs'].forEach(markUsed);
     } else if (sh === 'hexNutPocket') {
-      s = Solid.hexNutPocket(p.fastener || 'm3', p.depth !== undefined || p.height !== undefined || p.h !== undefined ? _bdNumLen(p.depth ?? p.height ?? p.h, 2.6) : undefined, {
+      s = Solid.hexNutPocket(p.fastener || 'm3', p.depth !== undefined || p.height !== undefined || p.h !== undefined ? _bdPosLen(p.depth ?? p.height ?? p.h, `${name}.depth`, 2.6) : undefined, {
         ...(p.af !== undefined ? { af: _bdNumLen(p.af, 5.7) } : {}),
         ...(p.rotDeg !== undefined || p.rotationDeg !== undefined ? { rotDeg: parseAngleDeg(p.rotDeg ?? p.rotationDeg, 0) } : {}),
         ...(p.ceilingConeDeg !== undefined ? { ceilingConeDeg: parseAngleDeg(p.ceilingConeDeg, 45) } : {}),
         ...(p.clearanceDia !== undefined ? { clearanceDia: _bdNumLen(p.clearanceDia, 3.4) } : {}),
         ...(p.blind !== undefined ? { blind: Boolean(p.blind) } : {}),
       }, meta);
+      ['fastener', 'depth', 'height', 'h', 'af', 'rotDeg', 'rotationDeg', 'ceilingConeDeg', 'clearanceDia', 'blind'].forEach(markUsed);
     } else if (sh === 'pocketHole') {
-      s = Solid.pocketHole(p.fastener || 'pocket_screw_coarse', _bdNumLen(p.stockThickMm ?? p.thickness ?? p.t ?? p.depth, 19.05), {
+      s = Solid.pocketHole(p.fastener || 'pocket_screw_coarse', _bdPosLen(p.stockThickMm ?? p.thickness ?? p.t ?? p.depth, `${name}.stockThickMm`, 19.05), {
         ...(p.pilotDia !== undefined ? { pilotDia: _bdNumLen(p.pilotDia, 4.37) } : {}),
         ...(p.boreDia !== undefined ? { boreDia: _bdNumLen(p.boreDia, 9.525) } : {}),
         ...(p.pilotLen !== undefined ? { pilotLen: _bdNumLen(p.pilotLen, 12.4) } : {}),
@@ -3746,16 +4693,35 @@ function _bdBuildAssembly(forge, raw) {
         ...(p.tilt !== undefined ? { tilt: Boolean(p.tilt) } : {}),
         ...(p.segs !== undefined ? { segs: p.segs } : {}),
       }, meta);
+      ['fastener', 'stockThickMm', 'thickness', 't', 'depth', 'pilotDia', 'boreDia', 'pilotLen', 'boreLen', 'angleDeg', 'extraBot', 'tilt', 'segs'].forEach(markUsed);
     } else if (sh === 'beam') {
-      const secObj = _bdIsPlainObj(p.section)
-        ? _bdBuildCustomSection(Catalog, p.section, `on part "${name}"`)
-        : ((p.section && Catalog.sections[p.section]) || { b: 50, h: 50, t: 3 });
+      if (!Array.isArray(p.p0) || p.p0.length !== 3 || !Array.isArray(p.p1) || p.p1.length !== 3) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Beam part "${name}" requires 3-element arrays "p0" and "p1" ([x, y, z]).`, { target: name });
+      }
+      let secObj = null;
+      if (_bdIsPlainObj(p.section)) {
+        secObj = _bdBuildCustomSection(Catalog, p.section, `on part "${name}"`);
+      } else if (typeof p.section === 'string' && p.section.trim()) {
+        const sKey = p.section.trim();
+        secObj = Catalog.sections[sKey] || (resolvedFea?.sections && _bdIsPlainObj(resolvedFea.sections[sKey]) ? _bdBuildCustomSection(Catalog, resolvedFea.sections[sKey], `on part "${name}"`) : null);
+        if (!secObj) {
+          const validSecs = Object.keys(Catalog.sections);
+          const sug = _bdSuggestKey(sKey, validSecs);
+          throw new ForgeError('INPUT_UNKNOWN_SECTION', `Beam part "${name}" references unknown section "${sKey}"${sug ? ` (did you mean "${sug}"?)` : ''}.`, { target: sKey, validOptions: validSecs });
+        }
+      }
+      const hasExplicitDims = p.b !== undefined || p.w !== undefined || p.width !== undefined || p.h !== undefined || p.height !== undefined;
+      const beamB = _bdPosLen(p.b ?? p.w ?? p.width, `${name}.w`, secObj ? secObj.b : 50);
+      const beamH = _bdPosLen(p.h ?? p.height, `${name}.h`, secObj ? secObj.h : 50);
+      const beamT = p.t !== undefined || p.thickness !== undefined
+        ? Math.max(0, _bdNumLen(p.t ?? p.thickness, 0))
+        : (secObj ? (secObj.t || 0) : (hasExplicitDims ? 0 : 0));
       const beamSecKey = typeof p.section === 'string'
         ? p.section.trim()
-        : (_bdIsPlainObj(p.section) ? (secObj.name || '') : '');
+        : (_bdIsPlainObj(p.section) ? (secObj?.name || '') : '');
       const p0 = p.p0.map((v) => _bdNumLen(v, 0));
       const p1 = p.p1.map((v) => _bdNumLen(v, 0));
-      s = Solid.beamBetween(p0, p1, _bdNumLen(p.b, secObj.b), _bdNumLen(p.h, secObj.h), _bdNumLen(p.t, secObj.t), 0, 0, meta, parseAngleDeg(p.rotationDeg, 0));
+      s = Solid.beamBetween(p0, p1, beamB, beamH, beamT, 0, 0, meta, parseAngleDeg(p.rotationDeg ?? p.rotDeg, 0));
       const beamLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
       if (beamLen > 1e-6 && p.toolOnly !== true && p.role !== 'keepout') {
         beamCuts.push({
@@ -3767,6 +4733,7 @@ function _bdBuildAssembly(forge, raw) {
           ...(p.material !== undefined ? { material: p.material } : {}),
         });
       }
+      ['section', 'p0', 'p1', 'b', 'w', 'width', 'h', 'height', 't', 'thickness', 'rotationDeg', 'rotDeg'].forEach(markUsed);
     } else if (sh === 'boolean') {
       const op = String(p.op || 'union').toLowerCase();
       const baseName = p.base ?? p.a;
@@ -3784,9 +4751,25 @@ function _bdBuildAssembly(forge, raw) {
       if (toolSolids.length === 0) {
         s = solidMap.get(baseName).withMeta(meta);
       } else if (op === 'union') {
+        const baseVal = solidMap.get(baseName).validate();
         s = Solid.unionAll([solidMap.get(baseName), ...toolSolids], meta);
+        const afterVal = s.validate();
+        if (baseVal.components <= 1 && afterVal.components > 1) {
+          booleanWarnings.push({
+            target: name,
+            message: `Boolean union "${name}" produced ${afterVal.components} disconnected shells (tool(s) ${toolNames.join(', ')} do not touch "${baseName}").`,
+          });
+        }
       } else if (op === 'subtract' || op === 'difference') {
+        const baseVol = solidMap.get(baseName).validate().volumeMm3;
         s = Solid.subtractAll(solidMap.get(baseName), toolSolids, meta);
+        const afterVol = s.validate().volumeMm3;
+        if (baseVol > 1e-4 && (baseVol - afterVol) <= 1e-4) {
+          booleanWarnings.push({
+            target: name,
+            message: `Boolean subtract "${name}" removed 0 mm³ (tool(s) ${toolNames.join(', ')} do not intersect "${baseName}").`,
+          });
+        }
       } else if (op === 'intersect' || op === 'intersection') {
         let cur = solidMap.get(baseName);
         for (const ts of toolSolids) cur = cur.intersect(ts);
@@ -3794,6 +4777,7 @@ function _bdBuildAssembly(forge, raw) {
       } else {
         throw new ForgeError('INPUT_INVALID_PARAM', `Unknown boolean op "${op}" on assembly part "${name}".`, { target: name, validOptions: ['union', 'subtract', 'intersect'] });
       }
+      ['op', 'base', 'a', 'tools', 'b'].forEach(markUsed);
     } else {
       throw new ForgeError('INPUT_INVALID_PARAM', `Unknown assembly part shape "${sh}" on part "${name}".`, { target: name });
     }
@@ -3839,7 +4823,16 @@ function _bdBuildAssembly(forge, raw) {
     if (p.restOnFloor !== undefined && p.restOnFloor !== false) {
       s = s.restOnFloor(p.restOnFloor === true ? 0 : _bdNumLen(p.restOnFloor, 0));
     }
-    if (p.placeOnTopOf && solidMap.has(p.placeOnTopOf)) {
+    if (p.placeOnTopOf !== undefined && p.placeOnTopOf !== null && p.placeOnTopOf !== '') {
+      if (typeof p.placeOnTopOf !== 'string') {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" placeOnTopOf must be a part name string.`, { target: name });
+      }
+      if (p.placeOnTopOf === name) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Assembly part "${name}" cannot placeOnTopOf itself.`, { target: name });
+      }
+      if (!solidMap.has(p.placeOnTopOf)) {
+        throw new ForgeError('INPUT_UNKNOWN_PART', `Assembly part "${name}" placeOnTopOf references unknown part "${p.placeOnTopOf}". Available parts: ${[...solidMap.keys()].join(', ') || '(none)'}.`, { target: name, validOptions: [...solidMap.keys()] });
+      }
       s = s.placeOnTopOf(solidMap.get(p.placeOnTopOf), _bdNumLen(p.gap, 0));
     }
     if (p.align && typeof p.align === 'object') {
@@ -3863,6 +4856,7 @@ function _bdBuildAssembly(forge, raw) {
           if (!solidMap.has(tn)) throw new ForgeError('INPUT_UNKNOWN_PART', `Assembly part "${name}" subtract references unknown part "${tn}".`, { target: name, validOptions: [...solidMap.keys()] });
           return solidMap.get(tn);
         });
+        const volBefore = s.validate().volumeMm3;
         const prevMod = s.modifierInfo;
         const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
         s = Solid.subtractAll(s, tools, {
@@ -3870,6 +4864,13 @@ function _bdBuildAssembly(forge, raw) {
           ...(prevMod ? { modifierInfo: prevMod } : {}),
           modifierHistory: [...prevHist, { kind: 'boolean', op: 'subtract', tools: list }],
         });
+        const volAfter = s.validate().volumeMm3;
+        if (volBefore > 1e-4 && (volBefore - volAfter) <= 1e-4) {
+          booleanWarnings.push({
+            target: name,
+            message: `Part "${name}" subtract [${list.join(', ')}] removed 0 mm³ (cutter(s) did not intersect "${name}").`,
+          });
+        }
       } else if (bk === 'unionWith' && p.unionWith !== undefined) {
         const list = Array.isArray(p.unionWith) ? p.unionWith : [p.unionWith];
         const others = list.map((tn) => {
@@ -3879,6 +4880,7 @@ function _bdBuildAssembly(forge, raw) {
           if (!solidMap.has(tn)) throw new ForgeError('INPUT_UNKNOWN_PART', `Assembly part "${name}" unionWith references unknown part "${tn}".`, { target: name, validOptions: [...solidMap.keys()] });
           return solidMap.get(tn);
         });
+        const valBefore = s.validate();
         const prevMod = s.modifierInfo;
         const prevHist = s.modifierHistory || (prevMod ? [prevMod] : []);
         s = Solid.unionAll([s, ...others], {
@@ -3886,6 +4888,13 @@ function _bdBuildAssembly(forge, raw) {
           ...(prevMod ? { modifierInfo: prevMod } : {}),
           modifierHistory: [...prevHist, { kind: 'boolean', op: 'union', tools: list }],
         });
+        const valAfter = s.validate();
+        if (valBefore.components <= 1 && valAfter.components > 1) {
+          booleanWarnings.push({
+            target: name,
+            message: `Part "${name}" unionWith [${list.join(', ')}] produced ${valAfter.components} disconnected shells.`,
+          });
+        }
       } else if (bk === 'intersectWith' && p.intersectWith !== undefined) {
         const list = Array.isArray(p.intersectWith) ? p.intersectWith : [p.intersectWith];
         const prevMod = s.modifierInfo;
@@ -3911,14 +4920,60 @@ function _bdBuildAssembly(forge, raw) {
     if (p.support !== undefined) smObj.support = p.support;
     if (p.filamentType !== undefined) smObj.filamentType = p.filamentType;
     if (p.printOrient !== undefined) smObj.printOrient = p.printOrient;
+    if (p.printable !== undefined) smObj.printable = p.printable !== false;
     if (Object.keys(smObj).length > 0 && typeof s.withSlicerMeta === 'function') {
       s = s.withSlicerMeta(smObj);
+      for (const smk of Object.keys(smObj)) {
+        if (!_bdAssemblySlicerMetaKeys.has(smk)) {
+          partKeyDiagnostics.push({
+            code: 'INPUT_UNKNOWN_PARAM',
+            severity: 'blocker',
+            target: `${name}.slicerMeta.${smk}`,
+            message: `Unknown slicerMeta parameter "${smk}" on part "${name}".`,
+            fix: `Valid slicerMeta keys: ${[..._bdAssemblySlicerMetaKeys].join(', ')}.`,
+          });
+        }
+      }
+    }
+    // Consumed-key accounting: fail closed on any key accepted by schema union but NOT consumed by this shape!
+    for (const k of Object.keys(p)) {
+      if (p[k] === undefined || consumed.has(k) || _bdAssemblyCommonPartKeys.has(k)) continue;
+      if (_bdAssemblyPartKeys.has(k)) {
+        const users = Object.entries(_bdAssemblyShapeKeys)
+          .filter(([, ks]) => ks.has(k))
+          .map(([sn]) => sn);
+        const msg = `Assembly part "${name}" (shape: "${sh}") does not consume parameter "${k}"${users.length ? ` (used by: ${users.join(', ')})` : ''}.`;
+        partKeyDiagnostics.push({
+          code: 'INPUT_UNCONSUMED_PARAM',
+          severity: 'blocker',
+          target: `${name}.${k}`,
+          message: msg,
+          fix: `Remove "${k}" from part "${name}" or switch to a shape that consumes it (${users.join(', ') || 'see builders assembly'}).`,
+        });
+      } else {
+        const sug = _bdAssemblyPartAliases[k.toLowerCase()] || _bdSuggestKey(k, [...(_bdAssemblyShapeKeys[sh] || []), ..._bdAssemblyCommonPartKeys]);
+        const msg = sug
+          ? `Unknown assembly part "${name}" parameter "${k}" was ignored (did you mean "${sug}"?).`
+          : `Unknown assembly part "${name}" parameter "${k}" was ignored.`;
+        const fix = sug
+          ? `Replace "${k}" on assembly part "${name}" with "${sug}".`
+          : 'Check valid fields in BUILDER_SCHEMAS.builders.assembly.params.parts.';
+        partKeyDiagnostics.push({
+          code: 'INPUT_UNKNOWN_PARAM',
+          severity: 'blocker',
+          target: `${name}.${k}`,
+          message: msg,
+          fix,
+        });
+      }
     }
     solidMap.set(name, s);
+    const isPrintable = p.printable !== false && smObj.printable !== false;
     partMetaMap.set(name, {
       toolOnly: p.toolOnly === true,
       role: p.role,
       exportable: p.exportable,
+      printable: isPrintable,
     });
     if (p.toolOnly === true) continue;
     const autoSheetFloor = isFlatSheetKit && p.allowFloating === undefined && Math.abs(s.bbox().min[1]) <= 0.5;
@@ -3927,6 +4982,7 @@ function _bdBuildAssembly(forge, raw) {
       allowFloating: p.allowFloating === true || autoSheetFloor,
       allowOverlap: p.allowOverlap === true,
       ...(p.exportable !== undefined ? { exportable: p.exportable !== false } : {}),
+      printable: isPrintable,
       ...(p.dfm !== undefined ? { dfm: p.dfm !== false } : {}),
       ...(p.pullAxis !== undefined ? { pullAxis: p.pullAxis } : {}),
       ...(p.printOrient !== undefined ? { printOrient: p.printOrient } : {}),
@@ -3938,6 +4994,17 @@ function _bdBuildAssembly(forge, raw) {
     const p = resolvedPorts[i];
     if (!_bdIsPlainObj(p) || typeof p.name !== 'string' || !p.name.trim()) {
       throw new Error(`Assembly ports[${i}] requires a non-empty string "name".`);
+    }
+    for (const pk of Object.keys(p)) {
+      if (p[pk] !== undefined && !_bdAssemblyPortKeys.has(pk)) {
+        partKeyDiagnostics.push({
+          code: 'INPUT_UNKNOWN_PARAM',
+          severity: 'blocker',
+          target: `ports[${i}].${pk}`,
+          message: `Unknown port parameter "${pk}" on ports[${i}] ("${p.name}").`,
+          fix: `Valid port keys: ${[..._bdAssemblyPortKeys].join(', ')}.`,
+        });
+      }
     }
     const portOpts = { ...p };
     if (Array.isArray(portOpts.origin)) {
@@ -3957,6 +5024,17 @@ function _bdBuildAssembly(forge, raw) {
     const c = allComponentEntries[i];
     if (!_bdIsPlainObj(c) || typeof c.use !== 'string' || !c.use.trim()) {
       throw new Error(`Assembly component entry [${i}] requires a non-empty string "use".`);
+    }
+    for (const ck of Object.keys(c)) {
+      if (c[ck] !== undefined && !_bdAssemblyCompKeys.has(ck)) {
+        partKeyDiagnostics.push({
+          code: 'INPUT_UNKNOWN_PARAM',
+          severity: 'blocker',
+          target: `components[${i}].${ck}`,
+          message: `Unknown component parameter "${ck}" on component "${c.as || c.use}".`,
+          fix: `Valid component entry keys: ${[..._bdAssemblyCompKeys].join(', ')}.`,
+        });
+      }
     }
     const compOpts = { ...c };
     if (Array.isArray(compOpts.offset)) {
@@ -4017,7 +5095,20 @@ function _bdBuildAssembly(forge, raw) {
         const rawQty = it.qty !== undefined ? it.qty : it.count;
         const qty = _bdParsePositiveQty(rawQty, `Assembly cutList.items[${i}] ("${lbl}")`);
         const sec = it.section !== undefined && it.section !== null ? String(it.section).trim() : '';
-        if (sec) hasCutSection = true;
+        if (sec) {
+          const validSecSet = new Set([
+            ...Object.keys(Catalog.sections),
+            ...Object.keys(resolvedFea?.sections || {}),
+            ...Object.keys(secGroups || {}),
+            ...Object.keys(resolvedCutList.stockLenBySection || {}),
+          ]);
+          if (!validSecSet.has(sec)) {
+            const validArr = [...validSecSet];
+            const sug = _bdSuggestKey(sec, validArr);
+            throw new ForgeError('INPUT_UNKNOWN_SECTION', `Assembly cutList.items[${i}] ("${lbl}") references unknown section "${sec}"${sug ? ` (did you mean "${sug}"?)` : ''}.`, { target: sec, validOptions: validArr });
+          }
+          hasCutSection = true;
+        }
         const miterStart = it.miterStart !== undefined && it.miterStart !== null ? parseAngleDeg(it.miterStart, 0) : 0;
         const miterEnd = it.miterEnd !== undefined && it.miterEnd !== null ? parseAngleDeg(it.miterEnd, 0) : 0;
         for (let q = 0; q < qty; q++) {
@@ -4306,11 +5397,16 @@ function _bdBuildAssembly(forge, raw) {
       if (cfg.pivot === 'center') {
         entry.pivot = 'center';
       } else if (Array.isArray(cfg.pivot)) {
+        if (cfg.pivot.length !== 3) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'Pose "pivot" must be "center" or a 3-element [x, y, z] array.');
+        }
         entry.pivot = [
           _bdNumLen(cfg.pivot[0], 0),
           _bdNumLen(cfg.pivot[1], 0),
           _bdNumLen(cfg.pivot[2], 0),
         ];
+      } else if (cfg.pivot !== undefined && cfg.pivot !== null) {
+        throw new ForgeError('INPUT_INVALID_PARAM', `Pose "pivot" must be "center" or a 3-element [x, y, z] array (got ${JSON.stringify(cfg.pivot)}).`);
       }
       if (Array.isArray(cfg.rotate)) {
         entry.rotate = [
@@ -4380,6 +5476,8 @@ function _bdBuildAssembly(forge, raw) {
 
   const verifyOpts = {
     checkInterference: raw.checkInterference !== false,
+    interferenceTolMm: raw.interferenceTolMm,
+    checkDraft: raw.checkDraft === true,
     strictInterference: Boolean(raw.strictInterference),
   };
   if (feaSpec) {
@@ -4413,6 +5511,22 @@ function _bdBuildAssembly(forge, raw) {
       message: mw,
       fix: 'Reduce chamfer/fillet/shell size, adjust edgeFilter/minAngleDeg, or apply the modifier to a simpler primitive.',
     });
+  }
+  for (const bw of booleanWarnings) {
+    appendReportDiagnostic(report, 'GEOM_NOOP_BOOLEAN', {
+      target: bw.target,
+      message: bw.message,
+      ...(bw.fix ? { fix: bw.fix } : {}),
+    });
+  }
+  for (const pkd of partKeyDiagnostics) {
+    appendReportDiagnostic(report, pkd.code, {
+      severity: pkd.severity,
+      target: pkd.target,
+      message: pkd.message,
+      ...(pkd.fix ? { fix: pkd.fix } : {}),
+    });
+    if (pkd.severity === 'blocker') report.ok = false;
   }
   for (let i = 0; i < partKeyWarnings.length; i++) {
     appendReportDiagnostic(report, 'INPUT_UNKNOWN_PARAM', {

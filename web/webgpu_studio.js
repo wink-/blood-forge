@@ -434,55 +434,85 @@ function esc(s) {
 export async function mountStudio({ forge, recipes, wasmInfo }) {
   const root = document.getElementById('app');
   const style = document.createElement('style');
+  const locPath = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '';
+  const isCloudRunStudio = /^\/studio\/?$/.test(locPath);
+  const startHref = isCloudRunStudio ? '/start' : './start.html';
+  const studioV2Href = isCloudRunStudio ? '/studio-v2' : './studio-v2/';
+  const docPrefix = isCloudRunStudio ? '/' : './';
+
   style.textContent = `
-    :root { --bg:#0b0e14; --panel:#111620; --panel2:#161d2a; --line:#232c3d; --ink:#e8eef7; --muted:#8c9ab0; --cyan:#38bdf8; --amber:#f97316; --ok:#22c55e; --bad:#ef4444; }
+    :root { --bg:#0b0e14; --panel:#111620; --panel2:#161d2a; --line:#232c3d; --ink:#e8eef7; --muted:#8c9ab0; --cyan:#38bdf8; --amber:#f97316; --ok:#22c55e; --bad:#ef4444; color-scheme: dark; }
     * { box-sizing:border-box; margin:0; padding:0; }
     html,body,#app { height:100%; width:100%; background:var(--bg); color:var(--ink); font:12px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif; overflow:hidden; }
-    .shell { display:grid; grid-template-rows:46px 1fr; height:100vh; width:100%; max-width:100vw; overflow:hidden; }
+    .shell { display:grid; grid-template-rows:46px 1fr; height:100vh; height:100dvh; width:100%; max-width:100vw; overflow:hidden; }
     .topbar { display:flex; align-items:center; justify-content:space-between; padding:0 10px; background:#0d121b; border-bottom:1px solid var(--line); gap:8px; min-width:0; overflow:hidden; }
-    .brand { display:flex; align-items:center; gap:7px; font-weight:700; letter-spacing:0.04em; font-size:12.5px; white-space:nowrap; flex-shrink:0; }
+    .brand { display:flex; align-items:center; gap:7px; font-weight:700; letter-spacing:0.04em; font-size:12.5px; white-space:nowrap; flex-shrink:0; text-decoration:none; color:var(--ink); }
     .brand-dot { width:10px; height:10px; border-radius:2px; background:linear-gradient(135deg,var(--amber),var(--cyan)); }
     .recipes { display:flex; gap:4px; flex:1 1 auto; min-width:0; overflow-x:auto; scrollbar-width:none; }
     .recipes::-webkit-scrollbar { display:none; }
-    .rbtn { background:var(--panel2); border:1px solid var(--line); color:var(--muted); padding:5px 7px; border-radius:5px; cursor:pointer; font-size:10.5px; font-weight:600; white-space:nowrap; transition:all .15s; flex-shrink:0; }
+    .rbtn { background:var(--panel2); border:1px solid var(--line); color:var(--muted); padding:5px 8px; border-radius:5px; cursor:pointer; font-size:10.5px; font-weight:600; white-space:nowrap; transition:all .15s; flex-shrink:0; }
     .rbtn:hover { color:var(--ink); border-color:#3a4a66; }
     .rbtn.active { background:rgba(56,189,248,0.14); border-color:var(--cyan); color:#fff; }
-    .badges { display:flex; gap:4px; align-items:center; white-space:nowrap; flex-shrink:0; }
-    .badge { font:600 9.5px/1 ui-monospace,monospace; padding:4px 5px; border-radius:4px; border:1px solid var(--line); background:var(--panel); color:var(--muted); }
-    .badge.gpu { color:#4ade80; border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.08); }
-    .workspace { display:grid; grid-template-columns:270px 1fr 310px; min-height:0; min-width:0; height:100%; overflow:hidden; }
+    .badges { display:flex; gap:5px; align-items:center; white-space:nowrap; flex-shrink:0; }
+    .badge { font:600 9.5px/1 ui-monospace,monospace; padding:4px 6px; border-radius:4px; border:1px solid var(--line); background:var(--panel); color:var(--muted); text-decoration:none; display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+    .badge:hover { color:var(--ink); border-color:#3a4a66; }
+    .badge.gpu { color:#4ade80; border-color:rgba(34,197,94,.4); background:rgba(34,197,94,.08); cursor:default; }
+    .badge.agent { color:#041019; background:var(--cyan); border-color:var(--cyan); font-family:ui-sans-serif,system-ui,sans-serif; font-weight:700; font-size:10px; padding:5px 8px; }
+    .badge.agent:hover { filter:brightness(1.08); color:#041019; }
+    .badge.link { color:var(--cyan); font-family:ui-sans-serif,system-ui,sans-serif; font-weight:600; font-size:10px; padding:5px 7px; }
+    .docs-pop { inset:auto; position:fixed; top:50px; right:12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px; min-width:190px; box-shadow:0 12px 32px rgba(0,0,0,0.55); color:var(--ink); z-index:40; }
+    .docs-pop:not(:is(:popover-open, .\\:popover-open)) { display:none; }
+    .docs-pop:is(:popover-open, .\\:popover-open) { display:flex; flex-direction:column; gap:2px; }
+    .docs-pop a { color:var(--ink); text-decoration:none; padding:6px 9px; border-radius:5px; font-size:11.5px; display:flex; justify-content:space-between; align-items:center; }
+    .docs-pop a:hover { background:var(--panel2); color:var(--cyan); }
+    .docs-pop a small { color:var(--muted); font-size:10px; }
+    .workspace { display:grid; grid-template-columns:270px 1fr 320px; min-height:0; min-width:0; height:100%; overflow:hidden; }
     .side { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; overflow:hidden; }
     .side.right { border-right:none; border-left:1px solid var(--line); }
     .sec { padding:10px 12px; border-bottom:1px solid var(--line); }
-    .sec-title { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted); margin-bottom:7px; display:flex; justify-content:space-between; }
+    .sec-title { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted); margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px; }
+    .mini-btn { background:var(--panel2); color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:2px 6px; font-size:9.5px; font-weight:600; cursor:pointer; text-transform:none; letter-spacing:0; }
+    .mini-btn:hover:not(:disabled) { color:var(--ink); border-color:var(--cyan); }
+    .mini-btn:disabled { opacity:.42; cursor:not-allowed; }
     .slider-row { margin-bottom:7px; }
     .slider-lbl { display:flex; justify-content:space-between; font-size:11px; color:#c8d4e6; margin-bottom:2px; }
     .slider-lbl span:last-child { font-family:ui-monospace,monospace; color:var(--cyan); }
     input[type=range] { width:100%; accent-color:var(--cyan); height:14px; cursor:pointer; }
     .code-wrap { flex:1; display:flex; flex-direction:column; min-height:0; padding:10px 12px; gap:6px; }
-    textarea.code { flex:1; width:100%; background:#080b10; color:#b8d4f5; border:1px solid var(--line); border-radius:5px; padding:8px; font:10.5px/1.45 ui-monospace,Menlo,monospace; resize:none; outline:none; }
-    .btn { background:var(--cyan); color:#041019; border:none; border-radius:5px; padding:6px 10px; font-weight:700; font-size:11px; cursor:pointer; }
-    .btn:hover { filter:brightness(1.08); }
+    .code-wrap.collapsed { flex:0 0 auto; }
+    .code-wrap.collapsed .code-body { display:none; }
+    .code-body { flex:1; display:flex; flex-direction:column; min-height:0; gap:6px; }
+    textarea.code { flex:1; width:100%; min-height:110px; background:#080b10; color:#b8d4f5; border:1px solid var(--line); border-radius:5px; padding:8px; font:10.5px/1.45 ui-monospace,Menlo,monospace; resize:none; outline:none; }
+    textarea.code:focus { border-color:var(--cyan); }
+    .btn { background:var(--cyan); color:#041019; border:none; border-radius:5px; padding:6px 10px; font-weight:700; font-size:11px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+    .btn:hover:not(:disabled) { filter:brightness(1.08); }
+    .btn:disabled { opacity:.38; cursor:not-allowed; filter:none; }
     .btn.sec-b { background:var(--panel2); color:var(--ink); border:1px solid var(--line); }
     .btn.amber { background:var(--amber); color:#150800; }
     .viewport { position:relative; background:#0c1018; overflow:hidden; min-width:0; min-height:0; }
-    canvas#gl { width:100%; height:100%; display:block; cursor:grab; }
+    canvas#gl { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
     canvas#gl:active { cursor:grabbing; }
-    .hud-top { position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-start; pointer-events:none; gap:8px; }
-    .modes { display:flex; gap:3px; background:rgba(13,18,27,0.88); backdrop-filter:blur(6px); padding:3px; border:1px solid var(--line); border-radius:6px; pointer-events:auto; flex-wrap:nowrap; }
+    .hud-top { position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-start; pointer-events:none; gap:8px; flex-wrap:wrap; }
+    .modes { display:flex; gap:3px; background:rgba(13,18,27,0.88); backdrop-filter:blur(6px); padding:3px; border:1px solid var(--line); border-radius:6px; pointer-events:auto; flex-wrap:wrap; }
     .mbtn { background:transparent; border:1px solid transparent; color:var(--muted); padding:4px 7px; border-radius:4px; cursor:pointer; font-size:10px; font-weight:600; white-space:nowrap; }
     .mbtn:hover { color:var(--ink); }
     .mbtn.active { background:rgba(249,115,22,0.18); border-color:var(--amber); color:#fff; }
-    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; max-width:310px; }
+    .hud-title { background:rgba(13,18,27,0.82); border:1px solid var(--line); border-radius:6px; padding:5px 9px; text-align:right; max-width:300px; }
     .hud-title b { font-size:12px; display:block; text-wrap:balance; }
     .hud-title small { color:var(--muted); font-size:10px; }
-    .hud-bot { position:absolute; bottom:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-end; pointer-events:none; gap:8px; }
+    .hud-bot { position:absolute; bottom:10px; left:10px; right:10px; display:flex; justify-content:space-between; align-items:flex-end; pointer-events:none; gap:8px; flex-wrap:wrap; }
     .hud-ctl { background:rgba(13,18,27,0.88); border:1px solid var(--line); border-radius:6px; padding:6px 10px; pointer-events:auto; display:flex; align-items:center; gap:8px; font-size:10.5px; }
+    .cam-bar { display:flex; align-items:center; gap:4px; pointer-events:auto; background:rgba(13,18,27,0.84); border:1px solid var(--line); border-radius:6px; padding:3px; }
+    .cam-btn { background:transparent; border:1px solid transparent; color:var(--muted); border-radius:4px; padding:3px 6px; font-size:10px; font-weight:600; cursor:pointer; }
+    .cam-btn:hover { color:var(--ink); background:var(--panel2); }
+    .vp-hint { position:absolute; bottom:44px; left:50%; transform:translateX(-50%); background:rgba(13,18,27,0.62); color:var(--muted); border:1px solid rgba(35,44,61,0.7); border-radius:999px; padding:3px 10px; font-size:9.5px; pointer-events:none; white-space:nowrap; }
     .legend { display:flex; align-items:center; gap:6px; }
     .bar-grad { width:92px; height:8px; border-radius:3px; }
     .tabs { display:flex; border-bottom:1px solid var(--line); background:#0d121b; }
-    .tab { flex:1; padding:8px 4px; text-align:center; background:none; border:none; color:var(--muted); cursor:pointer; font-size:11px; font-weight:600; border-bottom:2px solid transparent; }
-    .tab.active { color:#fff; border-bottom-color:var(--cyan); }
+    .tab { position:relative; flex:1; padding:8px 4px; text-align:center; background:none; border:none; color:var(--muted); cursor:pointer; font-size:11px; font-weight:600; }
+    .tab:hover { color:var(--ink); }
+    .tab[aria-selected="true"], .tab.active { color:#fff; }
+    .tab[aria-selected="true"]::after, .tab.active::after { content:""; position:absolute; inset:auto 0 0; border-block-end:2px solid var(--cyan); }
     .tab-body { flex:1; overflow-y:auto; padding:10px 12px; min-height:0; }
     .kv { display:grid; grid-template-columns:1fr auto; gap:4px 8px; padding:3px 0; border-bottom:1px solid rgba(35,44,61,0.55); font-size:11px; }
     .kv .k { color:var(--muted); }
@@ -498,87 +528,194 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     .gauge-track { position:relative; height:12px; background:#090c12; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
     .gauge-safe { position:absolute; top:0; bottom:0; left:40%; width:20%; background:rgba(34,197,94,0.28); border-left:1px solid #22c55e; border-right:1px solid #22c55e; }
     .gauge-pin { position:absolute; top:0; bottom:0; width:3px; background:#fff; }
-    .stick-row { margin-bottom:7px; }
-    .stick-bar { display:flex; height:18px; background:#090c12; border:1px solid var(--line); border-radius:3px; overflow:hidden; gap:1px; margin-top:2px; }
-    .cut-seg { background:linear-gradient(180deg,#0284c7,#0369a1); color:#fff; font:600 9px/18px ui-monospace,monospace; text-align:center; overflow:hidden; white-space:nowrap; }
-    .cut-rem { background:#18202c; }
     pre.json { background:#080b10; border:1px solid var(--line); border-radius:5px; padding:8px; font:10px/1.4 ui-monospace,monospace; color:#9bd1ff; white-space:pre-wrap; word-break:break-word; }
-    .exp-row { display:flex; gap:6px; padding:9px 12px; border-top:1px solid var(--line); background:#0d121b; }
-    .exp-row .btn { flex:1; }
+    .exp-wrap { display:flex; flex-direction:column; gap:5px; padding:8px 10px; border-top:1px solid var(--line); background:#0d121b; }
+    .exp-row { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+    .exp-row .btn { padding:5px 4px; font-size:10px; }
     .bom-item { padding:5px 0; border-bottom:1px solid rgba(35,44,61,0.5); }
     .bom-item b { display:flex; justify-content:space-between; font-size:11px; }
     .bom-item small { color:var(--muted); font-size:10px; }
     .warn-box { background:rgba(249,115,22,0.12); border:1px solid rgba(249,115,22,0.45); color:#fdba74; padding:6px 8px; border-radius:5px; margin-top:8px; font-size:10.5px; }
     .diag-box { background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.5); color:#fca5a5; padding:7px 9px; border-radius:5px; margin-top:8px; font-size:10.5px; line-height:1.4; }
     .hint-box { background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.4); color:#bae6fd; padding:6px 8px; border-radius:5px; margin-top:6px; font-size:10.5px; line-height:1.4; }
+    .bf-toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%) translateY(16px); background:#111826; color:#e8eef7; border:1px solid var(--cyan); border-radius:999px; padding:7px 14px; font-size:11.5px; font-weight:600; box-shadow:0 10px 28px rgba(0,0,0,0.45); opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; z-index:60; }
+    .bf-toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+    dialog.bf-dlg { margin:auto; max-width:580px; width:calc(100vw - 28px); max-height:calc(100dvh - 36px); background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:0; box-shadow:0 24px 60px rgba(0,0,0,0.65); overflow:hidden; }
+    dialog.bf-dlg[open] { display:flex; flex-direction:column; }
+    dialog.bf-dlg:modal { overscroll-behavior:contain; }
+    dialog.bf-dlg::backdrop { background:rgba(4,8,14,0.72); overflow:hidden; overscroll-behavior:contain; }
+    .bf-dlg-hdr { display:flex; justify-content:space-between; align-items:center; padding:14px 16px; border-bottom:1px solid var(--line); background:#0d121b; }
+    .bf-dlg-hdr h1 { font-size:15px; font-weight:800; margin:0; }
+    .bf-dlg-body { padding:14px 16px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; }
+    .bf-dlg-sec { display:flex; flex-direction:column; gap:6px; }
+    .bf-dlg-sec label, .bf-dlg-lbl { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); }
+    .bf-code-row { display:flex; gap:6px; align-items:stretch; }
+    .bf-code-row pre { flex:1; background:#080b10; border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:10.5px/1.45 ui-monospace,Menlo,monospace; color:#bae6fd; white-space:pre-wrap; word-break:break-word; max-height:170px; overflow:auto; }
+    .bf-dlg-pills { display:flex; flex-wrap:wrap; gap:4px; }
+    .bf-dlg-links { display:flex; flex-wrap:wrap; gap:10px; font-size:11px; padding-top:4px; border-top:1px solid var(--line); }
+    .bf-dlg-links a { color:var(--cyan); text-decoration:none; }
+    .bf-dlg-links a:hover { text-decoration:underline; }
+    button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline:2px solid var(--cyan); outline-offset:1px; }
+    @media (max-width: 960px) {
+      html,body,#app { overflow:auto; height:auto; min-height:100%; }
+      .shell { grid-template-rows:auto 1fr; height:auto; min-height:100dvh; overflow:visible; }
+      .topbar { flex-wrap:wrap; padding:6px 10px; }
+      .badges .wasm-badge { display:none; }
+      .workspace { display:flex; flex-direction:column; height:auto; overflow:visible; }
+      .viewport { order:1; height:52vh; min-height:320px; }
+      .side.left { order:2; border-right:none; border-top:1px solid var(--line); max-height:none; }
+      .side.right { order:3; border-left:none; border-top:1px solid var(--line); max-height:none; }
+      .vp-hint { display:none; }
+    }
   `;
   document.head.appendChild(style);
 
   root.innerHTML = `
     <div class="shell">
-      <div class="topbar">
-        <div class="brand"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v${esc(forge.version || '')}</span></div>
+      <header class="topbar">
+        <a class="brand" href="${startHref}" title="Blood Forge Quick-Start Hub"><span class="brand-dot"></span>BLOOD FORGE <span style="color:var(--muted);font-weight:500">v${esc(forge.version || '')}</span></a>
         <div class="recipes" id="recipeBar"></div>
         <div class="badges">
-          <a class="badge" href="./llms.txt" target="_blank" rel="noopener" style="text-decoration:none;color:var(--cyan)" title="Agent reference (llms.txt)">llms.txt</a>
-          <a class="badge" href="./SKILL.md" target="_blank" rel="noopener" style="text-decoration:none;color:var(--cyan)" title="Agent skill (SKILL.md)">SKILL.md</a>
-          <a class="badge" href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener" style="text-decoration:none;color:var(--ink)" title="GitHub repository &amp; agent setup">GitHub</a>
+          <a class="badge link" href="${studioV2Href}" title="Step-by-step interactive 3D build guides">Build Guides (v2)</a>
+          <button type="button" class="badge agent" id="agentHelpBtn">Use with AI Agent</button>
+          <button type="button" class="badge" id="docsMenuBtn" popovertarget="docsMenu" aria-expanded="false">Docs ▾</button>
           <span class="badge gpu" id="gpuBadge">GPU: init...</span>
-          <span class="badge">${esc(wasmInfo)}</span>
+          <span class="badge wasm-badge">${esc(wasmInfo)}</span>
         </div>
-      </div>
+      </header>
+      <nav id="docsMenu" class="docs-pop" popover="auto" aria-label="Documentation links">
+        <a href="${startHref}">Quick-Start Hub <small>Projects &amp; prompts</small></a>
+        <a href="${docPrefix}install.md" target="_blank" rel="noopener">install.md <small>Setup guide</small></a>
+        <a href="${docPrefix}llms.txt" target="_blank" rel="noopener">llms.txt <small>Agent reference</small></a>
+        <a href="${docPrefix}SKILL.md" target="_blank" rel="noopener">SKILL.md <small>Workflow skill</small></a>
+        <a href="${docPrefix}builders.json" target="_blank" rel="noopener">builders.json <small>Schemas</small></a>
+        <a href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener">GitHub <small>Source</small></a>
+      </nav>
       <div class="workspace">
-        <div class="side">
+        <div class="side left">
           <div class="sec">
-            <div class="sec-title"><span>Parameters</span><span id="runTime">—</span></div>
+            <div class="sec-title">
+              <span>Parameters</span>
+              <span style="display:flex;align-items:center;gap:6px">
+                <span id="runTime" style="font-family:ui-monospace,monospace">—</span>
+                <button type="button" class="mini-btn" id="resetParamsBtn" title="Reset sliders to recipe defaults">Reset</button>
+              </span>
+            </div>
             <div id="sliderBox"></div>
           </div>
-          <div class="code-wrap">
-            <div class="sec-title" style="margin:0"><span>Codemode Script (JS → Blood WASM)</span></div>
-            <textarea class="code" id="codeBox" spellcheck="false"></textarea>
-            <div style="display:flex;gap:6px">
-              <button class="btn" id="runBtn" style="flex:1">Run in Blood WASM</button>
-              <button class="btn sec-b" id="resetCodeBtn">Reset</button>
+          <div class="code-wrap" id="codeWrap">
+            <div class="sec-title" style="margin:0">
+              <span>Codemode Script (JS → Blood WASM)</span>
+              <button type="button" class="mini-btn" id="toggleCodeBtn" aria-expanded="true">Collapse</button>
             </div>
-            <div id="codeErr" style="color:#f87171;font-size:10px;display:none"></div>
+            <div class="code-body">
+              <textarea class="code" id="codeBox" spellcheck="false" aria-label="Codemode JavaScript editor"></textarea>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn" id="runBtn" style="flex:1">Run in Blood WASM</button>
+                <button type="button" class="btn sec-b" id="resetCodeBtn">Reset</button>
+              </div>
+              <div id="codeErr" role="alert" style="color:#f87171;font-size:10px;display:none"></div>
+            </div>
           </div>
         </div>
         <div class="viewport">
           <canvas id="gl"></canvas>
           <div class="hud-top">
             <div class="modes" id="modeBar">
-              <button class="mbtn" data-mode="pbr">PBR Solid</button>
-              <button class="mbtn" data-mode="section">Section Cut</button>
-              <button class="mbtn" data-mode="overhang">Overhang DFM</button>
-              <button class="mbtn" data-mode="mold_draft">Mold Draft DFM</button>
-              <button class="mbtn" data-mode="fea">FEA Stress</button>
+              <button type="button" class="mbtn" data-mode="pbr">PBR Solid</button>
+              <button type="button" class="mbtn" data-mode="section">Section Cut</button>
+              <button type="button" class="mbtn" data-mode="overhang">Overhang DFM</button>
+              <button type="button" class="mbtn" data-mode="mold_draft">Mold Draft DFM</button>
+              <button type="button" class="mbtn" data-mode="fea">FEA Stress</button>
             </div>
             <div class="hud-title">
               <b id="hudTitle">Blood Forge</b>
               <small id="hudSub">Select a build</small>
             </div>
           </div>
+          <div class="vp-hint" aria-hidden="true">Drag orbit · Right-drag pan · Scroll zoom · Double-click reset</div>
           <div class="hud-bot">
-            <div class="hud-ctl" id="modeCtl" style="display:none"></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <div class="cam-bar" role="group" aria-label="Camera presets">
+                <button type="button" class="cam-btn" data-cam="iso" title="Isometric view">Iso</button>
+                <button type="button" class="cam-btn" data-cam="front" title="Front view">Front</button>
+                <button type="button" class="cam-btn" data-cam="top" title="Top view">Top</button>
+                <button type="button" class="cam-btn" data-cam="reset" title="Reset camera">Reset</button>
+              </div>
+              <div class="hud-ctl" id="modeCtl" style="display:none"></div>
+            </div>
             <div class="hud-ctl legend" id="legendBox" style="display:none"></div>
           </div>
         </div>
         <div class="side right">
-          <div class="tabs">
-            <button class="tab active" data-tab="analysis">Analysis</button>
-            <button class="tab" data-tab="cutlist">Cut-List & BOM</button>
-            <button class="tab" data-tab="json">Agent JSON</button>
+          <div class="tabs" role="tablist" aria-label="Inspector views">
+            <button type="button" class="tab active" role="tab" id="tab-analysis" aria-selected="true" data-tab="analysis">Analysis</button>
+            <button type="button" class="tab" role="tab" id="tab-cutlist" aria-selected="false" data-tab="cutlist">Cut-List &amp; BOM</button>
+            <button type="button" class="tab" role="tab" id="tab-json" aria-selected="false" data-tab="json">Agent JSON</button>
           </div>
-          <div class="tab-body" id="tabBody"></div>
-          <div class="exp-row">
-            <button class="btn sec-b" id="dlStl">STL</button>
-            <button class="btn sec-b" id="dlSvg">SVG</button>
-            <button class="btn sec-b" id="dlDxf">DXF</button>
-            <button class="btn amber" id="dl3mf">3MF</button>
+          <div class="tab-body" id="tabBody" role="tabpanel" aria-labelledby="tab-analysis"></div>
+          <div class="exp-wrap">
+            <div class="exp-row">
+              <button type="button" class="btn sec-b" id="dlStl" title="Download watertight binary STL">STL</button>
+              <button type="button" class="btn amber" id="dl3mf" title="Download multi-material slicer 3MF">3MF</button>
+              <button type="button" class="btn sec-b" id="dlDxf" title="Download 2D R12 DXF sheet layout">DXF</button>
+              <button type="button" class="btn sec-b" id="dlSvg" title="Download orthographic blueprint SVG">SVG</button>
+            </div>
+            <div class="exp-row">
+              <button type="button" class="btn sec-b" id="dlShopMd" title="Download README_SHOP.md build packet">Shop .md</button>
+              <button type="button" class="btn sec-b" id="dlGlb" title="Download glTF 2.0 binary GLB">GLB</button>
+              <button type="button" class="btn sec-b" id="dlPng" title="Download Blood-rasterized blueprint PNG">PNG</button>
+              <button type="button" class="btn sec-b" id="dlManifest" title="Download Contract 2 scene.manifest.json">Manifest</button>
+            </div>
           </div>
         </div>
       </div>
     </div>
+    <dialog class="bf-dlg" id="agentDialog" closedby="any" aria-labelledby="agentDialogTitle">
+      <div class="bf-dlg-hdr">
+        <h1 id="agentDialogTitle">Use blood-forge with Your AI Agent</h1>
+        <form method="dialog"><button type="submit" class="mini-btn" aria-label="Close dialog">Close ✕</button></form>
+      </div>
+      <div class="bf-dlg-body">
+        <div class="bf-dlg-sec">
+          <div class="bf-dlg-lbl">Fastest Setup (Paste Into Any Agent)</div>
+          <div class="bf-code-row">
+            <pre id="agentInstallPrompt">Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me.</pre>
+            <button type="button" class="btn" id="copyInstallPromptBtn" autofocus>Copy</button>
+          </div>
+        </div>
+        <div class="bf-dlg-sec">
+          <div class="bf-dlg-lbl">MCP Config Snippet</div>
+          <div class="bf-dlg-pills" id="agentHostPills">
+            <button type="button" class="rbtn active" data-host="agy">Antigravity</button>
+            <button type="button" class="rbtn" data-host="claude">Claude Code</button>
+            <button type="button" class="rbtn" data-host="cursor">Cursor / Windsurf</button>
+            <button type="button" class="rbtn" data-host="codex">Codex</button>
+            <button type="button" class="rbtn" data-host="win_cmd">Windows cmd /c</button>
+            <button type="button" class="rbtn" data-host="remote">Remote HTTP ($0)</button>
+          </div>
+          <div class="bf-code-row">
+            <pre id="agentHostSnippet"></pre>
+            <button type="button" class="btn sec-b" id="copyHostSnippetBtn">Copy</button>
+          </div>
+        </div>
+        <div class="bf-dlg-sec">
+          <div class="bf-dlg-lbl">Hand Off This Build</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn amber" id="copyBuildPromptBtn">Copy Prompt With Current Sliders</button>
+            <button type="button" class="btn sec-b" id="copyBuildSpecBtn">Copy Spec JSON</button>
+          </div>
+        </div>
+        <div class="bf-dlg-links">
+          <a href="${startHref}">Open Start Hub &amp; Prompt Builder</a>
+          <a href="${docPrefix}install.md" target="_blank" rel="noopener">install.md</a>
+          <a href="${docPrefix}llms.txt" target="_blank" rel="noopener">llms.txt</a>
+          <a href="${docPrefix}SKILL.md" target="_blank" rel="noopener">SKILL.md</a>
+          <a href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </dialog>
+    <div id="bfToast" class="bf-toast" aria-live="polite"></div>
   `;
 
   const state = {
@@ -590,6 +727,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     activeTab: 'analysis',
     params: {},
     lastMetaDefaults: null,
+    reviewGoals: null,
     lastMetaSlidersJson: '',
     clipPct: 68,
     feaExag: 18,
@@ -632,17 +770,61 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   }
   window.addEventListener('resize', resizeCanvas);
 
-  // Orbit / zoom controls
-  let dragging = false, lx = 0, ly = 0;
-  canvas.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    state.cam.yaw -= (e.clientX - lx) * 0.008;
-    state.cam.pitch = Math.max(-1.2, Math.min(1.45, state.cam.pitch + (e.clientY - ly) * 0.008));
+  const toastEl = document.getElementById('bfToast');
+  let _toastTimer = null;
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = String(msg || '');
+    toastEl.classList.add('show');
+    clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+  }
+
+  function resetCameraToActive() {
+    if (state.res?.camera) {
+      state.cam = { ...state.res.camera, target: [...state.res.camera.target] };
+    } else {
+      state.cam = { yaw: 0.65, pitch: 0.42, dist: 350, target: [0, 20, 0] };
+    }
+    renderFrame();
+  }
+
+  // Orbit / pan / zoom controls
+  let dragMode = null, lx = 0, ly = 0;
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('pointerdown', (e) => {
+    dragMode = (e.button === 1 || e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
     lx = e.clientX; ly = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragMode) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly;
+    lx = e.clientX; ly = e.clientY;
+    if (dragMode === 'pan') {
+      const { yaw, pitch, dist } = state.cam;
+      const scale = Math.max(0.15, dist * 0.0014);
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const right = [-sy, 0, cy];
+      const up = [-sp * cy, cp, -sp * sy];
+      state.cam.target = [
+        state.cam.target[0] - right[0] * dx * scale + up[0] * dy * scale,
+        state.cam.target[1] - right[1] * dx * scale + up[1] * dy * scale,
+        state.cam.target[2] - right[2] * dx * scale + up[2] * dy * scale,
+      ];
+    } else {
+      state.cam.yaw -= dx * 0.008;
+      state.cam.pitch = Math.max(-1.2, Math.min(1.45, state.cam.pitch + dy * 0.008));
+    }
     renderFrame();
   });
-  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('pointerup', () => { dragMode = null; });
+  canvas.addEventListener('pointercancel', () => { dragMode = null; });
+  canvas.addEventListener('dblclick', () => {
+    resetCameraToActive();
+    showToast('Camera reset');
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     state.cam.dist = Math.max(40, Math.min(Math.max(16000, state.cam.dist * 3), state.cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
@@ -745,9 +927,10 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
 
   function serializeStudioReport(r) {
     if (!r) return null;
-    if (typeof r.toJSON === 'function') return r.toJSON();
+    if (typeof r.toJSON === 'function') return { ...r.toJSON(), review: r.review };
     return {
       ok: r.ok,
+      review: r.review,
       domain: r.domain,
       title: r.title,
       metrics: r.metrics,
@@ -781,22 +964,100 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     };
   }
 
+  const METRIC_LABELS = {
+    watertight: 'Watertight',
+    safetyFactor: 'Safety Factor',
+    minBucklingSF: 'Buckling SF',
+    minJointSF: 'Joint SF',
+    minTippingSF: 'Tipping SF',
+    tongueWeightPct: 'Tongue Weight %',
+    maxVmStressMpa: 'Max Stress (MPa)',
+    maxDeflectionMm: 'Max Deflection (mm)',
+    volumeCm3: 'Volume (cm³)',
+    estimatedMassG: 'Estimated Mass (g)',
+    massKg: 'Mass (kg)',
+    totalMassKg: 'Total Mass (kg)',
+    woodWeightKg: 'Wood Weight (kg)',
+    totalLoadedWeightKg: 'Loaded Weight (kg)',
+    steelVolumeCm3: 'Steel Volume (cm³)',
+    sheetsUsed: 'Sheets Used',
+    sticksUsed: 'Sticks Used',
+    wastePct: 'Waste %',
+    bedW: 'Bed Width (mm)',
+    bedD: 'Bed Depth (mm)',
+    fitsSinglePrintPlate: 'Fits Single Plate',
+    partCount: 'Parts',
+    triCount: 'Triangles',
+    appliedDraftDeg: 'Applied Draft (°)',
+    cavityDepthMm: 'Cavity Depth (mm)',
+    totalHeightMm: 'Total Height (mm)',
+    deckSlopeDeg: 'Deck Slope (°)',
+  };
+
+  function humanizeKey(k) {
+    if (METRIC_LABELS[k]) return METRIC_LABELS[k];
+    return String(k)
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  function formatMetricVal(v) {
+    if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(2)));
+    }
+    if (Array.isArray(v)) return v.map(formatMetricVal).join(' × ');
+    return String(v);
+  }
+
+  function updateExportButtonStates() {
+    const r = state.res;
+    const hasDxf = Boolean(r && (typeof r.toDXF === 'function' ? Boolean(r.sheetNest) : Boolean(r.sheetNest)));
+    const has3d = Boolean(r && (r.exportParts?.length || r.printParts?.length || typeof r.toSTL === 'function'));
+    const dxfBtn = document.getElementById('dlDxf');
+    if (dxfBtn) {
+      dxfBtn.disabled = !hasDxf;
+      dxfBtn.title = hasDxf ? 'Download 2D R12 DXF sheet layout' : 'No 2D sheet cuts in this build — try Workshop Bench';
+    }
+    const stlBtn = document.getElementById('dlStl');
+    if (stlBtn) stlBtn.disabled = !has3d;
+    const mfBtn = document.getElementById('dl3mf');
+    if (mfBtn) mfBtn.disabled = !has3d;
+    const glbBtn = document.getElementById('dlGlb');
+    if (glbBtn) glbBtn.disabled = !has3d;
+    const manBtn = document.getElementById('dlManifest');
+    if (manBtn) manBtn.disabled = !r;
+    const mdBtn = document.getElementById('dlShopMd');
+    if (mdBtn) mdBtn.disabled = !r;
+    const svgBtn = document.getElementById('dlSvg');
+    if (svgBtn) svgBtn.disabled = !r;
+    const pngBtn = document.getElementById('dlPng');
+    if (pngBtn) pngBtn.disabled = !r;
+  }
+
   function renderInspector() {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.activeTab));
+    document.querySelectorAll('.tab').forEach((t) => {
+      const active = t.dataset.tab === state.activeTab;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
     const body = document.getElementById('tabBody');
+    body.setAttribute('aria-labelledby', `tab-${state.activeTab}`);
+    updateExportButtonStates();
     const r = state.res;
     if (!r) { body.innerHTML = ''; return; }
 
     if (state.activeTab === 'analysis') {
       const mRows = Object.entries(r.metrics || {}).map(([k, v]) => {
         let cls = '';
-        if (k === 'watertight') cls = v ? 'ok' : 'bad';
+        if (k === 'watertight' || k === 'fitsSinglePrintPlate') cls = v ? 'ok' : 'bad';
         if (k === 'safetyFactor' || k === 'minBucklingSF') cls = v >= 2 ? 'ok' : (v >= 1.5 ? 'warn' : 'bad');
         if (k === 'minJointSF') cls = v >= 1.5 ? 'ok' : (v >= 1.0 ? 'warn' : 'bad');
         if (k === 'tongueWeightPct') cls = (v >= 10 && v <= 15) ? 'ok' : 'bad';
-        return `<div class="kv"><span class="k">${esc(k)}</span><span class="v ${cls}">${esc(String(v))}</span></div>`;
+        return `<div class="kv"><span class="k" title="${esc(k)}">${esc(humanizeKey(k))}</span><span class="v ${cls}">${esc(formatMetricVal(v))}</span></div>`;
       }).join('');
-      const dfmHtml = r.dfm ? `<div class="sec-title" style="margin-top:12px">DFM Check</div>${Object.entries(r.dfm).map(([k, v]) => `<div class="kv"><span class="k">${esc(k)}</span><span class="v">${esc(String(v))}</span></div>`).join('')}` : '';
+      const dfmHtml = r.dfm ? `<div class="sec-title" style="margin-top:12px">DFM Check</div>${Object.entries(r.dfm).filter(([, v]) => typeof v !== 'object' || v === null).map(([k, v]) => `<div class="kv"><span class="k" title="${esc(k)}">${esc(humanizeKey(k))}</span><span class="v">${esc(formatMetricVal(v))}</span></div>`).join('')}` : '';
       let balHtml = '';
       if (r.balance) {
         const pinLeft = Math.max(0, Math.min(100, (r.balance.tongueWeightPct / 25) * 100));
@@ -808,9 +1069,9 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const envObj = r.feaEnvelopes || r.fea?.envelopes;
       if (envObj?.summary) {
         envHtml = `<div class="sec-title" style="margin-top:12px"><span>Load Envelopes</span><span style="color:var(--cyan)">${esc(String(envObj.combos?.length ?? 0))} combos</span></div>`
-          + `<div class="kv"><span class="k">governingStress</span><span class="v">${esc(String(envObj.governingStressCombo || ''))}</span></div>`
-          + `<div class="kv"><span class="k">governingBuckling</span><span class="v">${esc(String(envObj.governingBucklingCombo || ''))}</span></div>`
-          + `<div class="kv"><span class="k">governingDisp</span><span class="v">${esc(String(envObj.governingDispCombo || ''))}</span></div>`;
+          + `<div class="kv"><span class="k" title="governingStressCombo">Governing Stress</span><span class="v">${esc(String(envObj.governingStressCombo || ''))}</span></div>`
+          + `<div class="kv"><span class="k" title="governingBucklingCombo">Governing Buckling</span><span class="v">${esc(String(envObj.governingBucklingCombo || ''))}</span></div>`
+          + `<div class="kv"><span class="k" title="governingDispCombo">Governing Deflection</span><span class="v">${esc(String(envObj.governingDispCombo || ''))}</span></div>`;
       }
       let jointHtml = '';
       const jointObj = r.feaJoints || r.fea?.joints;
@@ -832,9 +1093,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
       const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
       const nInter = Array.isArray(r.interferences) ? r.interferences.length : 0;
-      const pillCls = !r.ok ? 'bad' : (nInter > 0 ? 'warn' : 'ok');
+      const needsChanges = r.review?.readyToShip === false;
+      const pillCls = !r.ok ? 'bad' : (needsChanges || nInter > 0 ? 'warn' : 'ok');
       const pillLabel = !r.ok
         ? (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS')
+        : needsChanges ? '⚠ NEEDS CHANGES'
         : (nInter > 0 ? `⚠ PASS · ${nInter} OVERLAP${nInter === 1 ? '' : 'S'}` : '✓ PASS · WATERTIGHT');
       body.innerHTML = `<div class="pill-status ${pillCls}">${esc(pillLabel)}</div>${mRows}${balHtml}${envHtml}${jointHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
@@ -842,24 +1105,41 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       if (r.cutList) {
         const clSvg = (typeof r.toCutListSVG === 'function' ? r.toCutListSVG({ width: 560 }) : forge.renderCutListSVG(r, { width: 560 }))
           .replace('<svg ', '<svg style="width:100%;height:auto;display:block;border-radius:4px;border:1px solid var(--line)" ');
-        html += `<div class="sec-title"><span>Stock Nesting (${r.cutList.sticksUsed} sticks)</span><span>${r.cutList.wastePct.toFixed(1)}% waste</span></div><div style="margin-bottom:8px">${clSvg}</div>`;
+        html += `<div class="sec-title"><span>Stock Nesting (${r.cutList.sticksUsed} sticks · ${r.cutList.wastePct.toFixed(1)}% waste)</span><button type="button" class="mini-btn" id="dlCutSvg">↓ Cut-List SVG</button></div><div style="margin-bottom:8px">${clSvg}</div>`;
       } else {
         html += `<div style="color:var(--muted);margin-bottom:10px">No 1D lumber/tube stock cuts required for this build.</div>`;
       }
       if (r.sheetNest && Array.isArray(r.sheetNest.sheets) && r.sheetNest.sheets.length > 0) {
         const snSvg = (typeof r.toSheetNestSVG === 'function' ? r.toSheetNestSVG({ width: 560, columns: 1 }) : forge.renderSheetNestSVG(r.sheetNest, { width: 560, columns: 1 }))
           .replace('<svg ', '<svg style="width:100%;height:auto;display:block;border-radius:4px;border:1px solid var(--line)" ');
-        html += `<div class="sec-title" style="margin-top:12px"><span>Sheet Nesting (${r.sheetNest.sheetsUsed} sheet${r.sheetNest.sheetsUsed === 1 ? '' : 's'})</span><span>${r.sheetNest.wastePct.toFixed(1)}% waste</span></div><div style="margin-bottom:8px">${snSvg}</div>`;
+        html += `<div class="sec-title" style="margin-top:12px"><span>Sheet Nesting (${r.sheetNest.sheetsUsed} sheet${r.sheetNest.sheetsUsed === 1 ? '' : 's'} · ${r.sheetNest.wastePct.toFixed(1)}% waste)</span><button type="button" class="mini-btn" id="dlNestSvg">↓ Sheet-Nest SVG</button></div><div style="margin-bottom:8px">${snSvg}</div>`;
       }
       html += `<div class="sec-title" style="margin-top:12px">Bill of Materials</div>`;
       for (const b of (r.bom || [])) {
         html += `<div class="bom-item"><b><span>${esc(b.item)}</span><span style="color:var(--cyan)">${esc(b.qty)}</span></b><small>${esc(b.note || '')}</small></div>`;
       }
       body.innerHTML = html;
+      const dlCut = body.querySelector('#dlCutSvg');
+      if (dlCut) dlCut.onclick = () => {
+        const svg = getCutListSVG();
+        if (!svg) return;
+        downloadBlob(new TextEncoder().encode(svg), `${state.activeRecipe}.cut-list.svg`, 'image/svg+xml');
+        showToast(`Downloaded ${state.activeRecipe}.cut-list.svg`);
+      };
+      const dlNest = body.querySelector('#dlNestSvg');
+      if (dlNest) dlNest.onclick = () => {
+        const svg = getSheetNestSVG();
+        if (!svg) return;
+        downloadBlob(new TextEncoder().encode(svg), `${state.activeRecipe}.sheet-nest.svg`, 'image/svg+xml');
+        showToast(`Downloaded ${state.activeRecipe}.sheet-nest.svg`);
+      };
     } else {
       const text = JSON.stringify(serializeStudioReport(r), null, 2);
-      body.innerHTML = `<button class="btn sec-b" id="copyJson" style="width:100%;margin-bottom:7px">Copy Agent JSON</button><pre class="json">${esc(text)}</pre>`;
-      body.querySelector('#copyJson').onclick = () => navigator.clipboard?.writeText(text);
+      body.innerHTML = `<button type="button" class="btn sec-b" id="copyJson" style="width:100%;margin-bottom:7px">Copy Agent JSON</button><pre class="json">${esc(text)}</pre>`;
+      body.querySelector('#copyJson').onclick = () => {
+        navigator.clipboard?.writeText(text);
+        showToast('Copied Agent JSON');
+      };
     }
   }
 
@@ -947,6 +1227,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         throw new Error('Codemode script did not return a build report object.');
       }
 
+      if (state.reviewGoals || !res.review) res.review = forge.buildReview(res, state.reviewGoals);
       if (!parsedMeta?.title && res.title) {
         document.getElementById('hudTitle').textContent = res.title;
       }
@@ -985,6 +1266,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     if (!rec) return { ok: false, error: `Unknown recipe "${id}"` };
     state.activeRecipe = id;
     state.params = { ...rec.meta.defaults };
+    state.reviewGoals = null;
     state.lastMetaDefaults = { ...rec.meta.defaults };
     state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
     state.activeMode = overrideMode || rec.meta.defaultMode || 'pbr';
@@ -1065,47 +1347,191 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       rebuildMesh();
     };
   });
-  document.querySelectorAll('.tab').forEach((t) => {
+  document.querySelectorAll('.cam-btn').forEach((b) => {
+    b.onclick = () => {
+      const preset = b.dataset.cam;
+      if (preset === 'reset') { resetCameraToActive(); showToast('Camera reset'); return; }
+      const baseDist = state.res?.camera?.dist || state.cam.dist || 350;
+      const baseTarget = state.res?.camera?.target ? [...state.res.camera.target] : [...state.cam.target];
+      if (preset === 'iso') state.cam = { yaw: 0.65, pitch: 0.42, dist: baseDist, target: baseTarget };
+      else if (preset === 'front') state.cam = { yaw: 1.5708, pitch: 0.04, dist: baseDist, target: baseTarget };
+      else if (preset === 'top') state.cam = { yaw: 1.5708, pitch: 1.44, dist: baseDist * 1.05, target: baseTarget };
+      renderFrame();
+    };
+  });
+  const tabEls = [...document.querySelectorAll('.tab')];
+  tabEls.forEach((t, idx) => {
     t.onclick = () => {
       state.activeTab = t.dataset.tab;
       renderInspector();
     };
+    t.onkeydown = (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = tabEls[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabEls.length) % tabEls.length];
+      next.focus();
+      state.activeTab = next.dataset.tab;
+      renderInspector();
+    };
   });
   document.getElementById('runBtn').onclick = () => runActiveCode(false);
-  document.getElementById('resetCodeBtn').onclick = () => {
+  const resetActiveRecipe = () => {
     const rec = recipeMap.get(state.activeRecipe);
     if (!rec) return;
     document.getElementById('codeBox').value = rec.source;
     state.params = { ...rec.meta.defaults };
+    state.reviewGoals = null;
     state.lastMetaDefaults = { ...rec.meta.defaults };
     state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
     renderSliders(rec.meta);
     runActiveCode(true);
+    showToast('Reset to recipe defaults');
+  };
+  document.getElementById('resetCodeBtn').onclick = resetActiveRecipe;
+  document.getElementById('resetParamsBtn').onclick = () => {
+    const rec = recipeMap.get(state.activeRecipe);
+    if (!rec) return;
+    state.params = { ...rec.meta.defaults };
+    renderSliders(rec.meta);
+    runActiveCode(false);
+    showToast('Sliders reset');
+  };
+  const codeWrapEl = document.getElementById('codeWrap');
+  const toggleCodeBtn = document.getElementById('toggleCodeBtn');
+  toggleCodeBtn.onclick = () => {
+    const collapsed = codeWrapEl.classList.toggle('collapsed');
+    toggleCodeBtn.textContent = collapsed ? 'Expand' : 'Collapse';
+    toggleCodeBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
   };
   document.getElementById('dlStl').onclick = () => {
     const bytes = exportSTLBytes();
     if (!bytes.byteLength) return;
     downloadBlob(bytes, `${state.activeRecipe}.stl`, 'model/stl');
+    showToast(`Downloaded ${state.activeRecipe}.stl`);
   };
   document.getElementById('dlSvg').onclick = () => {
     const svg = getBlueprintSVG();
     if (!svg) return;
     downloadBlob(new TextEncoder().encode(svg), `${state.activeRecipe}.blueprint.svg`, 'image/svg+xml');
+    showToast(`Downloaded ${state.activeRecipe}.blueprint.svg`);
   };
   document.getElementById('dlDxf').onclick = () => {
     const dxf = exportDXFText();
-    if (!dxf) return;
+    if (!dxf) { showToast('No 2D sheet cuts in this build'); return; }
     downloadBlob(new TextEncoder().encode(dxf), `${state.activeRecipe}.dxf`, 'application/dxf');
+    showToast(`Downloaded ${state.activeRecipe}.dxf`);
   };
   document.getElementById('dl3mf').onclick = () => {
     const bytes = export3MFBytes();
     if (!bytes.byteLength) return;
     downloadBlob(bytes, `${state.activeRecipe}.3mf`, 'model/3mf');
+    showToast(`Downloaded ${state.activeRecipe}.3mf`);
   };
+  document.getElementById('dlShopMd').onclick = () => {
+    if (!state.res) return;
+    const md = state.res?.toShopMarkdown ? state.res.toShopMarkdown() : forge.renderShopMarkdown(state.res, state.res.spec || null);
+    if (!md) return;
+    downloadBlob(new TextEncoder().encode(md), 'README_SHOP.md', 'text/markdown');
+    showToast('Downloaded README_SHOP.md');
+  };
+  document.getElementById('dlGlb').onclick = () => {
+    const bytes = exportGLBBytes();
+    if (!bytes.byteLength) return;
+    downloadBlob(bytes, `${state.activeRecipe}.glb`, 'model/gltf-binary');
+    showToast(`Downloaded ${state.activeRecipe}.glb`);
+  };
+  document.getElementById('dlPng').onclick = () => {
+    const bytes = getBlueprintPNG();
+    if (!bytes.byteLength) return;
+    downloadBlob(bytes, `${state.activeRecipe}.blueprint.png`, 'image/png');
+    showToast(`Downloaded ${state.activeRecipe}.blueprint.png`);
+  };
+  document.getElementById('dlManifest').onclick = () => {
+    if (!state.res) return;
+    const glb = exportGLBBytes();
+    const manifest = getSceneManifestObj(glb.byteLength ? { glbBytes: glb } : {});
+    if (!manifest) return;
+    downloadBlob(new TextEncoder().encode(JSON.stringify(manifest, null, 2)), 'scene.manifest.json', 'application/json');
+    showToast('Downloaded scene.manifest.json');
+  };
+
+  // Native Docs popover fallback for older browsers without Popover API
+  const docsMenuEl = document.getElementById('docsMenu');
+  const docsMenuBtn = document.getElementById('docsMenuBtn');
+  if (docsMenuEl && docsMenuBtn) {
+    if (Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      docsMenuEl.addEventListener('toggle', () => {
+        docsMenuBtn.setAttribute('aria-expanded', docsMenuEl.matches(':popover-open') ? 'true' : 'false');
+      });
+    } else {
+      docsMenuBtn.onclick = (e) => {
+        e.stopPropagation();
+        const open = docsMenuEl.classList.toggle(':popover-open');
+        docsMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      document.addEventListener('click', (e) => {
+        if (!docsMenuEl.contains(e.target) && e.target !== docsMenuBtn) {
+          docsMenuEl.classList.remove(':popover-open');
+          docsMenuBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+  }
+
+  // Native AI Agent dialog
+  const AGENT_SNIPPETS = {
+    agy: 'agy mcp add blood-forge -- npx -y blood-forge mcp',
+    claude: 'claude mcp add blood-forge -- npx -y blood-forge mcp',
+    cursor: '{\n  "mcpServers": {\n    "blood-forge": {\n      "command": "npx",\n      "args": ["-y", "blood-forge", "mcp"]\n    }\n  }\n}',
+    codex: '[mcp_servers.blood-forge]\ncommand = "npx"\nargs = ["-y", "blood-forge", "mcp"]',
+    win_cmd: '{\n  "mcpServers": {\n    "blood-forge": {\n      "command": "cmd",\n      "args": ["/c", "npx", "-y", "blood-forge", "mcp"]\n    }\n  }\n}',
+    remote: '{\n  "mcpServers": {\n    "blood-forge": {\n      "url": "https://blood-forge-mcp.cloud.run/mcp"\n    }\n  }\n}',
+  };
+  const agentDialog = document.getElementById('agentDialog');
+  const agentHostSnippet = document.getElementById('agentHostSnippet');
+  if (agentDialog && agentHostSnippet) {
+    agentHostSnippet.textContent = AGENT_SNIPPETS.agy;
+    document.getElementById('agentHelpBtn').onclick = () => {
+      if (typeof agentDialog.showModal === 'function') agentDialog.showModal();
+      else agentDialog.setAttribute('open', '');
+    };
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const isOutside = (e, dlg) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      agentDialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e, agentDialog); });
+      agentDialog.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e, agentDialog)) agentDialog.close(); });
+    }
+    agentDialog.querySelectorAll('#agentHostPills button[data-host]').forEach((btn) => {
+      btn.onclick = () => {
+        agentDialog.querySelectorAll('#agentHostPills button').forEach((b) => b.classList.toggle('active', b === btn));
+        agentHostSnippet.textContent = AGENT_SNIPPETS[btn.dataset.host] || '';
+      };
+    });
+    const copyWithMsg = async (txt, msg) => {
+      try { await navigator.clipboard?.writeText(txt); showToast(msg); } catch { showToast('Copy unavailable — select text manually'); }
+    };
+    document.getElementById('copyInstallPromptBtn').onclick = () => copyWithMsg(document.getElementById('agentInstallPrompt').textContent, 'Copied install prompt');
+    document.getElementById('copyHostSnippetBtn').onclick = () => copyWithMsg(agentHostSnippet.textContent, 'Copied MCP config');
+    document.getElementById('copyBuildPromptBtn').onclick = () => {
+      const rec = recipeMap.get(state.activeRecipe);
+      const paramStr = Object.entries(state.params || {}).map(([k, v]) => `${k}=${v}`).join(', ');
+      const prompt = `Using blood-forge, build and verify "${state.res?.title || rec?.meta?.title || state.activeRecipe}" (${paramStr || 'default parameters'}). Check interferences, FEA/DFM, and warnings until readyToShip is true, then export a full shop packet (--packet) to ./out.`;
+      copyWithMsg(prompt, 'Copied build prompt');
+    };
+    const copySpecBtn = document.getElementById('copyBuildSpecBtn');
+    copySpecBtn.onclick = () => {
+      const spec = state.res?.spec || { kind: state.activeRecipe, params: state.params };
+      copyWithMsg(JSON.stringify(spec, null, 2), state.res?.spec ? 'Copied spec JSON' : 'Copied parameter JSON');
+    };
+  }
 
   const api = {
     selectRecipe,
     async setCode(source, opts = {}) {
+      state.reviewGoals = opts.goals ?? null;
       document.getElementById('codeBox').value = String(source ?? '');
       if (opts.resetMeta !== false) {
         state.lastMetaDefaults = null;
@@ -1146,6 +1572,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     getBlueprintSVG,
     getBlueprintPNG,
     getSheetNestSVG,
+    getCutListSVG,
     exportDXF: exportDXFText,
     nestPolygons: forge.nestPolygons,
     exportSTL: exportSTLBytes,
@@ -1160,14 +1587,14 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const curSpec = state.res?.spec;
       if (!curSpec) return { ok: false, error: 'Active build was not created from a declarative spec.' };
       const next = forge.patchSpec(curSpec, patch || {});
-      return await api.design(next, opts);
+      return await api.design(next, { goals: state.reviewGoals, ...opts });
     },
     async optimizeDesign(specOrNull, goalSpec = {}, opts = {}) {
       const target = specOrNull || state.res?.spec;
       if (!target) return { ok: false, error: 'Provide a declarative spec or run design() first.' };
       const opt = await forge.optimize(target, goalSpec);
       if (opt.bestSpec) {
-        const res = await api.design(opt.bestSpec, opts);
+        const res = await api.design(opt.bestSpec, { goals: goalSpec.goals ?? goalSpec.constraints, ...opts });
         return { ...res, optimization: { ok: opt.ok, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, explanation: opt.explanation, constraintChecks: opt.constraintChecks, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart } };
       }
       return { ok: opt.ok, error: null, optimization: opt };
@@ -1200,7 +1627,16 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       for (const [k, v] of Object.entries(forge.Catalog.sections)) {
         if (k !== 'customRect') sections[k] = v;
       }
-      return { materials: forge.Catalog.materials, sections };
+      return {
+        version: forge.version,
+        versions: forge.versions,
+        units: forge.Catalog.units || 'mm / N / MPa / kg',
+        materials: forge.Catalog.materials,
+        sections,
+        welds: forge.Catalog.welds || {},
+        bolts: forge.Catalog.bolts || {},
+        fasteners: forge.Catalog.fasteners || {},
+      };
     },
     listRecipes() {
       return recipes.map((r) => ({ id: r.meta.id, title: r.meta.title, domain: r.meta.domain, defaults: r.meta.defaults }));
@@ -1214,6 +1650,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       if (!rec) return { ok: false, error: `No preset source for "${state.activeRecipe}"` };
       document.getElementById('codeBox').value = rec.source;
       state.params = { ...rec.meta.defaults };
+      state.reviewGoals = null;
       state.lastMetaDefaults = { ...rec.meta.defaults };
       state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
       renderSliders(rec.meta);
@@ -1268,5 +1705,14 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     }
   });
 
-  await selectRecipe(recipes[0].meta.id);
+  let bootRecipeId = recipes[0].meta.id;
+  let bootMode = null;
+  if (typeof location !== 'undefined' && location.hash) {
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const hRec = hashParams.get('recipe');
+    const hMode = hashParams.get('mode');
+    if (hRec && recipeMap.has(hRec)) bootRecipeId = hRec;
+    if (hMode && ['pbr', 'section', 'overhang', 'mold_draft', 'fea'].includes(hMode)) bootMode = hMode;
+  }
+  await selectRecipe(bootRecipeId, bootMode);
 }

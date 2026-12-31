@@ -1,6 +1,6 @@
 // Zero-dependency packer for the self-contained Google Cloud Run blood-forge MCP server.
 // Produces servers/cloudrun-mcp/dist/ with server.mjs, handler_bundle.mjs, zero-import *.wasm, package.json, and .gcloudignore.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../sdk/version.mjs';
@@ -61,8 +61,24 @@ copyFileSync(resolve(ROOT, 'dist/blood_render.wasm'), resolve(OUT_DIR, 'blood_re
 copyFileSync(resolve(ROOT, 'servers/cloudrun-mcp/server.mjs'), resolve(OUT_DIR, 'server.mjs'));
 const studioV2Src = resolve(ROOT, 'docs/studio-v2/index.html');
 const studioV1Src = resolve(ROOT, 'docs/index.html');
+const startSrc = resolve(ROOT, 'docs/start.html');
 if (existsSync(studioV2Src)) copyFileSync(studioV2Src, resolve(OUT_DIR, 'studio_v2.html'));
 if (existsSync(studioV1Src)) copyFileSync(studioV1Src, resolve(OUT_DIR, 'studio_v1.html'));
+if (existsSync(startSrc)) copyFileSync(startSrc, resolve(OUT_DIR, 'start.html'));
+for (const docFile of ['install.md', 'llms.txt', 'SKILL.md', 'builders.json', 'types.d.ts']) {
+  const src = resolve(ROOT, 'docs', docFile);
+  if (existsSync(src)) copyFileSync(src, resolve(OUT_DIR, docFile));
+}
+const assetsSrcDir = resolve(ROOT, 'docs/assets');
+if (existsSync(assetsSrcDir)) {
+  const assetsOutDir = resolve(OUT_DIR, 'assets');
+  mkdirSync(assetsOutDir, { recursive: true });
+  for (const name of readdirSync(assetsSrcDir)) {
+    if (/^[a-zA-Z0-9._-]+\.(png|svg)$/i.test(name)) {
+      copyFileSync(resolve(assetsSrcDir, name), resolve(assetsOutDir, name));
+    }
+  }
+}
 
 const sdkCode = [
   stripModule(read('sdk/version.mjs')),
@@ -196,6 +212,12 @@ const gcloudIgnore = `*
 !handler_bundle.mjs
 !*.wasm
 !*.html
+!*.md
+!*.txt
+!*.json
+!*.ts
+!assets/
+!assets/**
 .git/
 .env*
 node_modules/

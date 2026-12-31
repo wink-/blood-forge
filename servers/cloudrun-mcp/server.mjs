@@ -3,11 +3,12 @@
 import http from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createHandler from './handler_bundle.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const ASSETS_DIR = resolve(HERE, 'assets');
 const MAX_BODY_BYTES = 524288; // 512 KB
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -20,15 +21,23 @@ const polyWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_poly.w
 const stiffWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_stiff.wasm')));
 const renderWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_render.wasm')));
 
-function loadStaticHtml(filename) {
+function loadStaticAsset(filename, contentType) {
   const full = resolve(HERE, filename);
   if (!existsSync(full)) return null;
   const raw = readFileSync(full);
-  return { raw, gz: gzipSync(raw, { level: 9 }) };
+  return { raw, gz: gzipSync(raw, { level: 9 }), contentType };
 }
 
-const studioV2 = loadStaticHtml('studio_v2.html');
-const studioV1 = loadStaticHtml('studio_v1.html');
+const studioV2 = loadStaticAsset('studio_v2.html', 'text/html; charset=utf-8');
+const studioV1 = loadStaticAsset('studio_v1.html', 'text/html; charset=utf-8');
+const startPage = loadStaticAsset('start.html', 'text/html; charset=utf-8');
+const staticDocs = new Map([
+  ['install.md', loadStaticAsset('install.md', 'text/markdown; charset=utf-8')],
+  ['llms.txt', loadStaticAsset('llms.txt', 'text/plain; charset=utf-8')],
+  ['SKILL.md', loadStaticAsset('SKILL.md', 'text/markdown; charset=utf-8')],
+  ['builders.json', loadStaticAsset('builders.json', 'application/json; charset=utf-8')],
+  ['types.d.ts', loadStaticAsset('types.d.ts', 'text/plain; charset=utf-8')],
+]);
 
 const handler = createHandler({
   polyWasm,
@@ -39,13 +48,13 @@ const handler = createHandler({
   workerFreeTier: false,
 });
 
-function sendHtml(req, res, asset) {
+function sendAsset(req, res, asset, cacheControl = 'public, max-age=300') {
   const method = (req.method || 'GET').toUpperCase();
-  const wantsGz = String(req.headers['accept-encoding'] || '').includes('gzip');
+  const wantsGz = asset.gz && String(req.headers['accept-encoding'] || '').includes('gzip');
   const buf = wantsGz ? asset.gz : asset.raw;
   const headers = {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'public, max-age=300',
+    'Content-Type': asset.contentType,
+    'Cache-Control': cacheControl,
     Vary: 'Accept-Encoding',
     'Content-Length': buf.byteLength,
     ...CORS_HEADERS,
@@ -54,6 +63,36 @@ function sendHtml(req, res, asset) {
   res.writeHead(200, headers);
   if (method === 'HEAD') res.end();
   else res.end(buf);
+}
+
+function tryServeImageAsset(req, res, rawName) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawName);
+  } catch {
+    return false;
+  }
+  const safeName = basename(decoded);
+  if (safeName !== decoded || !/^[a-zA-Z0-9._-]+\.(png|svg)$/i.test(safeName)) {
+    return false;
+  }
+  const full = resolve(ASSETS_DIR, safeName);
+  if (!full.startsWith(ASSETS_DIR + sep) || !existsSync(full)) {
+    return false;
+  }
+  const raw = readFileSync(full);
+  const isSvg = safeName.toLowerCase().endsWith('.svg');
+  sendAsset(
+    req,
+    res,
+    {
+      raw,
+      gz: isSvg ? gzipSync(raw, { level: 9 }) : null,
+      contentType: isSvg ? 'image/svg+xml' : 'image/png',
+    },
+    'public, max-age=3600',
+  );
+  return true;
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -135,14 +174,36 @@ const server = http.createServer(async (req, res) => {
     }
 
     const host = req.headers.host || `127.0.0.1:${server.address()?.port || 8080}`;
-    const url = new URL(req.url || '/', `http://${host}`);
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${host}`);
+    } catch {
+      sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request URL or Host header.' } });
+      return;
+    }
     if (method === 'GET' || method === 'HEAD') {
-      if ((url.pathname === '/studio-v2' || url.pathname === '/studio-v2/') && studioV2) {
-        sendHtml(req, res, studioV2);
+      const p = url.pathname;
+      if ((p === '/studio-v2' || p === '/studio-v2/') && studioV2) {
+        sendAsset(req, res, studioV2);
         return;
       }
-      if ((url.pathname === '/studio' || url.pathname === '/studio/') && studioV1) {
-        sendHtml(req, res, studioV1);
+      if ((p === '/studio' || p === '/studio/') && studioV1) {
+        sendAsset(req, res, studioV1);
+        return;
+      }
+      if ((p === '/start' || p === '/start/' || p === '/start.html') && startPage) {
+        sendAsset(req, res, startPage);
+        return;
+      }
+      const docName = p.startsWith('/studio/') ? p.slice('/studio/'.length) : (p.startsWith('/') ? p.slice(1) : p);
+      const docAsset = staticDocs.get(docName);
+      if (docAsset) {
+        sendAsset(req, res, docAsset);
+        return;
+      }
+      if (p.startsWith('/assets/')) {
+        if (tryServeImageAsset(req, res, p.slice('/assets/'.length))) return;
+        sendJson(res, 404, { error: 'Asset not found.' });
         return;
       }
     }

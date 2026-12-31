@@ -1124,9 +1124,15 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   const GLOBAL_KEY = 'bf_studio_v2_global_v2';
   let gSaved = {};
   try { gSaved = JSON.parse(localStorage.getItem(GLOBAL_KEY) || '{}') || {}; } catch { gSaved = {}; }
+  let hashProjectId = '';
+  if (typeof location !== 'undefined' && location.hash) {
+    try { hashProjectId = new URLSearchParams(location.hash.replace(/^#/, '')).get('project') || ''; } catch { hashProjectId = ''; }
+  }
   const startId = (initialRecipeId && recipeMap.has(initialRecipeId))
     ? initialRecipeId
-    : ((gSaved.activeRecipeId && recipeMap.has(gSaved.activeRecipeId)) ? gSaved.activeRecipeId : recipeList[0].meta.id);
+    : ((hashProjectId && recipeMap.has(hashProjectId))
+        ? hashProjectId
+        : ((gSaved.activeRecipeId && recipeMap.has(gSaved.activeRecipeId)) ? gSaved.activeRecipeId : recipeList[0].meta.id));
   let activeRecipe = recipeMap.get(startId);
 
   const loadProjSaved = (id) => {
@@ -1412,12 +1418,81 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       .sv2-side { max-height: 42dvh; padding: 10px 12px; -webkit-overflow-scrolling: touch; }
       .sv2-part-pill { bottom: 8px; left: 8px; right: 8px; padding: 7px 10px; gap: 6px; }
       .sv2-fea-leg { bottom: 8px; right: 8px; width: 190px; padding: 6px 8px; }
+      .sv2-vp-hint { display: none; }
     }
+    .sv2-hlink {
+      border: 1px solid var(--line); background: var(--surface2); color: var(--accent2);
+      padding: 6px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+      text-decoration: none; display: inline-flex; align-items: center; white-space: nowrap;
+    }
+    .sv2-hlink:hover { border-color: var(--accent2); }
+    .sv2-vp-hint {
+      position: absolute; bottom: 12px; left: 12px; pointer-events: none;
+      background: rgba(17,24,38,0.68); color: var(--muted); border: 1px solid var(--line);
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; white-space: nowrap;
+    }
+    .sv2.light .sv2-vp-hint { background: rgba(255,255,255,0.84); }
+    .sv2-pop {
+      inset: auto; position: fixed; top: 52px; right: 14px; min-width: 215px;
+      background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+      border-radius: 10px; padding: 6px; box-shadow: var(--panel-shadow); z-index: 45;
+    }
+    .sv2-pop:not(:is(:popover-open, .\\:popover-open)) { display: none; }
+    .sv2-pop:is(:popover-open, .\\:popover-open) { display: flex; flex-direction: column; gap: 2px; }
+    .sv2-pop button {
+      border: none; background: transparent; color: var(--ink); text-align: left;
+      padding: 7px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .sv2-pop button:hover:not(:disabled) { background: var(--surface2); color: var(--accent2); }
+    .sv2-pop button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .sv2-pop hr { border: none; border-top: 1px solid var(--line); margin: 4px 2px; }
+    .sv2-toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(16px);
+      background: var(--surface); color: var(--ink); border: 1px solid var(--accent2);
+      border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 600;
+      box-shadow: var(--panel-shadow); opacity: 0; pointer-events: none;
+      transition: opacity 0.18s, transform 0.18s; z-index: 60;
+    }
+    .sv2-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    dialog.sv2-dlg {
+      margin: auto; max-width: 580px; width: calc(100vw - 28px); max-height: calc(100dvh - 36px);
+      background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+      border-radius: 12px; padding: 0; box-shadow: 0 24px 60px rgba(0,0,0,0.55); overflow: hidden;
+    }
+    dialog.sv2-dlg[open] { display: flex; flex-direction: column; }
+    dialog.sv2-dlg:modal { overscroll-behavior: contain; }
+    dialog.sv2-dlg::backdrop { background: rgba(4,8,14,0.68); overflow: hidden; overscroll-behavior: contain; }
+    .sv2-dlg-hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--surface2);
+    }
+    .sv2-dlg-hdr h1 { margin: 0; font-size: 15.5px; font-weight: 800; }
+    .sv2-dlg-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .sv2-dlg-lbl { font: 700 10.5px ui-monospace, monospace; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+    .sv2-code-row { display: flex; gap: 6px; align-items: stretch; }
+    .sv2-code-row pre {
+      flex: 1; margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+      padding: 8px 10px; font: 11px/1.45 ui-monospace, Menlo, monospace; color: var(--accent2);
+      white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto;
+    }
+    .sv2-dlg-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+    .sv2-dlg-links { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; padding-top: 6px; border-top: 1px solid var(--line); }
+    .sv2-dlg-links a { color: var(--accent2); text-decoration: none; }
+    .sv2-dlg-links a:hover { text-decoration: underline; }
+    .sv2 button:focus-visible, .sv2 a:focus-visible, .sv2 select:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
   `;
 
   const styleEl = document.createElement('style');
   styleEl.textContent = css;
   document.head.appendChild(styleEl);
+
+  const sv2Path = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '';
+  const sv2Host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '';
+  const isCloudRunSv2 = sv2Host.endsWith('.cloud.run') || sv2Path === '/studio-v2';
+  const sv2StartHref = isCloudRunSv2 ? '/start' : '../start.html';
+  const sv2V1Href = isCloudRunSv2 ? '/studio' : '../';
+  const sv2DocPrefix = isCloudRunSv2 ? '/' : '../';
 
   const projSelectHtml = recipeList.length > 1
     ? `<select class="sv2-proj-sel" id="sv2ProjSel" aria-label="Select project">
@@ -1434,15 +1509,31 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         </div>
         <span class="sv2-pill" id="sv2Dims">—</span>
         <span class="sv2-pill ok" id="sv2Ver">Verifying…</span>
-        <nav class="sv2-tabs">
-          <button class="sv2-tab active" data-tab="guide">Build Guide</button>
-          <button class="sv2-tab" data-tab="preflight">Pre-Flight & BOM</button>
-          <button class="sv2-tab" data-tab="cuts">Cuts & Templates</button>
-          <button class="sv2-tab" data-tab="video">Video & Export</button>
+        <nav class="sv2-tabs" aria-label="Studio views">
+          <button type="button" class="sv2-tab active" data-tab="guide">Build Guide</button>
+          <button type="button" class="sv2-tab" data-tab="preflight">Pre-Flight &amp; BOM</button>
+          <button type="button" class="sv2-tab" data-tab="cuts">Cuts &amp; Templates</button>
+          <button type="button" class="sv2-tab" data-tab="video">Video &amp; Export</button>
         </nav>
-        <button class="sv2-btn" id="sv2CustBtn">⚙ Customize</button>
-        <button class="sv2-btn" id="sv2ThemeBtn" title="Toggle Light/Dark theme">◐</button>
+        <a class="sv2-hlink" href="${sv2StartHref}" title="Quick-Start Hub &amp; Prompt Builder">Start</a>
+        <a class="sv2-hlink" href="${sv2V1Href}" title="Open 3D WebGPU Sandbox (Studio v1)">Sandbox (v1)</a>
+        <button type="button" class="sv2-btn" id="sv2AgentBtn" title="Connect your AI agent or copy this project prompt">AI Agent</button>
+        <button type="button" class="sv2-btn" id="sv2QuickExpBtn" popovertarget="sv2QuickExpMenu" aria-expanded="false">↓ Export</button>
+        <button type="button" class="sv2-btn" id="sv2CustBtn">⚙ Customize</button>
+        <button type="button" class="sv2-btn" id="sv2ThemeBtn" title="Toggle Light/Dark theme" aria-label="Toggle Light/Dark theme">◐</button>
       </header>
+      <div class="sv2-pop" id="sv2QuickExpMenu" popover="auto" aria-label="Quick exports">
+        <button type="button" data-qexp="packet_print">🖨 Print Shop Packet</button>
+        <button type="button" data-qexp="packet_html">Shop Packet (.html)</button>
+        <button type="button" data-qexp="md">README_SHOP.md</button>
+        <hr />
+        <button type="button" data-qexp="dxf" id="menuDxfBtn">.DXF (Sheet Nest)</button>
+        <button type="button" data-qexp="stl">.STL (3D Mesh)</button>
+        <button type="button" data-qexp="3mf">.3MF (Slicer)</button>
+        <button type="button" data-qexp="glb">.GLB (glTF 2.0)</button>
+        <button type="button" data-qexp="manifest">scene.manifest.json</button>
+        <button type="button" data-qexp="tpl" id="menuTplBtn">1:1 Template SVG</button>
+      </div>
 
       <div class="sv2-main">
         <!-- Live 3D viewport shared between Guide and Video tabs -->
@@ -1451,19 +1542,20 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
             <canvas class="sv2-gl" id="sv2Gl"></canvas>
             <canvas class="sv2-hud" id="sv2Hud"></canvas>
             <div class="sv2-vtools" id="sv2Vtools">
-              <button class="sv2-btn" id="tExplode">Explode</button>
+              <button type="button" class="sv2-btn" id="tExplode">Explode</button>
               <span id="sv2ActionBtns" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
-              <button class="sv2-btn" id="tFea">FEA Stress</button>
-              <button class="sv2-btn" id="tFuture">Future: Ghost</button>
-              <button class="sv2-btn" id="tCut">Cutaway</button>
-              <button class="sv2-btn" id="tReset">Reset</button>
+              <button type="button" class="sv2-btn" id="tFea">FEA Stress</button>
+              <button type="button" class="sv2-btn" id="tFuture">Future: Ghost</button>
+              <button type="button" class="sv2-btn" id="tCut">Cutaway</button>
+              <button type="button" class="sv2-btn" id="tReset">Reset</button>
             </div>
             <div class="sv2-fea-leg sv2-hidden" id="sv2FeaLeg"></div>
+            <div class="sv2-vp-hint" id="sv2VpHint" aria-hidden="true">Drag to orbit · Scroll to zoom · Click any part to trace · ←/→ steps</div>
             <div class="sv2-part-pill sv2-hidden" id="sv2PartPill"></div>
           </div>
           <!-- Video bar shown on video tab -->
           <div class="sv2-video-bar sv2-hidden" id="sv2VideoBar">
-            <button class="sv2-btn pri" id="vPlayBtn">▶ Play</button>
+            <button type="button" class="sv2-btn pri" id="vPlayBtn">▶ Play</button>
             <span id="vTimeLbl" style="font:600 12px ui-monospace,monospace;min-width:88px">0:00 / 0:00</span>
             <input type="range" class="sv2-scrub" id="vScrub" min="0" max="100" step="0.05" value="0" />
             <select id="vSpeed" class="sv2-btn" style="padding:5px 7px">
@@ -1471,18 +1563,19 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
               <option value="1.5">1.5×</option>
               <option value="2">2×</option>
             </select>
-            <button class="sv2-btn pri" id="vRecBtn">● Record & Download Video</button>
+            <button type="button" class="sv2-btn pri" id="vRecBtn">● Record &amp; Download Video</button>
           </div>
           <div class="sv2-exports sv2-hidden" id="sv2ExportStrip">
             <b style="font-size:11.5px;color:var(--muted);margin-right:4px">SHOP PACKET:</b>
-            <button class="sv2-btn pri" data-exp="packet_print">🖨 Print Shop Packet</button>
-            <button class="sv2-btn" data-exp="packet_html">Shop Packet (.html)</button>
-            <button class="sv2-btn" data-exp="stl">.STL</button>
-            <button class="sv2-btn" data-exp="3mf">.3MF</button>
-            <button class="sv2-btn" data-exp="glb">.GLB</button>
-            <button class="sv2-btn" data-exp="manifest">scene.manifest.json</button>
-            <button class="sv2-btn" data-exp="md">README_SHOP.md</button>
-            <button class="sv2-btn" data-exp="tpl" id="expTplBtn">1:1 Template SVG</button>
+            <button type="button" class="sv2-btn pri" data-exp="packet_print">🖨 Print Shop Packet</button>
+            <button type="button" class="sv2-btn" data-exp="packet_html">Shop Packet (.html)</button>
+            <button type="button" class="sv2-btn" data-exp="dxf" id="expDxfBtn">.DXF</button>
+            <button type="button" class="sv2-btn" data-exp="stl">.STL</button>
+            <button type="button" class="sv2-btn" data-exp="3mf">.3MF</button>
+            <button type="button" class="sv2-btn" data-exp="glb">.GLB</button>
+            <button type="button" class="sv2-btn" data-exp="manifest">scene.manifest.json</button>
+            <button type="button" class="sv2-btn" data-exp="md">README_SHOP.md</button>
+            <button type="button" class="sv2-btn" data-exp="tpl" id="expTplBtn">1:1 Template SVG</button>
           </div>
         </div>
 
@@ -1495,9 +1588,12 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
 
         <!-- Slide-over live parametric Customize drawer -->
         <div class="sv2-drawer sv2-hidden" id="sv2Drawer">
-          <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
             <b style="font-size:15px">Live Parametric Sizing</b>
-            <button class="sv2-btn" id="dClose">✕</button>
+            <div style="display:flex;gap:5px">
+              <button type="button" class="sv2-btn" id="dReset" title="Reset parameters to defaults">Reset Defaults</button>
+              <button type="button" class="sv2-btn" id="dClose" aria-label="Close customize drawer">✕</button>
+            </div>
           </div>
           <p id="sv2CustIntro" style="margin:0;color:var(--muted);font-size:12px;line-height:1.4"></p>
           <div id="sv2CustControls" style="display:flex;flex-direction:column;gap:12px"></div>
@@ -1507,6 +1603,47 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
 
       <footer class="sv2-film" id="sv2Film"></footer>
       <div id="sv2Announcer" class="visually-hidden" aria-live="polite"></div>
+      <div id="sv2Toast" class="sv2-toast" aria-live="polite"></div>
+      <dialog class="sv2-dlg" id="sv2AgentDialog" closedby="any" aria-labelledby="sv2AgentTitle">
+        <div class="sv2-dlg-hdr">
+          <h1 id="sv2AgentTitle">Use This Project with Your AI Agent</h1>
+          <form method="dialog"><button type="submit" class="sv2-btn" aria-label="Close dialog">Close ✕</button></form>
+        </div>
+        <div class="sv2-dlg-body">
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div class="sv2-dlg-lbl">Fastest Setup (Paste Into Any Agent)</div>
+            <div class="sv2-code-row">
+              <pre id="sv2InstallPrompt">Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me.</pre>
+              <button type="button" class="sv2-btn pri" id="sv2CopyInstallBtn" autofocus>Copy</button>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div class="sv2-dlg-lbl">MCP Config Snippet</div>
+            <div class="sv2-dlg-pills" id="sv2HostPills">
+              <button type="button" class="sv2-btn on" data-host="agy">Antigravity</button>
+              <button type="button" class="sv2-btn" data-host="claude">Claude Code</button>
+              <button type="button" class="sv2-btn" data-host="cursor">Cursor / Windsurf</button>
+              <button type="button" class="sv2-btn" data-host="win_cmd">Windows cmd /c</button>
+              <button type="button" class="sv2-btn" data-host="remote">Remote HTTP ($0)</button>
+            </div>
+            <div class="sv2-code-row">
+              <pre id="sv2HostSnippet"></pre>
+              <button type="button" class="sv2-btn" id="sv2CopyHostBtn">Copy</button>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div class="sv2-dlg-lbl">Hand Off Current Project</div>
+            <button type="button" class="sv2-btn pri" id="sv2CopyProjPromptBtn">Copy Prompt With Customized Dimensions</button>
+          </div>
+          <div class="sv2-dlg-links">
+            <a href="${sv2StartHref}">Start Hub &amp; Prompt Builder</a>
+            <a href="${sv2V1Href}">Sandbox (v1)</a>
+            <a href="${sv2DocPrefix}install.md" target="_blank" rel="noopener">install.md</a>
+            <a href="${sv2DocPrefix}llms.txt" target="_blank" rel="noopener">llms.txt</a>
+            <a href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener">GitHub</a>
+          </div>
+        </div>
+      </dialog>
     </div>
   `;
 
@@ -1521,12 +1658,19 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   const filmEl = document.getElementById('sv2Film');
   const drawerEl = document.getElementById('sv2Drawer');
   const partPillEl = document.getElementById('sv2PartPill');
+  const vpHintEl = document.getElementById('sv2VpHint');
   const feaLegEl = document.getElementById('sv2FeaLeg');
   const actionBtnsEl = document.getElementById('sv2ActionBtns');
   const vtoolsEl = document.getElementById('sv2Vtools');
   const videoBarEl = document.getElementById('sv2VideoBar');
   const exportStripEl = document.getElementById('sv2ExportStrip');
   const expTplBtn = document.getElementById('expTplBtn');
+  const expDxfBtn = document.getElementById('expDxfBtn');
+  const menuDxfBtn = document.getElementById('menuDxfBtn');
+  const menuTplBtn = document.getElementById('menuTplBtn');
+  const quickExpMenu = document.getElementById('sv2QuickExpMenu');
+  const quickExpBtn = document.getElementById('sv2QuickExpBtn');
+  const toastEl = document.getElementById('sv2Toast');
   const vScrub = document.getElementById('vScrub');
   const vTimeLbl = document.getElementById('vTimeLbl');
   const vPlayBtn = document.getElementById('vPlayBtn');
@@ -1694,9 +1838,14 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     else el.removeAttribute('aria-describedby');
   }
 
+  function verifiedBuild(r) {
+    return r?.buildPlan?.verification?.ok === true && r.headerMeta?.verifyOk !== false;
+  }
+
   function renderVerificationBanner(bp) {
     const ver = bp?.verification;
-    if (!ver || (ver.ok !== false && (!ver.warnings || !ver.warnings.length))) return '';
+    if (!ver || ver.hasResult === false) return '<div class="sv2-callout warn" role="alert">Unverified build. Review before building.</div>';
+    if (ver.ok === true && !ver.warnings?.length) return '';
     const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
     const cls = sev === 'fail' ? 'saf' : 'warn';
     const title = sev === 'fail'
@@ -1898,9 +2047,9 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${subLbl} · ${r.buildPlan.steps.length} steps`;
     document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
     const verEl = document.getElementById('sv2Ver');
-    verEl.textContent = hm.verifyBadge || `✓ ${r.interferences.length} Clashes`;
-    verEl.classList.toggle('ok', hm.verifyOk !== false);
-    verEl.classList.toggle('warn', hm.verifyOk === false);
+    verEl.textContent = verifiedBuild(r) ? (hm.verifyBadge || 'Verification passed') : r.buildPlan.verificationBadge || 'Review required';
+    verEl.classList.toggle('ok', verifiedBuild(r));
+    verEl.classList.toggle('warn', !verifiedBuild(r));
     document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
     const tFeaBtn = document.getElementById('tFea');
@@ -1909,6 +2058,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     renderActionButtons();
     renderFeaLegend();
     expTplBtn.classList.toggle('sv2-hidden', !r.templateSvg);
+    const hasSheetDxf = Boolean(r.sheetNest);
+    if (expDxfBtn) expDxfBtn.classList.toggle('sv2-hidden', !hasSheetDxf);
+    if (menuDxfBtn) menuDxfBtn.disabled = !hasSheetDxf;
+    if (menuTplBtn) menuTplBtn.disabled = !r.templateSvg;
+    if (vpHintEl) vpHintEl.classList.toggle('sv2-hidden', state.tab === 'video' || Boolean(state.selectedPartKey));
     document.getElementById('tFuture').textContent = `Future: ${state.futureMode === 'ghost' ? 'Ghost' : 'Hide'}`;
     document.getElementById('tCut').classList.toggle('on', state.cutawayOn);
   }
@@ -1918,9 +2072,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     const p = key ? state.res?.buildPlan?.partDirectory?.[key] : null;
     if (!p || state.tab === 'video') {
       partPillEl.classList.add('sv2-hidden');
+      if (vpHintEl) vpHintEl.classList.toggle('sv2-hidden', state.tab === 'video');
       return;
     }
     partPillEl.classList.remove('sv2-hidden');
+    if (vpHintEl) vpHintEl.classList.add('sv2-hidden');
     const stepJump = p.steps?.length ? p.steps[0] : 1;
     partPillEl.innerHTML = `
       <span class="key">${_sv2_esc(p.key)}</span>
@@ -1943,7 +2099,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     if (!r) return;
     if (state.tab === 'video') {
       const sample = sampleTimeline(state.timeline, state.videoTimeSec);
-      const verOk = r.buildPlan.verification?.ok !== false;
+      const verOk = verifiedBuild(r);
       const closingDesc = verOk ? 'verified closing card.' : 'review-warnings closing card.';
       sideEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2098,7 +2254,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
+          <span class="sv2-pill ${verifiedBuild(r) ? 'ok' : 'warn'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.buildPlan.verificationBadge || 'Unverified')}</span>
           <button class="sv2-btn pri" id="pfPrintBtn">🖨 Print Shop Packet</button>
         </div>
       </div>
@@ -2927,7 +3083,58 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     persist();
   };
   document.getElementById('sv2CustBtn').onclick = () => drawerEl.classList.toggle('sv2-hidden');
+  const _sv2_mainEl = document.querySelector('.sv2-main');
+  let _sv2_toastTimer = null;
+  const _sv2_toast = (msg) => {
+    if (toastEl) {
+      toastEl.textContent = String(msg || '');
+      toastEl.classList.add('show');
+      clearTimeout(_sv2_toastTimer);
+      _sv2_toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    }
+    _sv2_announce(msg);
+  };
   document.getElementById('dClose').onclick = () => drawerEl.classList.add('sv2-hidden');
+  const dResetBtn = document.getElementById('dReset');
+  if (dResetBtn) {
+    dResetBtn.onclick = async () => {
+      state.params = { ...activeRecipe.meta.defaults };
+      custBoundRecipeId = null;
+      await rebuild(true);
+      _sv2_toast('Parameters reset to defaults');
+    };
+  }
+  if (_sv2_mainEl) {
+    _sv2_mainEl.addEventListener('pointerdown', (e) => {
+      if (drawerEl.classList.contains('sv2-hidden')) return;
+      if (drawerEl.contains(e.target)) return;
+      if (e.target.closest?.('#sv2CustBtn')) return;
+      drawerEl.classList.add('sv2-hidden');
+    });
+  }
+  const sv2KeyHandler = (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    const dlgOpen = document.getElementById('sv2AgentDialog')?.hasAttribute('open');
+    if (dlgOpen) return;
+    if (e.key === 'Escape' && !drawerEl.classList.contains('sv2-hidden')) {
+      drawerEl.classList.add('sv2-hidden');
+      return;
+    }
+    if (state.tab === 'guide' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const total = state.res?.buildPlan?.steps?.length || 0;
+      if (e.key === 'ArrowRight' && total > 0) {
+        e.preventDefault();
+        goToStep(Math.min(total, state.stepIdx + 2));
+      } else if (e.key === 'ArrowLeft' && total > 0) {
+        e.preventDefault();
+        goToStep(Math.max(1, state.stepIdx));
+      } else if (e.key === 'e' || e.key === 'E') {
+        document.getElementById('tExplode')?.click();
+      }
+    }
+  };
+  document.addEventListener('keydown', sv2KeyHandler);
   document.getElementById('tExplode').onclick = () => {
     if (state.explodePct > 0.1) {
       state.explodePct = 0;
@@ -3085,35 +3292,127 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     }
   };
 
-  // Shop packet exports
+  // Shared shop packet export handler (supports both quick Export popover and Video & Export strip)
+  const runExport = (kind) => {
+    const r = state.res;
+    if (!r) return;
+    const slug = activeRecipe.meta.id.replace(/_/g, '-');
+    if (kind === 'packet_print') {
+      openPrintableShopPacket();
+      _sv2_toast('Opened printable Shop Packet');
+    } else if (kind === 'packet_html') {
+      _sv2_download(generatePrintableShopPacketHtml(), `${slug}-shop-packet.html`, 'text/html');
+      _sv2_toast(`Downloaded ${slug}-shop-packet.html`);
+    } else if (kind === 'dxf') {
+      if (!r.sheetNest) { _sv2_toast('No 2D sheet cuts in this project'); return; }
+      const dxfUnits = state.params.units === 'mm' ? 'mm' : 'in';
+      const dxf = typeof r.toDXF === 'function' ? r.toDXF({ dxfUnits }) : forge.exportDXF(r.sheetNest, { dxfUnits });
+      if (!dxf) { _sv2_toast('DXF unavailable for this build'); return; }
+      _sv2_download(dxf, `${slug}.dxf`, 'application/dxf');
+      _sv2_toast(`Downloaded ${slug}.dxf (${dxfUnits})`);
+    } else if (kind === 'stl') {
+      const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
+      _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
+      _sv2_toast(`Downloaded ${slug}.stl`);
+    } else if (kind === '3mf') {
+      _sv2_download(forge.export3MF(r.exportParts, { title: activeRecipe.meta.title }), `${slug}.3mf`, 'model/3mf');
+      _sv2_toast(`Downloaded ${slug}.3mf`);
+    } else if (kind === 'glb') {
+      _sv2_download(forge.exportGLB(r), `${slug}.glb`, 'model/gltf-binary');
+      _sv2_toast(`Downloaded ${slug}.glb`);
+    } else if (kind === 'manifest') {
+      const glb = forge.exportGLB(r);
+      const manifest = forge.buildSceneManifest(r, { glbBytes: glb });
+      _sv2_download(JSON.stringify(manifest, null, 2), 'scene.manifest.json', 'application/json');
+      _sv2_toast('Downloaded scene.manifest.json');
+    } else if (kind === 'md') {
+      _sv2_download(forge.renderShopMarkdown(r, null, { units: state.params.units }), 'README_SHOP.md', 'text/markdown');
+      _sv2_toast('Downloaded README_SHOP.md');
+    } else if (kind === 'tpl' && r.templateSvg) {
+      const fn = r.cutsMeta?.templateFilename || `${slug}-template-1to1.svg`;
+      _sv2_download(r.templateSvg, fn, 'image/svg+xml');
+      _sv2_toast(`Downloaded ${fn}`);
+    }
+  };
   exportStripEl.querySelectorAll('button[data-exp]').forEach((btn) => {
-    btn.onclick = () => {
-      const r = state.res;
-      if (!r) return;
-      const slug = activeRecipe.meta.id.replace(/_/g, '-');
-      const kind = btn.dataset.exp;
-      if (kind === 'packet_print') {
-        openPrintableShopPacket();
-      } else if (kind === 'packet_html') {
-        _sv2_download(generatePrintableShopPacketHtml(), `${slug}-shop-packet.html`, 'text/html');
-      } else if (kind === 'stl') {
-        const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
-        _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
-      } else if (kind === '3mf') {
-        _sv2_download(forge.export3MF(r.exportParts, { title: activeRecipe.meta.title }), `${slug}.3mf`, 'model/3mf');
-      } else if (kind === 'glb') {
-        _sv2_download(forge.exportGLB(r), `${slug}.glb`, 'model/gltf-binary');
-      } else if (kind === 'manifest') {
-        const glb = forge.exportGLB(r);
-        const manifest = forge.buildSceneManifest(r, { glbBytes: glb });
-        _sv2_download(JSON.stringify(manifest, null, 2), 'scene.manifest.json', 'application/json');
-      } else if (kind === 'md') {
-        _sv2_download(forge.renderShopMarkdown(r, null, { units: state.params.units }), 'README_SHOP.md', 'text/markdown');
-      } else if (kind === 'tpl' && r.templateSvg) {
-        _sv2_download(r.templateSvg, r.cutsMeta?.templateFilename || `${slug}-template-1to1.svg`, 'image/svg+xml');
-      }
-    };
+    btn.onclick = () => runExport(btn.dataset.exp);
   });
+  if (quickExpMenu && quickExpBtn) {
+    quickExpMenu.querySelectorAll('button[data-qexp]').forEach((btn) => {
+      btn.onclick = () => {
+        if (typeof quickExpMenu.hidePopover === 'function') {
+          try { quickExpMenu.hidePopover(); } catch { /* ignore */ }
+        } else {
+          quickExpMenu.classList.remove(':popover-open');
+          quickExpBtn.setAttribute('aria-expanded', 'false');
+        }
+        runExport(btn.dataset.qexp);
+      };
+    });
+    if (Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      quickExpMenu.addEventListener('toggle', () => {
+        quickExpBtn.setAttribute('aria-expanded', quickExpMenu.matches(':popover-open') ? 'true' : 'false');
+      });
+    } else {
+      quickExpBtn.onclick = (e) => {
+        e.stopPropagation();
+        const open = quickExpMenu.classList.toggle(':popover-open');
+        quickExpBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      document.addEventListener('click', (e) => {
+        if (!quickExpMenu.contains(e.target) && e.target !== quickExpBtn) {
+          quickExpMenu.classList.remove(':popover-open');
+          quickExpBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+  }
+
+  // Native AI Agent dialog
+  const sv2AgentSnippets = {
+    agy: 'agy mcp add blood-forge -- npx -y blood-forge mcp',
+    claude: 'claude mcp add blood-forge -- npx -y blood-forge mcp',
+    cursor: '{\n  "mcpServers": {\n    "blood-forge": {\n      "command": "npx",\n      "args": ["-y", "blood-forge", "mcp"]\n    }\n  }\n}',
+    win_cmd: '{\n  "mcpServers": {\n    "blood-forge": {\n      "command": "cmd",\n      "args": ["/c", "npx", "-y", "blood-forge", "mcp"]\n    }\n  }\n}',
+    remote: '{\n  "mcpServers": {\n    "blood-forge": {\n      "url": "https://blood-forge-mcp.cloud.run/mcp"\n    }\n  }\n}',
+  };
+  const sv2AgentDlg = document.getElementById('sv2AgentDialog');
+  const sv2HostSnippet = document.getElementById('sv2HostSnippet');
+  const sv2AgentBtn = document.getElementById('sv2AgentBtn');
+  if (sv2AgentDlg && sv2HostSnippet && sv2AgentBtn) {
+    sv2HostSnippet.textContent = sv2AgentSnippets.agy;
+    sv2AgentBtn.onclick = () => {
+      if (typeof sv2AgentDlg.showModal === 'function') sv2AgentDlg.showModal();
+      else sv2AgentDlg.setAttribute('open', '');
+    };
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outsideDlg = (e, dlg) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOut = false;
+      sv2AgentDlg.addEventListener('pointerdown', (e) => { pressedOut = outsideDlg(e, sv2AgentDlg); });
+      sv2AgentDlg.addEventListener('pointerup', (e) => { if (pressedOut && outsideDlg(e, sv2AgentDlg)) sv2AgentDlg.close(); });
+    }
+    sv2AgentDlg.querySelectorAll('#sv2HostPills button[data-host]').forEach((btn) => {
+      btn.onclick = () => {
+        sv2AgentDlg.querySelectorAll('#sv2HostPills button').forEach((b) => b.classList.toggle('on', b === btn));
+        sv2HostSnippet.textContent = sv2AgentSnippets[btn.dataset.host] || '';
+      };
+    });
+    const copySv2 = async (txt, msg) => {
+      try { await navigator.clipboard?.writeText(txt); _sv2_toast(msg); } catch { _sv2_toast('Copy unavailable — select text manually'); }
+    };
+    document.getElementById('sv2CopyInstallBtn').onclick = () => copySv2(document.getElementById('sv2InstallPrompt').textContent, 'Copied install prompt');
+    document.getElementById('sv2CopyHostBtn').onclick = () => copySv2(sv2HostSnippet.textContent, 'Copied MCP config');
+    document.getElementById('sv2CopyProjPromptBtn').onclick = () => {
+      const r = state.res;
+      const dims = r?.buildPlan?.project?.dimsSummary || '';
+      const paramStr = Object.entries(state.params || {}).map(([k, v]) => `${k}=${v}`).join(', ');
+      const prompt = `Using blood-forge, design and verify "${activeRecipe.meta.title}"${dims ? ` (${dims})` : ''} with parameters: ${paramStr}. Verify zero clashes, check FEA/joints/cut-lists until readyToShip is true, and export a full shop packet (--packet) to ./out.`;
+      copySv2(prompt, 'Copied customized project prompt');
+    };
+  }
 
   // Main animation loop
   let rafId = 0;
@@ -3282,7 +3581,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     getVerification() {
       return {
         ok: Boolean(state.res?.ok),
-        headerVerifyOk: state.res?.headerMeta?.verifyOk !== false,
+        headerVerifyOk: verifiedBuild(state.res),
         headerVerifyBadge: state.res?.headerMeta?.verifyBadge || '',
         verification: state.res?.buildPlan?.verification || null,
         warnings: state.res?.warnings || [],
@@ -3341,6 +3640,9 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     toggleCustomize(open) {
       drawerEl.classList.toggle('sv2-hidden', open === undefined ? undefined : !open);
     },
-    destroy() { cancelAnimationFrame(rafId); },
+    destroy() {
+      document.removeEventListener('keydown', sv2KeyHandler);
+      cancelAnimationFrame(rafId);
+    },
   };
 }

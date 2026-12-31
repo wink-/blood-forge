@@ -210,13 +210,39 @@ try {
   const sv1Res = await fetch(`${baseUrl}/studio`);
   assert.equal(sv1Res.status, 200);
   assert.ok((sv1Res.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /studio');
+  const startRes = await fetch(`${baseUrl}/start`);
+  assert.equal(startRes.status, 200);
+  assert.ok((startRes.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /start');
+  assert.ok((await startRes.text()).includes('Quick-Start &amp; Prompt Hub'), 'Expected start.html title');
+  for (const docPath of ['/llms.txt', '/install.md', '/studio/llms.txt']) {
+    const docRes = await fetch(`${baseUrl}${docPath}`);
+    assert.equal(docRes.status, 200, `Expected 200 on ${docPath}`);
+    assert.ok((await docRes.text()).length > 200, `Expected non-empty content on ${docPath}`);
+  }
+  const assetRes = await fetch(`${baseUrl}/assets/hero-bench.png`);
+  assert.equal(assetRes.status, 200, 'Expected 200 on /assets/hero-bench.png');
+  assert.equal(assetRes.headers.get('content-type'), 'image/png');
+  const assetBytes = Buffer.from(await assetRes.arrayBuffer());
+  assert.deepEqual([...assetBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'Expected PNG magic bytes');
+  const travRes = await fetch(`${baseUrl}/assets/%2e%2e%2fserver.mjs`);
+  assert.equal(travRes.status, 404, 'Expected path traversal blocked on /assets/');
+  const badHostStatus = await new Promise((resP, rejP) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+      sock.write('GET /health HTTP/1.1\r\nHost: bad host:!!\r\nConnection: close\r\n\r\n');
+    });
+    let raw = '';
+    sock.on('data', (c) => { raw += c.toString('utf8'); });
+    sock.on('end', () => resP(raw.split('\r\n')[0]));
+    sock.on('error', rejP);
+  });
+  assert.ok(badHostStatus.includes('400'), `Expected HTTP 400 on malformed Host header, got: ${badHostStatus}`);
 
   const bigRes = await rpc(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', pad: 'x'.repeat(530000) }));
   assert.equal(bigRes.status, 413);
   const badJson = await rpc('{broken');
   assert.equal(badJson.status, 400);
   assert.equal(badJson.json?.error?.code, -32700);
-  console.log('  PASS  /health, /, /studio-v2, /studio, OPTIONS, DELETE, GET 405, >512 KB 413, malformed JSON');
+  console.log('  PASS  /health, /, /start, /studio-v2, /studio, docs, /assets/, traversal 404, bad Host 400, OPTIONS, DELETE, GET 405, >512 KB 413, malformed JSON');
 
   // initialize + tools/list
   const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });

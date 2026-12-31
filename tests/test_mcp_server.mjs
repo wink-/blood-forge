@@ -266,64 +266,155 @@ try {
   }
   console.log('  PASS  export_artifacts (7 files written across bench & enclosure)');
 
+  const forge = await createForge();
+
   // A stacked pair is 8 mm assembled and 5 mm packed. Exercise both layouts
   // on the same cached build, including a split across two small plates.
-  const spec = {
-    kind: 'assembly', domain: '3d_print', title: 'Stack',
-    parts: [
-      { name: 'base', shape: 'box', sx: 50, sy: 5, sz: 50, translate: [0, 2.5, 0] },
-      { name: 'lid', shape: 'box', sx: 50, sy: 3, sz: 50, translate: [0, 6.5, 0] },
-    ],
-  };
-  const buildId = 'stack';
-  const design = await client.request('tools/call', {
-    name: 'design', arguments: { buildId, spec, includeBlueprintPng: false, goals: { maxFilamentG: 100 } },
-  });
-  assert.ok(!design.isError, design.content[0].text);
-  const forge = await createForge();
-  const model = forge.design(spec);
-  const opts = { layerHeightMm: 0.25, layerIndex: 2 };
-  for (const size of [150, 70, null]) {
-    const name = size ? 'bed' + size : 'assembly';
-    const layout = size ? { bedW: size, bedD: size } : {};
-    const exp = await client.request('tools/call', {
-      name: 'export_artifacts', arguments: {
-        buildId, outDir: expDir, name, ...opts, ...layout, printBed: !!size,
-        sliceJson: true, json: true, layerSvg: true, layerPng: true, shopMarkdown: true,
-      },
+  {
+    const spec = {
+      kind: 'assembly', domain: '3d_print', title: 'Stack',
+      parts: [
+        { name: 'base', shape: 'box', sx: 50, sy: 5, sz: 50, translate: [0, 2.5, 0] },
+        { name: 'lid', shape: 'box', sx: 50, sy: 3, sz: 50, translate: [0, 6.5, 0] },
+      ],
+    };
+    const buildId = 'stack';
+    const design = await client.request('tools/call', {
+      name: 'design', arguments: { buildId, spec, includeBlueprintPng: false, goals: { maxFilamentG: 100, maxPlates: 1, fitsSinglePrintPlate: true } },
     });
-    assert.ok(!exp.isError, exp.content[0].text);
-    const file = (suffix) => readFileSync(resolve(expDir, name + suffix));
-    const slice = JSON.parse(file('.slice.json'));
-    assert.equal(slice.source, size ? 'printBed' : 'assembly');
-    assert.equal(slice.layerCount, size ? 20 : 32);
-    assert.equal(slice.heightMm, size ? 5 : 8);
-    assert.deepEqual(JSON.parse(file('.report.json')).slice, slice);
-    const shop = readFileSync(resolve(expDir, 'README_SHOP.md'), 'utf8');
-    assert.ok(shop.includes(`**Layers:** ${slice.layerCount} @ 0.25 mm`));
-    if (size) {
-      const bed = model.toPrintBed(layout);
-      const preview = { title: spec.title, ...opts };
-      const ref = bed.slice(opts);
-      assert.deepEqual(file('_bed.stl'), Buffer.from(bed.toSTL()));
-      assert.equal(file('.layer.svg').toString(), ref.toLayerSVG(preview));
-      assert.deepEqual(file('.layer.png'), Buffer.from(ref.toLayerPNG(preview)));
-      assert.deepEqual(slice.plates.map((p) => p.layerCount), size === 70 ? [20, 12] : [20]);
-      if (size === 70) {
-        for (const [i, plate] of slice.plates.entries()) {
-          const prefix = '_bed_p' + plate.plate;
-          const single = JSON.parse(file(prefix + '.slice.json'));
-          assert.equal(single.layerCount, plate.layerCount);
-          assert.deepEqual(single.parts.map((p) => p.name), plate.parts);
-          const local = bed.slice({ ...opts, plateIdx: i });
-          assert.ok(local.sliceLayer(opts).bbox.maxX <= size);
-          assert.equal(file(prefix + '.layer.svg').toString(), local.toLayerSVG({ ...preview, title: 'Stack - Plate ' + (i + 1) }));
-          assert.ok(file(prefix + '.layer.png').length > 0);
+    assert.ok(!design.isError, design.content[0].text);
+    const model = forge.design(spec);
+    const opts = { layerHeightMm: 0.25, layerIndex: 2 };
+    for (const size of [150, 70, null]) {
+      const name = size ? 'bed' + size : 'assembly';
+      const layout = size ? { bedW: size, bedD: size } : {};
+      const exp = await client.request('tools/call', {
+        name: 'export_artifacts', arguments: {
+          buildId, outDir: expDir, name, ...opts, ...layout, printBed: !!size,
+          sliceJson: true, json: true, layerSvg: true, layerPng: true, shopMarkdown: true,
+        },
+      });
+      assert.ok(!exp.isError, exp.content[0].text);
+      const file = (suffix) => readFileSync(resolve(expDir, name + suffix));
+      const slice = JSON.parse(file('.slice.json'));
+      assert.equal(slice.source, size ? 'printBed' : 'assembly');
+      assert.equal(slice.layerCount, size ? 20 : 32);
+      assert.equal(slice.heightMm, size ? 5 : 8);
+      const packet = JSON.parse(file('.report.json'));
+      assert.deepEqual(packet.slice, slice);
+      assert.equal(packet.review.readyToShip, size !== 70);
+      assert.equal(packet.review.goalChecks.find(c => c.name === 'maxPlates').actual, size === 70 ? 2 : 1);
+      assert.equal(packet.review.goalChecks.find(c => c.name === 'fitsSinglePrintPlate').actual, size !== 70);
+      assert.equal(packet.review.goalChecks.find(c => c.name === 'maxFilamentG').actual, slice.massG.total);
+      const shop = readFileSync(resolve(expDir, 'README_SHOP.md'), 'utf8');
+      assert.ok(shop.includes(`**Layers:** ${slice.layerCount} @ 0.25 mm`));
+      if (size) {
+        const bed = model.toPrintBed(layout);
+        const preview = { title: spec.title, ...opts };
+        const ref = bed.slice(opts);
+        assert.deepEqual(file('_bed.stl'), Buffer.from(bed.toSTL()));
+        assert.equal(file('.layer.svg').toString(), ref.toLayerSVG(preview));
+        assert.deepEqual(file('.layer.png'), Buffer.from(ref.toLayerPNG(preview)));
+        assert.deepEqual(slice.plates.map((p) => p.layerCount), size === 70 ? [20, 12] : [20]);
+        if (size === 70) {
+          for (const [i, plate] of slice.plates.entries()) {
+            const prefix = '_bed_p' + plate.plate;
+            const single = JSON.parse(file(prefix + '.slice.json'));
+            assert.equal(single.layerCount, plate.layerCount);
+            assert.equal(single.massG.total, plate.massG);
+            assert.deepEqual(single.parts.map((p) => p.name), plate.parts);
+            const local = bed.slice({ ...opts, plateIdx: i });
+            assert.ok(local.sliceLayer(opts).bbox.maxX <= size);
+            assert.equal(file(prefix + '.layer.svg').toString(), local.toLayerSVG({ ...preview, title: 'Stack - Plate ' + (i + 1) }));
+            assert.ok(file(prefix + '.layer.png').length > 0);
+          }
         }
       }
     }
+    console.log('  PASS  packed, multi-plate and assembly slices from one cached design');
   }
-  console.log('  PASS  packed, multi-plate and assembly slices from one cached design');
+  async function call(name, args) {
+    const response = await client.request('tools/call', { name, arguments: args });
+    assert.ok(!response.isError, response.content[0].text);
+    return JSON.parse(response.content[0].text);
+  }
+  const cube = {
+    kind: 'assembly', domain: '3d_print',
+    parts: [{ name: 'cube', shape: 'box', sx: 60, sy: 60, sz: 60 }],
+  };
+  const initial = await call('design', {
+    buildId: 'cube', spec: cube, goals: { maxFilamentG: 100 }, includeBlueprintPng: false,
+  });
+  assert.equal(initial.review.readyToShip, true);
+  await call('inspect_build', { buildId: 'cube', section: 'slice', infillPct: 75 });
+  const options = {
+    buildId: 'cube', outDir: tmp, name: 'cube', printBed: true, sliceJson: true,
+    json: true, sceneManifest: true, shopMarkdown: true, blueprintSvg: true,
+  };
+  const read = file => readFileSync(resolve(tmp, file), 'utf8');
+  for (const infillPct of [undefined, 100, undefined]) {
+    const result = await call('export_artifacts', { ...options, infillPct });
+    assert.equal(result.ok, true);
+    const report = JSON.parse(read('cube.report.json'));
+    const slice = JSON.parse(read('cube.slice.json'));
+    const ready = infillPct !== 100;
+    assert.deepEqual(result.review, report.review);
+    assert.equal(result.review.readyToShip, ready);
+    assert.equal(slice.massG.total <= 100, ready);
+    assert.equal(report.review.goalChecks.find(c => c.name === 'maxFilamentG').actual, slice.massG.total);
+    assert.equal(JSON.parse(read('cube.scene-manifest.json')).ready_to_ship, ready);
+    assert.equal(read('cube.blueprint.svg').includes('NEEDS CHANGES'), !ready);
+    assert.ok(read('README_SHOP.md').includes(`Ready to Ship:** ${ready ? 'YES' : 'NO'}`));
+  }
+  const strict = await call('export_artifacts', { ...options, infillPct: 100, requireReady: true });
+  assert.equal(strict.ok, false);
+  assert.deepEqual(strict.filesWritten, []);
+  assert.equal(JSON.parse(read('cube.report.json')).review.readyToShip, true);
+  const implicit = await call('export_artifacts', {
+    buildId: 'cube', outDir: tmp, name: 'dense', infillPct: 100, json: true, threeMf: true,
+  });
+  assert.equal(implicit.review.readyToShip, false, '3MF settings matter even without sliceJson');
+  const failed = await call('export_artifacts', { ...options, packet: true, bedW: 30, bedD: 30 });
+  assert.equal(failed.printBedSummary.skipped, true);
+  assert.equal(failed.review.readyToShip, false);
+  assert.equal(JSON.parse(read('cube.scene-manifest.json')).ready_to_ship, false);
+  assert.deepEqual((await call('inspect_build', { buildId: 'cube', section: 'summary' })).review, initial.review);
+  assert.deepEqual(await call('inspect_build', { buildId: 'cube', section: 'review' }), initial.review);
+  console.log('  PASS  Export-specific review, diagnostic writes, strict mode and cache isolation');
+
+  const slider = y => ({
+    kind: 'assembly',
+    parts: [
+      { name: 'stop', shape: 'box', sx: 20, sy: 20, sz: 20 },
+      { name: 'slide', shape: 'box', sx: 20, sy: 20, sz: 20, translate: [-39, y, 3] },
+    ],
+    poses: { past: { sweepSteps: 4, transforms: { slide: { translate: [80, 0, 0] } } } },
+  });
+  for (const [y, cachedTol] of [[19.9, 0.15], [19.9, 0.01], [21, 0.15], [19, 0.01]]) {
+    const spec = { ...slider(y), interferenceTolMm: cachedTol };
+    await call('design', { buildId: 'slide', spec, includeBlueprintPng: false });
+    for (const requested of [cachedTol === 0.15 ? 0.01 : 0.15, undefined]) {
+      const tolMm = requested ?? cachedTol;
+      const fresh = forge.design({ ...spec, interferenceTolMm: tolMm }).poses.past;
+      const args = { buildId: 'slide', tolMm: requested };
+      const all = await call('check_interference', args);
+      const one = await call('check_interference', { ...args, pose: 'past' });
+      assert.equal(all.tolMm, tolMm);
+      assert.equal(one.tolMm, tolMm);
+      assert.equal(one.sweepSteps, 4);
+      assert.equal(one.interferenceCount, 0, 'Endpoint should be clear');
+      assert.equal(all.ok, y >= 20 - tolMm);
+      assert.equal(one.ok, all.ok);
+      assert.deepEqual(one.sweepInterferences, fresh.sweepInterferences);
+      assert.deepEqual(all.poses.past.sweepInterferences, fresh.sweepInterferences);
+      if (y === 19.9 && tolMm === 0.01) {
+        assert.equal(one.sweepInterferences[0].hitSteps, 2);
+        assert.equal(one.sweepInterferences[0].firstT, 0.25);
+      }
+    }
+  }
+  await assert.rejects(call('check_interference', { buildId: 'slide', tolMm: -1 }), /tolMm/);
+  console.log('  PASS  Custom tolerance applies to all sampled poses in both orders');
 
   console.log('\nALL MCP server checks PASSED');
 } finally {

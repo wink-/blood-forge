@@ -1,0 +1,1255 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blood Forge — Quick-Start &amp; Prompt Hub</title>
+  <meta name="description" content="Zero-dependency physical-world CAD, 3D FEA, DFM, slicer, and shop-packet engine. Launch interactive Studio build guides, connect your AI agent, or craft a prompt." />
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0a0f17;
+      --bg-alt: #0f1623;
+      --surface: #111826;
+      --surface-2: #162033;
+      --border: #243248;
+      --border-strong: #334663;
+      --text: #ecf2fa;
+      --muted: #93a3bc;
+      --dim: #6f819c;
+      --amber: #f59e0b;
+      --amber-hover: #fbbf24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --code-bg: #070b12;
+      --radius: 12px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f4f6fa;
+      --bg-alt: #eaeff6;
+      --surface: #ffffff;
+      --surface-2: #f0f4f9;
+      --border: #d5dde9;
+      --border-strong: #b6c4d6;
+      --text: #111827;
+      --muted: #4b5563;
+      --dim: #6b7280;
+      --amber: #d97706;
+      --amber-hover: #b45309;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.12);
+      --green: #059669;
+      --shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+      --code-bg: #101827;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 420px at 8% -10%, rgba(245, 158, 11, 0.10), transparent 60%),
+        radial-gradient(800px 380px at 95% 0%, rgba(56, 189, 248, 0.09), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 58px;
+      flex-wrap: wrap;
+      padding: 8px 0;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      text-decoration: none;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, var(--amber), #ea580c);
+      display: grid;
+      place-items: center;
+      color: #0b0f17;
+      font-weight: 900;
+      font-size: 14px;
+      flex: none;
+    }
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--amber);
+      background: var(--amber-soft);
+      border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+      border-radius: 999px;
+      padding: 1px 7px;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav a, .icon-btn {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+    .nav a:hover, .icon-btn:hover {
+      color: var(--text);
+      background: var(--surface-2);
+      border-color: var(--border);
+      text-decoration: none;
+    }
+    .icon-btn {
+      font-family: inherit;
+      border-color: var(--border);
+      color: var(--text);
+      background: var(--surface);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 54px 0 38px;
+      border-bottom: 1px solid var(--border);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--cyan);
+      background: var(--cyan-soft);
+      border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
+      border-radius: 999px;
+      padding: 4px 12px;
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(32px, 5vw, 52px);
+      line-height: 1.07;
+      letter-spacing: -0.03em;
+      max-width: 18ch;
+    }
+    .hero h1 .accent { color: var(--amber); }
+    .hero p.lead {
+      margin: 0 0 26px;
+      font-size: clamp(16px, 2vw, 18.5px);
+      color: var(--muted);
+      max-width: 64ch;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 0 18px;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.1s ease, background 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover {
+      background: var(--surface-2);
+      border-color: var(--amber);
+      text-decoration: none;
+    }
+    .btn-primary {
+      background: var(--amber);
+      color: #0b0f17;
+      border-color: var(--amber);
+    }
+    .btn-primary:hover {
+      background: var(--amber-hover);
+      border-color: var(--amber-hover);
+      color: #0b0f17;
+    }
+    .btn-sm {
+      min-height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      border-radius: 7px;
+    }
+    .stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--dim);
+    }
+    .stats b { color: var(--text); font-weight: 700; }
+
+    /* Sections */
+    section { padding: 48px 0; border-bottom: 1px solid var(--border); }
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 22px;
+    }
+    .sec-head h2 {
+      margin: 0 0 6px;
+      font-size: 26px;
+      letter-spacing: -0.02em;
+    }
+    .sec-head p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 66ch;
+      font-size: 14.5px;
+    }
+
+    /* Project gallery */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    @media (max-width: 960px) { .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .grid-3 { grid-template-columns: minmax(0, 1fr); } }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+    .card-media {
+      aspect-ratio: 16 / 10;
+      background: #0c1320;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      position: relative;
+      display: grid;
+      place-items: center;
+    }
+    .card-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .card-media svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .card-tag {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #f8fafc;
+      background: rgba(10, 15, 23, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      padding: 2px 9px;
+      backdrop-filter: blur(4px);
+    }
+    .card-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+    .card-body h3 {
+      margin: 0;
+      font-size: 16.5px;
+      letter-spacing: -0.01em;
+    }
+    .card-body p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+      flex: 1;
+    }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    /* Panels */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+
+    .cfg-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill-label {
+      min-width: 72px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--dim);
+    }
+    .pill {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .pill:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .pill[aria-pressed="true"] {
+      color: #0b0f17;
+      background: var(--amber);
+      border-color: var(--amber);
+    }
+
+    .code-box {
+      background: var(--code-bg);
+      border: 1px solid #1f2d42;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid #1f2d42;
+      background: rgba(255, 255, 255, 0.03);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #9fb0c8;
+      flex-wrap: wrap;
+    }
+    .code-box pre {
+      margin: 0;
+      padding: 14px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #e6edf7;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .copy-btn {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 11px;
+      border-radius: 6px;
+      border: 1px solid #354a69;
+      background: #142034;
+      color: #ecf2fa;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: #f59e0b; color: #fbbf24; }
+    .copy-btn.copied {
+      background: #064e3b;
+      border-color: #34d399;
+      color: #6ee7b7;
+    }
+
+    .callout {
+      border-left: 3px solid var(--amber);
+      background: var(--amber-soft);
+      border-radius: 0 8px 8px 0;
+      padding: 12px 14px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .callout b { color: var(--amber); }
+    .callout code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: rgba(0, 0, 0, 0.22);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    html[data-theme="light"] .callout code { background: rgba(15, 23, 42, 0.08); }
+    .callout ul { margin: 6px 0 0; padding-left: 18px; }
+    .callout li { margin: 3px 0; }
+
+    .auto-prompt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .auto-prompt code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--cyan);
+      word-break: break-word;
+    }
+
+    /* Accessible Tabs */
+    .tablist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      position: relative;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--muted);
+      background: transparent;
+      border: 0;
+      padding: 10px 14px;
+      cursor: pointer;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn[aria-selected="true"] {
+      color: var(--text);
+    }
+    .tab-btn[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: -1px;
+      height: 2px;
+      background: var(--amber);
+      border-radius: 2px 2px 0 0;
+    }
+    .fields-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 720px) { .fields-row { grid-template-columns: minmax(0, 1fr); } }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .field input, .field select {
+      width: 100%;
+      min-height: 38px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-alt);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+    }
+
+    /* Footer */
+    footer {
+      padding: 36px 0 54px;
+    }
+    .ref-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .ref-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 14px;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      text-decoration: none;
+    }
+    .ref-card:hover { border-color: var(--cyan); text-decoration: none; }
+    .ref-card strong { font-size: 13.5px; font-family: var(--font-mono); color: var(--cyan); }
+    .ref-card span { font-size: 12.5px; color: var(--muted); }
+    .foot-note {
+      font-size: 12.5px;
+      color: var(--dim);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    [hidden] { display: none !important; }
+    @media (max-width: 640px) {
+      .hero { padding: 36px 0 28px; }
+      section { padding: 34px 0; }
+      .panel { padding: 16px; }
+      .pill-label { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./start.html" data-route="start">
+        <span class="brand-mark" aria-hidden="true">BF</span>
+        <span>Blood Forge</span>
+        <span class="brand-ver">v0.17.2</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="./studio-v2/" data-route="studio-v2">Studio v2</a>
+        <a href="./index.html" data-route="studio-v1">Studio v1</a>
+        <a href="./install.md" data-route="install">Install Guide</a>
+        <a href="./llms.txt" data-route="llms">llms.txt</a>
+        <a href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle light or dark theme">Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap">
+      <div class="hero">
+        <div class="eyebrow">Zero-dependency CAD · 3D FEA · DFM · Slicer · Shop Packets</div>
+        <h1>Build real physical objects <span class="accent">that actually pass physics.</span></h1>
+        <p class="lead">
+          Open interactive 3D build guides right in your browser, connect an AI agent to verified CAD + FEA kernels in 30 seconds, or craft a goal-driven build prompt that outputs watertight STLs, 3MFs, DXFs, cut lists, and shop packets.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="./studio-v2/" data-route="studio-v2">Open Interactive Build Guides (Studio v2)</a>
+          <a class="btn" href="#setup">Connect Your AI Agent (30s)</a>
+          <a class="btn" href="./index.html" data-route="studio-v1">Open 3D WebGPU Sandbox (Studio v1)</a>
+        </div>
+        <div class="stats">
+          <span><b>207.7 KB</b> gz WASM (58 exports, 0 imports)</span>
+          <span><b>19</b> materials · <b>32</b> sections · <b>21</b> fasteners</span>
+          <span><b>15</b> local stdio MCP tools · <b>8</b> free remote HTTP tools</span>
+          <span><b>MIT</b> · runs 100% offline</span>
+        </div>
+      </div>
+
+      <!-- 1. Project Gallery -->
+      <section id="projects">
+        <div class="sec-head">
+          <div>
+            <h2>Start From a Live Project</h2>
+            <p>Every project below runs locally in WebAssembly inside your browser—adjust dimensions, check structural safety factors, and export shop files with no account or backend.</p>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-media">
+              <img src="./assets/hero-bench.png" data-asset="hero-bench.png" alt="Heavy workshop workbench rendered in 3D" loading="lazy" />
+              <span class="card-tag">Wood + Steel</span>
+            </div>
+            <div class="card-body">
+              <h3>Heavy Workshop Workbench</h3>
+              <p>Customizable garage bench with NDS structural lumber checks, plywood sheet nesting, cut list, and step-by-step build guide.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./studio-v2/#project=workshop_workbench" data-route="studio-v2" data-hash="#project=workshop_workbench">Build Guide (v2)</a>
+                <a class="btn btn-sm" href="./index.html#recipe=workshop_bench" data-route="studio-v1" data-hash="#recipe=workshop_bench">Sandbox (v1)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-media" aria-label="Blueprint diagram of an elevated dog feeding station">
+              <svg viewBox="0 0 400 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Dog Feeding Station blueprint illustration">
+                <defs>
+                  <pattern id="bfGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                    <path d="M20 0H0V20" fill="none" stroke="rgba(56,189,248,0.12)" stroke-width="1"/>
+                  </pattern>
+                </defs>
+                <rect width="400" height="250" fill="#0b1322"/>
+                <rect width="400" height="250" fill="url(#bfGrid)"/>
+                <!-- Cabinet elevation -->
+                <rect x="92" y="78" width="216" height="114" rx="3" fill="#162238" stroke="#38bdf8" stroke-width="2"/>
+                <!-- Top lip -->
+                <rect x="82" y="68" width="236" height="12" rx="2" fill="#23324d" stroke="#f59e0b" stroke-width="2"/>
+                <!-- Bowl rims & silhouettes -->
+                <ellipse cx="148" cy="68" rx="31" ry="8" fill="#0c1526" stroke="#38bdf8" stroke-width="1.6"/>
+                <ellipse cx="252" cy="68" rx="31" ry="8" fill="#0c1526" stroke="#38bdf8" stroke-width="1.6"/>
+                <path d="M122 68 Q148 98 174 68" fill="none" stroke="#93a3bc" stroke-width="1.5" stroke-dasharray="4 3"/>
+                <path d="M226 68 Q252 98 278 68" fill="none" stroke="#93a3bc" stroke-width="1.5" stroke-dasharray="4 3"/>
+                <!-- Cabinet doors -->
+                <rect x="108" y="96" width="88" height="80" rx="2" fill="#101a2c" stroke="#64748b" stroke-width="1.5"/>
+                <rect x="204" y="96" width="88" height="80" rx="2" fill="#101a2c" stroke="#64748b" stroke-width="1.5"/>
+                <circle cx="184" cy="136" r="3" fill="#f59e0b"/>
+                <circle cx="216" cy="136" r="3" fill="#f59e0b"/>
+                <!-- Base molding -->
+                <rect x="86" y="192" width="228" height="12" rx="2" fill="#1f2d47" stroke="#38bdf8" stroke-width="1.5"/>
+                <!-- Dimension lines -->
+                <line x1="82" y1="224" x2="318" y2="224" stroke="#f59e0b" stroke-width="1.2"/>
+                <line x1="82" y1="216" x2="82" y2="230" stroke="#f59e0b" stroke-width="1.2"/>
+                <line x1="318" y1="216" x2="318" y2="230" stroke="#f59e0b" stroke-width="1.2"/>
+                <text x="200" y="239" text-anchor="middle" fill="#fbbf24" font-family="ui-monospace,monospace" font-size="11">FIT-TO-BOWL WIDTH</text>
+                <line x1="346" y1="68" x2="346" y2="204" stroke="#38bdf8" stroke-width="1.2"/>
+                <line x1="338" y1="68" x2="354" y2="68" stroke="#38bdf8" stroke-width="1.2"/>
+                <line x1="338" y1="204" x2="354" y2="204" stroke="#38bdf8" stroke-width="1.2"/>
+                <text x="364" y="140" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="10" transform="rotate(90 364 140)">HEIGHT</text>
+              </svg>
+              <span class="card-tag">15-Step Guide</span>
+            </div>
+            <div class="card-body">
+              <h3>Dog Feeding Station</h3>
+              <p>Elevated storage cabinet sized to your real bowl diameter and wood species, with animated assembly steps, cut list, and 1:1 cutout templates.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./studio-v2/#project=dog_feeding_station" data-route="studio-v2" data-hash="#project=dog_feeding_station">Open Build Guide (v2)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-media">
+              <img src="./assets/hero-enclosure.png" data-asset="hero-enclosure.png" alt="3D-printed electronics enclosure rendered in 3D" loading="lazy" />
+              <span class="card-tag">3D Print · 3MF</span>
+            </div>
+            <div class="card-body">
+              <h3>3D-Printed Enclosure</h3>
+              <p>Snap/boss electronics box with wall cutouts, overhang DFM checks, native slicing estimates, STL/3MF exports, and print-bed packing.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./index.html#recipe=plastic_enclosure" data-route="studio-v1" data-hash="#recipe=plastic_enclosure">Open Sandbox (v1)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-media">
+              <img src="./assets/hero-planter.png" data-asset="hero-planter.png" alt="Cedar planter box rendered in 3D" loading="lazy" />
+              <span class="card-tag">Woodworking</span>
+            </div>
+            <div class="card-body">
+              <h3>Cedar Planter Box</h3>
+              <p>Slat-walled garden planter sized for wet-soil hydrostatic loads with cut-list optimization and board-by-board shop drawings.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./index.html#recipe=cedar_planter" data-route="studio-v1" data-hash="#recipe=cedar_planter">Open Sandbox (v1)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-media">
+              <img src="./assets/hero-trailer-fea.png" data-asset="hero-trailer-fea.png" alt="Welded steel trailer frame with FEA stress coloring" loading="lazy" />
+              <span class="card-tag">Steel · 3D FEA</span>
+            </div>
+            <div class="card-body">
+              <h3>Welded 5×8 Trailer Frame</h3>
+              <p>3D space-frame chassis with member sizing, buckling and weld safety-factor checks, stress heatmap, and linear stock cut list.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./index.html#recipe=trailer_frame" data-route="studio-v1" data-hash="#recipe=trailer_frame">Open Sandbox (v1)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-media">
+              <img src="./assets/hero-fountain-mold.png" data-asset="hero-fountain-mold.png" alt="Cast-concrete fountain with two-part mold" loading="lazy" />
+              <span class="card-tag">Casting · Mold</span>
+            </div>
+            <div class="card-body">
+              <h3>Cast-Concrete Fountain + Mold</h3>
+              <p>Revolved architectural basin paired with draft-angle analysis and a printable/machinable two-part casting mold.</p>
+              <div class="card-actions">
+                <a class="btn btn-primary btn-sm" href="./index.html#recipe=cement_water_feature" data-route="studio-v1" data-hash="#recipe=cement_water_feature">Open Sandbox (v1)</a>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 2. AI Agent Setup Configurator -->
+      <section id="setup">
+        <div class="sec-head">
+          <div>
+            <h2>Connect Your AI Agent (30 Seconds)</h2>
+            <p>Pick your OS, host, and mode to get the exact copy-paste setup snippet. Local stdio exports STL/3MF/DXF/GLB packets straight to disk; remote endpoints run free with zero Node install.</p>
+          </div>
+        </div>
+
+        <div class="panel cfg-grid">
+          <div class="pill-row" role="group" aria-label="Operating system">
+            <span class="pill-label">OS</span>
+            <button type="button" class="pill" data-os="unix" aria-pressed="true">macOS / Linux</button>
+            <button type="button" class="pill" data-os="win" aria-pressed="false">Windows</button>
+          </div>
+
+          <div class="pill-row" role="group" aria-label="AI host">
+            <span class="pill-label">Host</span>
+            <button type="button" class="pill" data-host="agy" aria-pressed="true">Antigravity</button>
+            <button type="button" class="pill" data-host="claude" aria-pressed="false">Claude Code</button>
+            <button type="button" class="pill" data-host="cursor" aria-pressed="false">Cursor</button>
+            <button type="button" class="pill" data-host="codex" aria-pressed="false">Codex</button>
+            <button type="button" class="pill" data-host="windsurf" aria-pressed="false">Windsurf</button>
+            <button type="button" class="pill" data-host="cli" aria-pressed="false">CLI Only</button>
+          </div>
+
+          <div class="pill-row" role="group" aria-label="Connection mode">
+            <span class="pill-label">Mode</span>
+            <button type="button" class="pill" data-mode="stdio" aria-pressed="true">Local Stdio (Recommended)</button>
+            <button type="button" class="pill" data-mode="cloudrun" aria-pressed="false">Remote Cloud Run ($0)</button>
+            <button type="button" class="pill" data-mode="worker" aria-pressed="false">Remote Worker ($0)</button>
+          </div>
+
+          <div class="code-box">
+            <div class="code-head">
+              <span id="cfgTarget">~/.gemini/config/mcp_config.json</span>
+              <button type="button" class="copy-btn" data-copy-target="cfgSnippet">Copy snippet</button>
+            </div>
+            <pre id="cfgSnippet"></pre>
+          </div>
+
+          <div class="auto-prompt">
+            <div>
+              <div style="font-size:12px;color:var(--dim);margin-bottom:2px">Or let your agent install everything for you:</div>
+              <code id="autoInstallPrompt">Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me.</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="autoInstallPrompt">Copy 1-line prompt</button>
+          </div>
+
+          <div class="callout" id="winCallout" hidden>
+            <b>Windows Notes</b>
+            <ul>
+              <li>GUI MCP clients using raw <code>spawn</code> need <code>"command": "cmd"</code> and <code>"args": ["/c", "npx", "-y", "blood-forge", "mcp"]</code> instead of bare <code>"npx"</code>.</li>
+              <li>In Windows PowerShell 5.1 and <code>cmd.exe</code>, pass JSON via files (<code>--goals goals.json --patch patch.json</code>) rather than single-quoted inline JSON strings.</li>
+              <li>Inside <code>.bat</code> / <code>.cmd</code> wrapper scripts, write <code>call npx -y blood-forge ...</code> so the batch script does not exit early after the first line.</li>
+              <li>Your global component library lives at <code>%USERPROFILE%\.blood-forge\components\</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Interactive Prompt Builder -->
+      <section id="prompts">
+        <div class="sec-head">
+          <div>
+            <h2>Prompt Builder</h2>
+            <p>Choose a project type, tune three practical parameters, and copy a concrete prompt with measurable engineering goals and a full deliverable <code>--packet</code> request.</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="tablist" role="tablist" aria-label="Project templates">
+            <button type="button" class="tab-btn" role="tab" id="ptab-bench" aria-selected="true" aria-controls="ppanel">Workbench</button>
+            <button type="button" class="tab-btn" role="tab" id="ptab-enclosure" aria-selected="false" aria-controls="ppanel" tabindex="-1">3D Enclosure</button>
+            <button type="button" class="tab-btn" role="tab" id="ptab-planter" aria-selected="false" aria-controls="ppanel" tabindex="-1">Cedar Planter</button>
+            <button type="button" class="tab-btn" role="tab" id="ptab-trailer" aria-selected="false" aria-controls="ppanel" tabindex="-1">Steel Trailer</button>
+            <button type="button" class="tab-btn" role="tab" id="ptab-fountain" aria-selected="false" aria-controls="ppanel" tabindex="-1">Concrete Fountain</button>
+            <button type="button" class="tab-btn" role="tab" id="ptab-custom" aria-selected="false" aria-controls="ppanel" tabindex="-1">Custom Mechanism / Frame</button>
+          </div>
+
+          <div id="ppanel" role="tabpanel" aria-labelledby="ptab-bench">
+            <div class="fields-row" id="promptFields"></div>
+            <div class="code-box">
+              <div class="code-head">
+                <span id="promptSummary">Natural-English prompt with measurable goals + --packet</span>
+                <button type="button" class="copy-btn" data-copy-target="promptOutput">Copy Prompt</button>
+              </div>
+              <pre id="promptOutput"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="ref-grid">
+        <a class="ref-card" href="./install.md" data-route="install">
+          <strong>install.md</strong>
+          <span>Step-by-step agent &amp; Windows setup</span>
+        </a>
+        <a class="ref-card" href="./llms.txt" data-route="llms">
+          <strong>llms.txt</strong>
+          <span>Complete CLI, MCP, SDK &amp; gotcha reference</span>
+        </a>
+        <a class="ref-card" href="./SKILL.md" data-route="skill">
+          <strong>SKILL.md</strong>
+          <span>Closed-loop build workflow skill</span>
+        </a>
+        <a class="ref-card" href="./builders.json" data-route="builders">
+          <strong>builders.json</strong>
+          <span>Compact builder parameter schemas</span>
+        </a>
+        <a class="ref-card" href="./types.d.ts" data-route="types">
+          <strong>types.d.ts</strong>
+          <span>Full TypeScript SDK definitions</span>
+        </a>
+        <a class="ref-card" href="https://www.npmjs.com/package/blood-forge" target="_blank" rel="noopener noreferrer">
+          <strong>npm: blood-forge</strong>
+          <span>Zero-dep CLI &amp; stdio MCP package</span>
+        </a>
+        <a class="ref-card" href="https://github.com/wink-/blood-forge" target="_blank" rel="noopener noreferrer">
+          <strong>github.com/wink-/blood-forge</strong>
+          <span>Source, issues, examples &amp; releases</span>
+        </a>
+      </div>
+      <div class="foot-note">
+        <span>Blood Forge v0.17.2 · MIT License · Runs 100% locally in WebAssembly with zero runtime dependencies.</span>
+        <span>
+          <a href="./studio-v2/" data-route="studio-v2">Studio v2</a> ·
+          <a href="./index.html" data-route="studio-v1">Studio v1</a> ·
+          <a href="https://blood-forge-mcp.cloud.run/health" target="_blank" rel="noopener noreferrer">Cloud Run MCP Health</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // 1. Host-aware link routing (works on GitHub Pages and Cloud Run /start)
+      const isCloudRun = location.hostname.endsWith('.cloud.run') || /^\/start\/?$/.test(location.pathname);
+      const ROUTE_MAP = isCloudRun
+        ? {
+            start: '/start',
+            'studio-v2': '/studio-v2',
+            'studio-v1': '/studio',
+            install: '/install.md',
+            llms: '/llms.txt',
+            skill: '/SKILL.md',
+            builders: '/builders.json',
+            types: '/types.d.ts',
+          }
+        : {
+            start: './start.html',
+            'studio-v2': './studio-v2/',
+            'studio-v1': './index.html',
+            install: './install.md',
+            llms: './llms.txt',
+            skill: './SKILL.md',
+            builders: './builders.json',
+            types: './types.d.ts',
+          };
+
+      document.querySelectorAll('a[data-route]').forEach((a) => {
+        const base = ROUTE_MAP[a.dataset.route];
+        if (base) a.setAttribute('href', base + (a.dataset.hash || ''));
+      });
+      if (isCloudRun) {
+        document.querySelectorAll('img[data-asset]').forEach((img) => {
+          img.setAttribute('src', '/assets/' + img.dataset.asset);
+        });
+      }
+
+      // 2. Theme toggle with safe storage fallback
+      const themeBtn = document.getElementById('themeToggle');
+      function applyTheme(theme) {
+        const next = theme === 'light' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        themeBtn.textContent = next === 'dark' ? 'Light' : 'Dark';
+        try { localStorage.setItem('bf_start_theme', next); } catch { /* ignore */ }
+      }
+      try {
+        const saved = localStorage.getItem('bf_start_theme');
+        if (saved === 'light' || saved === 'dark') applyTheme(saved);
+      } catch { /* ignore */ }
+      themeBtn.addEventListener('click', () => {
+        applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+      });
+
+      // 3. Copy helper
+      async function copyText(text, btn) {
+        let ok = false;
+        if (navigator.clipboard && window.isSecureContext) {
+          try { await navigator.clipboard.writeText(text); ok = true; } catch { ok = false; }
+        }
+        if (!ok) {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { ok = document.execCommand('copy'); } catch { ok = false; }
+          ta.remove();
+        }
+        if (!btn) return;
+        const prev = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = prev;
+        btn.textContent = ok ? 'Copied ✓' : 'Select & Copy';
+        btn.classList.toggle('copied', ok);
+        clearTimeout(btn._resetTimer);
+        btn._resetTimer = setTimeout(() => {
+          btn.textContent = prev;
+          btn.classList.remove('copied');
+        }, 1600);
+      }
+
+      document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const el = document.getElementById(btn.dataset.copyTarget);
+          if (el) copyText(el.textContent, btn);
+        });
+      });
+
+      // 4. Interactive AI Agent Setup Configurator
+      const REMOTE_URLS = {
+        cloudrun: 'https://blood-forge-mcp.cloud.run/mcp',
+        worker: 'https://blood-forge-mcp.winkky.workers.dev/mcp',
+      };
+      const cfgState = {
+        os: /Win/i.test(navigator.platform || navigator.userAgent) ? 'win' : 'unix',
+        host: 'agy',
+        mode: 'stdio',
+      };
+
+      const cfgTarget = document.getElementById('cfgTarget');
+      const cfgSnippet = document.getElementById('cfgSnippet');
+      const winCallout = document.getElementById('winCallout');
+
+      function renderConfigurator() {
+        const isWin = cfgState.os === 'win';
+        const isStdio = cfgState.mode === 'stdio';
+        const remoteUrl = REMOTE_URLS[cfgState.mode] || REMOTE_URLS.cloudrun;
+        winCallout.hidden = !isWin;
+
+        document.querySelectorAll('[data-os]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.os === cfgState.os)));
+        document.querySelectorAll('[data-host]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.host === cfgState.host)));
+        document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === cfgState.mode)));
+
+        const cmd = isWin ? 'cmd' : 'npx';
+        const args = isWin ? ['/c', 'npx', '-y', 'blood-forge', 'mcp'] : ['-y', 'blood-forge', 'mcp'];
+        const jsonServer = isStdio
+          ? { command: cmd, args }
+          : (cfgState.host === 'windsurf' ? { serverUrl: remoteUrl } : { url: remoteUrl });
+        const jsonBlock = JSON.stringify({ mcpServers: { 'blood-forge': jsonServer } }, null, 2);
+
+        if (cfgState.host === 'agy') {
+          if (isWin && isStdio) {
+            cfgTarget.textContent = '%USERPROFILE%\\.gemini\\config\\mcp_config.json (Windows safe spawn)';
+            cfgSnippet.textContent = jsonBlock;
+          } else {
+            cfgTarget.textContent = isStdio
+              ? 'Terminal (writes ~/.gemini/config/mcp_config.json)'
+              : 'Terminal (zero Node install — writes ~/.gemini/config/mcp_config.json)';
+            cfgSnippet.textContent = isStdio
+              ? 'agy mcp add blood-forge -- npx -y blood-forge mcp'
+              : `agy mcp add --type http blood-forge ${remoteUrl}`;
+          }
+        } else if (cfgState.host === 'claude') {
+          if (isWin && isStdio) {
+            cfgTarget.textContent = 'Claude Code / Desktop (Windows cmd /c wrapper)';
+            cfgSnippet.textContent = `claude mcp add blood-forge -- cmd /c npx -y blood-forge mcp\n\n# Or in .mcp.json:\n${jsonBlock}`;
+          } else {
+            cfgTarget.textContent = 'Terminal (Claude Code)';
+            cfgSnippet.textContent = isStdio
+              ? 'claude mcp add blood-forge -- npx -y blood-forge mcp'
+              : `claude mcp add --transport http blood-forge ${remoteUrl}`;
+          }
+        } else if (cfgState.host === 'cursor') {
+          cfgTarget.textContent = isWin ? '%USERPROFILE%\\.cursor\\mcp.json' : '~/.cursor/mcp.json';
+          cfgSnippet.textContent = jsonBlock;
+        } else if (cfgState.host === 'windsurf') {
+          cfgTarget.textContent = isWin ? '%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json' : '~/.codeium/windsurf/mcp_config.json';
+          cfgSnippet.textContent = jsonBlock;
+        } else if (cfgState.host === 'codex') {
+          cfgTarget.textContent = isWin ? '%USERPROFILE%\\.codex\\config.toml' : '~/.codex/config.toml';
+          cfgSnippet.textContent = isStdio
+            ? `[mcp_servers.blood-forge]\ncommand = ${JSON.stringify(cmd)}\nargs = ${JSON.stringify(args)}`
+            : `[mcp_servers.blood-forge]\nurl = ${JSON.stringify(remoteUrl)}`;
+        } else {
+          cfgTarget.textContent = isWin ? 'PowerShell / cmd.exe (use .json files)' : 'Shell (macOS / Linux / Git Bash)';
+          if (isWin) {
+            cfgSnippet.textContent = [
+              '# Verify CLI (PowerShell / cmd.exe — use call npx inside .bat/.cmd files):',
+              'npx -y blood-forge builders enclosure',
+              '',
+              '# Write spec.json and goals.json (avoid single-quoted inline JSON in PS 5.1/cmd), then run:',
+              'npx -y blood-forge design --spec spec.json --goals goals.json --title "My Build" --out-dir ./out --out-name my_build --packet',
+            ].join('\n');
+          } else {
+            cfgSnippet.textContent = [
+              '# Verify CLI and inspect a compact builder schema:',
+              'npx -y blood-forge builders enclosure',
+              '',
+              '# Design, check goals, and emit a full deliverable packet:',
+              'npx -y blood-forge design --spec spec.json --goals \'{"minSafetyFactor":2.0,"zeroInterference":true}\' --title "My Build" --out-dir ./out --out-name my_build --packet',
+            ].join('\n');
+          }
+        }
+      }
+
+      document.querySelectorAll('[data-os]').forEach((b) => b.addEventListener('click', () => { cfgState.os = b.dataset.os; renderConfigurator(); }));
+      document.querySelectorAll('[data-host]').forEach((b) => b.addEventListener('click', () => { cfgState.host = b.dataset.host; renderConfigurator(); }));
+      document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { cfgState.mode = b.dataset.mode; renderConfigurator(); }));
+      renderConfigurator();
+
+      // 5. Accessible Prompt Builder
+      const TEMPLATES = {
+        bench: {
+          label: 'Workbench',
+          fields: [
+            { id: 'size', label: 'Top Size (W × D × H)', type: 'text', value: '60 in x 30 in x 36 in' },
+            { id: 'load', label: 'Target Top Load', type: 'text', value: '500 lbf' },
+            { id: 'material', label: 'Frame Material', type: 'select', value: '2x4 Douglas Fir + 3/4 in plywood top', options: ['2x4 Douglas Fir + 3/4 in plywood top', '4x4 cedar legs + birch plywood top', 'A36 steel RHS frame + butcher block top'] },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a heavy workshop workbench sized ${v.size}, built from ${v.material}, rated for a ${v.load} distributed load.\n\n` +
+            `Run a closed loop (design -> inspect -> patch/optimize) until these measurable goals pass:\n` +
+            `- minSafetyFactor >= 2.5\n` +
+            `- zeroInterference: true\n` +
+            `- maxSheets <= 2 (4x8 ft plywood, allowRotate enabled)\n` +
+            `- If casters or feet are added, supply an explicit horizontal tippingForce before checking minTippingSF.\n\n` +
+            `Export a complete shop packet with --packet (--out-dir ./out/workbench) including STL, 3MF, DXF cut sheets, cut-list SVG, blueprint PNG, and README_SHOP.md, then report the final safety factor, sheet count, and cut-list summary.`,
+        },
+        enclosure: {
+          label: '3D Enclosure',
+          fields: [
+            { id: 'dims', label: 'Outer Size (L × W × H)', type: 'text', value: '95 mm x 62 mm x 32 mm' },
+            { id: 'fastener', label: 'Screw / Boss Type', type: 'select', value: 'M3 heat-set brass inserts', options: ['M3 heat-set brass inserts', 'M3 self-tapping bosses', 'M4 heat-set brass inserts'] },
+            { id: 'maxTime', label: 'Max Print Time', type: 'text', value: '180 min' },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a 3D-printable electronics enclosure (${v.dims}) with ${v.fastener}, 2.4 mm walls, a flat counterbored lid, and front USB-C + sensor cutouts.\n\n` +
+            `Run a closed loop (design -> inspect -> patch/optimize) until these measurable goals pass:\n` +
+            `- zeroInterference: true and zero watertight/non-manifold blockers\n` +
+            `- maxPrintTimeMin <= ${parseFloat(v.maxTime) || 180} (note: verify the actual print-bed orientation with --auto-orient)\n` +
+            `- maxFilamentG <= 150\n\n` +
+            `Export a full deliverable packet with --packet (--out-dir ./out/enclosure) containing watertight STLs, packed 3MF, overhang blueprint PNG, slicer summary, and README_SHOP.md. Mark any non-printed purchased hardware with exportable: false.`,
+        },
+        planter: {
+          label: 'Cedar Planter',
+          fields: [
+            { id: 'dims', label: 'Dimensions (L × W × H)', type: 'text', value: '48 in x 18 in x 24 in' },
+            { id: 'soil', label: 'Soil Load Condition', type: 'select', value: 'saturated wet soil (worst-case)', options: ['saturated wet soil (worst-case)', 'damp potting mix', 'wet soil + small trellis load'] },
+            { id: 'sheets', label: 'Board Stock Length', type: 'select', value: '8 ft cedar boards', options: ['8 ft cedar boards', '10 ft cedar boards', '12 ft cedar boards'] },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a slatted cedar planter box (${v.dims}) engineered for ${v.soil} using ${v.sheets}.\n\n` +
+            `Run a closed loop (design -> inspect -> patch/optimize) until these measurable goals pass:\n` +
+            `- minSafetyFactor >= 2.0\n` +
+            `- zeroInterference: true\n` +
+            `- Minimize board waste while keeping all slat lengths inside standard stock.\n\n` +
+            `Export a complete shop packet with --packet (--out-dir ./out/planter) including STL, cut-list SVG, blueprint PNG, and README_SHOP.md with fractional-inch cut lengths.`,
+        },
+        trailer: {
+          label: 'Steel Trailer',
+          fields: [
+            { id: 'deck', label: 'Deck Size (L × W)', type: 'text', value: '8 ft x 5 ft' },
+            { id: 'cargo', label: 'Rated Cargo Load', type: 'text', value: '1800 lbf' },
+            { id: 'section', label: 'Tube Profile Family', type: 'select', value: 'RHS/SHS A36 steel tubing', options: ['RHS/SHS A36 steel tubing', 'C-channel A36 steel', '6061-T6 aluminum RHS'] },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a welded utility trailer frame with a ${v.deck} deck, rated for ${v.cargo} payload plus dynamic bump combo, using ${v.section}.\n\n` +
+            `Run a closed loop (design -> inspect -> patch/optimize) until these measurable goals pass:\n` +
+            `- minSafetyFactor >= 2.0 across all load combos\n` +
+            `- minJointSF >= 2.0 for welds/bolts\n` +
+            `- zeroWarnings: true (fix sway-column K warnings or buckling alerts explicitly)\n\n` +
+            `Export a complete fabrication packet with --packet (--out-dir ./out/trailer) including FEA stress blueprint PNG, linear cut-list SVG, STL, and README_SHOP.md.`,
+        },
+        fountain: {
+          label: 'Concrete Fountain',
+          fields: [
+            { id: 'dia', label: 'Basin Diameter', type: 'text', value: '24 in' },
+            { id: 'height', label: 'Total Height', type: 'text', value: '16 in' },
+            { id: 'draft', label: 'Mold Draft Goal', type: 'select', value: '2-part mold with >= 3 deg draft', options: ['2-part mold with >= 3 deg draft', '2-part mold with >= 5 deg draft', 'single-pull bowl with >= 4 deg draft'] },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a cast-concrete architectural water fountain basin (${v.dia} diameter × ${v.height} tall) paired with a ${v.draft}.\n\n` +
+            `Verify that the cast solid and mold halves are watertight, zero-interference, and free of undercut blockers, with realistic concrete wall thickness and a clean pump conduit path.\n\n` +
+            `Export a full deliverable packet with --packet (--out-dir ./out/fountain) including STL, 3MF, draft/overhang blueprint PNG, GLB + scene-manifest JSON, and README_SHOP.md.`,
+        },
+        custom: {
+          label: 'Custom Mechanism / Frame',
+          fields: [
+            { id: 'what', label: 'What Are You Building?', type: 'text', value: 'hinged toybox lid with gas struts' },
+            { id: 'motion', label: 'Key Motion / Load', type: 'text', value: '95 deg lid open, 40 lbf shelf load' },
+            { id: 'extras', label: 'COTS / Output Need', type: 'select', value: 'built-in components + GLB manifest', options: ['built-in components + GLB manifest', 'custom .bf.mjs component + verify', 'DXF sheet nest + cut-list SVG'] },
+          ],
+          build: (v) =>
+            `Use blood-forge to design a ${v.what} engineered for ${v.motion}, targeting ${v.extras}.\n\n` +
+            `Important modeling constraints:\n` +
+            `- Search the component library first (search_components / lib list) before inventing a new .bf.mjs component.\n` +
+            `- Bind every 2-port kinematic mount anchor to a named part ({ part, offset }) so stroke checks actually track pose motion.\n` +
+            `- Run verifyComponent across all corners for any new component, and pass explicit horizontal demand if checking tipping.\n\n` +
+            `Run a closed loop until zeroInterference: true, stroke checks pass, and minSafetyFactor >= 2.0, then export the full packet with --packet (--out-dir ./out/custom) including poses comparison PNG, GLB + <slug>.scene-manifest.json, STL/3MF, and README_SHOP.md.`,
+        },
+      };
+
+      const tabButtons = [...document.querySelectorAll('[role="tab"]')];
+      const promptFields = document.getElementById('promptFields');
+      const promptOutput = document.getElementById('promptOutput');
+      const promptSummary = document.getElementById('promptSummary');
+      const promptPanel = document.getElementById('ppanel');
+      let activeKey = 'bench';
+      const fieldValues = {};
+
+      Object.entries(TEMPLATES).forEach(([k, tpl]) => {
+        fieldValues[k] = Object.fromEntries(tpl.fields.map((f) => [f.id, f.value]));
+      });
+
+      function renderPromptText() {
+        const tpl = TEMPLATES[activeKey];
+        promptOutput.textContent = tpl.build(fieldValues[activeKey]);
+        promptSummary.textContent = `${tpl.label} prompt · ready to paste into your AI agent`;
+      }
+
+      function activateTab(key, focusTab = false) {
+        activeKey = key;
+        tabButtons.forEach((btn) => {
+          const isActive = btn.id === `ptab-${key}`;
+          btn.setAttribute('aria-selected', String(isActive));
+          btn.tabIndex = isActive ? 0 : -1;
+          if (isActive && focusTab) btn.focus();
+        });
+        promptPanel.setAttribute('aria-labelledby', `ptab-${key}`);
+        const tpl = TEMPLATES[key];
+        promptFields.innerHTML = '';
+        tpl.fields.forEach((f) => {
+          const wrap = document.createElement('div');
+          wrap.className = 'field';
+          const lbl = document.createElement('label');
+          lbl.htmlFor = `pf-${f.id}`;
+          lbl.textContent = f.label;
+          let input;
+          if (f.type === 'select') {
+            input = document.createElement('select');
+            f.options.forEach((opt) => {
+              const o = document.createElement('option');
+              o.value = opt;
+              o.textContent = opt;
+              input.appendChild(o);
+            });
+          } else {
+            input = document.createElement('input');
+            input.type = 'text';
+          }
+          input.id = `pf-${f.id}`;
+          input.value = fieldValues[key][f.id];
+          input.addEventListener('input', () => {
+            fieldValues[key][f.id] = input.value;
+            renderPromptText();
+          });
+          input.addEventListener('change', () => {
+            fieldValues[key][f.id] = input.value;
+            renderPromptText();
+          });
+          wrap.append(lbl, input);
+          promptFields.appendChild(wrap);
+        });
+        renderPromptText();
+      }
+
+      const tabKeys = tabButtons.map((b) => b.id.replace('ptab-', ''));
+      tabButtons.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activateTab(tabKeys[idx], false));
+        btn.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabKeys.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabKeys.length) % tabKeys.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabKeys.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            activateTab(tabKeys[nextIdx], true);
+          }
+        });
+      });
+
+      activateTab('bench', false);
+    })();
+  </script>
+</body>
+</html>

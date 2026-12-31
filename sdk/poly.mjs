@@ -1246,6 +1246,24 @@ export function createPolyApi(ex, Catalog = null) {
       if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 && Number.isFinite(thickness) && thickness > 0)) {
         throw new ForgeError('INPUT_INVALID_PARAM', `Solid.wallWithCutouts requires positive width, height, and thickness (got ${width}, ${height}, ${thickness}).`);
       }
+      const _pyCsArea = (cs) => {
+        if (!cs || !cs.xy || !cs.offsets) return 0;
+        const xy = cs.xy;
+        const offs = cs.offsets;
+        let total = 0;
+        for (let r = 0; r < offs.length; r++) {
+          const s = offs[r] * 2;
+          const e = r + 1 < offs.length ? offs[r + 1] * 2 : xy.length;
+          let sum = 0;
+          for (let i = s; i < e; i += 2) {
+            const j = i + 2 < e ? i + 2 : s;
+            sum += xy[i] * xy[j + 1] - xy[j] * xy[i + 1];
+          }
+          total += sum * 0.5;
+        }
+        return Math.abs(total);
+      };
+      const noopCutouts = [];
       let profile = CrossSection.rect(width, height, true).translate(0, height * 0.5);
       for (let i = 0; i < cutouts.length; i++) {
         const c = cutouts[i];
@@ -1283,10 +1301,19 @@ export function createPolyApi(ex, Catalog = null) {
         }
         if (c.rotDeg) hole = hole.rotate(c.rotDeg);
         hole = hole.translate(c.x || 0, c.y || 0);
+        const areaBefore = _pyCsArea(profile);
         profile = profile.subtract(hole);
+        const areaAfter = _pyCsArea(profile);
+        if (areaBefore > 1e-5 && (areaBefore - areaAfter) <= 1e-5) {
+          noopCutouts.push({ index: i, x: c.x || 0, y: c.y || 0, type: c.type || 'rect' });
+        }
       }
       // Extrude maps 2D (x,y) -> 3D (x,h,-y). rotateX(+90) maps (x,h,-y) -> (x,+y,+h), so wall stands upright in XY centered on Z=0 sitting on Y=0.
-      return profile.extrude(thickness).rotateX(90).translate(0, 0, -thickness * 0.5).withMeta(meta);
+      const out = profile.extrude(thickness).rotateX(90).translate(0, 0, -thickness * 0.5).withMeta(meta);
+      if (noopCutouts.length > 0) {
+        Object.defineProperty(out, '_noopCutouts', { value: noopCutouts, enumerable: false });
+      }
+      return out;
     }
     bbox() {
       const v = this.verts;
@@ -2371,7 +2398,36 @@ export function createPolyApi(ex, Catalog = null) {
         sheetW, sheetH, kerf, margin, modeFlags >>> 0,
         outP.ptr, outP.len, outS.ptr, outS.len,
       ) >>> 0;
-      if (ok !== 1) throw new ForgeError('INPUT_INVALID_PARAM', 'nestPolygons failed (check polygon dimensions against usable sheet size).');
+      if (ok !== 1) {
+        const usableW = Math.max(0, sheetW - 2 * margin);
+        const usableH = Math.max(0, sheetH - 2 * margin);
+        const oversized = [];
+        for (const it of expanded) {
+          const xy = it.cs.xy;
+          let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+          for (let vi = 0; vi < xy.length; vi += 2) {
+            if (xy[vi] < bx0) bx0 = xy[vi];
+            if (xy[vi] > bx1) bx1 = xy[vi];
+            if (xy[vi + 1] < by0) by0 = xy[vi + 1];
+            if (xy[vi + 1] > by1) by1 = xy[vi + 1];
+          }
+          const pw = Math.max(0, bx1 - bx0);
+          const ph = Math.max(0, by1 - by0);
+          const fitsUnrot = pw <= usableW + 1e-4 && ph <= usableH + 1e-4;
+          const fitsRot = it.rotSteps > 1 && ph <= usableW + 1e-4 && pw <= usableH + 1e-4;
+          if (!fitsUnrot && !fitsRot) {
+            oversized.push(`${it.label} (${pw.toFixed(1)}×${ph.toFixed(1)} mm)`);
+          }
+        }
+        const detail = oversized.length > 0
+          ? ` Oversized part(s): ${oversized.slice(0, 5).join(', ')}${oversized.length > 5 ? ` +${oversized.length - 5} more` : ''}`
+          : '';
+        throw new ForgeError(
+          'INPUT_INVALID_PARAM',
+          `nestPolygons failed on usable sheet ${usableW.toFixed(1)}×${usableH.toFixed(1)} mm (sheet ${sheetW}×${sheetH}, margin ${margin}).${detail || ' Check polygon dimensions, rotationSteps, and spacing/kerf against usable sheet size.'}`,
+          { target: oversized[0] || undefined },
+        );
+      }
       const pl = outP.read();
       const s = outS.read();
       const sheetsUsed = Math.round(s[0]);

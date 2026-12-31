@@ -21,10 +21,23 @@
     import { mountStudio } from './webgpu_studio.js';
 
     const forge = await createForge();
-    const recipes = [r1, r2, r3, r4, r5].map((m) => ({
-      meta: m.meta,
-      build: m.build,
-      source: `// Live edit params or build() and press Run in Blood WASM\nasync function build(forge, params) {\n  // See sdk/index.d.ts for CrossSection, Solid, FrameModel, Catalog, optimizeCutList\n  const { Solid } = forge;\n  return { ok: true, domain: 'custom', title: 'Custom', metrics: {}, parts: [{ solid: Solid.box(80, 40, 60), overhangRisk: new Float32Array(24), draftRisk: new Float32Array(24) }], exportParts: [], bom: [], warnings: [] };\n}`,
+    const recipeDefs = [
+      { mod: r1, path: '../examples/01_plastic_enclosure.mjs' },
+      { mod: r2, path: '../examples/02_cement_water_feature.mjs' },
+      { mod: r3, path: '../examples/03_cedar_planter.mjs' },
+      { mod: r4, path: '../examples/04_workshop_bench.mjs' },
+      { mod: r5, path: '../examples/05_trailer_frame.mjs' },
+    ];
+    const recipes = await Promise.all(recipeDefs.map(async ({ mod: m, path }) => {
+      let source = `// Built-in recipe: ${m.meta.title}\nasync function build(forge, params) {\n  return await presetBuild(forge, params);\n}`;
+      try {
+        const resp = await fetch(path);
+        if (resp.ok) {
+          const raw = await resp.text();
+          source = raw.replace(/if\s*\(import\.meta\.url[\s\S]*$/, '').trim().replace(/\r\n/g, '\n');
+        }
+      } catch { /* fallback to wrapper below */ }
+      return { meta: m.meta, build: m.build, source };
     }));
     await mountStudio({ forge, recipes, wasmInfo: 'Blood WASM · 0 imports' });
   </script>

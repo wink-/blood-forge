@@ -523,7 +523,7 @@ let storageBoxReport = null;
       {
         name: 'anchor_plate_bot',
         shape: 'box',
-        size: [80, 12, 40],
+        sx: 80, sy: 12, sz: 40,
         translate: [0, 0, -26],
         material: 'Steel',
         allowFloating: true,
@@ -531,7 +531,7 @@ let storageBoxReport = null;
       {
         name: 'anchor_plate_top',
         shape: 'box',
-        size: [80, 12, 40],
+        sx: 80, sy: 12, sz: 40,
         translate: [0, 204, -26],
         material: 'Steel',
         allowFloating: true,

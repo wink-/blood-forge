@@ -196,6 +196,23 @@ const diffObj = JSON.parse(diff.json.result.content[0].text);
 assert.ok(diffObj.metricsDelta && diffObj.cutListDelta, `Expected metricsDelta and cutListDelta in diff_builds: ${JSON.stringify(diffObj)}`);
 console.log('  PASS  get_catalog, design, patch_design, optimize_design, inspect_spec (explode+callouts & cutlist SVG), export_inline, diff_builds');
 
+const cube = { kind: 'assembly', domain: '3d_print', parts: [{ name: 'cube', shape: 'box', sx: 60, sy: 60, sz: 60 }] };
+for (const [i, goals] of [{ zeroUndercuts: true }, { maxFilamentG: 100 }].entries()) {
+  const response = await rpc({
+    jsonrpc: '2.0', id: 190 + i, method: 'tools/call',
+    params: { name: 'export_inline', arguments: {
+      spec: cube, goals, infillPct: 100, reportJson: true, shopMarkdown: true, sceneManifest: true,
+    } },
+  });
+  const { review, artifacts } = JSON.parse(response.json.result.content[0].text);
+  assert.equal(review.readyToShip, false);
+  assert.deepEqual(artifacts.reportJson.review, review);
+  assert.equal(artifacts.sceneManifest.ready_to_ship, false);
+  assert.match(artifacts.shopMarkdown, /NEEDS CHANGES/);
+  if (goals.maxFilamentG) assert.ok(artifacts.reportJson.slice.massG.total > 100);
+}
+console.log('  PASS  Remote export review parity');
+
 // 6. Free-tier hardening: get_docs unknown-key rejection, optimize_design cap, patch_design beforeReport fast-path, and repeated-call reuse.
 const badDoc = await rpc({ jsonrpc: '2.0', id: 201, method: 'tools/call', params: { name: 'get_docs', arguments: { doc: 'builders' } } });
 assert.equal(badDoc.json.result.isError, true, 'get_docs must reject unknown argument keys');

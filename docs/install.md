@@ -1,6 +1,6 @@
 # Install `blood-forge` (Agent Self-Install Guide)
 
-> **For AI Agents:** When a user says *"Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me"*, follow Steps 1–4 below automatically.
+> **For AI Agents:** When a user says *"Read https://wink-.github.io/blood-forge/install.md and install blood-forge for me"*, follow Steps 1–5 below automatically.
 > - **Zero API keys, tokens, or billing are required.** Both local `npx` and the remote endpoints are free (`$0`).
 > - **Merge, never overwrite:** Preserve all existing entries in the user's MCP config file.
 > - **Pick the best transport automatically** unless the user asked for a specific one.
@@ -12,7 +12,7 @@
 
 1. Run `node -v`.
 2. **If Node.js >= 20 is available (preferred):** Use **Local Stdio MCP** (`npx -y blood-forge mcp`). It runs 100% locally with zero runtime dependencies and writes full shop-packet exports (`README_SHOP.md`, `.3mf`, `.stl`, `.dxf`, cut-list/sheet-nest SVGs, blueprint PNGs) directly to disk.
-3. **If Node.js < 20 is missing, or the user wants zero local install:** Use **Remote Streamable-HTTP MCP**:
+3. **If Node.js < 20 or Node.js is not installed, or the user wants zero local install:** Use **Remote Streamable-HTTP MCP**:
    - **Full-power (`$0`, stateless, recommended remote):** `https://blood-forge-mcp.cloud.run/mcp` (high-res blueprint PNGs, full optimizer budgets, inline base64 exports; no auth required).
    - **Lightweight fallback (`$0` Cloudflare Worker):** `https://blood-forge-mcp.winkky.workers.dev/mcp` (fast JSON/SVG default).
 
@@ -87,7 +87,7 @@ Merge into `mcpServers` using `command`/`args` (local stdio) or `"serverUrl": "h
 Merge the standard `mcpServers` JSON block (`command: "npx"`, `args: ["-y", "blood-forge", "mcp"]`) into the host's MCP config file.
 
 ### No MCP Support (Shell / CLI-only Agents)
-Confirm `npx -y blood-forge builders` runs, then read https://wink-.github.io/blood-forge/llms.txt for CLI flags and the closed-loop workflow (`--goals`, `--patch`, `--optimize`, `--packet`).
+Confirm `npx -y blood-forge builders enclosure` runs, then read https://wink-.github.io/blood-forge/llms.txt for CLI flags and the closed-loop workflow (`--goals`, `--patch`, `--optimize`, `--packet`).
 
 ---
 
@@ -109,7 +109,23 @@ Installing `SKILL.md` teaches the agent the closed-loop `design → review → p
     -o ~/.claude/skills/blood-forge/SKILL.md
   ```
 - **Other agents:** Save https://wink-.github.io/blood-forge/SKILL.md into the host's skills/rules directory, or point the agent to https://wink-.github.io/blood-forge/llms.txt.
-- **Windows PowerShell note:** In Windows PowerShell 5.1, bare `curl` aliases `Invoke-WebRequest` and rejects flags like `-fsSL`. Use `curl.exe -fsSL` or `Invoke-RestMethod` instead (e.g., `New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\blood-forge" | Out-Null; curl.exe -fsSL https://wink-.github.io/blood-forge/SKILL.md -o "$HOME\.gemini\config\skills\blood-forge\SKILL.md"` or `Invoke-RestMethod https://wink-.github.io/blood-forge/SKILL.md -OutFile "$HOME\.gemini\config\skills\blood-forge\SKILL.md"`).
+
+### Windows Notes
+
+- **PowerShell `curl` alias:** In Windows PowerShell 5.1, bare `curl` aliases `Invoke-WebRequest` and rejects flags like `-fsSL`. Use `curl.exe -fsSL` or `Invoke-RestMethod` instead (e.g., `New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\blood-forge" | Out-Null; curl.exe -fsSL https://wink-.github.io/blood-forge/SKILL.md -o "$HOME\.gemini\config\skills\blood-forge\SKILL.md"` or `Invoke-RestMethod https://wink-.github.io/blood-forge/SKILL.md -OutFile "$HOME\.gemini\config\skills\blood-forge\SKILL.md"`).
+- **MCP clients spawning without a shell (`spawn npx ENOENT`):** Wrap `npx` via `cmd /c` in your MCP JSON config:
+  ```json
+  {
+    "mcpServers": {
+      "blood-forge": {
+        "command": "cmd",
+        "args": ["/c", "npx", "-y", "blood-forge", "mcp"]
+      }
+    }
+  }
+  ```
+- **Inline JSON CLI flags in PowerShell 5.1 / `cmd.exe`:** Single-quoted inline JSON (`--goals '{"minSafetyFactor":2.5}'`) has quotes stripped in Windows PowerShell 5.1 and passed literally in `cmd.exe`. Write the JSON to a file and pass the path (`--spec spec.json --goals goals.json --patch patch.json --optimize opt.json`), or run in Git Bash / PowerShell 7. In `.bat`/`.cmd` scripts, use `call npx ...` so execution continues after `npx`.
+- **Global component library path:** `%USERPROFILE%\.blood-forge\components\` (`C:\Users\<user>\.blood-forge\components\`).
 
 ---
 
@@ -148,7 +164,8 @@ After upgrading, restart your MCP host (or run `/mcp` in `agy` CLI) so cached st
 
 ---
 
-- **Interactive Studio v2 (Multi-Project Companion):** https://blood-forge-mcp.cloud.run/studio-v2
+- **Quick-Start & Prompt Hub:** https://wink-.github.io/blood-forge/start.html (Cloud Run: https://blood-forge-mcp.cloud.run/start)
+- **Interactive Studio v2 (Multi-Project Companion):** https://blood-forge-mcp.cloud.run/studio-v2 (Pages mirror: https://wink-.github.io/blood-forge/studio-v2/)
 - **Interactive 3D WebGPU Studio:** https://wink-.github.io/blood-forge/
 - **Agent Reference (`llms.txt`):** https://wink-.github.io/blood-forge/llms.txt
 - **Builder Schemas (`builders.json`):** https://wink-.github.io/blood-forge/builders.json

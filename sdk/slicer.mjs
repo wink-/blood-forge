@@ -130,13 +130,26 @@ export function sliceSolid(forge, target, rawOpts = {}) {
   let worstThinMm = Infinity;
 
   const useMeta = rawOpts.ignorePartSlicerMeta !== true;
-  let anyOriented = opts.autoOrient;
-  let anyAutoOriented = opts.autoOrient;
+  const optOrientSource = typeof rawOpts.orientationSource === 'string' ? rawOpts.orientationSource : null;
+  let anyOriented = opts.autoOrient || optOrientSource === 'print_bed';
+  let anyAutoOriented = false;
+  const _slInvEulerDownDir = (rxDeg, ryDeg, rzDeg) => {
+    const rx = (-rxDeg * Math.PI) / 180;
+    const ry = (-ryDeg * Math.PI) / 180;
+    const rz = (-rzDeg * Math.PI) / 180;
+    let x = 0, y = -1, z = 0;
+    // Forward was rotateX(rx) -> rotateY(ry) -> rotateZ(rz); inverse is R_x(-rx) R_y(-ry) R_z(-rz).
+    if (Math.abs(rz) > 1e-12) { const c = Math.cos(rz), s = Math.sin(rz); const nx = x * c - y * s; const ny = x * s + y * c; x = nx; y = ny; }
+    if (Math.abs(ry) > 1e-12) { const c = Math.cos(ry), s = Math.sin(ry); const nx = x * c + z * s; const nz = -x * s + z * c; x = nx; z = nz; }
+    if (Math.abs(rx) > 1e-12) { const c = Math.cos(rx), s = Math.sin(rx); const ny = y * c - z * s; const nz = y * s + z * c; y = ny; z = nz; }
+    return [_slRound(x, 4), _slRound(y, 4), _slRound(z, 4)];
+  };
   for (let i = 0; i < rawSolids.length; i++) {
     const src = rawSolids[i];
     if (!src || src.isEmpty()) continue;
-    const partOrient = useMeta && rawOpts.autoOrient !== false ? src.slicerMeta?.printOrient : undefined;
+    const partOrient = useMeta && rawOpts.autoOrient !== false && optOrientSource !== 'print_bed' ? (src.slicerMeta?.printOrient ?? src.printOrient) : undefined;
     let orientInfo = null;
+    let partOrientSource = optOrientSource || 'design';
     let solid = src;
     if (Array.isArray(partOrient) && partOrient.length >= 3 && partOrient.slice(0, 3).every((v) => Number.isFinite(Number(v)))) {
       const rx = Number(partOrient[0]);
@@ -148,14 +161,16 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       solid = solid.restOnFloor(0);
       orientInfo = {
         tiltDeg: _slRound(Math.min(180, Math.hypot(rx, rz)), 2),
-        downDir: [0, -1, 0],
+        downDir: _slInvEulerDownDir(rx, ry, rz),
         supportSavedPct: 0,
         manualOrient: [rx, ry, rz],
       };
+      partOrientSource = 'manual_orient';
       anyOriented = true;
     } else if (opts.autoOrient || partOrient === 'auto') {
       orientInfo = src.autoOrient({ maxOverhangDeg: opts.overhangDeg });
       solid = orientInfo.solid;
+      partOrientSource = 'auto_orient';
       anyOriented = true;
       anyAutoOriented = true;
     }
@@ -177,6 +192,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
       wallLoops: partWallLoops,
       infillPct: partInfillPct,
       plate: solid.slicerMeta?.plate ?? null,
+      orientationSource: partOrientSource,
       oriented: orientInfo ? { tiltDeg: orientInfo.tiltDeg, downDir: orientInfo.downDir, supportSavedPct: orientInfo.supportSavedPct, ...(orientInfo.manualOrient ? { manualOrient: orientInfo.manualOrient } : {}) } : null,
       ...pr,
     });
@@ -323,6 +339,7 @@ export function sliceSolid(forge, target, rawOpts = {}) {
     supportDensityPct: opts.supportDensityPct,
     printSpeedMmS: opts.printSpeedMmS,
     autoOriented: anyAutoOriented,
+    orientationSource: optOrientSource || (anyAutoOriented ? 'auto_orient' : (anyOriented ? 'manual_orient' : 'design')),
     heightMm: _slRound(heightMm, 2),
     minY: Number.isFinite(minY) ? _slRound(minY, 3) : 0,
     maxY: Number.isFinite(maxY) ? _slRound(maxY, 3) : 0,

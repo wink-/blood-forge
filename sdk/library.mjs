@@ -399,7 +399,23 @@ function _libIsMetaFresh(meta, expectedId, expectedKind, sha256) {
   return true;
 }
 
-function _libRecordFromManifest({ id, scope, file, metaFile, manifest, meta, sha256, verified, draft, portsSummary }) {
+function _libLevenshtein(a, b) {
+  const s = String(a || '').toLowerCase();
+  const t = String(b || '').toLowerCase();
+  const dp = Array.from({ length: t.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= s.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= t.length; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (s[i - 1] === t[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[t.length];
+}
+
+function _libRecordFromManifest({ id, scope, file, metaFile, manifest, meta, sha256, verified, draft, tampered = false, tamperedReason = null, portsSummary }) {
   const isPreset = manifest.kind === 'preset';
   const compSchema = isPreset && _libIsPlainObj(manifest.componentSchema) ? manifest.componentSchema : null;
   const description = isPreset
@@ -424,6 +440,7 @@ function _libRecordFromManifest({ id, scope, file, metaFile, manifest, meta, sha
     tags: Array.isArray(manifest.tags) ? manifest.tags.slice() : [],
     verified: Boolean(verified),
     draft: Boolean(draft),
+    ...(tampered ? { tampered: true, tamperedReason } : {}),
     file: file || null,
     metaFile: metaFile || null,
     sha256: sha256 || null,
@@ -470,6 +487,7 @@ function _libToCompactRecord(rec) {
     tags: rec.tags.slice(),
     verified: rec.verified,
     draft: rec.draft,
+    ...(rec.tampered ? { tampered: true, tamperedReason: rec.tamperedReason || null } : {}),
     file: rec.file,
   };
   if (rec.component) out.component = rec.component;
@@ -635,6 +653,10 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         } else {
           const def = loadComponentSource(source, file);
           const manifest = def.describe(lookupReg);
+          const tampered = Boolean(meta && meta.sha256 && meta.sha256 !== sha256);
+          const tamperedReason = tampered
+            ? `File SHA-256 changed since verification (${meta.sha256.slice(0, 12)} -> ${sha256.slice(0, 12)}). Run \`blood-forge lib verify ${def.id}\`.`
+            : null;
           const rec = _libRecordFromManifest({
             id: def.id,
             scope,
@@ -645,7 +667,9 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
             sha256,
             verified: false,
             draft: false,
-            portsSummary: null,
+            tampered,
+            tamperedReason,
+            portsSummary: _libIsPlainObj(meta?.portsSummary) ? meta.portsSummary : null,
           });
           records.set(rec.id, rec);
         }
@@ -682,6 +706,10 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
           const parsed = JSON.parse(source);
           const def = definePreset(parsed);
           const manifest = def.describe(lookupReg);
+          const tampered = Boolean(meta && meta.sha256 && meta.sha256 !== sha256);
+          const tamperedReason = tampered
+            ? `File SHA-256 changed since verification (${meta.sha256.slice(0, 12)} -> ${sha256.slice(0, 12)}). Run \`blood-forge lib verify ${def.id}\`.`
+            : null;
           const rec = _libRecordFromManifest({
             id: def.id,
             scope,
@@ -692,7 +720,9 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
             sha256,
             verified: false,
             draft: false,
-            portsSummary: null,
+            tampered,
+            tamperedReason,
+            portsSummary: _libIsPlainObj(meta?.portsSummary) ? meta.portsSummary : null,
           });
           records.set(rec.id, rec);
         }
@@ -854,8 +884,14 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
     const rec = records.get(idOrPath);
     if (!rec) {
       const avail = Array.from(records.keys()).sort();
+      let sug = null;
+      let bestD = 99;
+      for (const cand of avail) {
+        const d = _libLevenshtein(idOrPath, cand);
+        if (d <= 3 && d < bestD) { bestD = d; sug = cand; }
+      }
       throw new Error(
-        `Unknown component or preset "${idOrPath}". Available IDs: ${avail.length ? avail.join(', ') : '(none)'}.`,
+        `Unknown component or preset "${idOrPath}"${sug ? ` (did you mean "${sug}"?)` : ''}. Available IDs: ${avail.length ? avail.join(', ') : '(none)'}.`,
       );
     }
 
@@ -888,6 +924,29 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
     }
 
     const loaded = _libLoadFileEntry(rec.file, rec.kind, rec.scope, _resolveLookupRegistry());
+    const freshMeta = loaded.sha256 && _libIsMetaFresh(loaded.meta, loaded.def.id, loaded.def.kind, loaded.sha256)
+      ? loaded.meta
+      : null;
+    const tampered = Boolean(loaded.meta && loaded.meta.sha256 && loaded.meta.sha256 !== loaded.sha256);
+    const verified = Boolean(freshMeta && freshMeta.verified);
+    try {
+      Object.defineProperty(loaded.def, '_libStatus', {
+        value: {
+          id: loaded.def.id,
+          scope: rec.scope,
+          verified,
+          tampered,
+          tamperedReason: tampered
+            ? `File SHA-256 changed since verification (${loaded.meta.sha256.slice(0, 12)} -> ${loaded.sha256.slice(0, 12)}).`
+            : null,
+        },
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    } catch {
+      // Frozen definitions cannot carry status annotation.
+    }
     return {
       def: loaded.def,
       scope: rec.scope,
@@ -923,7 +982,20 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         const rec = records.get(id);
         if (!rec) return undefined;
         if (rec.scope === 'builtin') return baseRegistry.get(id);
-        return _libLoadFileEntry(rec.file, rec.kind, rec.scope, registryWrapper).def;
+        const loaded = _libLoadFileEntry(rec.file, rec.kind, rec.scope, registryWrapper);
+        const freshMeta = loaded.sha256 && _libIsMetaFresh(loaded.meta, loaded.def.id, loaded.def.kind, loaded.sha256)
+          ? loaded.meta
+          : null;
+        const tampered = Boolean(loaded.meta && loaded.meta.sha256 && loaded.meta.sha256 !== loaded.sha256);
+        try {
+          Object.defineProperty(loaded.def, '_libStatus', {
+            value: { id: loaded.def.id, scope: rec.scope, verified: Boolean(freshMeta && freshMeta.verified), tampered },
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          });
+        } catch { /* ignore */ }
+        return loaded.def;
       },
 
       has(id) {
@@ -1014,7 +1086,7 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
       return _resolveInternal(idOrPath);
     },
 
-    inspect(idOrPath, forge = null, rawParams = {}) {
+    inspect(idOrPath, forge = null, rawParams = {}, opts = {}) {
       const entry = _resolveInternal(idOrPath);
       const reg = _asRegistry();
       const manifest = entry.def.describe(reg);
@@ -1023,6 +1095,17 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         : null;
       const verified = entry.scope === 'builtin' ? true : Boolean(freshMeta && freshMeta.verified);
       const draft = entry.scope === 'builtin' ? false : Boolean(freshMeta && freshMeta.draft);
+      const tampered = entry.scope !== 'builtin' && Boolean(entry.meta && entry.meta.sha256 && entry.meta.sha256 !== entry.sha256);
+      const tamperedReason = tampered
+        ? `File SHA-256 changed since verification (${entry.meta.sha256.slice(0, 12)} -> ${entry.sha256.slice(0, 12)}). Run \`blood-forge lib verify ${entry.def.id}\`.`
+        : null;
+      const verificationNote = (!verified && !tampered)
+        ? (draft
+          ? `Saved as draft (unverified). Fix any verification failures and run \`blood-forge lib verify ${entry.def.id}\`.`
+          : `No fresh verification sidecar found. Run \`blood-forge lib verify ${entry.def.id}\`.`)
+        : null;
+      const includeSource = opts?.includeSource !== false;
+      const maskBuiltinPath = Boolean(opts?.maskBuiltinPath);
       const safeParams = _libIsPlainObj(rawParams) ? rawParams : {};
       const live = forge ? _libExtractLivePorts(forge, entry.def, reg, safeParams) : { ports: null, metrics: null, params: null, buildError: null };
 
@@ -1030,13 +1113,15 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
         id: entry.def.id,
         kind: entry.def.kind,
         scope: entry.scope,
-        file: entry.file,
+        file: (maskBuiltinPath && entry.scope === 'builtin') ? `builtin:${entry.def.id}` : entry.file,
         verified,
         draft,
+        ...(tampered ? { tampered: true, tamperedReason } : {}),
+        ...(verificationNote ? { verificationNote } : {}),
         sha256: entry.sha256,
         manifest,
         meta: freshMeta,
-        source: entry.source,
+        ...(includeSource ? { source: entry.source } : {}),
         ports: live.ports,
         ...(forge ? { metrics: live.metrics, params: live.params } : {}),
         ...(live.buildError ? { buildError: live.buildError } : {}),
@@ -1262,6 +1347,19 @@ export function createComponentLibrary({ projectDir, globalDir, cwd, registry } 
       const report = Object.isExtensible(rawReport)
         ? Object.assign(rawReport, { component: instance.toJSON(), interferenceChecked })
         : { ...rawReport, component: instance.toJSON(), interferenceChecked };
+      if (resolved.scope !== 'builtin') {
+        const freshMeta = resolved.sha256 && _libIsMetaFresh(resolved.meta, resolved.def.id, resolved.def.kind, resolved.sha256)
+          ? resolved.meta
+          : null;
+        const isVerified = Boolean(freshMeta && freshMeta.verified);
+        const isTampered = Boolean(resolved.meta && resolved.meta.sha256 && resolved.meta.sha256 !== resolved.sha256);
+        if (!isVerified) {
+          if (!Array.isArray(report.warnings)) report.warnings = [];
+          report.warnings.push(
+            `Component "${resolved.def.id}" is unverified${isTampered ? ' (modified since last verification)' : ''}. Run \`blood-forge lib verify ${resolved.def.id}\` to re-verify.`,
+          );
+        }
+      }
       const manifest = resolved.def.describe(reg);
       return {
         instance,

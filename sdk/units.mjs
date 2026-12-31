@@ -52,6 +52,19 @@ function _unClean(n) {
   return Number.isFinite(n) ? Number(n.toFixed(9)) : n;
 }
 
+function _unFmtVal(val) {
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'string') return JSON.stringify(val);
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  try {
+    const j = JSON.stringify(val);
+    return Array.isArray(val) ? `array ${j}` : `${typeof val} ${j}`;
+  } catch {
+    return String(val);
+  }
+}
+
 const _UN_UNICODE_FRACS = {
   '¼': '1/4',
   '½': '1/2',
@@ -84,7 +97,7 @@ export function parseLengthMm(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
   if (typeof val !== 'string') {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length "${val}". Use a number (mm) or string like "60 in", "5' 6\\"", "3/4 in", "1524 mm".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length ${_unFmtVal(val)}. Use a number (mm) or string like "60 in", "5' 6\\"", "3/4 in", "1524 mm".`);
   }
   const s = _unNormUnicodeFracs(val).trim();
   if (!s) return fallback;
@@ -101,7 +114,7 @@ export function parseLengthMm(val, fallback = 0) {
   // Single value (possibly fractional or hyphenated mixed fraction) with optional unit
   const m = s.match(/^([+-]?(?:\d+[\s-]+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|\.\d+))\s*([a-zA-Z"'°]+)?$/);
   if (!m) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length "${val}". Supported: mm, cm, m, in, ft, fractions ("3/4 in", "1 1/2\\"", "1-1/2 in"), feet+inches ("5' 6\\"").`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length ${_unFmtVal(val)}. Supported: mm, cm, m, in, ft, fractions ("3/4 in", "1 1/2\\"", "1-1/2 in"), feet+inches ("5' 6\\"").`);
   }
   const num = _unParseFractionOrFloat(m[1]);
   const unit = (m[2] || 'mm').toLowerCase();
@@ -110,7 +123,7 @@ export function parseLengthMm(val, fallback = 0) {
   if (unit === 'm') return _unClean(num * 1000);
   if (unit === 'in' || unit === 'inch' || unit === 'inches' || unit === '"') return _unClean(num * 25.4);
   if (unit === 'ft' || unit === 'foot' || unit === 'feet' || unit === "'") return _unClean(num * 304.8);
-  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown length unit "${m[2]}" in "${val}". Supported: mm, cm, m, in, ft, ', ".`);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown length unit "${m[2]}" in ${_unFmtVal(val)}. Supported: mm, cm, m, in, ft, ', ".`);
 }
 
 export function parseLengthInches(val, defaultUnit = 'in') {
@@ -119,7 +132,7 @@ export function parseLengthInches(val, defaultUnit = 'in') {
     return val;
   }
   if (typeof val !== 'string') {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length "${val}". Use fractions like 10 3/32", 23/32", 18 mm, or 5' 6-3/8".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length ${_unFmtVal(val)}. Use fractions like 10 3/32", 23/32", 18 mm, or 5' 6-3/8".`);
   }
   const s = _unNormUnicodeFracs(val).trim();
   if (!s) {
@@ -132,11 +145,11 @@ export function parseLengthInches(val, defaultUnit = 'in') {
   }
   const bareMatch = s.match(/^([+-]?(?:\d+[\s-]+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|\.\d+))$/);
   if (!bareMatch) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Cannot parse "${val}". Use e.g. 10 3/32", 10-1/4, 23/32", or 18 mm.`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Cannot parse ${_unFmtVal(val)}. Use e.g. 10 3/32", 10-1/4, 23/32", or 18 mm.`);
   }
   const num = _unParseFractionOrFloat(bareMatch[1]);
   if (!Number.isFinite(num)) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric length "${val}".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric length ${_unFmtVal(val)}.`);
   }
   return defaultUnit === 'mm' ? _unClean(num / 25.4) : _unClean(num);
 }
@@ -145,57 +158,128 @@ export function parseMassKg(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
   if (typeof val !== 'string') {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass "${val}". Use a number (kg) or string like "2500 lb", "500 g", "1.2 t".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass ${_unFmtVal(val)}. Use a number (kg) or string like "2500 lb", "500 g", "1.2 t".`);
   }
   const s = val.trim().replace(/,/g, '');
   if (!s) return fallback;
   const m = s.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([a-zA-Z]+)?$/);
   if (!m) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass "${val}". Supported: kg, g, lb/lbs, oz, ton/tons, t/tonne.`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid mass ${_unFmtVal(val)}. Supported: kg, g, lb/lbs, oz, ton/tons, t/tonne.`);
   }
   const num = Number(m[1]);
   const unit = (m[2] || 'kg').toLowerCase();
-  if (unit === 'kg') return num;
-  if (unit === 'g') return num * 0.001;
-  if (unit === 'lb' || unit === 'lbs') return num * 0.45359237;
-  if (unit === 'oz') return num * 0.028349523125;
-  if (unit === 'ton' || unit === 'tons') return num * 907.18474;
-  if (unit === 't' || unit === 'tonne' || unit === 'tonnes') return num * 1000;
-  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown mass unit "${m[2]}" in "${val}". Supported: kg, g, lb/lbs, oz, ton/tons, t/tonne.`);
+  if (unit === 'kg') return _unClean(num);
+  if (unit === 'g') return _unClean(num * 0.001);
+  if (unit === 'lb' || unit === 'lbs') return _unClean(num * 0.45359237);
+  if (unit === 'oz') return _unClean(num * 0.028349523125);
+  if (unit === 'ton' || unit === 'tons') return _unClean(num * 907.18474);
+  if (unit === 't' || unit === 'tonne' || unit === 'tonnes') return _unClean(num * 1000);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown mass unit "${m[2]}" in ${_unFmtVal(val)}. Supported: kg, g, lb/lbs, oz, ton/tons, t/tonne.`);
 }
 
 export function parseForceN(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
   if (typeof val !== 'string') {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid force "${val}". Use a number (N) or string like "400 lbf", "1.8 kN", "180 kgf".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid force ${_unFmtVal(val)}. Use a number (N) or string like "400 lbf", "1.8 kN", "180 kgf".`);
   }
   const s = val.trim().replace(/,/g, '');
   if (!s) return fallback;
   const m = s.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([a-zA-Z]+)?$/);
   if (!m) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid force "${val}". Supported: N, kN, lbf/lb/lbs, kgf/kg.`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid force ${_unFmtVal(val)}. Supported: N, kN, lbf/lb/lbs, kgf/kg.`);
   }
   const num = Number(m[1]);
   const unit = (m[2] || 'n').toLowerCase();
-  if (unit === 'n') return num;
-  if (unit === 'kn') return num * 1000;
-  if (unit === 'lbf' || unit === 'lb' || unit === 'lbs') return num * 4.4482216152605;
-  if (unit === 'kgf' || unit === 'kg') return num * 9.80665;
-  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown force unit "${m[2]}" in "${val}". Supported: N, kN, lbf/lb/lbs, kgf/kg.`);
+  if (unit === 'n') return _unClean(num);
+  if (unit === 'kn') return _unClean(num * 1000);
+  if (unit === 'lbf' || unit === 'lb' || unit === 'lbs') return _unClean(num * 4.4482216152605);
+  if (unit === 'kgf' || unit === 'kg') return _unClean(num * 9.80665);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown force unit "${m[2]}" in ${_unFmtVal(val)}. Supported: N, kN, lbf/lb/lbs, kgf/kg.`);
+}
+
+export function parseDistributedLoadNPerMm(val, fallback = 0) {
+  if (val === undefined || val === '') return fallback;
+  if (val === null) {
+    throw new ForgeError('INPUT_UNIT_PARSE', 'Invalid distributed load null. Use a number (N/mm) or string like "-200 lbf/ft", "-1 lbf/in", "-2.5 kN/m".');
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric distributed load: ${val}`);
+    return _unClean(val);
+  }
+  if (typeof val !== 'string') {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid distributed load ${_unFmtVal(val)}. Use a number (N/mm) or string like "-200 lbf/ft", "-1 lbf/in", "-2.5 kN/m".`);
+  }
+  const s = val.trim().replace(/,/g, '');
+  if (!s) return fallback;
+  const m = s.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*([a-zA-Z/·\s*-]+)?$/i);
+  if (!m) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid distributed load ${_unFmtVal(val)}. Supported: N/mm, N/m, kN/m, kN/mm, lbf/in (pli), lbf/ft (plf), kgf/m, kgf/mm.`);
+  }
+  const num = Number(m[1]);
+  if (!Number.isFinite(num)) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric distributed load ${_unFmtVal(val)}.`);
+  }
+  const unit = (m[2] || 'n/mm').replace(/\s+/g, '').toLowerCase();
+  if (unit === 'n/mm') return _unClean(num);
+  if (unit === 'n/m') return _unClean(num * 1e-3);
+  if (unit === 'kn/m') return _unClean(num);
+  if (unit === 'kn/mm') return _unClean(num * 1000);
+  if (unit === 'lbf/in' || unit === 'lb/in' || unit === 'lbs/in' || unit === 'pli') return _unClean((num * 4.4482216152605) / 25.4);
+  if (unit === 'lbf/ft' || unit === 'lb/ft' || unit === 'lbs/ft' || unit === 'plf') return _unClean((num * 4.4482216152605) / 304.8);
+  if (unit === 'kgf/m' || unit === 'kg/m') return _unClean((num * 9.80665) / 1000);
+  if (unit === 'kgf/mm' || unit === 'kg/mm') return _unClean(num * 9.80665);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown distributed load unit "${m[2]}" in ${_unFmtVal(val)}. Supported: N/mm, N/m, kN/m, kN/mm, lbf/in (pli), lbf/ft (plf), kgf/m, kgf/mm.`);
+}
+
+export function parseMomentNmm(val, fallback = 0) {
+  if (val === undefined || val === '') return fallback;
+  if (val === null) {
+    throw new ForgeError('INPUT_UNIT_PARSE', 'Invalid moment null. Use a number (N·mm) or string like "500 lbf·in", "100 N·m", "50 ft-lb".');
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric moment: ${val}`);
+    return _unClean(val);
+  }
+  if (typeof val !== 'string') {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid moment ${_unFmtVal(val)}. Use a number (N·mm) or string like "500 lbf·in", "100 N·m", "50 ft-lb".`);
+  }
+  const s = val.trim().replace(/,/g, '');
+  if (!s) return fallback;
+  const m = s.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*([a-zA-Z·.*\- ]+)?$/i);
+  if (!m) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid moment ${_unFmtVal(val)}. Supported: N·mm, N·m, kN·m, lbf·in, in-lb, lbf·ft, ft-lb, kgf·m.`);
+  }
+  const num = Number(m[1]);
+  if (!Number.isFinite(num)) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric moment ${_unFmtVal(val)}.`);
+  }
+  const unit = (m[2] || 'nmm').replace(/[·.*\s-]+/g, '').toLowerCase();
+  if (unit === 'nmm') return _unClean(num);
+  if (unit === 'nm') return _unClean(num * 1000);
+  if (unit === 'knm') return _unClean(num * 1e6);
+  if (unit === 'lbfin' || unit === 'lbin' || unit === 'lbsin' || unit === 'inlbf' || unit === 'inlb' || unit === 'inlbs') {
+    return _unClean(num * 4.4482216152605 * 25.4);
+  }
+  if (unit === 'lbfft' || unit === 'lbft' || unit === 'lbsft' || unit === 'ftlbf' || unit === 'ftlb' || unit === 'ftlbs') {
+    return _unClean(num * 4.4482216152605 * 304.8);
+  }
+  if (unit === 'kgfm' || unit === 'kgm') return _unClean(num * 9806.65);
+  if (unit === 'kgfmm' || unit === 'kgmm') return _unClean(num * 9.80665);
+  throw new ForgeError('INPUT_UNIT_PARSE', `Unknown moment unit "${m[2]}" in ${_unFmtVal(val)}. Supported: N·mm, N·m, kN·m, lbf·in, in-lb, lbf·ft, ft-lb, kgf·m.`);
 }
 
 export function parseAngleDeg(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
   if (typeof val !== 'string') {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid angle "${val}". Use a number (deg) or string like "45 deg", "0.785 rad".`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid angle ${_unFmtVal(val)}. Use a number (deg) or string like "45 deg", "0.785 rad".`);
   }
   const s = val.trim();
   if (!s) return fallback;
   const m = s.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(deg|degrees|°|rad|radians)?$/i);
   if (!m) {
-    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid angle "${val}". Supported: deg/°, rad.`);
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid angle ${_unFmtVal(val)}. Supported: deg/°, rad.`);
   }
   const num = Number(m[1]);
   const unit = (m[2] || 'deg').toLowerCase();
@@ -285,6 +369,8 @@ export const units = {
   parseLengthInches,
   parseMassKg,
   parseForceN,
+  parseDistributedLoadNPerMm,
+  parseMomentNmm,
   parseAngleDeg,
   formatInchesFrac,
   formatLength,

@@ -142,6 +142,7 @@ function _wmBuildPngOpts(args, defaultView = undefined, defaultDetail = 'high') 
   if (args.units !== undefined) opts.units = args.units;
   if (args.fractionDenom !== undefined) opts.fractionDenom = args.fractionDenom;
   if (args.pose !== undefined) opts.pose = args.pose;
+  if (args.theme === 'dark' || args.theme === 'light') opts.theme = args.theme;
   return opts;
 }
 
@@ -315,6 +316,8 @@ function _wmTools({ defaultIncludeBlueprintPng = true, defaultDetail = 'high', w
         type: 'object',
         properties: {
           spec: { type: 'object', additionalProperties: true },
+          goals: { type: 'object', additionalProperties: true },
+          ..._WM_SLICE_SCHEMA_PROPS,
           shopMarkdown: { type: 'boolean' },
           blueprintSvg: { type: 'boolean' },
           blueprintPng: { type: 'boolean' },
@@ -365,7 +368,7 @@ export function createMcpWorkerHandler({
   stiffWasm,
   renderWasm,
   docs = {},
-  version = '0.17.1',
+  version = '0.17.2',
   defaultIncludeBlueprintPng = true,
   defaultDetail = 'high',
   workerFreeTier = false,
@@ -419,12 +422,18 @@ export function createMcpWorkerHandler({
 
   async function callTool(name, rawArgs) {
     const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+    if (args.goals !== undefined && (!args.goals || typeof args.goals !== 'object' || Array.isArray(args.goals))) {
+      throw new Error('Goals must be a plain object.');
+    }
     if (name === 'get_catalog') {
+      const forge = await getForge();
       const sections = {};
       for (const [k, v] of Object.entries(Catalog.sections)) {
         if (k !== 'customRect') sections[k] = v;
       }
       return _wmJsonResult({
+        version: forge.version,
+        versions: forge.versions,
         units: { length: 'mm', force: 'N', stress: 'MPa', mass: 'kg', density: 'kg/mm^3', axes: 'right-handed Y-up (+Y vertical)' },
         materials: Catalog.materials,
         sections,
@@ -475,6 +484,7 @@ export function createMcpWorkerHandler({
       const prevReport = hasBeforeReport ? null : forge.design(args.spec);
       const prevJson = hasBeforeReport ? { ...args.beforeReport } : _wmSerializeReport(prevReport);
       const nextSpec = patchSpec(args.spec, args.patch || {});
+      const patchSummary = nextSpec.__patchSummary || null;
       const report = forge.design(nextSpec);
       const json = _wmSerializeReport(report);
       let prevReview = hasBeforeReport ? (prevJson.review || null) : null;
@@ -492,7 +502,7 @@ export function createMcpWorkerHandler({
         _wmAttachSliceSummary(report, json);
       }
       const diff = diffReports(prevReview && !prevJson.review ? { ...prevJson, review: prevReview } : prevJson, json);
-      const content = [{ type: 'text', text: JSON.stringify({ ...json, spec: report.spec, diff }) }];
+      const content = [{ type: 'text', text: JSON.stringify({ ...json, spec: report.spec, diff, ...(patchSummary ? { patchSummary } : {}) }) }];
       const incPng = args.includeBlueprintPng !== undefined ? Boolean(args.includeBlueprintPng) : defaultIncludeBlueprintPng;
       if (incPng) {
         const png = forge.renderBlueprintPNG(report, _wmBuildPngOpts(args, undefined, defaultDetail));
@@ -680,7 +690,14 @@ export function createMcpWorkerHandler({
         const clr = checkDxfClearance(report.sheetNest, dxfOpts);
         if (!clr.ok && clr.warning) out.warnings = [clr.warning];
       }
-      if (args.reportJson) out.artifacts.reportJson = _wmSerializeReport(report);
+      if (_wmHasGoals(args.goals)) {
+        if (out.warnings) report.warnings = [...new Set([...(report.warnings || []), ...out.warnings])];
+        out.review = report.review = buildReview(report, args.goals, null, { ..._wmEvalOpts(args), dxfOpts });
+      }
+      if (args.reportJson) {
+        out.artifacts.reportJson = _wmSerializeReport(report);
+        if (report.sliceSummary) out.artifacts.reportJson.slice = _wmStripSliceFns(report.sliceSummary);
+      }
       if (args.shopMarkdown) out.artifacts.shopMarkdown = typeof report.toShopMarkdown === 'function' ? report.toShopMarkdown(unitOpts) : renderShopMarkdown(report, report.spec, unitOpts);
       if (args.codemode && typeof report.toCodemode === 'function') out.artifacts.codemode = report.toCodemode();
       if (args.blueprintSvg) out.artifacts.blueprintSvg = typeof report.toBlueprintSVG === 'function' ? report.toBlueprintSVG(svgOpts) : renderBlueprintSVG(report, svgOpts);
@@ -757,7 +774,11 @@ export function createMcpWorkerHandler({
       if (args.dxf && typeof report.toDXF === 'function') out.artifacts.dxf = report.toDXF(dxfOpts);
       if (args.stl && typeof report.toSTL === 'function') out.artifacts.stlBase64 = _wmBytesToBase64(report.toSTL());
       if (args.threeMf) {
-        const mfOpts = args.slicer ? { slicer: args.slicer } : undefined;
+        const mfOpts = {
+          ...(args.slicer ? { slicer: args.slicer } : {}),
+          ...(args.wallLoops !== undefined ? { defaultWallLoops: args.wallLoops } : {}),
+          ...(args.infillPct !== undefined ? { defaultInfillPct: args.infillPct } : {}),
+        };
         const mf = typeof report.to3MF === 'function' ? report.to3MF(mfOpts) : export3MF(report.exportParts || [], mfOpts ? { title: report.title, ...mfOpts } : report.title);
         out.artifacts.threeMfBase64 = _wmBytesToBase64(mf);
       }
