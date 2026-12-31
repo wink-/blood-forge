@@ -79,7 +79,7 @@ function parseDxfCutBboxes(dxf) {
       if (layer === 'CUT' && xs.length >= 3) {
         const minX = Math.min(...xs), maxX = Math.max(...xs);
         const minY = Math.min(...ys), maxY = Math.max(...ys);
-        boxes.push({ minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY });
+        boxes.push({ minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY, points: xs.map((x, i) => [x, ys[i]]) });
       }
       inPoly = false;
       inVertex = false;
@@ -177,7 +177,32 @@ const forge = await createForge();
     assert.ok(Math.abs((bK[i].w - b0[i].w) - 3.2) < 1e-2, `Rect ${i} width kerf delta: ${bK[i].w - b0[i].w}`);
     assert.ok(Math.abs((bK[i].h - b0[i].h) - 3.2) < 1e-2, `Rect ${i} height kerf delta: ${bK[i].h - b0[i].h}`);
   }
-  console.log(`  PASS  2. exportDXF rectangular SheetNest kerf (+3.2 mm verified on ${b0.length} panels)`);
+  // The shelf shares a rectangular packing slot with its blank but needs four real corner cuts.
+  for (const rotated of [false, true]) {
+    const bench = forge.design({
+      kind: 'workbench', length: '5 ft', depth: '24 in', topPlies: 1,
+      ...(rotated ? { sheetW: 1220, sheetH: 2440, legSection: 'lumber_2x4' } : {}),
+    });
+    const shelf = bench.sheetNest.placements.find(p => p.label === 'Lower Shelf');
+    assert.equal(shelf.rotated, rotated);
+    const notchDepth = rotated ? 38.6 : 64;
+    assert.ok(bench.toShopMarkdown().includes(`shelf corners notched 64×${notchDepth} mm`));
+    const [nx, ny] = rotated ? [notchDepth, 64] : [64, notchDepth];
+    for (const kerf of [0, 3.2]) {
+      const cuts = parseDxfCutBboxes(bench.toDXF({ kerf }));
+      assert.deepEqual(cuts.map(c => c.points.length), [4, 12]);
+      const { points, minX, minY, w, h } = cuts[1];
+      assert.ok(Math.abs(minX - shelf.x + kerf / 2) < 1e-3 && Math.abs(minY - shelf.y + kerf / 2) < 1e-3);
+      for (const x of [nx, w - nx]) {
+        for (const y of [ny, h - ny]) {
+          assert.ok(points.some(([px, py]) => Math.abs(px - minX - x) < 1e-3 && Math.abs(py - minY - y) < 1e-3),
+            `Missing inside shelf corner at ${x}, ${y} (rotated=${rotated}, kerf=${kerf})`);
+        }
+      }
+    }
+    assert.match(bench.toSheetNestSVG(), /Lower Shelf[^<]*<\/title>\s*<path /);
+  }
+  console.log('  PASS  2. Workbench DXF shelf corners, rotation, kerf, sheet SVG and BOM');
 }
 
 // 3. Per-section 1D lumber cut-lists on workbench/planter/frame + planter non-overlap & screw BOM
@@ -967,9 +992,11 @@ assert f'key="X-BBL-Client-Version" value="{ver}"' in si, f'Missing X-BBL-Client
   assert.equal(wb.fea.hotspots[0].section, 'lumber_2x4');
 
   // 13d. DXF dogbone=dogbone header notes 0 reliefs on convex rectangles, omits note on concave L-bracket
-  const wbDxf = wb.toDXF({ kerf: 3.2, toolRadius: 3.175, dogbone: 'dogbone' });
+  const dogOpts = { kerf: 3.2, toolRadius: 3.175, dogbone: 'dogbone' };
+  const wbDxf = forge.design({ kind: 'workbench', lowerShelf: false }).toDXF(dogOpts);
   const wbHdrLine = wbDxf.split('\n')[1] || '';
   assert.ok(wbHdrLine.includes('(0 concave corners relieved)'), `Expected honest zero-relief note, got: ${wbHdrLine}`);
+  assert.ok(parseDxfCutBboxes(wb.toDXF(dogOpts)).some(p => p.points.length > 12), 'Shelf should get dogbone reliefs');
   const lBracket = forge.CrossSection.from([[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]]);
   const lRawDxf = forge.exportDXF(lBracket, {});
   const lDogDxf = forge.exportDXF(lBracket, { kerf: 0.4, toolRadius: 3.175, dogbone: 'dogbone' });

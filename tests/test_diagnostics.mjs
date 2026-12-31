@@ -333,6 +333,10 @@ console.log('  PASS  CLI JSON ForgeError + legacy error envelope');
 console.log('  PASS  Stdio MCP ForgeError and diagnostics parity');
 
 // 7. Worker MCP & Cloud Run MCP bundle parity.
+// Neither generated bundle is tracked. Exercise the current SDK even on standalone runs.
+for (const script of ['bundle_worker_mcp.mjs', 'pack_cloudrun_mcp.mjs']) {
+  execFileSync(process.execPath, [resolve(ROOT, 'scripts', script)], { cwd: ROOT });
+}
 const tmpDir = mkdtempSync(join(tmpdir(), 'bf-diag-parity-'));
 try {
   // Worker MCP

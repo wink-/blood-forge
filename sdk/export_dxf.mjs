@@ -164,7 +164,8 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const toolRadius = Number.isFinite(opts.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts.dogbone || 'none';
   const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
-  const needComp = Boolean(api && (kerf > 1e-9 || hasDogbone));
+  // A live CrossSection carries its own kernel even in a rectangular nest.
+  const needComp = kerf > 1e-9 || hasDogbone;
   let dogboneRelieved = 0;
 
   const maybeCompensate = (cs) => {

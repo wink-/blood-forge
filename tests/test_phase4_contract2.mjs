@@ -557,6 +557,38 @@ export async function build(forge) {
     assert.equal(ciJson.ok, true, `expected ok:true, got ${JSON.stringify(ciJson)}`);
     assert.equal(ciJson.interferenceCount, 0, `expected 0 interferences, got ${JSON.stringify(ciJson)}`);
 
+    // Stroke limits apply even when no meshes intersect. Include both stops,
+    // a valid mid-stroke span, and an assembly that also defines a named pose.
+    for (const span of [160, 166, 207, 248, 260]) {
+      const buildId = `span_${span}`;
+      const spec = {
+        kind: 'assembly',
+        ports: [
+          { name: 'a', origin: [0, 0, 0], normal: [0, 0, 1] },
+          { name: 'b', origin: [0, span, 0], normal: [0, 0, 1] },
+        ],
+        components: [{ use: 'mahiong-100n-10in-gas-strut', as: 'lift', mount: { base_pivot: 'a', rod_pivot: 'b' } }],
+        ...(span === 260 ? { poses: { hold: { transforms: {} } } } : {}),
+      };
+      const design = await client.request('tools/call', {
+        name: 'design', arguments: { spec, buildId, goals: { zeroInterference: true }, includeBlueprintPng: false },
+      });
+      assert.ok(!design.isError, design.content[0].text);
+      const report = JSON.parse(design.content[0].text);
+      const checked = await client.request('tools/call', { name: 'check_interference', arguments: { buildId } });
+      assert.ok(!checked.isError, checked.content[0].text);
+      const check = JSON.parse(checked.content[0].text);
+      assert.equal(check.interferenceCount, 0);
+      assert.equal(check.ok, span >= 166 && span <= 248, `Incorrect result for ${span} mm`);
+      assert.equal(check.ok, report.review.readyToShip);
+      assert.deepEqual(check.strokeViolations, report.strokeViolations);
+      if (!check.ok) {
+        assert.equal(check.strokeViolations[0].kind, span < 166 ? 'bottom_out' : 'over_stroke');
+        assert.equal(check.strokeViolationCount, 1 + (check.poses?.hold.strokeViolations?.length ?? 0));
+      }
+      if (spec.poses) assert.ok(check.poses.hold);
+    }
+
     // 5c. build_component -> export_artifacts({ glb: true, sceneManifest: true })
     const bcRes = await client.request('tools/call', {
       name: 'build_component',

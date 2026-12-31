@@ -136,6 +136,7 @@ const TOOLS = [
       properties: {
         buildId: { type: 'string', default: 'latest', description: 'Cached source build ID to patch.' },
         newBuildId: { type: 'string', description: 'Cache key for patched build (also stored as "latest").' },
+        projectDir: { type: 'string', description: 'Override the cached build’s components directory.' },
         patch: {
           type: 'object',
           description: 'Partial spec overrides plus surgical array helpers: addCutouts, updateCutouts, removeCutoutIndex, addParts, updateParts (deep-merges slicerMeta), removeParts, addMembers, updateMembers, removeMembers, addJoints, updateJoints, removeJoints, addLoads, updateLoads, removeLoads, removeNodes.',
@@ -185,6 +186,7 @@ const TOOLS = [
       properties: {
         buildId: { type: 'string', description: 'Optional cached build ID to optimize.' },
         newBuildId: { type: 'string', description: 'Cache key for winning build (also stored as "latest").' },
+        projectDir: { type: 'string', description: 'Components directory, inherited from a cached build by default.' },
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
         params: { type: 'object', additionalProperties: true },
@@ -300,7 +302,7 @@ const TOOLS = [
   },
   {
     name: 'check_interference',
-    description: 'Run pairwise 3D BVH + Moller 1997 solid interference checks across all parts (and mechanism poses) in a cached or freshly executed build.',
+    description: 'Check solid collisions and stroke limits in the base assembly and all poses, or one named pose.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -635,8 +637,10 @@ function extractSolids(report) {
   return [];
 }
 
-function cacheEntry(entry, buildId) {
+function cacheEntry(entry, buildId, projectDir) {
   const key = buildId || 'latest';
+  // Keep library context out of the portable spec and the serialized report.
+  if (projectDir) entry.projectDir = resolve(projectDir);
   buildCache.set(key, entry);
   buildCache.set('latest', entry);
   return key;
@@ -827,7 +831,7 @@ async function callTool(name, rawArgs) {
       }
       const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
       const code = report.toCodemode();
-      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId);
+      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId, args.projectDir);
       return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
   }
@@ -837,7 +841,8 @@ async function callTool(name, rawArgs) {
     const prev = getCachedBuild(args.buildId);
     if (!prev.spec) throw new Error(`Build "${args.buildId || 'latest'}" was not created from a declarative spec and cannot be patched with patch_design.`);
     const nextSpec = patchSpec(prev.spec, args.patch || {});
-    const report = forge.design(nextSpec);
+    const projectDir = args.projectDir ?? prev.projectDir;
+    const report = await withLibraryComponents(forge, { projectDir }, () => forge.design(nextSpec));
     const json = serializeReport(report);
     const rawMerged = (prev.goals || args.goals) ? { ...(prev.goals || {}), ...(args.goals || {}) } : null;
     const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
@@ -855,7 +860,7 @@ async function callTool(name, rawArgs) {
     const prevInput = withDiffExtras(prev.json, prev.slice, prev.review);
     const nextInput = withDiffExtras(json, nextSlice, review);
     const diff = diffReports(prevInput, nextInput);
-    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId);
+    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
     return buildPngResponse({ buildId: newBuildId, ...json, diff }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
@@ -871,7 +876,8 @@ async function callTool(name, rawArgs) {
     }
     const rawMerged = (cached?.goals || args.goals) ? { ...(cached?.goals || {}), ...(args.goals || {}) } : null;
     const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
-    const opt = await forge.optimize(target, {
+    const projectDir = args.projectDir ?? cached?.projectDir;
+    const opt = await withLibraryComponents(forge, { projectDir }, () => forge.optimize(target, {
       constraints: mergedGoals || {},
       objective: args.objective || 'mass',
       direction: args.direction,
@@ -879,7 +885,7 @@ async function callTool(name, rawArgs) {
       lock: args.lock,
       title: args.title,
       maxEvaluations: args.maxEvaluations,
-    });
+    }));
     const report = opt.bestReport;
     const json = serializeReport(report);
     let review = null;
@@ -893,7 +899,7 @@ async function callTool(name, rawArgs) {
     }
     const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = typeof report.toCodemode === 'function' ? report.toCodemode() : '';
-    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId);
+    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
     const payload = {
       buildId: newBuildId,
       ok: opt.ok,
@@ -1026,8 +1032,9 @@ async function callTool(name, rawArgs) {
 
   if (name === 'build_and_verify') {
     const forge = await getForge();
-    return await withLibraryComponents(forge, args, async () => {
-      const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
+    const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
+    const projectDir = args.projectDir ?? prevEntry?.projectDir;
+    return await withLibraryComponents(forge, { projectDir }, async () => {
       const entry = await executeBuild(forge, args);
       const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
       const goals = hasGoals(rawMerged) ? rawMerged : null;
@@ -1048,7 +1055,7 @@ async function callTool(name, rawArgs) {
             withDiffExtras(entry.json, entry.slice, review),
           )
         : null;
-      const buildId = cacheEntry(entry, args.buildId);
+      const buildId = cacheEntry(entry, args.buildId, projectDir);
       const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
       return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
@@ -1133,10 +1140,12 @@ async function callTool(name, rawArgs) {
     const interferences = (!hasCustomTol && hasReportedInterferences)
       ? entry.report.interferences
       : findSolidInterferences(solids, tolMm, exemptPairs);
-    if (entry.report.poses && typeof entry.report.poses === 'object' && Object.keys(entry.report.poses).length > 0) {
-      const poses = {};
-      let poseInterferenceCount = 0;
-      let totalStrokeViolations = 0;
+    // Base stroke limits are independent of mesh collisions and named poses.
+    const baseStrokes = entry.report.strokeViolations || [];
+    let totalStrokeViolations = baseStrokes.length;
+    let poseInterferenceCount = 0;
+    const poses = {};
+    if (entry.report.poses && typeof entry.report.poses === 'object') {
       for (const [poseName, posed] of Object.entries(entry.report.poses)) {
         const pSolids = Array.isArray(posed?.parts) ? posed.parts : (Array.isArray(posed) ? posed : []);
         const pHits = (!hasCustomTol && Array.isArray(posed?.interferences))
@@ -1154,16 +1163,15 @@ async function callTool(name, rawArgs) {
         poseInterferenceCount += pHits.length + sweepCount;
         totalStrokeViolations += strokeCount;
       }
-      return jsonResult({
-        ok: interferences.length === 0 && poseInterferenceCount === 0 && totalStrokeViolations === 0,
-        interferenceCount: interferences.length,
-        interferences,
-        poseInterferenceCount,
-        ...(totalStrokeViolations > 0 ? { strokeViolationCount: totalStrokeViolations } : {}),
-        poses,
-      });
     }
-    return jsonResult({ ok: interferences.length === 0, interferenceCount: interferences.length, interferences });
+    return jsonResult({
+      ok: interferences.length === 0 && poseInterferenceCount === 0 && totalStrokeViolations === 0,
+      interferenceCount: interferences.length,
+      interferences,
+      ...(baseStrokes.length ? { strokeViolations: baseStrokes } : {}),
+      ...(totalStrokeViolations ? { strokeViolationCount: totalStrokeViolations } : {}),
+      ...(Object.keys(poses).length ? { poseInterferenceCount, poses } : {}),
+    });
   }
 
   if (name === 'export_artifacts') {
@@ -1624,7 +1632,7 @@ async function callTool(name, rawArgs) {
         json.review = review;
       }
       const component = report.component || built.instance.toJSON();
-      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId);
+      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId, args.projectDir);
       const payload = { buildId, component, ...json };
       const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
       return buildPngResponse(payload, forge, report, args.includeBlueprintPng !== false, pngOpts, args.outPngPath);

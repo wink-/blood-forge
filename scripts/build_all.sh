@@ -25,6 +25,7 @@ STIFF_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,stiff_version,sti
 RENDER_EXPORTS="memory,__wasm_call_ctors,blood_alloc,blood_free,render_version,render_crc32,render_adler32,render_deflate_raw,render_zlib_compress,render_encode_png_rgb,render_zip_pack,render_pack_3mf,render_raster_panel,render_canvas_draw,render_pack_scene_solids,render_pack_fea_and_grid"
 
 echo "=== 3. wasmshake shake + superopt + attest + dts + check ==="
+TOTAL_GZ=0
 for pair in "blood_poly:${POLY_EXPORTS}" "blood_stiff:${STIFF_EXPORTS}" "blood_render:${RENDER_EXPORTS}"; do
   NAME="${pair%%:*}"
   EXPORTS="${pair#*:}"
@@ -45,7 +46,9 @@ for pair in "blood_poly:${POLY_EXPORTS}" "blood_stiff:${STIFF_EXPORTS}" "blood_r
   RAW_B=$(wc -c < "$RAW")
   OUT_B=$(wc -c < "$OUT")
   GZ_B=$(node -e "const fs=require('fs'),z=require('zlib');console.log(z.gzipSync(fs.readFileSync(process.argv[1]),{level:9}).length)" "$OUT")
+  TOTAL_GZ=$((TOTAL_GZ + GZ_B))
   printf "  %-14s raw=%7d B  shaken=%7d B  gzip9=%6d B\n" "$NAME" "$RAW_B" "$OUT_B" "$GZ_B"
 done
 
+node --input-type=module -e "import { checkWasmBudget } from './scripts/wasm_budget.mjs'; checkWasmBudget(Number(process.argv[1]))" "$TOTAL_GZ"
 echo "=== 4. Done ==="

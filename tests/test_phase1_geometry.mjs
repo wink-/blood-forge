@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { checkWasmBudget } from '../scripts/wasm_budget.mjs';
 import {
   createForge,
   Frame3D,
@@ -22,8 +23,7 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
-const SHOWCASE_PNG_PATH =
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0/phase1_geometry_showcase.png';
+const SHOWCASE_PNG_PATH = resolve(ROOT, '.blood', 'phase1_geometry_showcase.png');
 
 function ringSignedArea(xy, start, end) {
   let s = 0;
@@ -104,8 +104,7 @@ console.log('Testing Phase 1 Geometry (blood_poly.wasm v105: sweep, loft, Frame3
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
   assert.equal(totalExports, 58, `Expected 58 total exports, got ${totalExports}`);
-  const gzKb = totalGz / 1024;
-  assert.ok(gzKb < 215, `Combined gzip-9 ${gzKb.toFixed(1)} KB >= 215 KB budget`);
+  const gzKb = checkWasmBudget(totalGz);
   assert.equal(forge.Frame3D, Frame3D);
   assert.equal(forge.Workplane, Workplane);
   assert.equal(Workplane, Frame3D);

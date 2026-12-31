@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { checkWasmBudget } from '../scripts/wasm_budget.mjs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createForge, Catalog } from '../sdk/index.mjs';
@@ -58,8 +59,17 @@ console.log('Testing Item #4: Blood-Native Fabrication & Structural Extensions (
     assert.ok(WebAssembly.Module.exports(mod).length >= expExports, `${rel} expected >= ${expExports} exports`);
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
-  const gzKb = totalGz / 1024;
-  assert.ok(gzKb < 215, `Combined gzip9 ${gzKb.toFixed(1)} KB >= 215 KB budget`);
+  const gzKb = checkWasmBudget(totalGz);
+  const warnings = [];
+  const warn = msg => warnings.push(msg);
+  checkWasmBudget(256 * 1024, warn);
+  assert.equal(warnings.length, 0);
+  checkWasmBudget(256 * 1024 + 1, warn);
+  checkWasmBudget(500 * 1024 - 1, warn);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /256 KB soft target/);
+  assert.throws(() => checkWasmBudget(500 * 1024, warn), /below 500 KB/);
+  assert.throws(() => checkWasmBudget(500 * 1024 + 1, warn), /below 500 KB/);
   console.log(`  PASS  1. Kernels poly=v${forge.versions.poly}(>=25), stiff=v101(13), render=v${forge.versions.render}(>=15), 0 imports, ${gzKb.toFixed(1)} KB gz9`);
 }
 

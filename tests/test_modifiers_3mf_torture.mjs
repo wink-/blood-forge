@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { checkWasmBudget } from '../scripts/wasm_budget.mjs';
 import { createForge, export3MF } from '../sdk/index.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -427,7 +428,7 @@ print(json.dumps({'r25': r25, 'rS': rS, 'paintedS': painted_s}))
     assert.equal(WebAssembly.Module.imports(mod).length, 0, `${rel} must have 0 imports`);
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
-  assert.ok(totalGz < 220160, `Combined gz9 ${totalGz} B >= 220,160 B (215 KB)`);
+  checkWasmBudget(totalGz);
   console.log(`  PASS  5. Scales (0.5/100/10k mm), cyl48=${c48Ms.toFixed(1)} ms (<50 ms), 100-op endurance, poly=${polyHeapMb.toFixed(2)} MB, render=${renderHeapMb.toFixed(2)} MB, gz9=${(totalGz / 1024).toFixed(1)} KB`);
 }
 

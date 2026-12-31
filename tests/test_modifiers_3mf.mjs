@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { checkWasmBudget } from '../scripts/wasm_budget.mjs';
 import { createForge, export3MF, specToCodemode } from '../sdk/index.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -40,8 +41,7 @@ console.log('Testing Item #5: Parametric 3D Modifiers & Slicer-Native .3MF (v0.1
     assert.ok(WebAssembly.Module.exports(mod).length >= expExports, `${rel} expected >= ${expExports} exports`);
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
-  const gzKb = totalGz / 1024;
-  assert.ok(totalGz < 220160, `Combined gzip9 ${totalGz} B >= 220,160 B (215 KB) budget`);
+  const gzKb = checkWasmBudget(totalGz);
   console.log(`  PASS  1. Kernels poly=v${forge.versions.poly}(>=27), stiff=v101(13), render=v102(16), 0 imports, ${gzKb.toFixed(1)} KB gz9`);
 }
 

@@ -28,8 +28,7 @@ import { createComponentLibrary } from '../sdk/library.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_BIN = resolve(ROOT, 'bin/blood-forge.mjs');
 const MCP_BIN = resolve(ROOT, 'bin/blood-forge-mcp.mjs');
-const ARTIFACT_DIR =
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0';
+const ARTIFACT_DIR = resolve(ROOT, '.blood');
 const SHOWCASE_PNG_PATH = join(ARTIFACT_DIR, 'phase3_stdlib_components.png');
 
 function assertWatertight(solid, label) {
@@ -620,6 +619,33 @@ console.log('Testing Phase 3 Library (starter components, corner-fuzz verifier, 
     assert.equal(goodSaveJson.ok, true);
     assert.equal(goodSaveJson.saved, true);
     assert.equal(goodSaveJson.verified, true);
+
+    // The server's working directory has no copy of this component. Each descendant
+    // must resolve it through the original build's library, even across other calls.
+    const call = async (name, args) => {
+      const res = await client.request('tools/call', { name, arguments: { ...args, includeBlueprintPng: false } });
+      assert.ok(!res.isError, `${name}: ${res.content[0].text}`);
+      return JSON.parse(res.content[0].text);
+    };
+    const spec = {
+      kind: 'assembly', vars: { h: 16 },
+      components: [{ use: 'mcp-flange-collar', as: 'ring', params: { height: '$h' } }],
+    };
+    const initial = await call('design', { spec, projectDir: projDir, buildId: 'ring1', goals: { zeroInterference: true } });
+    assert.equal(initial.review.readyToShip, true);
+    const patched = await call('patch_design', { buildId: 'ring1', newBuildId: 'ring2', patch: { vars: { h: 18 } } });
+    assert.equal(patched.ports['ring.top_face'].frame.origin[1], 18);
+    const optimized = await call('optimize_design', {
+      buildId: 'ring2', newBuildId: 'ring3', search: { 'vars.h': [10, 18] }, objective: 'volume',
+    });
+    assert.equal(optimized.report.ports['ring.top_face'].frame.origin[1], 10);
+    const last = await call('patch_design', { buildId: 'ring3', patch: { title: 'Final collar' } });
+    assert.equal(last.review.readyToShip, true);
+    assert.equal(last.ports['ring.top_face'].frame.origin[1], 10);
+    const other = await client.request('tools/call', {
+      name: 'design', arguments: { spec, projectDir: join(tmpRoot, 'empty'), includeBlueprintPng: false },
+    });
+    assert.ok(other.isError && other.content[0].text.includes('mcp-flange-collar'), 'Library leaked into an unrelated design');
 
     // save_preset
     const preSave = await client.request('tools/call', {

@@ -4213,7 +4213,8 @@ function _dxfCollectScene(source, opts = {}, polyApi = null) {
   const toolRadius = Number.isFinite(opts.toolRadius) ? opts.toolRadius : 0;
   const dogbone = opts.dogbone || 'none';
   const hasDogbone = Boolean(dogbone && dogbone !== 'none' && toolRadius > 1e-6);
-  const needComp = Boolean(api && (kerf > 1e-9 || hasDogbone));
+  // A live CrossSection carries its own kernel even in a rectangular nest.
+  const needComp = kerf > 1e-9 || hasDogbone;
   let dogboneRelieved = 0;
 
   const maybeCompensate = (cs) => {
@@ -16615,23 +16616,28 @@ function _bdBuildWorkbench(forge, raw) {
 
   const topLabel = topPlies === 1 ? 'Benchtop' : 'Benchtop Lam';
   const sheetItems = [{ label: topLabel, width: L, height: D, qty: topPlies }];
+  let shelfProfile = null;
+  let shelfNotchNote = '';
   if (lowerShelf) {
     // Corner-notched shelf bearing flush on all four lower aprons/stretchers with 0.5 mm leg clearance per side
-    const shelfOuterW = fx * 2 + apronT;
-    const shelfOuterD = fz * 2 + apronT;
-    let shelfCS = CrossSection.rect(shelfOuterW, shelfOuterD, true);
+    const blank = CrossSection.rect(fx * 2 + apronT, fz * 2 + apronT);
+    const clearance = CrossSection.rect(legW + 1, legD + 1);
+    shelfProfile = blank;
     for (const [x, z] of legCoords) {
-      shelfCS = shelfCS.subtract(CrossSection.rect(legW + 1.0, legD + 1.0, true).translate(x, -z));
+      shelfProfile = shelfProfile.subtract(clearance.translate(x, -z));
     }
-    const shelfSolid = !shelfCS.isEmpty()
-      ? shelfCS.extrude(plyT).translate(0, lowerApronTopY, 0).withMeta({
-        name: 'birch_lower_shelf', color: [0.81, 0.70, 0.52], roughness: 0.62, metalness: 0.0, material: 'Baltic Birch Ply',
-      })
-      : Solid.box(longSpan, plyT, Math.max(60, fz * 2 - legD), true, {
-        name: 'birch_lower_shelf', color: [0.81, 0.70, 0.52], roughness: 0.62, metalness: 0.0, material: 'Baltic Birch Ply',
-      }).translate(0, lowerApronTopY + plyT * 0.5, 0);
-    asm.add(shelfSolid);
-    sheetItems.push({ label: 'Lower Shelf', width: _bdRound(shelfOuterW, 1), height: _bdRound(shelfOuterD, 1), qty: 1 });
+    if (shelfProfile.isEmpty()) {
+      shelfProfile = CrossSection.rect(longSpan, Math.max(60, fz * 2 - legD));
+    } else {
+      // Only the portion of the leg clearance inside the blank is cut away.
+      const [nw, nd] = blank.intersect(clearance.translate(fx, fz)).bbox().size;
+      shelfNotchNote = ` (shelf corners notched ${_bdRound(nw, 2)}×${_bdRound(nd, 2)} mm)`;
+    }
+    asm.add(shelfProfile.extrude(plyT).translate(0, lowerApronTopY, 0).withMeta({
+      name: 'birch_lower_shelf', color: [0.81, 0.70, 0.52], roughness: 0.62, metalness: 0.0, material: 'Baltic Birch Ply',
+    }));
+    const [width, height] = shelfProfile.bbox().size;
+    sheetItems.push({ label: 'Lower Shelf', width, height, qty: 1 });
   }
 
   // 3D FEA frame model
@@ -16703,6 +16709,14 @@ function _bdBuildWorkbench(forge, raw) {
     checkInterference: true,
     strictInterference,
   });
+  if (shelfProfile) {
+    // Rectangular nesting preserves expanded input order. Use its placement for
+    // the same profile that was extruded, including on a rotated sheet.
+    const shelf = report.sheetNest.placements[topPlies];
+    const profile = shelf.rotated ? shelfProfile.rotate(90) : shelfProfile;
+    const [minX, minY] = profile.bbox().min;
+    shelf.contours = profile.translate(shelf.x - minX, shelf.y - minY);
+  }
   const wbCuts = _bdOptimizeCutListsBySection(forge, cuts, lumberStockLen, kerf, null, endTrim > 0 ? { endTrim } : {});
   report.cutListsBySection = wbCuts.cutListsBySection;
   report.cutList = wbCuts.cutList;
@@ -16741,7 +16755,6 @@ function _bdBuildWorkbench(forge, raw) {
   }));
   const screwQty = (lowerShelf ? 40 : 28) + (bracing === 'knee' ? 16 : 0);
   const boltLenIn = (legD + apronT) <= 85 ? '3-1/2"' : '5"';
-  const shelfNotchNote = lowerShelf ? ` (shelf corners notched ${_bdRound(legW + 1, 1)}×${_bdRound(legD + 1, 1)} mm)` : '';
   const hasPocketJoints = Array.isArray(raw.joints) && raw.joints.some((j) => j && (
     String(j.type || '').toLowerCase() === 'pocket_screw'
     || String(j.type || '').toLowerCase() === 'pocket_hole'

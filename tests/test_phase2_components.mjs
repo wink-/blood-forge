@@ -22,8 +22,7 @@ import {
   renderBlueprintPNG,
 } from '../sdk/index.mjs';
 
-const ARTIFACT_DIR =
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e17797b2-b6c9-4a94-8f77-d6aea7a730d0';
+const ARTIFACT_DIR = resolve('.blood');
 const GAS_STRUT_PNG_PATH = join(ARTIFACT_DIR, 'phase2_gas_strut_ports.png');
 const STORAGE_BOX_PNG_PATH = join(ARTIFACT_DIR, 'phase2_storage_box_poses.png');
 

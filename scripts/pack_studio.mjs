@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILDER_SCHEMAS } from '../sdk/builders.mjs';
 import { VERSION } from '../sdk/version.mjs';
+import { checkWasmBudget } from './wasm_budget.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argArtIdx = process.argv.indexOf('--artifact');
@@ -47,7 +48,7 @@ function stripModule(src, isRecipe = false) {
 const polyWasm = loadWasmB64('dist/blood_poly.wasm');
 const stiffWasm = loadWasmB64('dist/blood_stiff.wasm');
 const renderWasm = loadWasmB64('dist/blood_render.wasm');
-const totalGzKb = ((polyWasm.gz + stiffWasm.gz + renderWasm.gz) / 1024).toFixed(1);
+const totalGzKb = checkWasmBudget(polyWasm.gz + stiffWasm.gz + renderWasm.gz).toFixed(1);
 const wasmInfo = `${totalGzKb} KB gz · 0 imports`;
 
 const sdkCode = [
@@ -94,7 +95,7 @@ const recipeFiles = [
 const recipeBundles = recipeFiles.map((rel, i) => {
   const raw = read(rel);
   const stripped = stripModule(raw, true);
-  const editable = raw.replace(/if\s*\(import\.meta\.url[\s\S]*$/, '').trim();
+  const editable = raw.replace(/if\s*\(import\.meta\.url[\s\S]*$/, '').trim().replace(/\r\n/g, '\n');
   return `(() => {\n${stripped}\nreturn { meta, build, source: ${JSON.stringify(editable)} };\n})()`;
 });
 

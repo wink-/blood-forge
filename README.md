@@ -136,6 +136,8 @@ Once connected, just describe what you want to build in plain English and natura
 
 ## Blood-Forward Kernel Stack (v0.17.0 — Zero Imports)
 
+The three shaken WASM kernels share a **256 KB soft target** and a **500 KB hard limit**. The build, Studio packers and tests sum the byte sizes of the kernels compressed individually with gzip level 9. They warn above 256 KB and fail at or above 500 KB. One KB is 1,024 bytes. The [shared budget check](scripts/wasm_budget.mjs) uses exact byte counts before rounding.
+
 | Kernel | What Runs in Blood `wasm32` | Raw `.wasm` | Shaken `.wasm` | `gzip -9` | Imports | Exports |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | `blood_poly.wasm` | **v105 (3D sweep & loft):** `mapbox/earcut` (ISC) + `elalish/manifold`-style 2D `CrossSection`, collapse-safe offsets, watertight 3D `Extrude`/`Revolve`/`MiteredPrism`, **3D parallel-transport `Sweep` (`poly_sweep_3d`, Bishop frames + miter/closed loops) & multi-station `Loft` (`poly_loft_3d`, collinear cap simplification & shorter-diagonal quad stitching)**, watertight coplanar-safe 3D Solid Boolean CSG, **parametric 3D edge chamfer/fillet (`poly_chamfer_3d`, shared-profile Case 2 multi-segment fillet) & rank-aware QEF hollow shelling (`poly_shell_3d`)**, Quickhull 3D convex hull & multi-axis auto-orientation (with cardinal stability penalty), 2.5D mesh slicer + thin-wall detector + BVH support volume, selective kerf/dogbone reliefs (`<= ~105°`, no double-dogbone), conservative 3D→2D footprint projection, irregular polygon-with-holes nesting, R12 `AC1009` DXF emitter, halfedge validator, BVH + Möller 1997 interference, overhang & mold-draft DFM (exact `45°` float-safe epsilon), binary `.STL` | `347,729 B` | **`344,311 B`** | **`142.5 KB`** | **`0`** | `29` |
@@ -148,6 +150,12 @@ Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three 
 ---
 
 ## Agent-Native Platform (v0.17.0)
+
+### Iterating on a design
+
+- Local MCP remembers the component directory for each cached build. Pass `projectDir` to `design` once. Subsequent `patch_design` and `optimize_design` calls inherit it through `buildId`, including when you save the result under a new ID. Supply a different `projectDir` to change libraries for that branch.
+- Check `check_interference.ok` for mechanisms. A strut outside its travel limits can have zero mesh collisions. With no pose selected, `strokeViolations` lists base violations, `poses[name].strokeViolations` lists pose violations, and `strokeViolationCount` totals both when present.
+- Workbench nesting reserves a rectangular blank for the lower shelf. The DXF and sheet preview follow the actual notched shelf profile. The shop BOM gives the cut size at each corner in the shelf's original orientation. The default 4×4 legs and 2×4 aprons produce 64 × 64 mm notches.
 
 Built around a **closed-loop goal-driven workflow** so AI agents verify every build against measurable acceptance criteria before shipping — with instant codemode ejection whenever custom logic is needed:
 
@@ -307,12 +315,12 @@ const codemodeScript = opt.bestReport.toCodemode();
 bash scripts/build_all.sh
 blood lint crates/blood_render
 
-# Run all 34 Node verification suites (Earcut, Pynite, 3D Boolean CSG + Dogfood + Torture, Slicer & Quickhull + Dogfood + Torture, Fab & Struct + Dogfood + Torture, Modifiers & 3MF + Dogfood + Torture, blood_render + Dogfood, Recipes, DX, Dogfood, v0.4, MCP + Worker MCP + Benchmark, Blind-Eval Fixes, LLM Eval Harness, v0.5, WGSL, v0.15.1 Guardrails, v0.16.0 Features, glTF/Manifest, Phase 1 Geometry, Phase 2 Components, Phase 3 Library, Phase 4 Contract 2)
-npm test
-
 # Render showcase Blood-rasterized blueprints & sheet-nest SVG, then pack single-file Studio
 npm run blueprints
 npm run pack
+
+# Run all 35 Node suites, including the WASM budget and local MCP diagnostics checks
+npm test
 
 # Real Dawn WebGPU headless verification (Playwright + Pillow)
 python3 tests/verify_webgpu.py

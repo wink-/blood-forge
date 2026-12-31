@@ -6,6 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../sdk/version.mjs';
+import { checkWasmBudget } from './wasm_budget.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outIdx = process.argv.indexOf('--out');
@@ -42,7 +43,7 @@ function stripModule(src, isRecipe = false) {
 const polyWasm = loadWasmB64('dist/blood_poly.wasm');
 const stiffWasm = loadWasmB64('dist/blood_stiff.wasm');
 const renderWasm = loadWasmB64('dist/blood_render.wasm');
-const totalGzKb = ((polyWasm.gz + stiffWasm.gz + renderWasm.gz) / 1024).toFixed(1);
+const totalGzKb = checkWasmBudget(polyWasm.gz + stiffWasm.gz + renderWasm.gz).toFixed(1);
 const wasmInfo = `${totalGzKb} KB gz · 0 imports · v${VERSION}`;
 
 const sdkCode = [
