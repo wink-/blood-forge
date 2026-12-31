@@ -6,12 +6,12 @@
     "url": "https://github.com/wink-/blood-forge",
     "source": "github"
   },
-  "version": "0.17.0",
+  "version": "0.17.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "blood-forge",
-      "version": "0.17.0",
+      "version": "0.17.1",
       "transport": {
         "type": "stdio"
       },

@@ -148,6 +148,7 @@ After upgrading, restart your MCP host (or run `/mcp` in `agy` CLI) so cached st
 
 ---
 
+- **Interactive Studio v2 (Multi-Project Companion):** https://blood-forge-mcp.cloud.run/studio-v2
 - **Interactive 3D WebGPU Studio:** https://wink-.github.io/blood-forge/
 - **Agent Reference (`llms.txt`):** https://wink-.github.io/blood-forge/llms.txt
 - **Builder Schemas (`builders.json`):** https://wink-.github.io/blood-forge/builders.json
