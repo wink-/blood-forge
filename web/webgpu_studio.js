@@ -886,7 +886,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     }
   }
 
-  async function runActiveCode(resetCam = false, overrideParams = null, applyDefaultMode = false) {
+  async function runActiveCode(resetCam = false, overrideParams = null, applyDefaultMode = false, previous = null) {
     const errEl = document.getElementById('codeErr');
     errEl.style.display = 'none';
     const src = document.getElementById('codeBox').value;
@@ -951,7 +951,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         throw new Error('Codemode script did not return a build report object.');
       }
 
-      if (state.reviewGoals || !res.review) res.review = forge.buildReview(res, state.reviewGoals);
+      if (state.reviewGoals || !res.review) res.review = forge.buildReview(res, state.reviewGoals, previous);
       if (!parsedMeta?.title && res.title) {
         document.getElementById('hudTitle').textContent = res.title;
       }
@@ -1121,7 +1121,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         state.params = opts.params && typeof opts.params === 'object' ? { ...opts.params } : {};
       }
       if (opts.mode) state.activeMode = opts.mode;
-      return await runActiveCode(opts.resetCam !== false, opts.params || null, !opts.mode && opts.resetMeta !== false);
+      return await runActiveCode(opts.resetCam !== false, opts.params || null, !opts.mode && opts.resetMeta !== false, opts.previousReview);
     },
     getCode() {
       return document.getElementById('codeBox').value;
@@ -1168,15 +1168,17 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const curSpec = state.res?.spec;
       if (!curSpec) return { ok: false, error: 'Active build was not created from a declarative spec.' };
       const next = forge.patchSpec(curSpec, patch || {});
-      return await api.design(next, { goals: state.reviewGoals, ...opts });
+      return await api.design(next, { goals: state.reviewGoals, ...opts, previousReview: state.res?.review });
     },
     async optimizeDesign(specOrNull, goalSpec = {}, opts = {}) {
       const target = specOrNull || state.res?.spec;
       if (!target) return { ok: false, error: 'Provide a declarative spec or run design() first.' };
-      const opt = await forge.optimize(target, goalSpec);
+      const previousReview = specOrNull ? null : state.res?.review;
+      const goals = goalSpec.goals ?? goalSpec.constraints ?? previousReview?.goals;
+      const opt = await forge.optimize(target, goals && !goalSpec.constraints ? { ...goalSpec, goals } : goalSpec);
       if (opt.bestSpec) {
-        const res = await api.design(opt.bestSpec, { goals: goalSpec.goals ?? goalSpec.constraints, ...opts });
-        return { ...res, optimization: { ok: opt.ok, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, explanation: opt.explanation, constraintChecks: opt.constraintChecks, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart } };
+        const res = await api.design(opt.bestSpec, { goals, ...opts, previousReview });
+        return { ...res, optimization: { ok: opt.ok, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, searchBudget: opt.searchBudget, searchFailures: opt.searchFailures, score: opt.score, explanation: opt.explanation, constraintChecks: opt.constraintChecks, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart } };
       }
       return { ok: opt.ok, error: null, optimization: opt };
     },

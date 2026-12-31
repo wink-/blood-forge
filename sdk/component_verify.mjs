@@ -6,6 +6,7 @@
 import { defaultComponentRegistry } from './component.mjs';
 
 const _cvDefaultMaxCases = 30;
+const _cvContinuations = new WeakMap();
 const _cvDefaultTolMm = 0.15;
 const _cvUnitEps = 1e-3;
 const _cvNumericTypes = new Set(['length', 'angle', 'number', 'int']);
@@ -164,15 +165,14 @@ function _cvPickDofParamKey(dofKey, dofSpec, paramsSchema) {
 }
 
 function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
-  const maxCases = opts.maxCases;
   const isPreset = target.kind === 'preset';
   const paramsSchema = isPreset
     ? (desc && desc.componentSchema && _cvIsPlainObj(desc.componentSchema.params) ? desc.componentSchema.params : null)
     : (desc && _cvIsPlainObj(desc.params) ? desc.params : {});
 
-  // Priority buckets keep `default` (0), DOF / explicit overrides (1),
-  // single-param extremes (2), and combined static extremes (3).
-  const buckets = [[], [], [], []];
+  // Cover motion stops and at least one boundary per parameter before a
+  // second boundary, midpoints and combinations. Never truncate this list.
+  const buckets = [[], [], [], [], [], []];
   const seenKeys = new Set();
 
   function addCase(priority, caseName, params) {
@@ -206,7 +206,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
       { label: '100%', val: _cvSnapDofValue(max, pSchema) },
     ];
     for (let s = 0; s < stops.length; s++) {
-      addCase(1, `${paramKey}=${stops[s].label}`, { [paramKey]: stops[s].val });
+      addCase(s === 1 ? 4 : 1, `${paramKey}=${stops[s].label}`, { [paramKey]: stops[s].val });
     }
   }
 
@@ -237,7 +237,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
         const hasStaticMin = _cvIsStaticBound(schema.min);
         const hasStaticMax = _cvIsStaticBound(schema.max);
         if (hasStaticMin) {
-          addCase(2, `${key}=min`, { [key]: schema.min });
+          addCase(hasStaticMax ? 3 : 2, `${key}=min`, { [key]: schema.min });
           allMin[key] = schema.min;
           hasMin++;
         }
@@ -256,7 +256,7 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
           if (defaultParams && Object.prototype.hasOwnProperty.call(defaultParams, key) && defaultParams[key] === val) {
             continue;
           }
-          addCase(2, `${key}=${String(val)}`, { [key]: val });
+          addCase(j === 0 ? 2 : 3, `${key}=${String(val)}`, { [key]: val });
         }
       } else if (type === 'boolean') {
         if (defaultParams && typeof defaultParams[key] === 'boolean') {
@@ -264,13 +264,13 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
           addCase(2, `${key}=${String(toggled)}`, { [key]: toggled });
         } else {
           addCase(2, `${key}=true`, { [key]: true });
-          addCase(2, `${key}=false`, { [key]: false });
+          addCase(3, `${key}=false`, { [key]: false });
         }
       }
     }
 
-    if (hasMin >= 2) addCase(3, 'all_static_min', allMin);
-    if (hasMax >= 2) addCase(3, 'all_static_max', allMax);
+    if (hasMin >= 2) addCase(5, 'all_static_min', allMin);
+    if (hasMax >= 2) addCase(5, 'all_static_max', allMax);
     if (bothKeys.length >= 2) {
       const crossA = {};
       const crossB = {};
@@ -280,19 +280,12 @@ function _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, opts) {
         crossA[k] = (i % 2 === 0) ? s.min : s.max;
         crossB[k] = (i % 2 === 0) ? s.max : s.min;
       }
-      addCase(3, 'cross_alt_a', crossA);
-      addCase(3, 'cross_alt_b', crossB);
+      addCase(5, 'cross_alt_a', crossA);
+      addCase(5, 'cross_alt_b', crossB);
     }
   }
 
-  const ordered = [];
-  for (let p = 0; p < buckets.length && ordered.length < maxCases; p++) {
-    const b = buckets[p];
-    for (let i = 0; i < b.length && ordered.length < maxCases; i++) {
-      ordered.push(b[i]);
-    }
-  }
-  return ordered;
+  return buckets.flat();
 }
 
 function _cvValidateSolid(solid, label, caseName, resolvedParams, overrides, kind) {
@@ -566,7 +559,7 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
     : _cvDefaultMaxCases;
   const tolMm = (typeof safeOpts.tolMm === 'number' && Number.isFinite(safeOpts.tolMm) && safeOpts.tolMm >= 0)
     ? safeOpts.tolMm
-    : _cvDefaultTolMm;
+    : (_cvContinuations.get(safeOpts.resume)?.tolMm ?? _cvDefaultTolMm);
 
   const target = typeof compOrPreset === 'string'
     ? registry.resolve(compOrPreset)
@@ -580,84 +573,94 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
   const componentId = isPreset ? (target.component || null) : (target.id || null);
   const label = presetId || componentId || 'component';
 
-  const failures = [];
-  const warnings = [];
-  const testedCorners = [];
-  let casesRun = 0;
-  let passedCases = 0;
-  let failedCases = 0;
-  let skippedCases = 0;
-
-  let desc = null;
-  if (typeof target.describe === 'function') {
-    try {
-      desc = target.describe(registry);
-    } catch (err) {
-      warnings.push(`describe() threw: ${String(err && err.message ? err.message : err)}`);
-    }
+  const prior = safeOpts.resume ? _cvContinuations.get(safeOpts.resume) : null;
+  // Preset definitions can stay identical while their registered component changes.
+  const dependency = () => {
+    if (!isPreset) return null;
+    const def = registry.get?.(componentId);
+    const source = registry.sourcesFor?.(componentId)?.[0];
+    return source?.sha256 ? JSON.stringify(source) : def;
+  };
+  if (safeOpts.resume && (!prior || prior.target !== target || prior.forge !== forge
+      || prior.registry !== registry || prior.dependency !== dependency()
+      || safeOpts.overrides !== undefined || (safeOpts.tolMm !== undefined && prior.tolMm !== tolMm))) {
+    throw new Error('Resume with the same forge, component definition and previous partial result. Restart after changing verification settings.');
   }
+  const failures = prior ? prior.failures.slice() : [];
+  const warnings = prior ? prior.warnings.slice() : [];
+  const testedCorners = prior ? prior.testedCorners.slice() : [];
+  let casesRun = prior?.casesRun ?? 0;
+  let passedCases = prior?.passedCases ?? 0;
+  let failedCases = prior?.failedCases ?? 0;
+  let skippedCases = prior?.skippedCases ?? 0;
+  let allCases = prior?.allCases;
+  if (!prior) {
+    let desc = null;
+    if (typeof target.describe === 'function') {
+      try {
+        desc = target.describe(registry);
+      } catch (err) {
+        warnings.push(`describe() threw: ${String(err && err.message ? err.message : err)}`);
+      }
+    }
 
-  // Run default case first so we can inspect live DOF bounds and default resolved params.
-  let defaultInst = null;
-  let defaultParams = null;
-  let defaultResolvedOk = true;
-  if (typeof target.resolveParams === 'function') {
-    try {
-      defaultParams = _cvCloneParams(target.resolveParams({}, registry));
-    } catch (err) {
-      defaultResolvedOk = false;
+    // Run default case first so we can inspect live DOF bounds and default resolved params.
+    let defaultInst = null;
+    let defaultParams = null;
+    let defaultResolvedOk = true;
+    if (typeof target.resolveParams === 'function') {
+      try {
+        defaultParams = _cvCloneParams(target.resolveParams({}, registry));
+      } catch (err) {
+        defaultResolvedOk = false;
+        casesRun++;
+        testedCorners.push('default');
+        failedCases++;
+        failures.push({
+          caseName: 'default',
+          kind: 'build_error',
+          part: null,
+          params: {},
+          overrides: {},
+          message: `Default resolveParams() failed: ${String(err && err.message ? err.message : err)}`,
+        });
+      }
+    }
+
+    if (defaultResolvedOk) {
       casesRun++;
       testedCorners.push('default');
-      failedCases++;
-      failures.push({
-        caseName: 'default',
-        kind: 'build_error',
-        part: null,
-        params: {},
-        overrides: {},
-        message: `Default resolveParams() failed: ${String(err && err.message ? err.message : err)}`,
-      });
-    }
-  }
-
-  if (defaultResolvedOk) {
-    casesRun++;
-    testedCorners.push('default');
-    try {
-      defaultInst = target.build(forge, {}, { registry });
-      if (!defaultParams && defaultInst && _cvIsPlainObj(defaultInst.params)) {
-        defaultParams = _cvCloneParams(defaultInst.params);
-      }
-      const defErrs = _cvEvaluateInstance(defaultInst, 'default', defaultParams || {}, {}, tolMm);
-      if (defErrs.length === 0) {
-        passedCases++;
-      } else {
+      try {
+        defaultInst = target.build(forge, {}, { registry });
+        if (!defaultParams && defaultInst && _cvIsPlainObj(defaultInst.params)) {
+          defaultParams = _cvCloneParams(defaultInst.params);
+        }
+        const defErrs = _cvEvaluateInstance(defaultInst, 'default', defaultParams || {}, {}, tolMm);
+        if (defErrs.length === 0) {
+          passedCases++;
+        } else {
+          failedCases++;
+          for (let i = 0; i < defErrs.length; i++) failures.push(defErrs[i]);
+        }
+      } catch (err) {
         failedCases++;
-        for (let i = 0; i < defErrs.length; i++) failures.push(defErrs[i]);
+        failures.push({
+          caseName: 'default',
+          kind: 'build_error',
+          part: null,
+          params: defaultParams || {},
+          overrides: {},
+          message: `Default build() failed: ${String(err && err.message ? err.message : err)}`,
+        });
       }
-    } catch (err) {
-      failedCases++;
-      failures.push({
-        caseName: 'default',
-        kind: 'build_error',
-        part: null,
-        params: defaultParams || {},
-        overrides: {},
-        message: `Default build() failed: ${String(err && err.message ? err.message : err)}`,
-      });
     }
+
+    allCases = _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, safeOpts);
   }
-
-  // Build deduplicated, priority-ordered remaining cases (excluding `default`, already run).
-  const allCases = _cvBuildCornerMatrix(target, desc, defaultInst, defaultParams, {
-    maxCases,
-    overrides: safeOpts.overrides,
-  });
-
-  for (let i = 0; i < allCases.length; i++) {
+  const start = prior?.nextCase ?? 0;
+  const end = Math.min(start + maxCases, allCases.length);
+  for (let i = Math.max(1, start); i < end; i++) {
     const c = allCases[i];
-    if (c.caseName === 'default') continue;
-
     let resolvedParams = null;
     if (typeof target.resolveParams === 'function') {
       try {
@@ -699,15 +702,20 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
     }
   }
 
-  const elapsedMs = _cvRound2(_cvNowMs() - startMs);
+  const elapsedMs = _cvRound2(_cvNowMs() - startMs + (prior?.elapsedMs || 0));
   const ok = failedCases === 0 && casesRun > 0;
-  const summary = ok
-    ? `PASS ${label}: ${passedCases}/${casesRun} corners verified (${skippedCases} skipped) in ${elapsedMs} ms.`
-    : `FAIL ${label}: ${failedCases}/${casesRun} corners failed (${failures.length} issue${failures.length === 1 ? '' : 's'}, ${skippedCases} skipped) in ${elapsedMs} ms.`;
-
-  return {
+  const generatedCases = allCases.length;
+  const omittedCases = generatedCases - end;
+  const complete = omittedCases === 0;
+  const nextCase = complete ? null : end;
+  const summary = `${ok ? (complete ? 'PASS' : 'PARTIAL PASS') : 'FAIL'} ${label}: ${passedCases}/${casesRun} passed, ${failedCases} failed, ${skippedCases} skipped, ${omittedCases} omitted by budget (${generatedCases} generated) in ${elapsedMs} ms.`;
+  const result = {
     ok,
-    verified: ok,
+    verified: ok && complete,
+    complete,
+    generatedCases,
+    omittedCases,
+    nextCase,
     componentId,
     presetId,
     casesRun,
@@ -720,6 +728,14 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
     warnings,
     summary,
   };
+  if (!complete) {
+    _cvContinuations.set(result, {
+      target, forge, registry, dependency: dependency(), allCases, nextCase, tolMm,
+      elapsedMs, casesRun, passedCases, failedCases, skippedCases,
+      testedCorners: testedCorners.slice(), warnings: warnings.slice(), failures: failures.map((f) => ({ ...f, params: { ...f.params }, overrides: { ...f.overrides } })),
+    });
+  }
+  return result;
 }
 
 /**

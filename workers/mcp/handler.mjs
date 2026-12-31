@@ -483,12 +483,13 @@ export function createMcpWorkerHandler({
       const report = forge.design(nextSpec);
       const json = _wmSerializeReport(report);
       let prevReview = hasBeforeReport ? (prevJson.review || null) : null;
-      if (_wmHasGoals(args.goals)) {
+      const goals = args.goals ?? prevReview?.goals;
+      if (_wmHasGoals(goals) || prevReview) {
         if (!prevReview && prevReport) {
-          prevReview = buildReview(prevReport, args.goals, null, evalOpts);
+          prevReview = buildReview(prevReport, goals, null, evalOpts);
           _wmAttachSliceSummary(prevReport, prevJson);
         }
-        const review = buildReview(report, args.goals, prevReview, evalOpts);
+        const review = buildReview(report, goals, prevReview, evalOpts);
         report.review = review;
         json.diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics.map((d) => ({ ...d })) : [];
         json.warnings = Array.isArray(report.warnings) ? [...report.warnings] : [];
@@ -559,6 +560,8 @@ export function createMcpWorkerHandler({
           iterations: opt.iterations,
           elapsedMs: opt.elapsedMs,
           sweepStats: opt.sweepStats,
+          searchBudget: opt.searchBudget,
+          searchFailures: opt.searchFailures,
           objective: opt.objective,
           direction: opt.direction,
           score: opt.score,

@@ -1,11 +1,11 @@
 // Goal-driven WASM constraint auto-solver for blood-forge v0.5.0.
 // All private helpers use the `_op` prefix for pack_studio.mjs concatenation safety.
 import { buildDesign, patchSpec } from './builders.mjs';
-import { compileCodemodeScript, diffReports } from './codemode.mjs';
+import { briefAffectsCheck, compareBriefs, compileCodemodeScript, diffReports, noteSourceChanges } from './codemode.mjs';
 import { parseLengthMm, parseMassKg, parseForceN } from './units.mjs';
 import { Catalog } from './stiff.mjs';
 import { checkDxfClearance } from './export_dxf.mjs';
-import { appendReportDiagnostic, ForgeError, verificationEvidence } from './diagnostics.mjs';
+import { appendReportDiagnostic, ForgeError, serializeForgeError, verificationEvidence } from './diagnostics.mjs';
 
 function _opExpandRange(spec) {
   if (Array.isArray(spec)) return spec;
@@ -284,7 +284,7 @@ function _opNormalizeConstraints(raw) {
           || value.toolRadius <= 0 || (value.kerf !== undefined && (!Number.isFinite(value.kerf) || value.kerf < 0)))) {
         invalid('a boolean or cutter dimensions in mm, e.g. { toolRadius: 3, kerf: 0.2 }');
       }
-      out[key] = value;
+      out[key] = typeof value === 'object' ? { ...value } : value;
     } else {
       let n = value;
       try {
@@ -720,7 +720,28 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
   const readyToShip = report?.ok === true && !blocked && !packingFailed && (goalEval ? goalEval.metAllGoals : true);
   const status = !report?.ok ? 'FAILED_BUILD' : (readyToShip ? 'READY' : 'NEEDS_CHANGES');
   let goalsFlipped = null;
-  const thresholdChanged = [];
+  const previous = prevReportOrReview?.review ?? prevReportOrReview;
+  const brief = { goals: goalEval?.goals ?? {}, ...(report?.exemptions ? { exemptions: report.exemptions } : {}) };
+  const goalChanges = previous?.goals ? compareBriefs(previous, brief) : [];
+  const briefRevision = (previous?.briefRevision ?? 1) + (goalChanges.length ? 1 : 0);
+  const thresholdChanged = goalChanges.map((c) => c.name);
+  let originalBrief;
+  if (previous?.originalBrief || goalChanges.length) {
+    const first = previous.originalBrief ?? previous;
+    const changes = compareBriefs(first, brief);
+    const differentExemptions = changes.some((c) => c.name.startsWith('exemptions.'));
+    // A report generated under a new exception cannot establish original clearance.
+    // Otherwise re-evaluate the current geometry, isolating any lazy diagnostics.
+    const original = differentExemptions ? null : buildReview({
+      ...report, diagnostics: [...diags], warnings: [...(report.warnings || [])], hints: [...(report.hints || [])],
+    }, first.goals, null, opts);
+    originalBrief = {
+      goals: first.goals, ...(first.exemptions ? { exemptions: first.exemptions } : {}),
+      changes, status: original?.status ?? 'UNVERIFIED', readyToShip: original?.readyToShip ?? false,
+      failedGoals: original?.failedGoals ?? first.failedGoals ?? [],
+      ...(differentExemptions ? { reason: 'Exemptions changed. Rebuild with the original exemptions to verify. Failed goals are from the last comparable review.' } : {}),
+    };
+  }
   const prevChecks = prevReportOrReview?.review?.goalChecks
     || prevReportOrReview?.goalChecks
     || prevReportOrReview?.checks
@@ -740,8 +761,9 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
       const now = Boolean(c.pass);
       if (prevC.target !== undefined && c.target !== undefined && String(prevC.target) !== String(c.target)) {
         c.targetChanged = true;
-        thresholdChanged.push(c.name);
+        if (!thresholdChanged.includes(c.name)) thresholdChanged.push(c.name);
       }
+      if (c.targetChanged || briefAffectsCheck(goalChanges, c.name)) continue;
       if (!was && now) passed.push(c.name);
       else if (was && !now) regressed.push(c.name);
       else if (!was && !now) stillFailing.push(c.name);
@@ -788,7 +810,10 @@ export function buildReview(report, rawGoals = null, prevReportOrReview = null, 
     readyToShip,
     status,
     warningCount,
-    goals: goalEval ? goalEval.goals : {},
+    ...brief,
+    briefRevision,
+    ...(goalChanges.length ? { goalChanges } : {}),
+    ...(originalBrief ? { originalBrief } : {}),
     metAllGoals: goalEval ? goalEval.metAllGoals : readyToShip,
     passedGoals: goalEval ? goalEval.passedCount : 0,
     totalGoals: goalEval ? goalEval.totalCount : 0,
@@ -1546,6 +1571,13 @@ function _opConstraintSpecPatch(kind, constraints, lockedSet) {
   return out;
 }
 
+function _opPatchPaths(patch, prefix = '') {
+  return Object.keys(patch).sort().flatMap((key) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    return _opIsPlainObject(patch[key]) ? _opPatchPaths(patch[key], path) : [path];
+  });
+}
+
 export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}) {
   const t0 = performance.now();
   const { constraints, lockList, lockedSet } = _opValidateGoalSpec(goalSpec);
@@ -1592,6 +1624,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
 
   const startEval = await evalFn({}, false);
   const startReport = startEval.report;
+  noteSourceChanges(startReport, evalOpts.previousReport);
   const startScore = _opExtractMetric(startReport, objective, evalOpts);
   const startChecks = _opCheckConstraints(startReport, constraints, evalOpts);
   const startMet = startChecks.every((c) => c.pass);
@@ -1657,9 +1690,11 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
   const sweepMaxEval = canUseSweep && goalSpec.maxEvaluations === undefined
     ? Math.min(256, Math.max(120, rawCandidates.length + 1))
     : maxEval;
+  // The empty patch is the baseline, which already consumed one slot.
+  rawCandidates = rawCandidates.filter((patch) => Object.keys(patch).length);
   let candidates = rawCandidates;
   let truncatedFrom = null;
-  const sampleCount = Math.max(1, sweepMaxEval - 1);
+  const sampleCount = sweepMaxEval - 1;
   if (rawCandidates.length > sampleCount) {
     truncatedFrom = rawCandidates.length;
     candidates = [];
@@ -1693,17 +1728,57 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
   let sweepEvaluated = 0;
   let sweepMs = 0;
 
+  // A parse error can abort a batch before it returns any scores. Retry the
+  // sampled patches individually so one invalid input cannot hide the others.
+  let sweepFailure = null;
+  function rankBatch(patches) {
+    const scorer = specKind === 'trailer' ? _opScoreWasmTrailer
+      : specKind === 'workbench' ? _opScoreWasmWorkbench : _opScoreWasmFrame;
+    const t = performance.now();
+    try {
+      return scorer(forge, baseSpec, patches, constraints, objective, direction);
+    } catch (err) {
+      sweepFailure = serializeForgeError(err).error.slice(0, 240);
+      return null;
+    } finally {
+      sweepMs = Number((sweepMs + performance.now() - t).toFixed(2));
+    }
+  }
+
+  // Keep failed attempts out of the ranking, but give the next search a repairable example.
+  const searchFailures = { count: 0, groups: [], omitted: 0 };
+  async function evaluatePatch(patch) {
+    try {
+      const ev = await evalFn(patch);
+      noteSourceChanges(ev.report, evalOpts.previousReport);
+      const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
+      const score = _opExtractMetric(ev.report, objective, evalOpts);
+      fullBuilds++;
+      return { patch, ...ev, score, checks, metAll: checks.every((c) => c.pass) };
+    } catch (err) {
+      const diagnostic = serializeForgeError(err);
+      const code = String(err?.code || diagnostic.code).slice(0, 80);
+      const path = String(err?.path || err?.target || _opPatchPaths(patch).join(',')).slice(0, 160);
+      searchFailures.count++;
+      const group = searchFailures.groups.find((g) => g.code === code && g.path === path);
+      if (group) group.count++;
+      else if (searchFailures.groups.length >= 8) searchFailures.omitted++;
+      else {
+        const example = JSON.stringify(patch);
+        searchFailures.groups.push({
+          code, path, count: 1, message: diagnostic.error.slice(0, 240),
+          ...(example.length <= 512 ? { patch: JSON.parse(example) } : { patchPreview: example.slice(0, 512) }),
+        });
+      }
+      return null;
+    }
+  }
+
   if (canUseSweep && candidates.length > 0) {
-    const validCands = candidates.filter((p) => Object.keys(p).length > 0);
     // Avoid workbench sweep mismatch if load is varied in search (since MF2 point load depends on loadN).
-    const wbVaryLoad = specKind === 'workbench' && validCands.some((p) => p.load !== undefined || p.loadN !== undefined || p.racking !== undefined || p.rackingN !== undefined);
-    if (validCands.length > 0 && !wbVaryLoad) {
-      const ts = performance.now();
-      let ranked = null;
-      if (specKind === 'trailer') ranked = _opScoreWasmTrailer(forge, baseSpec, validCands, constraints, objective, direction);
-      else if (specKind === 'workbench') ranked = _opScoreWasmWorkbench(forge, baseSpec, validCands, constraints, objective, direction);
-      else if (specKind === 'frame') ranked = _opScoreWasmFrame(forge, baseSpec, validCands, constraints, objective, direction);
-      sweepMs = Number((performance.now() - ts).toFixed(2));
+    const wbVaryLoad = specKind === 'workbench' && candidates.some((p) => p.load !== undefined || p.loadN !== undefined || p.racking !== undefined || p.rackingN !== undefined);
+    if (!wbVaryLoad) {
+      const ranked = rankBatch(candidates);
       if (Array.isArray(ranked) && ranked.length > 0) {
         usedWasmSweep = true;
         sweepEvaluated = ranked.length;
@@ -1713,17 +1788,10 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
         const finalists = ranked.slice(0, Math.min(finalistCap, ranked.length));
         let foundFeasible = false;
         for (const fin of finalists) {
-          try {
-            const ev = await evalFn(fin.patch);
-            const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-            const metAll = checks.every((c) => c.pass);
-            const score = _opExtractMetric(ev.report, objective, evalOpts);
-            scored.push({ patch: fin.patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
-            fullBuilds++;
-            if (metAll) { foundFeasible = true; break; }
-          } catch {
-            // Skip failing finalist
-          }
+          const candidate = await evaluatePatch(fin.patch);
+          if (!candidate) continue;
+          scored.push(candidate);
+          if (candidate.metAll) { foundFeasible = true; break; }
         }
         // If joint SF constraint rejected all top swept finalists, fall back to JS sweep.
         if (constraints.minJointSF !== undefined && !foundFeasible && !scored[0].metAll) {
@@ -1736,23 +1804,18 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
           const axCenter = Number(win.spec?.axleOffsetPct ?? 63);
           const finePatches = [axCenter - 1, axCenter - 0.5, axCenter + 0.5, axCenter + 1]
             .filter((v) => v >= 50 && v <= 72)
+            .slice(0, sweepMaxEval - iterations)
             .map((ax) => ({ ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) }));
           if (finePatches.length > 0) {
-            const tf = performance.now();
-            const fineRanked = _opScoreWasmTrailer(forge, baseSpec, finePatches, constraints, objective, direction);
-            sweepMs = Number((sweepMs + (performance.now() - tf)).toFixed(2));
-            sweepEvaluated += finePatches.length;
+            const fineRanked = rankBatch(finePatches);
+            if (fineRanked) sweepEvaluated += finePatches.length;
             iterations += finePatches.length;
-            if (fineRanked.length > 0) {
-              const ev = await evalFn(fineRanked[0].patch);
-              const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-              scored.push({
-                patch: fineRanked[0].patch, spec: ev.spec, params: ev.params, report: ev.report,
-                score: _opExtractMetric(ev.report, objective, evalOpts), checks, metAll: checks.every((c) => c.pass),
-              });
-              fullBuilds++;
-              scored.sort(cmp);
+            const finalists = fineRanked ? fineRanked.slice(0, 1).map((r) => r.patch) : finePatches;
+            for (const patch of finalists) {
+              const candidate = await evaluatePatch(patch);
+              if (candidate) scored.push(candidate);
             }
+            scored.sort(cmp);
           }
         }
       }
@@ -1762,18 +1825,9 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
   if (!usedWasmSweep) {
     for (const patch of candidates) {
       if (iterations >= maxEval) break;
-      if (Object.keys(patch).length === 0) continue;
-      try {
-        const ev = await evalFn(patch);
-        const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-        const metAll = checks.every((c) => c.pass);
-        const score = _opExtractMetric(ev.report, objective, evalOpts);
-        scored.push({ patch, spec: ev.spec, params: ev.params, report: ev.report, score, checks, metAll });
-        iterations++;
-        fullBuilds++;
-      } catch {
-        iterations++;
-      }
+      iterations++;
+      const candidate = await evaluatePatch(patch);
+      if (candidate) scored.push(candidate);
     }
     scored.sort(cmp);
 
@@ -1785,23 +1839,9 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
       for (const ax of fineOffsets) {
         if (iterations >= maxEval) break;
         const patch = { ...win.patch, axleOffsetPct: Number(ax.toFixed(2)) };
-        try {
-          const ev = await evalFn(patch);
-          const checks = _opCheckConstraints(ev.report, constraints, evalOpts);
-          scored.push({
-            patch,
-            spec: ev.spec,
-            params: ev.params,
-            report: ev.report,
-            score: _opExtractMetric(ev.report, objective, evalOpts),
-            checks,
-            metAll: checks.every((c) => c.pass),
-          });
-          iterations++;
-          fullBuilds++;
-        } catch {
-          iterations++;
-        }
+        iterations++;
+        const candidate = await evaluatePatch(patch);
+        if (candidate) scored.push(candidate);
       }
       scored.sort(cmp);
     }
@@ -1810,17 +1850,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
   let best = scored[0];
   if (mode === 'spec' && Object.keys(constraintSpecPatch).length > 0) {
     if (Object.keys(best.patch || {}).length === 0) {
-      const evPersisted = await evalFn(constraintSpecPatch, true);
-      const checksP = _opCheckConstraints(evPersisted.report, constraints, evalOpts);
-      best = {
-        patch: { ...constraintSpecPatch },
-        spec: evPersisted.spec,
-        params: evPersisted.params,
-        report: evPersisted.report,
-        score: _opExtractMetric(evPersisted.report, objective, evalOpts),
-        checks: checksP,
-        metAll: checksP.every((c) => c.pass),
-      };
+      best = await evaluatePatch(constraintSpecPatch) ?? best;
     } else {
       best = { ...best, patch: { ...constraintSpecPatch, ...best.patch } };
     }
@@ -1851,6 +1881,8 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
   }
   const metAll = Boolean(best.metAll) && (!Array.isArray(best.checks) || best.checks.every((c) => c.pass));
   const warnings = [];
+  if (sweepFailure) warnings.push(`Batch scoring failed. Retried individually. ${sweepFailure}`);
+  if (searchFailures.count) warnings.push(`${searchFailures.count} candidate evaluations threw errors. See searchFailures for examples.`);
   const dimChanges = Object.keys(changedParams).filter((k) => _opEnvelopeDimKeys.has(k) && !(goalSpec.search && Object.prototype.hasOwnProperty.call(goalSpec.search, k)));
   if (dimChanges.length > 0) {
     const desc = dimChanges.map((k) => `${k}: ${changedParams[k].from} -> ${changedParams[k].to}`).join(', ');
@@ -1898,6 +1930,7 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
     ? `Found feasible design in ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote} with ${objective}=${Number.isFinite(best.score) ? best.score.toFixed(2) : best.score} (${direction}).`
     : `No candidate satisfied all constraints within ${iterations} evaluations (${elapsedMs} ms)${sweepNote}${truncNote}. Closest candidate failed: ${best.checks.filter((c) => !c.pass).map((c) => `${c.name} (${c.actual} vs ${c.target})`).join(', ')}.`) + assemblyNote;
 
+  const limit = sweepEvaluated ? sweepMaxEval : maxEval;
   const searchUsed = hasCustomSearch
     ? goalSpec.search
     : {
@@ -1911,6 +1944,11 @@ export async function optimizeDesign(forge, target, goalSpec = {}, evalOpts = {}
     metAllConstraints: metAll,
     iterations,
     elapsedMs,
+    searchBudget: {
+      limit, exhausted: iterations >= limit,
+      omittedCandidates: rawCandidates.length - Math.min(candidates.length, limit - 1),
+    },
+    ...(searchFailures.count ? { searchFailures } : {}),
     sweepStats: { usedWasmSweep, sweepEvaluated, fullBuilds, sweepMs },
     objective,
     direction,

@@ -25,6 +25,7 @@ import {
   serializeForgeError,
   specToCodemode,
 } from '../sdk/index.mjs';
+import { noteSourceChanges } from '../sdk/codemode.mjs';
 import { withArtifactBatch } from './artifact-batch.mjs';
 import { preparePrintExport, writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
@@ -105,13 +106,14 @@ const TOOLS = [
   },
   {
     name: 'design',
-    description: 'Build a physical object from a declarative human-unit JSON spec (enclosure, workbench, trailer, planter, fountain, frame, assembly), cache it, optionally evaluate measurable goals, and return JSON report + labeled 4-view blueprint PNG.',
+    description: 'Build and cache a human-unit spec. Returns JSON, optional review and four-view PNG.',
     inputSchema: {
       type: 'object',
       properties: {
         spec: { type: 'object', description: 'Declarative design spec with "kind" and parameters (human units like "60 in", "3000 lb", "400 lbf" supported).', additionalProperties: true },
-        goals: { type: 'object', description: 'Optional measurable acceptance goals (e.g. minSafetyFactor, minBucklingSF, minJointSF, maxDeflectionMm, tongueWeightRange, maxSheets, maxSticks, maxWeightKg, maxMassG, maxFilamentG, zeroInterference, zeroUndercuts, zeroShallowDraft, minDraftDeg, fitsSinglePrintPlate, zeroWarnings, zeroThinWalls, maxPrintTimeMin, maxCutWastePct, maxSheetWastePct, maxPlates, dxfClearance). When provided, returns review and stores goals for patch_design/optimize_design inheritance.', additionalProperties: true },
+        goals: { type: 'object', description: 'Acceptance goals (e.g. minSafetyFactor, maxMassG, maxFilamentG, zeroInterference). Review and inherit on patch or optimize. See get_docs for all goals.', additionalProperties: true },
         buildId: { type: 'string', description: 'Cache key (also stored as "latest").' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'], description: 'Refresh sources or reuse cached definitions. Inherited, initially live.' },
         projectDir: { type: 'string', description: 'Optional project components directory override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         colorBy: { type: 'string', enum: ['material', 'fea', 'overhang', 'mold_draft', 'part'] },
@@ -138,6 +140,8 @@ const TOOLS = [
       properties: {
         buildId: { type: 'string', default: 'latest', description: 'Cached source build ID to patch.' },
         newBuildId: { type: 'string', description: 'Cache key for patched build (also stored as "latest").' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'], description: 'Refresh sources or reuse cached definitions. Inherited, initially live.' },
+        replaceGoals: { type: 'boolean', description: 'Replace inherited goals instead of merging.' },
         projectDir: { type: 'string', description: 'Override the cached build’s components directory.' },
         patch: {
           type: 'object',
@@ -182,12 +186,14 @@ const TOOLS = [
   },
   {
     name: 'optimize_design',
-    description: 'Run the goal-driven WASM constraint auto-solver against a cached build, inline spec, or codemode script to meet safety factor, deflection, tongue weight, sheet/stick, mass, draft, and interference constraints.',
+    description: 'Optimize a cached build, spec or script. Returns best candidate and grouped searchFailures for rejected builds.',
     inputSchema: {
       type: 'object',
       properties: {
         buildId: { type: 'string', description: 'Optional cached build ID to optimize.' },
         newBuildId: { type: 'string', description: 'Cache key for winning build (also stored as "latest").' },
+        componentMode: { type: 'string', enum: ['live', 'pinned'], description: 'Refresh sources or reuse cached definitions. Inherited, initially live.' },
+        replaceGoals: { type: 'boolean', description: 'Replace inherited goals instead of merging.' },
         projectDir: { type: 'string', description: 'Components directory, inherited from a cached build by default.' },
         spec: { type: 'object', additionalProperties: true },
         code: { type: 'string' },
@@ -211,7 +217,7 @@ const TOOLS = [
   },
   {
     name: 'inspect_build',
-    description: 'Deep-inspect a cached build without re-running it: summary, goal acceptance review, single part, FEA, cutlist, sheetnest, bom, ejected codemode JS, shop Markdown, zoomed headless PNG, or 2.5D slice / layer preview.',
+    description: 'Inspect a cached build, review, part, engineering results, codemode, shop Markdown, views or slices.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -261,7 +267,7 @@ const TOOLS = [
   },
   {
     name: 'build_and_verify',
-    description: 'Compile and execute a blood-forge codemode script or file, cache the build report, optionally evaluate goals & prevBuildId review diff, and return JSON report plus optional blueprint PNG.',
+    description: 'Run a codemode script or file. Cache and return report, optional review, prevBuildId diff and PNG.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -271,6 +277,8 @@ const TOOLS = [
         buildId: { type: 'string' },
         prevBuildId: { type: 'string', description: 'Cached build ID to compare goalsFlipped and diff against.' },
         goals: { type: 'object', description: 'Optional measurable acceptance goals (merged with prevBuildId goals).', additionalProperties: true },
+        componentMode: { type: 'string', enum: ['live', 'pinned'], description: 'Refresh sources or reuse cached definitions. Inherited, initially live.' },
+        replaceGoals: { type: 'boolean', description: 'Replace inherited goals instead of merging.' },
         projectDir: { type: 'string', description: 'Optional project components directory override.' },
         includeBlueprintPng: { type: 'boolean', default: true },
         outPngPath: { type: 'string', description: 'Write PNG to disk instead of inline base64.' },
@@ -290,7 +298,7 @@ const TOOLS = [
   },
   {
     name: 'diff_builds',
-    description: 'Compute a semantic diff (metrics, parts, FEA, balance, cut-list, sheet-nest, interference, warnings) between two cached or inline build reports.',
+    description: 'Compare two cached or inline reports, including goals, sources, metrics, parts and diagnostics.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -405,7 +413,7 @@ const TOOLS = [
   },
   {
     name: 'inspect_component',
-    description: 'Inspect a component or preset manifest, metadata, source, live default ports, and optional blueprint PNG preview (with port markers shown by default).',
+    description: 'Read manifest, metadata, source and ports. Optional PNG shows ports by default.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -426,12 +434,13 @@ const TOOLS = [
   },
   {
     name: 'save_component',
-    description: 'Validate, corner-fuzz verify, and save a parametric .bf.mjs component source into the project or global library. Returns structured JSON on verification rejection instead of throwing.',
+    description: 'Verify and save .bf.mjs source. Partial runs stay unverified. Returns structured failures.',
     inputSchema: {
       type: 'object',
       properties: {
         source: { type: 'string', description: 'Full .bf.mjs source exporting defineComponent(...).' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        maxCases: { type: 'integer', minimum: 1 },
         draft: { type: 'boolean', default: false, description: 'Save even if corner-fuzz verification fails (marked draft: true, verified: false).' },
         projectDir: { type: 'string', description: 'Optional project components directory override.' },
         includePreviewPng: { type: 'boolean', default: false },
@@ -445,12 +454,13 @@ const TOOLS = [
   },
   {
     name: 'save_preset',
-    description: 'Validate, verify, and save a COTS/configured .part.json preset referencing an existing component into the project or global library catalog. Returns structured JSON on verification rejection instead of throwing.',
+    description: 'Verify and save a .part.json preset for an existing component. Returns structured failures.',
     inputSchema: {
       type: 'object',
       properties: {
         preset: { description: 'Preset object or JSON string matching definePreset() schema ({ id, component, title, params, sourcing?, tags?, notes? }).' },
         scope: { type: 'string', enum: ['project', 'global'], default: 'project' },
+        maxCases: { type: 'integer', minimum: 1 },
         draft: { type: 'boolean', default: false, description: 'Save even if verification fails (marked draft: true, verified: false).' },
         projectDir: { type: 'string', description: 'Optional project components directory override.' },
       },
@@ -460,7 +470,7 @@ const TOOLS = [
   },
   {
     name: 'build_component',
-    description: 'Build and verify a single component or preset by ID or path, optionally evaluate measurable goals, cache the build report, and return JSON report plus optional blueprint PNG (with port markers shown by default).',
+    description: 'Build, verify and cache a component or preset by ID or path. Optional goals and PNG.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -491,9 +501,24 @@ function getLibrary(args = {}) {
   return createComponentLibrary(args && args.projectDir ? { projectDir: resolve(process.cwd(), args.projectDir) } : {});
 }
 
+function libraryContext(args, parent) {
+  const componentMode = args.componentMode ?? parent?.componentMode ?? 'live';
+  if (!['live', 'pinned'].includes(componentMode)) throw new Error('componentMode must be live or pinned.');
+  return {
+    projectDir: args.projectDir ?? parent?.projectDir,
+    componentMode,
+    pins: new Map(componentMode === 'pinned' ? parent?.pins : undefined),
+  };
+}
+
+function inheritedGoals(args, parent) {
+  const merged = { ...(args.replaceGoals === true ? {} : parent?.goals), ...args.goals };
+  return hasGoals(merged) || parent?.review ? merged : null;
+}
+
 async function withLibraryComponents(forge, args, fn) {
   const prev = forge.components;
-  forge.components = getLibrary(args).asRegistry();
+  forge.components = getLibrary(args).asRegistry({ pins: args.pins });
   try {
     return await fn();
   } finally {
@@ -641,10 +666,15 @@ function extractSolids(report) {
   return [];
 }
 
-function cacheEntry(entry, buildId, projectDir) {
+function cacheEntry(entry, buildId, { projectDir, pins, componentMode }) {
   const key = buildId || 'latest';
   // Keep library context out of the portable spec and the serialized report.
   if (projectDir) entry.projectDir = resolve(projectDir);
+  if (pins) {
+    entry.pins = pins;
+    entry.componentMode = componentMode;
+    if (entry.json.components?.length || componentMode === 'pinned') entry.json.componentMode = componentMode;
+  }
   buildCache.set(key, entry);
   buildCache.set('latest', entry);
   return key;
@@ -821,7 +851,8 @@ async function callTool(name, rawArgs) {
 
   if (name === 'design') {
     const forge = await getForge();
-    return await withLibraryComponents(forge, args, async () => {
+    const ctx = libraryContext(args);
+    return await withLibraryComponents(forge, ctx, async () => {
       const report = forge.design(args.spec);
       const json = serializeReport(report);
       const goals = hasGoals(args.goals) ? args.goals : null;
@@ -836,7 +867,7 @@ async function callTool(name, rawArgs) {
       }
       const slice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
       const code = report.toCodemode();
-      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId, args.projectDir);
+      const buildId = cacheEntry({ report, json, code, spec: report.spec, goals, review, slice }, args.buildId, ctx);
       return buildPngResponse({ buildId, ...json }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
   }
@@ -846,11 +877,12 @@ async function callTool(name, rawArgs) {
     const prev = getCachedBuild(args.buildId);
     if (!prev.spec) throw new Error(`Build "${args.buildId || 'latest'}" was not created from a declarative spec and cannot be patched with patch_design.`);
     const nextSpec = patchSpec(prev.spec, args.patch || {});
-    const projectDir = args.projectDir ?? prev.projectDir;
-    const report = await withLibraryComponents(forge, { projectDir }, () => forge.design(nextSpec));
+    const ctx = libraryContext(args, prev);
+    const report = await withLibraryComponents(forge, ctx, () => forge.design(nextSpec));
+    const changes = noteSourceChanges(report, prev.json);
     const json = serializeReport(report);
-    const rawMerged = (prev.goals || args.goals) ? { ...(prev.goals || {}), ...(args.goals || {}) } : null;
-    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
+    if (changes) json.componentChanges = changes;
+    const mergedGoals = inheritedGoals(args, prev);
     let review = null;
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, prev.review);
@@ -865,7 +897,7 @@ async function callTool(name, rawArgs) {
     const prevInput = withDiffExtras(prev.json, prev.slice, prev.review);
     const nextInput = withDiffExtras(json, nextSlice, review);
     const diff = diffReports(prevInput, nextInput);
-    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
+    const newBuildId = cacheEntry({ report, json, code, spec: report.spec, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, ctx);
     return buildPngResponse({ buildId: newBuildId, ...json, diff }, forge, report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
   }
 
@@ -879,10 +911,9 @@ async function callTool(name, rawArgs) {
       cached = getCachedBuild(args.buildId);
       target = cached.spec || { code: cached.code, baseParams: args.params || {} };
     }
-    const rawMerged = (cached?.goals || args.goals) ? { ...(cached?.goals || {}), ...(args.goals || {}) } : null;
-    const mergedGoals = hasGoals(rawMerged) ? rawMerged : null;
-    const projectDir = args.projectDir ?? cached?.projectDir;
-    const opt = await withLibraryComponents(forge, { projectDir }, () => forge.optimize(target, {
+    const mergedGoals = inheritedGoals(args, cached);
+    const ctx = libraryContext(args, cached);
+    const opt = await withLibraryComponents(forge, ctx, () => forge.optimize(target, {
       constraints: mergedGoals || {},
       objective: args.objective || 'mass',
       direction: args.direction,
@@ -890,9 +921,11 @@ async function callTool(name, rawArgs) {
       lock: args.lock,
       title: args.title,
       maxEvaluations: args.maxEvaluations,
-    }));
+    }, { previousReport: cached?.json }));
     const report = opt.bestReport;
+    const changes = report.componentChanges;
     const json = serializeReport(report);
+    if (changes) json.componentChanges = changes;
     let review = null;
     if (mergedGoals) {
       review = buildReview(report, mergedGoals, cached?.review || null);
@@ -904,7 +937,7 @@ async function callTool(name, rawArgs) {
     }
     const nextSlice = report.sliceSummary ? stripSliceFns(report.sliceSummary) : null;
     const code = typeof report.toCodemode === 'function' ? report.toCodemode() : '';
-    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, projectDir);
+    const newBuildId = cacheEntry({ report, json, code, spec: opt.bestSpec || report.spec || null, goals: mergedGoals, review, slice: nextSlice }, args.newBuildId, ctx);
     const payload = {
       buildId: newBuildId,
       ok: opt.ok,
@@ -912,6 +945,8 @@ async function callTool(name, rawArgs) {
       iterations: opt.iterations,
       elapsedMs: opt.elapsedMs,
       sweepStats: opt.sweepStats,
+      searchBudget: opt.searchBudget,
+      searchFailures: opt.searchFailures,
       objective: opt.objective,
       direction: opt.direction,
       score: opt.score,
@@ -921,6 +956,7 @@ async function callTool(name, rawArgs) {
       bestParams: opt.bestParams,
       changedParams: opt.changedParams,
       warnings: opt.warnings,
+      ...(changes ? { componentChanges: changes } : {}),
       bestSpec: opt.bestSpec,
       diffFromStart: opt.diffFromStart,
       topCandidates: opt.topCandidates,
@@ -938,8 +974,8 @@ async function callTool(name, rawArgs) {
     const hasOutPng = typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0;
     if (sec === 'summary') return jsonResult(entry.json);
     if (sec === 'review') {
-      const candidateGoals = args.goals || entry.goals || null;
-      return jsonResult(buildReview(entry.report, hasGoals(candidateGoals) ? candidateGoals : null, null));
+      if (args.goals === undefined && entry.review) return jsonResult(entry.review);
+      return jsonResult(buildReview(entry.report, args.goals ?? entry.goals, entry.review));
     }
     if (sec === 'part') {
       const pName = args.partName;
@@ -1038,11 +1074,12 @@ async function callTool(name, rawArgs) {
   if (name === 'build_and_verify') {
     const forge = await getForge();
     const prevEntry = args.prevBuildId ? getCachedBuild(args.prevBuildId) : null;
-    const projectDir = args.projectDir ?? prevEntry?.projectDir;
-    return await withLibraryComponents(forge, { projectDir }, async () => {
+    const ctx = libraryContext(args, prevEntry);
+    return await withLibraryComponents(forge, ctx, async () => {
       const entry = await executeBuild(forge, args);
-      const rawMerged = (prevEntry?.goals || args.goals) ? { ...(prevEntry?.goals || {}), ...(args.goals || {}) } : null;
-      const goals = hasGoals(rawMerged) ? rawMerged : null;
+      const changes = noteSourceChanges(entry.report, prevEntry?.json);
+      if (changes) Object.assign(entry.json, { componentChanges: changes, warnings: entry.report.warnings });
+      const goals = inheritedGoals(args, prevEntry);
       let review = null;
       if (goals) {
         review = buildReview(entry.report, goals, prevEntry?.review || null);
@@ -1060,7 +1097,7 @@ async function callTool(name, rawArgs) {
             withDiffExtras(entry.json, entry.slice, review),
           )
         : null;
-      const buildId = cacheEntry(entry, args.buildId, projectDir);
+      const buildId = cacheEntry(entry, args.buildId, ctx);
       const payload = { buildId, ...entry.json, ...(diff ? { diff } : {}) };
       return buildPngResponse(payload, forge, entry.report, args.includeBlueprintPng !== false, buildPngOpts(args), args.outPngPath);
     });
@@ -1539,6 +1576,7 @@ async function callTool(name, rawArgs) {
       const res = lib.saveComponent(forge, args.source, {
         scope: args.scope || 'project',
         draft: Boolean(args.draft),
+        verifyOpts: { maxCases: args.maxCases },
       });
       const wantPng = res.saved && (Boolean(args.includePreviewPng) || (typeof args.outPngPath === 'string' && args.outPngPath.trim().length > 0));
       if (!wantPng) return jsonResult(res);
@@ -1559,6 +1597,7 @@ async function callTool(name, rawArgs) {
       const res = lib.savePreset(forge, args.preset, {
         scope: args.scope || 'project',
         draft: Boolean(args.draft),
+        verifyOpts: { maxCases: args.maxCases },
       });
       return jsonResult(res);
     });
@@ -1583,7 +1622,7 @@ async function callTool(name, rawArgs) {
         json.review = review;
       }
       const component = report.component || built.instance.toJSON();
-      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId, args.projectDir);
+      const buildId = cacheEntry({ report, json, code: '', spec: null, goals, review, slice: null }, args.buildId, { projectDir: args.projectDir });
       const payload = { buildId, component, ...json };
       const pngOpts = buildPngOpts({ ...args, showPorts: args.showPorts !== false });
       return buildPngResponse(payload, forge, report, args.includeBlueprintPng !== false, pngOpts, args.outPngPath);

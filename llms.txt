@@ -42,6 +42,35 @@ Prefer declarative JSON specs in natural human units (`"5' 6\""`, `"60 in"`, `"3
 - Local `export_artifacts` returns `ok` for file output and `review` for the requested deliverable. The JSON report, shop Markdown and `ready_to_ship` manifest flag use that review. Export settings and packed geometry apply even when no separate slice JSON is requested. The original review stays available via `inspect_build`. For automation set `requireReady: true` or CLI `--require-ready` to skip writes on a failed review. By default diagnostic exports remain available. A failed CLI optimization still skips deliverables.
 - Remote `export_inline` accepts `goals`, `layerHeightMm`, `nozzleWidthMm`, `wallLoops`, `infillPct`, `printSpeedMmS` and `autoOrient`. Send the brief with each stateless export. Studio `design(spec, { goals })` preserves goals on `patchDesign` unless overridden.
 
+## Reproducing an iteration
+
+### Brief revisions
+
+Pass the prior report or review to `buildReview(report, goals, previous)`. `briefRevision` starts at 1. Each effective goal or exemption edit increments it. `goalChanges[]` compares the immediate parent by `name`, `kind` (`added`, `changed`, `removed`, `disabled`), `before`, `after` and canonical `unit` where applicable. Equivalent units compare equal. `thresholdChanged` includes disabled and removed goals. A changed criterion cannot count as a repair in `goalsFlipped.passed`. `diffReports` compares the supplied pair.
+
+The active `status` and `readyToShip` still govern the current design. After edits, `originalBrief` carries the first goals, cumulative `changes` and a separate verdict for the current geometry. An explicit overlap, floating-part, pair exemption or tolerance change makes that original verdict `UNVERIFIED`. Its `failedGoals` then comes from the last comparable review. Rebuild with the initial exemptions to restore comparability. Shop Markdown shows both verdicts.
+
+Local `patch_design` and `optimize_design` inherit by `buildId`. `build_and_verify` uses `prevBuildId`. Goals merge unless `replaceGoals: true`, which accepts `goals: {}` to clear them all. A new `design` starts a fresh baseline. Remote `patch_design` with `beforeReport` inherits its review goals when omitted and treats supplied goals as the complete set. Studio `patchDesign` and `optimizeDesign(null, ...)` carry the previous review.
+
+### Component replay
+
+Local `design`, `patch_design`, `optimize_design` and `build_and_verify` accept `componentMode`. The initial default is `"live"`. Each derived build inherits its parent's mode. `"pinned"` reuses definitions captured by the parent, including the underlying component of a preset. New references resolve normally. `"live"` reloads the current library. Both permit parameter edits. A changed source adds a warning and `componentChanges[]` with alias `as`, `kind` and `before`/`after` records. Compare `components[].params` and `components[].sources[]` (`id`, `kind`, `scope`, `sha256`). A standalone library build stores `component.sources`. Memory-only definitions can have a null hash.
+
+The CLI compares source records with `--diff prev.json`. Pass `{ previousReport }` as the third argument to `forge.optimize` to include source changes in `zeroWarnings` checks. Pins live in the server cache. JSON includes provenance. Executable definitions stay in memory. Preserve source files for replay after restart. In Node, assign `forge.components = library.asRegistry({ pins: new Map() })` to reuse resolved entries across builds. Use a fresh map to refresh.
+
+### Coverage and search
+
+`verifyComponent` checks defaults, motion endpoints and explicit overrides early, then gives each parameter a boundary before combined extremes. The default budget is 30 cases. `generatedCases = casesRun + skippedCases + omittedCases`. Skips failed parameter resolution. Omissions await budget. `ok` describes executed cases. `complete` means none were omitted. `verified` requires both. A partial result includes `nextCase` and can resume in the same SDK process. Pass the original result object and unchanged definition. The budget applies to the additional cases and totals are cumulative.
+
+```js
+let check = verifyComponent(forge, def, { maxCases: 6 })
+while (!check.complete) check = verifyComponent(forge, def, { resume: check, maxCases: 30 })
+```
+
+Inspect `failures[].params` and `overrides` to reproduce a failure. Saved metadata records coverage and up to five failure examples. `lib verify`, `lib save` and `lib import` take `--max-cases N`. Local `save_component` and `save_preset` take `maxCases`. Partial clean saves stay available without the verified badge. Failed saves still require `draft: true`.
+
+The optimizer retains valid candidates after a thrown evaluation. If batch scoring throws, it retries the sampled candidates individually within the budget. `searchFailures` appears on errors and includes `count`, up to eight `groups` by `code` and `path`, and `omitted` for errors outside those groups. Each group has a count, one message (240 characters) and a patch or `patchPreview` (512 characters). `constraintChecks` describes the winner. `searchBudget` gives the limit, whether it was exhausted and how many grid candidates were omitted. Continue from `bestSpec`, `bestParams` or a cached winner with revised `search` or `maxEvaluations`. The initial build must succeed to seed the search.
+
 ## MCP Servers v0.17.1 (Local Stdio + Remote Streamable-HTTP)
 - **Diagnostic Catalog & `ForgeError` (`blood-forge/diagnostics`):** 51 standardized diagnostic codes across units, FEA/joints, geometry/modifiers, builders, assembly, review, and CLI/MCP. Reports return `diagnostics[]` (`{ code, severity, domain, message, target?, actual?, expected?, validOptions?, fix?, meta? }`); `buildReview()` adds `blockerCodes`, `diagnosticCounts`, and diagnostic-driven `nextAction`; `diffReports()` adds `diagnosticsAdded` / `diagnosticsResolved`; invalid inputs and runtime failures emit consistent `ForgeError` envelopes across CLI, stdio MCP, Cloud Run MCP, and Worker MCP.
 - Local `design` and `build_and_verify` cache their `projectDir`. `patch_design` and `optimize_design` inherit it from the selected build and propagate it to the new build. An explicit `projectDir` overrides the inherited path. Inline optimization can also specify the directory.

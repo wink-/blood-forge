@@ -486,6 +486,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   const assemblyPorts = new Map(); // name -> { port: Port, partName: string|null, localFrame: Frame3D|null }
   const mountedComponents = [];
   const componentInternalPairs = new Set();
+  const explicitExemptions = new Set();
   const componentLinks = [];
   const componentStrokeViolations = [];
   const hardwareEntries = [];
@@ -900,6 +901,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         title: inst.title,
         role: inst.role,
         params: { ...inst.params },
+        ...(typeof reg.sourcesFor === 'function' && typeof compOrId === 'string' ? { sources: reg.sourcesFor(compOrId) } : {}),
         ports: transformedPortsJson,
         dof: inst.dof && typeof inst.dof === 'object' ? _asClonePlain(inst.dof) : {},
         metrics: inst.metrics ? { ...inst.metrics } : {},
@@ -959,7 +961,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
     },
     exemptPair(partA, partB) {
       if (typeof partA === 'string' && partA && typeof partB === 'string' && partB) {
-        componentInternalPairs.add(_asPairKey(String(partA), String(partB)));
+        explicitExemptions.add(_asPairKey(partA, partB));
       }
       return api;
     },
@@ -1788,7 +1790,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       };
       validateTolerance(interferenceTolMm);
       // Keep the verified pair exclusions even if the caller later edits the assembly.
-      const excludedPairs = new Set(componentInternalPairs);
+      const excludedPairs = new Set([...componentInternalPairs, ...explicitExemptions]);
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
       const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
         validateTolerance(tolMm);
@@ -2765,8 +2767,19 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         && (!balance || balance.inSafeBand)
         && (!stability || stability.ok);
 
+      // Track user-selected exceptions independently of built-in mating pairs.
+      const exemptions = {};
+      for (const key of ['allowOverlap', 'allowFloating']) {
+        const names = activeEntries.filter((e) => e[key] && e.role !== 'keepout').map((e) => e.solid.name).sort();
+        if (names.length) exemptions[key] = names;
+      }
+      if (explicitExemptions.size) exemptions.exemptPairs = [...explicitExemptions].sort().map((k) => k.split('\0'));
+      if (thresholds.allowFloatingParts) exemptions.allowFloatingParts = true;
+      if (floatingTolMm !== 1.5) exemptions.floatingTolMm = floatingTolMm;
+      if (interferenceTolMm !== 0.15) exemptions.interferenceTolMm = interferenceTolMm;
       const report = {
         ok,
+        ...(Object.keys(exemptions).length ? { exemptions } : {}),
         domain,
         title,
         defaultMode: fea?.ok ? 'fea' : (domain === 'cast_cement' ? 'mold_draft' : 'pbr'),
@@ -2819,12 +2832,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             partsSummary: report.partsSummary,
             detachedParts: report.detachedParts,
             interferences: report.interferences,
+            ...(report.exemptions ? { exemptions: report.exemptions } : {}),
             interferenceChecked: report.interferenceChecked,
             interferenceTolMm: report.interferenceTolMm,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
             ports: report.ports,
             components: report.components,
+            ...(report.componentChanges ? { componentChanges: report.componentChanges } : {}),
             ...(report.component ? { component: report.component } : {}),
             hardwareBom: report.hardwareBom,
             dfm: report.dfm,

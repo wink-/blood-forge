@@ -219,6 +219,21 @@ export async function build(forge, params = {}) {
     assert mf_res["recipe"] == "steel_frame" and mf_res["activeBtns"] == 0, f"activeRecipe/buttons stale: {mf_res}"
     print("  meta-free setCode HUD title/subtitle/sliders/defaultMode sync verified!")
 
+    brief = await page.evaluate("""async () => {
+        const api = window.__BLOOD_FORGE_API__;
+        const parts = [0, 15].map((x, i) => ({
+            name: 'box' + i, shape: 'box', sx: 20, sy: 20, sz: 20, translate: [x, 0, 0]
+        }));
+        await api.design({ kind: 'assembly', parts, checkInterference: true }, { goals: { zeroInterference: true } });
+        const waived = await api.patchDesign({ title: 'Allow contact' }, { goals: { zeroInterference: false } });
+        const next = await api.optimizeDesign(null, { maxEvaluations: 1 });
+        return [waived.report.review, next.report.review];
+    }""")
+    for review in brief:
+        assert review["status"] == "READY" and review["originalBrief"]["status"] == "NEEDS_CHANGES", review
+        assert review["originalBrief"]["failedGoals"] == ["zeroInterference"], review
+    print("  Original brief preserved through Studio patch and optimization")
+
     # Test v0.4 Studio features: Sheet Nesting SVG in Cut-List tab, DXF, Blueprint PNG, and RPC actions
     v04_res = await page.evaluate("""async () => {
         await window.__BLOOD_FORGE_API__.selectRecipe('workshop_bench', 'fea');

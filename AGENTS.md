@@ -13,6 +13,8 @@
   - Check `review.readyToShip` on the final export. Local MCP `export_artifacts` returns the review for the actual slice and bed. Use `requireReady: true` or CLI `--require-ready` only when diagnostic writes should be skipped.
   - Written `<slug>.report.json` includes `optimization` and `diff`; `--kerf MM` offsets DXF `CUT` polylines outward by `kerf/2` per side.
 - Local MCP caches the component directory with the build. `patch_design` and `optimize_design` inherit it unless you supply another `projectDir`.
+- Keep a parent `buildId` and fork with `newBuildId`. Use `componentMode: "pinned"` for repeatable library builds or `"live"` for refresh. Compare `componentChanges` and `review.originalBrief` before crediting a repair.
+- Distinguish quick checks (`ok`) from full corner coverage (`verified`). Resume SDK verification with `{ resume: partialResult }`. Inspect `searchFailures.groups` and `searchBudget` when refining an optimization.
 - When checking a mechanism, inspect `check_interference.ok`. A stroke violation can fail the check even when `interferenceCount` is zero.
 
 ## Agent-Readable Documentation
@@ -26,5 +28,5 @@
 - Keep zero runtime npm dependencies and zero WASM imports. Sum the gzip-9 sizes of all three shaken WASM files. Warn above the **256 KB soft target** and require **< 500 KB** (1 KB = 1024 bytes). Use `scripts/wasm_budget.mjs` for the shared check.
 - Run sequentially (avoid CPU contention between tests and SwiftShader):
   - `npm run pack` (rebuilds `docs/index.html` and syncs `docs/llms.txt`, `docs/SKILL.md`, `docs/types.d.ts`, `docs/builders.json`)
-  - `npm test` (36 suites)
+  - `npm test` (37 suites)
   - `python3 tests/verify_webgpu.py` (real Dawn WebGPU check)

@@ -414,6 +414,109 @@ try {
   await assert.rejects(call('check_interference', { buildId: 'slide', tolMm: -1 }), /tolMm/);
   console.log('  PASS  Custom tolerance applies to all sampled poses in both orders');
 
+  const quiet = { includeBlueprintPng: false };
+  const overlapping = slider(0);
+  delete overlapping.poses;
+  overlapping.checkInterference = true;
+  overlapping.parts[1].translate = [15, 0, 0];
+  await call('design', {
+    ...quiet, buildId: 'brief', spec: overlapping, goals: { ok: true, zeroInterference: true },
+  });
+  const waived = await call('patch_design', {
+    ...quiet, buildId: 'brief', newBuildId: 'waived', patch: {}, goals: { zeroInterference: false },
+  });
+  assert.equal(waived.review.status, 'READY');
+  assert.equal(waived.review.originalBrief.status, 'NEEDS_CHANGES');
+  assert.deepEqual(waived.diff.thresholdChanged, ['zeroInterference']);
+  assert.equal(waived.diff.goalChanges[0].kind, 'disabled');
+  assert.deepEqual(await call('inspect_build', { section: 'review', buildId: 'waived' }), waived.review);
+  const cleared = await call('patch_design', {
+    ...quiet, buildId: 'waived', newBuildId: 'cleared', patch: {}, replaceGoals: true, goals: {},
+  });
+  assert.deepEqual(cleared.review.goals, {});
+  assert.equal(cleared.review.briefRevision, 3);
+  assert.deepEqual(cleared.review.originalBrief.failedGoals, ['zeroInterference']);
+  const exported = await call('export_artifacts', {
+    buildId: 'cleared', outDir: tmp, name: 'cleared', json: true, shopMarkdown: true,
+  });
+  assert.equal(exported.review.originalBrief.status, 'NEEDS_CHANGES');
+  assert.match(read('README_SHOP.md'), /Original brief.*NEEDS_CHANGES/);
+  console.log('  PASS  Waivers and removed goals survive inspection and export');
+
+  const projectDir = resolve(tmp, 'pin-components');
+  const saveShoe = (width, maxCases) => call('save_component', { projectDir, maxCases, source: `
+    import { defineComponent } from 'blood-forge';
+    export default defineComponent({
+      id: 'fixture-shoe', version: '1.0.0', title: 'Fixture shoe',
+      params: { width: { type: 'length', default: ${width}, min: 104, max: 164 } },
+      build({ Solid }, { width }) {
+        return { parts: [Solid.box(width, 14, 170).withMeta({ name: 'plate' })], ports: {} };
+      },
+    });` });
+  const saveStock = params => call('save_preset', {
+    projectDir, preset: { id: 'stock-shoe', title: 'Stock', component: 'fixture-shoe', params },
+  });
+  assert.equal((await saveShoe(120, 1)).verified, false);
+  assert.equal((await saveShoe(120)).verified, true);
+  assert.equal((await saveStock({})).verified, true);
+  const shoeSpec = { kind: 'assembly', components: [{ use: 'stock-shoe', as: 'shoe' }] };
+  const original = await call('design', {
+    ...quiet, buildId: 'v1-shoe', projectDir, spec: shoeSpec, goals: { ok: true },
+  });
+  const shoe = original.components[0];
+  assert.equal(shoe.params.width, 120);
+  assert.deepEqual(shoe.sources.map(s => s.id), ['stock-shoe', 'fixture-shoe']);
+  for (const source of shoe.sources) {
+    assert.equal(source.scope, 'project');
+    assert.match(source.sha256, /^[0-9a-f]{64}$/);
+  }
+  assert.equal((await saveShoe(150)).verified, true);
+  const retitle = (buildId, newBuildId, componentMode) => call('patch_design', {
+    ...quiet, buildId, newBuildId, patch: { title: 'Title only' }, componentMode,
+  });
+  const fresh = await retitle('v1-shoe', 'fresh-shoe');
+  assert.equal(fresh.components[0].params.width, 150);
+  assert.match(fresh.warnings.join(' '), /fixture-shoe.*source changed/);
+  assert.equal(fresh.diff.componentChanges.length, 1);
+  assert.deepEqual(fresh.diff.componentChanges[0].before, shoe.sources[1]);
+  assert.deepEqual(fresh.diff.componentChanges[0].after, fresh.components[0].sources[1]);
+  assert.equal((await saveStock({ width: 140 })).verified, true);
+  const changedSearch = await call('optimize_design', {
+    buildId: 'v1-shoe', newBuildId: 'with-warning', goals: { zeroWarnings: true }, maxEvaluations: 1,
+  });
+  assert.equal(changedSearch.ok, false);
+  assert.equal(changedSearch.review.readyToShip, false);
+  assert.equal(changedSearch.componentChanges.length, 2);
+  assert.ok(changedSearch.constraintChecks.some(c => c.name === 'zeroWarnings' && !c.pass));
+  const pinned = await retitle('v1-shoe', 'pinned-shoe', 'pinned');
+  assert.deepEqual(pinned.components[0], shoe);
+  assert.equal(pinned.metrics.dimensionsMm, original.metrics.dimensionsMm);
+  assert.equal(pinned.diff.componentChanges, undefined);
+  const sameShoe = await call('optimize_design', { buildId: 'pinned-shoe', newBuildId: 'optimized-shoe', maxEvaluations: 1 });
+  assert.equal(sameShoe.report.components[0].params.width, 120);
+  const refresh = await retitle('optimized-shoe', 'v2-shoe', 'live');
+  assert.equal(refresh.components[0].params.width, 140);
+  assert.deepEqual(refresh.diff.componentChanges.map(c => c.kind), ['preset', 'component']);
+  const replay = await call('build_and_verify', {
+    ...quiet, prevBuildId: 'pinned-shoe', buildId: 'script-shoe',
+    code: `export async function build(f) { return f.design(${JSON.stringify(shoeSpec)}); }`,
+  });
+  assert.deepEqual(replay.components[0], shoe);
+  assert.ok(!JSON.stringify(replay).includes(projectDir));
+  console.log('  PASS  Live and pinned component and preset sources across patches, search and codemode');
+
+  const recovered = await call('optimize_design', {
+    code: `export async function build(f, { size = 10 }) {
+      if (size < 10) throw new Error('Support cannot fit this size');
+      return f.assembly('Support').add(f.Solid.box(size, 5, size)).verify('3d_print');
+    }`,
+    objective: 'volume', direction: 'max', search: { size: [7, 9, 11] }, maxEvaluations: 4,
+  });
+  assert.equal(recovered.bestParams.size, 11);
+  assert.equal(recovered.searchFailures.groups[0].count, 2);
+  assert.equal(recovered.searchFailures.groups[0].patch.size, 7);
+  console.log('  PASS  Optimizer returns repair examples with the best valid design');
+
   console.log('\nALL MCP server checks PASSED');
 } finally {
   await client.close();

@@ -32,6 +32,7 @@ import {
 } from '../sdk/index.mjs';
 import { withArtifactBatch } from './artifact-batch.mjs';
 import { preparePrintExport, writeSliceArtifacts } from './slice-artifacts.mjs';
+import { noteSourceChanges } from '../sdk/codemode.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
 import { formatVerifyFailures } from '../sdk/component_verify.mjs';
 
@@ -56,7 +57,7 @@ const CLI_VALUE_FLAGS = new Set([
   '--units', '--fraction-denom', '--pose', '--pose-a', '--pose-b',
   '--view', '--yaw', '--pitch', '--section-pct', '--section-y', '--explode', '--detail',
   '--layer-pct', '--layer-y', '--layer-index', '--nozzle', '--layer-height', '--print-speed',
-  '--bed-w', '--bed-d', '--eval', '--params', '--project-dir', '--scope', '--kind',
+  '--bed-w', '--bed-d', '--eval', '--params', '--project-dir', '--scope', '--kind', '--max-cases',
 ]);
 const CLI_ENUMS = {
   '--color-by': ['material', 'fea', 'overhang', 'mold_draft', 'part'],
@@ -139,6 +140,7 @@ function printUsage(subcmd = 'help') {
     '  search <query>                          [--scope all|project|global|builtin] [--kind all|component|preset] [--verified-only] [--project-dir DIR]',
     '  inspect <id|file>                       [--project-dir DIR]',
     '  verify <id|file>                        [--project-dir DIR]',
+    '  verify, save and import accept --max-cases N (default 30).',
     '  save <file.bf.mjs>                      [--global] [--draft] [--project-dir DIR]',
     '  import <file.part.json>                 [--global] [--draft] [--project-dir DIR]',
     '  build <id|file> [--params JSON] [--<paramName> <val> ...] [--goals <file.json|JSON>] [--out-dir DIR] [--out-name SLUG] [--packet] [--stl] [--3mf] [--glb] [--scene-manifest] [--svg] [--png] [--show-ports] [--dxf] [--units ...] [--fraction-denom ...] [--color-by ...] [--view ...] [--json] [--project-dir DIR]',
@@ -880,14 +882,15 @@ if (cmd === 'design') {
       if (!goalsObj && optGoals && typeof optGoals === 'object' && !Array.isArray(optGoals) && Object.keys(optGoals).length > 0) {
         goalsObj = optGoals;
       }
-      const opt = await forge.optimize(spec, goal, { sliceOpts, dxfOpts, bedOpts });
+      const opt = await forge.optimize(spec, goal, { sliceOpts, dxfOpts, bedOpts, previousReport: prevReport });
       res = opt.bestReport;
-      optMeta = { ok: opt.ok, objective: opt.objective, direction: opt.direction, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
+      optMeta = { ok: opt.ok, objective: opt.objective, direction: opt.direction, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, sweepStats: opt.sweepStats, searchBudget: opt.searchBudget, searchFailures: opt.searchFailures, score: opt.score, searchUsed: opt.searchUsed, explanation: opt.explanation, constraintChecks: opt.constraintChecks, topCandidates: opt.topCandidates, bestParams: opt.bestParams, changedParams: opt.changedParams, warnings: opt.warnings, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart };
     } else {
       res = forge.design(spec);
     }
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || spec.kind || 'design').replace(/[^a-z0-9_-]/gi, '_');
+    noteSourceChanges(res, prevReport);
     const summary = serializeReport(res);
     if (args.includes('--dxf') || args.includes('--packet')) {
       applyDxfClearancePrecheck(res, summary, dxfOpts);
@@ -1003,6 +1006,7 @@ if (cmd === 'run') {
     }
     const outDirFlag = flagVal('--out-dir');
     const slug = (flagVal('--out-name') || res.domain || 'model').replace(/[^a-z0-9_-]/gi, '_');
+    noteSourceChanges(res, prevReport);
     const summary = serializeReport(res);
     if (args.includes('--dxf') || args.includes('--packet')) {
       applyDxfClearancePrecheck(res, summary, dxfOpts);
@@ -1098,6 +1102,8 @@ if (cmd === 'lib') {
     const projectDirFlag = flagVal('--project-dir');
     const lib = createComponentLibrary(projectDirFlag ? { projectDir: resolve(projectDirFlag) } : {});
 
+    const maxCases = flagVal('--max-cases') == null ? undefined : Number(flagVal('--max-cases'));
+    if (maxCases !== undefined && (!Number.isInteger(maxCases) || maxCases < 1)) throw new Error('--max-cases must be a positive integer.');
     if (sub === 'list') {
       const items = lib.list({
         scope: flagVal('--scope') || 'all',
@@ -1157,7 +1163,7 @@ if (cmd === 'lib') {
       }
       const forge = await createForge();
       forge.components = lib.asRegistry();
-      const ver = lib.verify(forge, target);
+      const ver = lib.verify(forge, target, { maxCases });
       const out = ver.ok ? ver : { ...ver, formatted: formatVerifyFailures(ver) };
       console.log(JSON.stringify(out, null, 2));
       process.exit(ver.ok ? 0 : 1);
@@ -1183,6 +1189,7 @@ if (cmd === 'lib') {
       const saved = lib.saveComponent(forge, source, {
         scope: args.includes('--global') ? 'global' : 'project',
         draft: args.includes('--draft'),
+        verifyOpts: { maxCases },
       });
       console.log(JSON.stringify(saved, null, 2));
       process.exit(saved.ok && saved.saved ? 0 : 1);
@@ -1208,6 +1215,7 @@ if (cmd === 'lib') {
       const saved = lib.savePreset(forge, raw, {
         scope: args.includes('--global') ? 'global' : 'project',
         draft: args.includes('--draft'),
+        verifyOpts: { maxCases },
       });
       console.log(JSON.stringify(saved, null, 2));
       process.exit(saved.ok && saved.saved ? 0 : 1);
@@ -1246,6 +1254,7 @@ if (cmd === 'lib') {
       const res = built.report;
       const outDirFlag = flagVal('--out-dir');
       const slug = (flagVal('--out-name') || built.instance.id || res.domain || 'component').replace(/[^a-z0-9_-]/gi, '_');
+      noteSourceChanges(res, prevReport);
       const summary = serializeReport(res);
       summary.component = res.component || built.instance.toJSON();
       summary.componentMeta = {

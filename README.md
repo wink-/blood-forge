@@ -166,6 +166,22 @@ node bin/blood-forge.mjs design --spec part.json --goals '{"maxFilamentG":100}' 
 
 ### Iterating on a design
 
+Give each local MCP experiment a `newBuildId`. You can fork the same build twice to isolate a library change.
+
+```js
+// Both patches use the same spec. Only the second picks up edits to the library.
+const patch = { title: "Fit check" }
+await patch_design({ buildId: "v1", newBuildId: "frozen", componentMode: "pinned", patch })
+await patch_design({ buildId: "v1", newBuildId: "refreshed", componentMode: "live", patch })
+await diff_builds({ beforeId: "frozen", afterId: "refreshed" })
+```
+
+Live refresh is the default. Check `componentChanges` for changes in component and preset hashes or scope. Pins last for the cached build in this server process. Both modes allow new components and parameter edits.
+
+- A goal edit can make the active brief `READY`. Check `review.originalBrief.status` and `review.goalChanges` before calling it a repair. Use `replaceGoals: true` with the full desired goal set to drop inherited limits.
+- Try `blood-forge lib verify <id> --max-cases 6` for a quick check. Read `omittedCases` separately from `skippedCases`. A clean partial run has `ok: true` and `verified: false`. The SDK can resume it with `verifyComponent(forge, def, { resume: quick })`.
+- If a search stalls, check `searchFailures.groups` for a failing patch and message, then retry from the best build with a narrower grid. `searchBudget.omittedCandidates` counts grid entries outside the evaluation budget.
+
 - A native Node module can use the same component template as the MCP library. Import `{ defineComponent, Frame3D, Port }` from `'blood-forge/component'` or `'blood-forge'`.
 - Local MCP remembers the component directory for each cached build. Pass `projectDir` to `design` once. Subsequent `patch_design` and `optimize_design` calls inherit it through `buildId`, including when you save the result under a new ID. Supply a different `projectDir` to change libraries for that branch.
 - Check `check_interference.ok` for mechanisms. A strut outside its travel limits can have zero mesh collisions. With no pose selected, `strokeViolations` lists base violations, `poses[name].strokeViolations` lists pose violations, and `strokeViolationCount` totals both when present.
@@ -259,6 +275,7 @@ The usual `<slug>.slice.json` and `<slug>.layer.png` or `.layer.svg` files cover
 | `tests/test_pynite_upstream.mjs` | **10** real `JWock82/Pynite` textbook tests on `dist/blood_stiff.wasm` | **10/10 passed** |
 | `tests/test_diagnostics.mjs` | 51-code Diagnostic Catalog & `ForgeError` envelope (`npm run test:diagnostics`): catalog structure/domains, units/stiff/poly/builder/assembly diagnostics, NDS MDF/non-wood pocket-screw bans, review `blockerCodes`/`diagnosticCounts`, `diffReports` `diagnosticsAdded`/`diagnosticsResolved`, CLI, stdio/Worker/Cloud Run MCP payloads | **7/7 passed** |
 | `tests/test_phase4_contract2.mjs` | Phase 4 Contract 2 (`npm run test:phase4`): standalone `mahiong-100n-10in-gas-strut`, multi-component posed assembly (5 components, multi-SKU BOM, keep-outs excluded from GLB, posed GLB/manifest parity), non-component `planter` backward compatibility, 3-stage library lifecycle (flat DOF `offsetPct=50%` fuzz → CLI `lib build` → fresh composition + BOM), stdio MCP regressions (`nema23` `inspect_component`, `check_interference=0`, `build_component` → Contract 2 export), and bundled Worker MCP `export_inline` (`8` tools) | **6/6 passed** |
+| `tests/test_agent_iteration.mjs` | Brief revisions, resumed corner checks, quick saves and optimizer recovery. Local MCP, Worker and WebGPU suites also exercise iteration history. |
 | `tests/test_phase3_library.mjs` | Phase 3 starter components (`clevis-bracket`, `caster-wheel`, `nema-stepper` 17/23/34: watertight, linear RGB, keep-outs, `polyNest`, SF metrics, ports), corner-fuzz `verifyComponent` (6/6 built-ins pass `< 410 ms`, broken slider caught at `length=max`), layered local library (`project > global > builtin`, reject/draft/save/`sha256`/`portsSummary`/COTS preset BOM/declarative & codemode), CLI `blood-forge lib` e2e (`list`/`search`/`inspect`/`verify`/`save`/`import`/`build --packet --show-ports`), 15-tool stdio MCP loop, and 5-component showcase PNG (`86,545 B`) | **6/6 passed** |
 | `tests/test_phase2_components.mjs` | Phase 2 components (`defineComponent`, `definePreset`, `normalizeSourcing`, `computeHardwareBomRollup`, `defaultComponentRegistry`, `gas-strut`, `hydraulic-cylinder`, `mahiong-100n-10in-gas-strut` [`B0BQ6SY47F`]): fail-closed params/mixed fractions/dependent `max`/`describe()` JSON, 7 watertight gas-strut parts (`248/120/82/166 mm`, `100 N`, `packQty: 10`, `$18.99`), hydraulic cylinder `2"×12"`/`3"×18"` push/pull/buckling/pin SF + hose keep-outs, 1-port rigid mate (`< 1e-4 mm`), flip-top box w/ 2× `B0BQ6SY47F` (`0°→80°`, `sweepSteps: 8`, pack rollup `$18.99`, `README_SHOP.md`), dump bed w/ 2× hydraulic cylinders (`0°→45°` + `85°` over-stroke negative test), declarative `ports`/`{ use }`, blueprint `showPorts: true` SVG/PNG, `.3mf`/`.glb`+manifest/`README_SHOP.md` exports | **9/9 passed** |
 | `tests/test_phase1_geometry.mjs` | Phase 1 geometry (`poly=v105(29)`, `stiff=v101(13)`, `render=v102(16)`, `58` total exports, `0` imports, `207.7 KB` gz9): hydraulic S-bend w/ `bendRadius`, 90° mitered rect tube + closed torus (`genus=1`), helical coil + `twistDeg`, hollow round→square reducer (`genus=1`) + 45° square loft (`s=48..128` watertight, `s=0` convex antiprism `109,254.83 mm³`), `Frame3D`/`Workplane` (all faces, `±extrude`, drilled `genus=2`, `transformTo < 1e-6`), `Port` (`toJSON` round-trip), `mirror`/`linearPattern`/6-bolt `circularPattern` (`genus=7`)/`rotate:false`/CS winding, 5-part integration showcase (`.3mf`, `.glb` + manifest, 2× SSAA PNG) | **9/9 passed** |
@@ -343,7 +360,7 @@ blood lint crates/blood_render
 npm run blueprints
 npm run pack
 
-# Run all 36 Node suites, including the WASM budget and local MCP diagnostics checks
+# Run all 37 Node suites, including the WASM budget and local MCP diagnostics checks
 npm test
 
 # Real Dawn WebGPU headless verification (Playwright + Pillow)

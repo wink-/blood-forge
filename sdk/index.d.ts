@@ -625,7 +625,15 @@ export interface PresetDef {
   ): ComponentInstance;
 }
 
+export interface ComponentSource {
+  id: string;
+  kind: 'component' | 'preset';
+  scope: 'project' | 'global' | 'builtin' | 'file' | 'memory';
+  sha256: string | null;
+}
+
 export interface ComponentRegistry {
+  sourcesFor?(ref: string): ComponentSource[];
   registerComponent(def: ComponentDef): ComponentDef;
   registerPreset(preset: PresetDef): PresetDef;
   get(id: string): ComponentDef | PresetDef | undefined;
@@ -1901,6 +1909,7 @@ export interface GoalsFlipped {
   passed: string[];
   regressed: string[];
   stillFailing: string[];
+  thresholdChanged?: string[];
 }
 
 export type DiagnosticSeverity = 'input_error' | 'blocker' | 'warning' | 'info';
@@ -1948,7 +1957,28 @@ export interface ForgeErrorPayload {
   meta?: Record<string, unknown>;
 }
 
+export interface BriefChange {
+  name: string;
+  kind: 'added' | 'changed' | 'removed' | 'disabled';
+  before: unknown;
+  after: unknown;
+  unit?: string;
+}
+
 export interface BuildReview {
+  briefRevision: number;
+  thresholdChanged: string[];
+  goalChanges?: BriefChange[];
+  exemptions?: Record<string, unknown>;
+  originalBrief?: {
+    goals: BuildReview['goals'];
+    exemptions?: Record<string, unknown>;
+    changes: BriefChange[];
+    status: BuildReview['status'] | 'UNVERIFIED';
+    readyToShip: boolean;
+    failedGoals: string[];
+    reason?: string;
+  };
   readyToShip: boolean;
   status: 'READY' | 'NEEDS_CHANGES' | 'FAILED_BUILD';
   warningCount: number;
@@ -2035,6 +2065,14 @@ export interface ReportDiff {
     beforeWastePct: number | null; afterWastePct: number | null; deltaWastePct: number | null;
   } | null;
   sliceDelta: SliceDelta | null;
+  thresholdChanged: string[];
+  goalChanges?: BriefChange[];
+  componentChanges?: Array<{
+    as: string;
+    kind: 'component' | 'preset';
+    before: ComponentSource | null;
+    after: ComponentSource | null;
+  }>;
   goalsFlipped: GoalsFlipped | null;
   interferenceDelta: {
     beforeCount: number; afterCount: number; deltaCount: number;
@@ -2110,6 +2148,7 @@ export interface PrintOrientedSummary {
 }
 
 export interface AssemblyReport {
+  componentChanges?: ReportDiff['componentChanges'];
   ok: boolean;
   domain: string;
   title: string;
@@ -2153,8 +2192,9 @@ export interface AssemblyReport {
   sheetNest: SheetNestResult | null;
   bom: BomItem[];
   ports?: Record<string, PortJSON>;
-  components?: Array<Record<string, unknown>>;
-  component?: Record<string, unknown> | null;
+  components?: Array<Record<string, unknown> & { sources?: ComponentSource[] }>;
+  component?: (Record<string, unknown> & { sources?: ComponentSource[] }) | null;
+  exemptions?: Record<string, unknown>;
   hardwareBom?: HardwareBomRollup | null;
   poses?: Record<string, AssemblyPoseEntry>;
   poseSummary?: Record<string, AssemblyPoseSummary>;
@@ -2629,6 +2669,19 @@ export interface OptimizeResult {
   metAllConstraints: boolean;
   iterations: number;
   elapsedMs: number;
+  searchBudget: { limit: number; exhausted: boolean; omittedCandidates: number };
+  searchFailures?: {
+    count: number;
+    omitted: number;
+    groups: Array<{
+      code: string;
+      path: string;
+      count: number;
+      message: string;
+      patch?: Record<string, unknown>;
+      patchPreview?: string;
+    }>;
+  };
   sweepStats?: { usedWasmSweep: boolean; sweepEvaluated: number; fullBuilds: number; sweepMs: number };
   objective: string;
   direction: 'min' | 'max';
@@ -2823,7 +2876,7 @@ export interface Forge {
   components: ComponentRegistry;
   verifyComponent(
     compOrPreset: string | ComponentDef | PresetDef,
-    opts?: { registry?: ComponentRegistry; maxCases?: number; tolMm?: number; overrides?: Array<Record<string, unknown>> },
+    opts?: ComponentVerifyOptions,
   ): ComponentVerifyResult;
   computeHardwareBomRollup: typeof computeHardwareBomRollup;
   normalizeSourcing: typeof normalizeSourcing;
@@ -2889,7 +2942,7 @@ export interface Forge {
   patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
   specToCodemode(spec: DesignSpec): string;
   /** Goal-driven WASM constraint auto-solver. */
-  optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
+  optimize(target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { previousReport?: AssemblyReport | Record<string, unknown> | null; sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
   validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
   evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: GoalEvaluationOptions): GoalEvalResult;
   recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];
@@ -2916,7 +2969,7 @@ export const BUILDER_SCHEMAS: Forge['BUILDER_SCHEMAS'];
 export function buildDesign(forge: Forge, spec: DesignSpec): AssemblyReport;
 export function patchSpec(baseSpec: DesignSpec, patch: Record<string, unknown>): DesignSpec;
 export function specToCodemode(spec: DesignSpec): string;
-export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
+export function optimizeDesign(forge: Forge, target: DesignSpec | { code: string; baseParams?: Record<string, unknown> } | ((params: Record<string, unknown>) => Promise<AssemblyReport>), goalSpec?: OptimizeGoalSpec, evalOpts?: { previousReport?: AssemblyReport | Record<string, unknown> | null; sliceOpts?: Record<string, unknown>; dxfOpts?: Record<string, unknown>; bedOpts?: Record<string, unknown> }): Promise<OptimizeResult>;
 export function validateGoals(rawGoals: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] }): NonNullable<OptimizeGoalSpec['constraints']>;
 export function evaluateGoals(report: AssemblyReport | Record<string, unknown>, rawGoals?: OptimizeGoalSpec['constraints'] | { goals?: OptimizeGoalSpec['constraints']; constraints?: OptimizeGoalSpec['constraints'] } | null, opts?: GoalEvaluationOptions): GoalEvalResult;
 export function recommendViews(report: AssemblyReport | Record<string, unknown>): RecommendedView[];
@@ -3035,8 +3088,22 @@ export interface ComponentVerifyFailure {
   contained?: boolean;
 }
 
+export interface ComponentVerifyOptions {
+  registry?: ComponentRegistry;
+  maxCases?: number;
+  tolMm?: number;
+  overrides?: Array<Record<string, unknown>>;
+  /** Previous partial result from this forge and definition in the same process. */
+  resume?: ComponentVerifyResult;
+}
+
 export interface ComponentVerifyResult {
+  /** All executed cases passed. Check complete for coverage. */
   ok: boolean;
+  generatedCases: number;
+  omittedCases: number;
+  complete: boolean;
+  nextCase: number | null;
   verified: boolean;
   componentId: string | null;
   presetId: string | null;
@@ -3054,7 +3121,7 @@ export interface ComponentVerifyResult {
 export function verifyComponent(
   forge: Forge,
   compOrPreset: string | ComponentDef | PresetDef,
-  opts?: { registry?: ComponentRegistry; maxCases?: number; tolMm?: number; overrides?: Array<Record<string, unknown>> },
+  opts?: ComponentVerifyOptions,
 ): ComponentVerifyResult;
 
 export function formatVerifyFailures(result: ComponentVerifyResult | null | undefined): string;

@@ -277,6 +277,24 @@ assert.equal(encFastPatchJson.ok, true);
 assert.ok(encFastPatchJson.diff?.metricsDelta, 'patch_design with beforeReport must return diff');
 assert.ok(encFastPatchJson.diff?.sliceDelta, 'patch_design with sliced beforeReport must return sliceDelta');
 
+for (const goals of [undefined, {}]) {
+  const response = await rpc({
+    jsonrpc: '2.0', id: 2031, method: 'tools/call', params: {
+      name: 'patch_design', arguments: {
+        spec: encSpec, patch: {}, beforeReport: encReportSliced, goals, includeBlueprintPng: false,
+      },
+    },
+  });
+  const { review, diff } = JSON.parse(response.json.result.content[0].text);
+  assert.deepEqual(review.goals, goals ?? encReportSliced.review.goals);
+  if (goals) {
+    assert.deepEqual(review.originalBrief.goals, encReportSliced.review.goals);
+    assert.deepEqual(diff.goalChanges.map(c => c.kind), ['removed', 'removed']);
+  } else {
+    assert.deepEqual(diff.thresholdChanged, []);
+  }
+}
+
 const encOpt = await rpc({
   jsonrpc: '2.0',
   id: 204,
