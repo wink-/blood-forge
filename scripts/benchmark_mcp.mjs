@@ -35,10 +35,11 @@ function padLeft(str, width) {
   return s.length >= width ? s : ' '.repeat(width - s.length) + s;
 }
 
-class McpBenchClient {
-  constructor() {
+export class McpBenchClient {
+  constructor({ cwd = ROOT, env = process.env } = {}) {
     this.proc = spawn(process.execPath, [MCP_BIN], {
-      cwd: ROOT,
+      cwd,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.nextId = 1;

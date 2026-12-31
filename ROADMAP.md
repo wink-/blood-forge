@@ -2,6 +2,8 @@
 
 Tracks the evolution of `blood-forge` into a fully **Blood-forward**, zero-import WebAssembly (`wasm32`) + WebGPU physical-world CAD, structural FEA, DFM, slicing, fabrication, and rendering engine designed for autonomous AI agents.
 
+The [agent loop hardening proposal](benchmarks/agent-hardening/README.md) includes ten runnable cases for checking verdicts, exported files and component reuse while preserving custom designs and fast iteration.
+
 ---
 
 ## Item #1 — `blood_render.wasm` (Render, Compression, HUD & Zero-Copy GPU Packer)
