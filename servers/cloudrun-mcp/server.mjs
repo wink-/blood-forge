@@ -1,7 +1,8 @@
 // Zero-dependency Node 22/24 HTTP server for the full-power Google Cloud Run blood-forge MCP endpoint.
 // Runs the bundled zero-import Blood WASM kernels with high-res blueprint PNGs enabled and full optimization budgets.
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createHandler from './handler_bundle.mjs';
@@ -19,6 +20,16 @@ const polyWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_poly.w
 const stiffWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_stiff.wasm')));
 const renderWasm = new WebAssembly.Module(readFileSync(resolve(HERE, 'blood_render.wasm')));
 
+function loadStaticHtml(filename) {
+  const full = resolve(HERE, filename);
+  if (!existsSync(full)) return null;
+  const raw = readFileSync(full);
+  return { raw, gz: gzipSync(raw, { level: 9 }) };
+}
+
+const studioV2 = loadStaticHtml('studio_v2.html');
+const studioV1 = loadStaticHtml('studio_v1.html');
+
 const handler = createHandler({
   polyWasm,
   stiffWasm,
@@ -27,6 +38,23 @@ const handler = createHandler({
   defaultDetail: 'high',
   workerFreeTier: false,
 });
+
+function sendHtml(req, res, asset) {
+  const method = (req.method || 'GET').toUpperCase();
+  const wantsGz = String(req.headers['accept-encoding'] || '').includes('gzip');
+  const buf = wantsGz ? asset.gz : asset.raw;
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'public, max-age=300',
+    Vary: 'Accept-Encoding',
+    'Content-Length': buf.byteLength,
+    ...CORS_HEADERS,
+  };
+  if (wantsGz) headers['Content-Encoding'] = 'gzip';
+  res.writeHead(200, headers);
+  if (method === 'HEAD') res.end();
+  else res.end(buf);
+}
 
 function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
@@ -108,6 +136,16 @@ const server = http.createServer(async (req, res) => {
 
     const host = req.headers.host || `127.0.0.1:${server.address()?.port || 8080}`;
     const url = new URL(req.url || '/', `http://${host}`);
+    if (method === 'GET' || method === 'HEAD') {
+      if ((url.pathname === '/studio-v2' || url.pathname === '/studio-v2/') && studioV2) {
+        sendHtml(req, res, studioV2);
+        return;
+      }
+      if ((url.pathname === '/studio' || url.pathname === '/studio/') && studioV1) {
+        sendHtml(req, res, studioV1);
+        return;
+      }
+    }
     const init = {
       method,
       headers: toWebHeaders(req.headers),

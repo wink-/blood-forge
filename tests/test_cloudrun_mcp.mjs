@@ -202,12 +202,21 @@ try {
   const getMcp = await fetch(`${baseUrl}/mcp`);
   assert.equal(getMcp.status, 405);
 
+  const sv2Res = await fetch(`${baseUrl}/studio-v2`);
+  assert.equal(sv2Res.status, 200);
+  assert.ok((sv2Res.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /studio-v2');
+  const sv2Html = await sv2Res.text();
+  assert.ok(sv2Html.includes('<title>Dog Feeding Station — Blood Forge Studio v2</title>'), 'Expected Studio v2 title');
+  const sv1Res = await fetch(`${baseUrl}/studio`);
+  assert.equal(sv1Res.status, 200);
+  assert.ok((sv1Res.headers.get('content-type') || '').includes('text/html'), 'Expected text/html on /studio');
+
   const bigRes = await rpc(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', pad: 'x'.repeat(530000) }));
   assert.equal(bigRes.status, 413);
   const badJson = await rpc('{broken');
   assert.equal(badJson.status, 400);
   assert.equal(badJson.json?.error?.code, -32700);
-  console.log('  PASS  /health, /, OPTIONS, DELETE, GET 405, >512 KB 413, malformed JSON');
+  console.log('  PASS  /health, /, /studio-v2, /studio, OPTIONS, DELETE, GET 405, >512 KB 413, malformed JSON');
 
   // initialize + tools/list
   const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
