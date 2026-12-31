@@ -12,10 +12,7 @@ import { renderCutListSVG } from '../sdk/cut_list.mjs';
 import { renderSheetNestSVG } from '../sdk/sheet_nest.mjs';
 
 const IN = 25.4;
-const T = 0.75 * IN;       // 3/4" actual solid wood (19.05 mm)
-const PLY = 0.25 * IN;     // 1/4" nominal plywood (6.35 mm)
-const PAN_T = 0.5 * IN;    // 1/2" raised panel stock (12.7 mm)
-const GAP = 0.2;           // 0.2 mm physical clearance so BVH sees zero touching/overlap
+const GAP = 0.2;           // 0.2 mm physical clearance in 3D solids so BVH sees zero touching/overlap
 
 export const SPECIES_PRESETS = Object.freeze({
   spf_pine: {
@@ -94,13 +91,16 @@ export const meta = {
   title: 'Dog Feeding Station',
   shortTitle: 'Dog Feeder',
   subtitle: 'Frame-and-Panel Cabinet · Pocket-Hole Joinery · Removable Top & Storage',
-  customizeIntro: 'Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.',
+  customizeIntro: 'Type exact fractions down to 1/32" (e.g. 10 3/32", 23/32", 18 mm) or drag sliders to re-solve the Blood WASM geometry, NDS pocket-screw check, cut-lists & 1:1 bowl template live.',
   domain: 'furniture',
   defaultMode: 'pbr',
   defaults: {
     bowlDiaIn: 10,
     bowlLipIn: 0.375,
     heightIn: 15.5,
+    solidThickIn: 0.75,
+    plyThickIn: 0.25,
+    panelThickIn: 0.5,
     includeDoors: true,
     woodSpecies: 'spf_pine',
     units: 'in_frac',
@@ -111,9 +111,42 @@ export const meta = {
     { key: 'heightIn', label: 'Station Height (in)', min: 8, max: 20, step: 0.5 },
   ],
   controls: [
-    { key: 'bowlDiaIn', type: 'range', label: 'Bowl Outer Rim', min: 6, max: 12, step: 0.25, suffix: '"' },
-    { key: 'bowlLipIn', type: 'range', label: 'Bowl Rim Lip Width', min: 0.25, max: 0.625, step: 0.0625, suffix: '"' },
-    { key: 'heightIn', type: 'range', label: 'Station Height', min: 8, max: 20, step: 0.5, suffix: '"' },
+    { key: 'bowlDiaIn', type: 'length', label: 'Bowl Outer Rim', min: 6, max: 12, step: 0.25, suffix: '"' },
+    { key: 'bowlLipIn', type: 'length', label: 'Bowl Rim Lip Width', min: 0.25, max: 0.625, step: 0.0625, suffix: '"' },
+    { key: 'heightIn', type: 'length', label: 'Station Height', min: 8, max: 20, step: 0.5, suffix: '"' },
+    {
+      key: 'solidThickIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual 1× Lumber Thickness',
+      min: 0.5,
+      max: 1.0,
+      step: 0.0625,
+      suffix: '"',
+      presets: ['11/16"', '3/4"', '13/16"', '19 mm'],
+    },
+    {
+      key: 'plyThickIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual 1/4" Ply Thickness',
+      min: 0.125,
+      max: 0.5,
+      step: 0.03125,
+      suffix: '"',
+      presets: ['3/16"', '7/32"', '1/4"', '6 mm'],
+    },
+    {
+      key: 'panelThickIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual Raised Panel Thickness',
+      min: 0.375,
+      max: 0.75,
+      step: 0.0625,
+      suffix: '"',
+      presets: ['7/16"', '1/2"', '12 mm'],
+    },
     { key: 'includeDoors', type: 'checkbox', label: 'Hinged Storage Doors', noteKey: 'includeDoors' },
     {
       key: 'woodSpecies',
@@ -136,8 +169,8 @@ export const meta = {
 
 function fmtMm(mm, units = 'in_frac') {
   if (units === 'mm') return `${mm.toFixed(1)} mm`;
-  if (units === 'both') return `${formatInchesFrac(mm, 16)} (${mm.toFixed(1)} mm)`;
-  return formatInchesFrac(mm, 16);
+  if (units === 'both') return `${formatInchesFrac(mm, 32)} (${mm.toFixed(1)} mm)`;
+  return formatInchesFrac(mm, 32);
 }
 
 function fmtDims3(tMm, wMm, lMm, units = 'in_frac') {
@@ -347,6 +380,13 @@ export async function build(forge, rawParams = {}) {
   const bowlDiaIn = Math.max(6, Math.min(12, Number(p.bowlDiaIn) || 10));
   const bowlLipIn = Math.max(0.25, Math.min(0.625, Number(p.bowlLipIn) || 0.375));
   const heightIn = Math.max(8, Math.min(20, Number(p.heightIn) || 15.5));
+  const solidThickIn = Math.max(0.5, Math.min(1.0, Number(p.solidThickIn) || 0.75));
+  const plyThickIn = Math.max(0.125, Math.min(0.5, Number(p.plyThickIn) || 0.25));
+  const panelThickIn = Math.max(0.375, Math.min(0.75, Number(p.panelThickIn) || 0.5));
+  const T = solidThickIn * IN;
+  const PLY = plyThickIn * IN;
+  const PAN_T = Math.min(T - 2.0, panelThickIn * IN);
+  const actualPanelIn = PAN_T / IN;
   const speciesKey = SPECIES_PRESETS[p.woodSpecies] ? p.woodSpecies : 'spf_pine';
   const sp = SPECIES_PRESETS[speciesKey];
   const units = ['in_frac', 'mm', 'both'].includes(p.units) ? p.units : 'in_frac';
@@ -361,7 +401,7 @@ export async function build(forge, rawParams = {}) {
   const bowlGap_in = (topL_in - 2 * cutoutDiaIn) / 3;
   const caseW_in = topL_in - 1.0;
   const caseD_in = topD_in - 1.0;
-  const caseH_in = heightIn - 0.75;
+  const caseH_in = heightIn - solidThickIn;
 
   const bowlDia = bowlDiaIn * IN;
   const bowlLip = bowlLipIn * IN;
@@ -378,7 +418,8 @@ export async function build(forge, rawParams = {}) {
 
   const frameWoodMat = { material: sp.shortLabel, roughness: 0.72, metalness: 0.0 };
   const panelWoodMat = { material: `${sp.shortLabel} (Panel)`, roughness: 0.70, metalness: 0.0 };
-  const plyMat = { material: '1/4" Plywood', roughness: 0.80, metalness: 0.0 };
+  const plyLabel = `${fmtMm(PLY, units)} Plywood`;
+  const plyMat = { material: plyLabel, roughness: 0.80, metalness: 0.0 };
   const brassMat = { material: 'Brass Hardware', color: [0.78, 0.59, 0.24], roughness: 0.28, metalness: 0.88 };
   const steelMat = { material: 'Stainless Steel', color: [0.78, 0.81, 0.84], roughness: 0.22, metalness: 0.92 };
 
@@ -498,8 +539,8 @@ export async function build(forge, rawParams = {}) {
   let doorW = 0;
   let doorH = 0;
   let doorZ = halfD + GAP + T * 0.5;
-  let doorY0 = moldH + 3.2;
-  let doorY1 = caseH - 3.2;
+  let doorY0 = moldH + (1 / 8) * IN;
+  let doorY1 = caseH - (1 / 8) * IN;
   const doorGap = (3 / 32) * IN; // 2.38 mm Minwax Step 34 spacer!
 
   if (hasDoors) {
@@ -682,7 +723,7 @@ export async function build(forge, rawParams = {}) {
       type: 'pocket_screw',
       fastener: sp.screwKey,
       count: hasDoors ? 1 : 2,
-      embedMm: 16,
+      embedMm: Math.max(10, Math.min(20, T - 3)),
       woodMat: sp.catalogKey,
     },
     {
@@ -693,78 +734,28 @@ export async function build(forge, rawParams = {}) {
       type: 'pocket_screw',
       fastener: sp.screwKey,
       count: 2,
-      embedMm: 16,
+      embedMm: Math.max(10, Math.min(20, T - 3)),
       woodMat: sp.catalogKey,
     },
   ]);
 
-  // ── 11. REAL 1D LUMBER CUT-LIST (grouped by stock width) & 2D SHEET NEST ──
-  const lumberCuts = [
-    { label: '[A] Top Panel', length: Math.round(topL), section: '1x10', qty: 1 },
-    { label: '[A] Top Glue-Up Strip', length: Math.round(topL), section: '1x6', qty: 1 },
-    { label: '[F] Front Stiles', length: Math.round(caseH), section: '1x6', qty: 2 },
-    { label: '[G] Front Bottom Rail', length: Math.round(frontRailLen), section: '1x6', qty: 1 },
-    { label: '[H] Front Top Rail', length: Math.round(frontRailLen), section: '1x6', qty: 1 },
-    { label: '[B] Side Front Stiles', length: Math.round(caseH), section: '1x6', qty: 2 },
-    { label: '[C] Side Back Stiles', length: Math.round(caseH), section: '1x6', qty: 2 },
-    { label: '[D] Side Bottom Rails', length: Math.round(sideRailLen), section: '1x6', qty: 2 },
-    { label: '[E] Side Top Rails', length: Math.round(sideRailLen), section: '1x6', qty: 2 },
-    { label: '[I] Side Raised Panels', length: Math.round(sidePanelH), section: '1x10', qty: 2 },
-    { label: '[J] Back Rails', length: Math.round(backRailLen), section: '1x6', qty: 2 },
-    { label: '[P] Front Base Molding', length: Math.round(caseW + 2 * T + 2 * GAP), section: '1x4', qty: 1 },
-    { label: '[P] Side Base Molding', length: Math.round(caseD + T + GAP), section: '1x4', qty: 2 },
-  ];
-  if (hasDoors) {
-    const dRailLen = doorW - 2 * Math.min(1.5 * IN, doorW * 0.26) - 2 * GAP;
-    const dPanH = doorH - 2 * Math.min(1.5 * IN, doorH * 0.22) - 2 * GAP;
-    lumberCuts.push(
-      { label: '[L] Door Stiles', length: Math.round(doorH), section: '1x4', qty: 4 },
-      { label: '[M] Door Rails', length: Math.round(dRailLen), section: '1x4', qty: 4 },
-      { label: '[N] Door Panels', length: Math.round(dPanH), section: '1x10', qty: 2 },
-    );
-  }
-  const cutsBySecRaw = {};
-  const expandedCuts = [];
-  for (const c of lumberCuts) {
-    if (!cutsBySecRaw[c.section]) cutsBySecRaw[c.section] = [];
-    for (let i = 0; i < c.qty; i++) {
-      const item = { label: c.label, length: c.length, section: c.section, miterStart: 0, miterEnd: 0 };
-      cutsBySecRaw[c.section].push(item);
-      expandedCuts.push(item);
-    }
-  }
-  const cutListsBySection = {};
-  for (const [sec, items] of Object.entries(cutsBySecRaw)) {
-    cutListsBySection[sec] = optimizeCutList(items, 2438.4, 3.175, { endTrim: 25.4 });
-  }
-  const cutList = optimizeCutList(expandedCuts, 2438.4, 3.175, { endTrim: 25.4 });
-  const cutListSvg = renderCutListSVG({ cutListsBySection }, {
-    title: `Dog Feeding Station — 8 ft ${sp.shortLabel} Cut-List (1" end trim)`,
-    units,
-    fractionDenom: 16,
-    theme: 'dark',
-  });
-
-  const sheetParts = [
-    { name: '[O] Cabinet Back (1/4" Ply)', width: Math.round(backRailLen), height: Math.round(caseH), qty: 1 },
-    { name: '[K] Cabinet Bottom (1/4" Ply)', width: Math.round(backRailLen), height: Math.round(kDepth), qty: 1 },
-  ];
-  const sheetNest = nestSheets(sheetParts, 1219.2, 1219.2, 3.175);
-  const sheetNestSvg = renderSheetNestSVG(sheetNest, {
-    title: '1/4" Plywood Half-Sheet Nest (4\' × 4\')',
-    units,
-    fractionDenom: 16,
-    theme: 'dark',
-  });
-
-  const templateSvg = buildTemplateSvg({ bowlDiaMm: bowlDia, cutoutDiaMm: cutoutDia, units, hasDoors });
-
-  // ── 12. PART DIRECTORY (A..P + Hardware/Bowls) ──
+  // ── 11. EXACT NOMINAL SHOP CUT LENGTHS & MASTER PART DIRECTORY ──
+  // 3D solids use GAP=0.2mm for zero-touch BVH checks; cut lists use exact shop dimensions with zero rounding.
   const overallH = topY + T;
-  const dRailLenDisp = hasDoors ? (doorW - 2 * Math.min(1.5 * IN, doorW * 0.26) - 2 * GAP) : 0;
+  const frontRailCutLen = caseW - 2 * fStileW;
+  const sideRailCutLen = (caseD - T) - bStileW - cStileW;
+  const backRailCutLen = caseW - 2 * T;
+  const sidePanelCutH = caseH - gRailH - hRailH;
+  const kDepthCut = caseD - 2 * T - PLY;
+  const moldFrontCutLen = caseW + 2 * T;
+  const moldSideCutLen = caseD + T;
   const dStileWDisp = hasDoors ? Math.min(1.5 * IN, doorW * 0.26) : 0;
   const dRailHDisp = hasDoors ? Math.min(1.5 * IN, doorH * 0.22) : 0;
-  const dPanHDisp = hasDoors ? (doorH - 2 * dRailHDisp - 2 * GAP) : 0;
+  const dRailCutLen = hasDoors ? (doorW - 2 * dStileWDisp) : 0;
+  const dPanCutH = hasDoors ? (doorH - 2 * dRailHDisp) : 0;
+  const tDisp = fmtMm(T, units);
+  const plyDisp = fmtMm(PLY, units);
+  const panDisp = fmtMm(PAN_T, units);
 
   const partDirectory = {
     A: {
@@ -772,32 +763,37 @@ export async function build(forge, rawParams = {}) {
       dimsMm: { t: T, w: topD, l: topL }, dimsLabel: fmtDims3(T, topD, topL, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'removable',
       solidNames: ['A_top'], stockSourceId: 'stk_1x10', cutLabels: ['[A] Top Panel', '[A] Top Glue-Up Strip'],
-      notes: `Cut two Ø ${fmtMm(cutoutDia, units)} holes centered ${fmtMm(bowlCenterX * 2, units)} apart.`,
+      stripsPerPart: 2,
+      physicalSpec: {
+        cutoutDiaMm: Math.round(cutoutDia * 100),
+        bowlSpacingMm: Math.round(bowlCenterX * 200),
+      },
+      notes: `Edge-glue 1×10 + 1×6 strips to ${fmtMm(topD, units)} wide; cut two Ø ${fmtMm(cutoutDia, units)} holes centered ${fmtMm(bowlCenterX * 2, units)} apart.`,
     },
     B: {
       key: 'B', name: 'Side Stiles — Front', group: 'Sides', qty: 2,
       dimsMm: { t: T, w: bStileW, l: caseH }, dimsLabel: fmtDims3(T, bStileW, caseH, units),
       material: sp.shortLabel, grainAxis: 'y', jointFixity: 'glued',
       solidNames: ['B_L', 'B_R'], stockSourceId: 'stk_1x6', cutLabels: ['[B] Side Front Stiles'],
-      notes: '1/4" groove on inside edge for raised panel.',
+      notes: `${plyDisp} groove on inside edge for raised panel.`,
     },
     C: {
       key: 'C', name: 'Side Stiles — Back', group: 'Sides', qty: 2,
       dimsMm: { t: T, w: cStileW, l: caseH }, dimsLabel: fmtDims3(T, cStileW, caseH, units),
       material: sp.shortLabel, grainAxis: 'y', jointFixity: 'glued',
       solidNames: ['C_L', 'C_R'], stockSourceId: 'stk_1x6', cutLabels: ['[C] Side Back Stiles'],
-      notes: 'Back inside edge receives 1/4" × 3/8" rabbet for cabinet back [O].',
+      notes: `Back inside edge receives ${plyDisp} × 3/8" rabbet for cabinet back [O].`,
     },
     D: {
       key: 'D', name: 'Side Rails — Bottom', group: 'Sides', qty: 2,
-      dimsMm: { t: T, w: gRailH, l: sideRailLen }, dimsLabel: fmtDims3(T, gRailH, sideRailLen, units),
+      dimsMm: { t: T, w: gRailH, l: sideRailCutLen }, dimsLabel: fmtDims3(T, gRailH, sideRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'z', jointFixity: 'glued',
       solidNames: ['D_L', 'D_R'], stockSourceId: 'stk_1x6', cutLabels: ['[D] Side Bottom Rails'],
       notes: 'Tongue on both ends mates into stiles [B]/[C].',
     },
     E: {
       key: 'E', name: 'Side Rails — Top', group: 'Sides', qty: 2,
-      dimsMm: { t: T, w: hRailH, l: sideRailLen }, dimsLabel: fmtDims3(T, hRailH, sideRailLen, units),
+      dimsMm: { t: T, w: hRailH, l: sideRailCutLen }, dimsLabel: fmtDims3(T, hRailH, sideRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'z', jointFixity: 'glued',
       solidNames: ['E_L', 'E_R'], stockSourceId: 'stk_1x6', cutLabels: ['[E] Side Top Rails'],
       notes: 'Saw kerf 7/16" from top inner edge accepts tabletop fasteners.',
@@ -811,52 +807,62 @@ export async function build(forge, rawParams = {}) {
     },
     G: {
       key: 'G', name: 'Front Rail — Bottom', group: 'Carcase', qty: 1,
-      dimsMm: { t: T, w: gRailH, l: frontRailLen }, dimsLabel: fmtDims3(T, gRailH, frontRailLen, units),
+      dimsMm: { t: T, w: gRailH, l: frontRailCutLen }, dimsLabel: fmtDims3(T, gRailH, frontRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'pocket_screw',
       solidNames: ['G_front_bot'], stockSourceId: 'stk_1x6', cutLabels: ['[G] Front Bottom Rail'],
       notes: `2 pocket holes per end (${sp.screwLabel}). Hide bores on inside face!`,
     },
     H: {
       key: 'H', name: 'Front Rail — Top', group: 'Carcase', qty: 1,
-      dimsMm: { t: T, w: hRailH, l: frontRailLen }, dimsLabel: fmtDims3(T, hRailH, frontRailLen, units),
+      dimsMm: { t: T, w: hRailH, l: frontRailCutLen }, dimsLabel: fmtDims3(T, hRailH, frontRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'pocket_screw',
       solidNames: ['H_front_top'], stockSourceId: 'stk_1x6', cutLabels: ['[H] Front Top Rail'],
+      physicalSpec: { pocketHoleCount: hasDoors ? 1 : 2 },
       notes: `${hasDoors ? '1' : '2'} pocket hole(s) per end on hidden inside face.`,
     },
     I: {
       key: 'I', name: 'Side Raised Panels', group: 'Sides', qty: 2,
-      dimsMm: { t: PAN_T, w: sideRailLen, l: sidePanelH }, dimsLabel: fmtDims3(PAN_T, sideRailLen, sidePanelH, units),
+      dimsMm: { t: PAN_T, w: sideRailCutLen, l: sidePanelCutH }, dimsLabel: fmtDims3(PAN_T, sideRailCutLen, sidePanelCutH, units),
       material: sp.shortLabel, grainAxis: 'y', jointFixity: 'floating',
       solidNames: ['I_L', 'I_R'], stockSourceId: 'stk_1x10', cutLabels: ['[I] Side Raised Panels'],
-      notes: 'DO NOT GLUE — floats 1/16" loose inside frame grooves for seasonal movement.',
+      notes: `DO NOT GLUE — ${panDisp} thick panel floats 1/16" loose inside frame grooves for seasonal movement.`,
     },
     J: {
       key: 'J', name: 'Back Rails (Upper & Lower)', group: 'Carcase', qty: 2,
-      dimsMm: { t: T, w: jRailH, l: backRailLen }, dimsLabel: fmtDims3(T, jRailH, backRailLen, units),
+      dimsMm: { t: T, w: jRailH, l: backRailCutLen }, dimsLabel: fmtDims3(T, jRailH, backRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'pocket_screw',
       solidNames: ['J_bot', 'J_top'], stockSourceId: 'stk_1x6', cutLabels: ['[J] Back Rails'],
       notes: 'Measure between glued side frames before final cut; 2 pocket holes per end.',
     },
     K: {
       key: 'K', name: 'Cabinet Bottom', group: 'Carcase', qty: 1,
-      dimsMm: { t: PLY, w: kDepth, l: backRailLen }, dimsLabel: fmtDims3(PLY, kDepth, backRailLen, units),
-      material: '1/4" Plywood', grainAxis: 'x', jointFixity: 'glued',
-      solidNames: ['K_bottom'], stockSourceId: 'stk_ply', cutLabels: ['[K] Cabinet Bottom (1/4" Ply)'],
+      dimsMm: { t: PLY, w: kDepthCut, l: backRailCutLen }, dimsLabel: fmtDims3(PLY, kDepthCut, backRailCutLen, units),
+      material: plyLabel, materialSpec: 'plywood', grainAxis: 'x', jointFixity: 'glued',
+      solidNames: ['K_bottom'], stockSourceId: 'stk_ply', cutLabels: ['[K] Cabinet Bottom'],
       notes: 'Cut square to actual inside dimensions after carcase cure.',
     },
     O: {
       key: 'O', name: 'Cabinet Back', group: 'Carcase', qty: 1,
-      dimsMm: { t: PLY, w: caseH, l: backRailLen }, dimsLabel: fmtDims3(PLY, caseH, backRailLen, units),
-      material: '1/4" Plywood', grainAxis: 'y', jointFixity: 'fastened',
-      solidNames: ['O_back'], stockSourceId: 'stk_ply', cutLabels: ['[O] Cabinet Back (1/4" Ply)'],
+      dimsMm: { t: PLY, w: caseH, l: backRailCutLen }, dimsLabel: fmtDims3(PLY, caseH, backRailCutLen, units),
+      material: plyLabel, materialSpec: 'plywood', grainAxis: 'y', jointFixity: 'fastened',
+      solidNames: ['O_back'], stockSourceId: 'stk_ply', cutLabels: ['[O] Cabinet Back'],
       notes: 'Sits flush in back rabbet; helps lock cabinet dead square.',
     },
-    P: {
-      key: 'P', name: 'Arched Base Molding', group: 'Base & Top', qty: 3,
-      dimsMm: { t: T, w: moldH, l: caseW + 2 * T }, dimsLabel: fmtDims3(T, moldH, caseW + 2 * T, units),
+    PF: {
+      key: 'PF', name: 'Arched Base Molding — Front', group: 'Base & Top', qty: 1,
+      dimsMm: { t: T, w: moldH, l: moldFrontCutLen }, dimsLabel: fmtDims3(T, moldH, moldFrontCutLen, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'fastened',
-      solidNames: ['P_front', 'P_left', 'P_right'], stockSourceId: 'stk_1x4', cutLabels: ['[P] Front Base Molding', '[P] Side Base Molding'],
-      notes: `45° front corner miters; ${fmtMm(archRise, units)} bottom arch curve; fasten from INSIDE with screws.`,
+      solidNames: ['P_front'], stockSourceId: 'stk_1x4', cutLabels: ['[PF] Front Base Molding'],
+      physicalSpec: { archRiseMm: Math.round(archRise * 100), miterDeg: 45 },
+      notes: `45° miter BOTH ends (long-to-long ${fmtMm(moldFrontCutLen, units)}); ${fmtMm(archRise, units)} bottom arch curve; fasten from INSIDE.`,
+    },
+    PS: {
+      key: 'PS', name: 'Arched Base Molding — Sides', group: 'Base & Top', qty: 2,
+      dimsMm: { t: T, w: moldH, l: moldSideCutLen }, dimsLabel: fmtDims3(T, moldH, moldSideCutLen, units),
+      material: sp.shortLabel, grainAxis: 'z', jointFixity: 'fastened',
+      solidNames: ['P_left', 'P_right'], stockSourceId: 'stk_1x4', cutLabels: ['[PS] Side Base Molding'],
+      physicalSpec: { archRiseMm: Math.round(archRise * 100), miterDeg: 45 },
+      notes: `45° front miter, square rear cut (long point ${fmtMm(moldSideCutLen, units)}); ${fmtMm(archRise, units)} bottom arch curve; fasten from INSIDE.`,
     },
     TT: {
       key: 'TT', name: 'Tabletop Fasteners (Z-Clips)', group: 'Hardware', qty: 4,
@@ -870,6 +876,7 @@ export async function build(forge, rawParams = {}) {
       dimsMm: { t: bowlDepth, w: bowlDia, l: bowlDia }, dimsLabel: `Ø ${fmtMm(bowlDia, units)} × ${fmtMm(bowlDepth, units)} deep`,
       material: 'Stainless Steel', grainAxis: 'none', jointFixity: 'removable',
       solidNames: ['BOWL_L', 'BOWL_R'], stockSourceId: 'cots_bowls', cutLabels: [],
+      physicalSpec: { bowlDiaMm: Math.round(bowlDia * 100), bowlLipMm: Math.round(bowlLip * 100) },
       notes: 'Measure real rim outer dia and lip width BEFORE cutting top holes.',
     },
   };
@@ -884,17 +891,17 @@ export async function build(forge, rawParams = {}) {
     };
     partDirectory.M = {
       key: 'M', name: 'Door Rails (w/ Cove Pull)', group: 'Doors', qty: 4,
-      dimsMm: { t: T, w: dRailHDisp, l: dRailLenDisp }, dimsLabel: fmtDims3(T, dRailHDisp, dRailLenDisp, units),
+      dimsMm: { t: T, w: dRailHDisp, l: dRailCutLen }, dimsLabel: fmtDims3(T, dRailHDisp, dRailCutLen, units),
       material: sp.shortLabel, grainAxis: 'x', jointFixity: 'glued',
       solidNames: ['M_L_bot', 'M_L_top', 'M_R_bot', 'M_R_top'], stockSourceId: 'stk_1x4', cutLabels: ['[M] Door Rails'],
       notes: 'Rout 2" long × 5/16" deep 3/8" cove on top inside corner for finger pull.',
     };
     partDirectory.N = {
       key: 'N', name: 'Door Raised Panels', group: 'Doors', qty: 2,
-      dimsMm: { t: PAN_T, w: dRailLenDisp, l: dPanHDisp }, dimsLabel: fmtDims3(PAN_T, dRailLenDisp, dPanHDisp, units),
+      dimsMm: { t: PAN_T, w: dRailCutLen, l: dPanCutH }, dimsLabel: fmtDims3(PAN_T, dRailCutLen, dPanCutH, units),
       material: sp.shortLabel, grainAxis: 'y', jointFixity: 'floating',
       solidNames: ['N_L', 'N_R'], stockSourceId: 'stk_1x10', cutLabels: ['[N] Door Panels'],
-      notes: 'Pre-finish before assembly; float loose inside grooves.',
+      notes: `${panDisp} thick; pre-finish before assembly; float loose inside grooves.`,
     };
     partDirectory.HG = {
       key: 'HG', name: 'Butt Hinges (1/4" Overlay)', group: 'Hardware', qty: 4,
@@ -904,6 +911,67 @@ export async function build(forge, rawParams = {}) {
       notes: 'Drive 1 screw per hinge first until 3/32" center gap looks dead even.',
     };
   }
+
+  // ── 12. 1D LUMBER CUT-LIST & 2D SHEET NEST (derived 1:1 from partDirectory, zero rounding!) ──
+  const lumberCuts = [
+    { label: '[A] Top Panel', length: partDirectory.A.dimsMm.l, section: '1x10', qty: partDirectory.A.qty },
+    { label: '[A] Top Glue-Up Strip', length: partDirectory.A.dimsMm.l, section: '1x6', qty: partDirectory.A.qty },
+    { label: '[F] Front Stiles', length: partDirectory.F.dimsMm.l, section: '1x6', qty: partDirectory.F.qty },
+    { label: '[G] Front Bottom Rail', length: partDirectory.G.dimsMm.l, section: '1x6', qty: partDirectory.G.qty },
+    { label: '[H] Front Top Rail', length: partDirectory.H.dimsMm.l, section: '1x6', qty: partDirectory.H.qty },
+    { label: '[B] Side Front Stiles', length: partDirectory.B.dimsMm.l, section: '1x6', qty: partDirectory.B.qty },
+    { label: '[C] Side Back Stiles', length: partDirectory.C.dimsMm.l, section: '1x6', qty: partDirectory.C.qty },
+    { label: '[D] Side Bottom Rails', length: partDirectory.D.dimsMm.l, section: '1x6', qty: partDirectory.D.qty },
+    { label: '[E] Side Top Rails', length: partDirectory.E.dimsMm.l, section: '1x6', qty: partDirectory.E.qty },
+    { label: '[I] Side Raised Panels', length: partDirectory.I.dimsMm.l, section: '1x10', qty: partDirectory.I.qty },
+    { label: '[J] Back Rails', length: partDirectory.J.dimsMm.l, section: '1x6', qty: partDirectory.J.qty },
+    { label: '[PF] Front Base Molding', length: partDirectory.PF.dimsMm.l, section: '1x4', qty: partDirectory.PF.qty },
+    { label: '[PS] Side Base Molding', length: partDirectory.PS.dimsMm.l, section: '1x4', qty: partDirectory.PS.qty },
+  ];
+  if (hasDoors) {
+    lumberCuts.push(
+      { label: '[L] Door Stiles', length: partDirectory.L.dimsMm.l, section: '1x4', qty: partDirectory.L.qty },
+      { label: '[M] Door Rails', length: partDirectory.M.dimsMm.l, section: '1x4', qty: partDirectory.M.qty },
+      { label: '[N] Door Panels', length: partDirectory.N.dimsMm.l, section: '1x10', qty: partDirectory.N.qty },
+    );
+  }
+  const cutsBySecRaw = {};
+  const expandedCuts = [];
+  for (const c of lumberCuts) {
+    if (!cutsBySecRaw[c.section]) cutsBySecRaw[c.section] = [];
+    for (let i = 0; i < c.qty; i++) {
+      const item = { label: c.label, length: c.length, section: c.section, miterStart: 0, miterEnd: 0 };
+      cutsBySecRaw[c.section].push(item);
+      expandedCuts.push(item);
+    }
+  }
+  const stockLenForSec = (items) => (Math.max(...items.map((x) => x.length)) > 2400 ? 3048 : 2438.4);
+  const cutListsBySection = {};
+  for (const [sec, items] of Object.entries(cutsBySecRaw)) {
+    cutListsBySection[sec] = optimizeCutList(items, stockLenForSec(items), 3.175, { endTrim: 25.4 });
+  }
+  const has10ftStock = expandedCuts.some((x) => x.length > 2400);
+  const cutList = optimizeCutList(expandedCuts, has10ftStock ? 3048 : 2438.4, 3.175, { endTrim: 25.4 });
+  const cutListSvg = renderCutListSVG({ cutListsBySection }, {
+    title: `Dog Feeding Station — ${has10ftStock ? '8–10 ft' : '8 ft'} ${sp.shortLabel} Cut-List (1" end trim)`,
+    units,
+    fractionDenom: 32,
+    theme: 'dark',
+  });
+
+  const sheetParts = [
+    { name: `[O] Cabinet Back (${plyDisp} Ply)`, width: partDirectory.O.dimsMm.l, height: partDirectory.O.dimsMm.w, qty: partDirectory.O.qty },
+    { name: `[K] Cabinet Bottom (${plyDisp} Ply)`, width: partDirectory.K.dimsMm.l, height: partDirectory.K.dimsMm.w, qty: partDirectory.K.qty },
+  ];
+  const sheetNest = nestSheets(sheetParts, 1219.2, 1219.2, { kerf: 3.175 });
+  const sheetNestSvg = renderSheetNestSVG(sheetNest, {
+    title: `${plyDisp} Plywood Half-Sheet Nest (4' × 4')`,
+    units,
+    fractionDenom: 32,
+    theme: 'dark',
+  });
+
+  const templateSvg = buildTemplateSvg({ bowlDiaMm: bowlDia, cutoutDiaMm: cutoutDia, units, hasDoors });
 
   // ── 13. DYNAMIC 15-STEP BUILD PLAN (Minwax Advanced PDF craft flow) ──
   const pocketTraj = [
@@ -935,11 +1003,12 @@ export async function build(forge, rawParams = {}) {
       instructions: [
         `Buy two matching stainless bowls (target outer rim Ø ${fmtMm(bowlDia, units)}).`,
         `Measure maximum rim diameter and subtract 2× lip width: ${fmtMm(bowlDia, units)} − 2×${fmtMm(bowlLip, units)} = Ø ${fmtMm(cutoutDia, units)} cutout.`,
-        'If your bowls differ, slide the Customize drawer right now — every board, cut-list, and template updates live.',
+        'If your bowls differ, slide or type exact fractions in Customize right now — every board, cut-list, and template updates live.',
       ],
       activePartKeys: ['BW'],
       activeSolids: ['BOWL_L', 'BOWL_R'],
       builtSolids: ['BOWL_L', 'BOWL_R'],
+      physicalSpec: { bowlDiaMm: Math.round(bowlDia * 100), bowlLipMm: Math.round(bowlLip * 100) },
       approachVectors: { BOWL_L: [0, 120, 0], BOWL_R: [0, 120, 0] },
       toolsUsed: ['Tape measure / calipers', 'Pencil'],
       fastenersUsed: [],
@@ -953,7 +1022,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Edge-Glue & Flatten Top Blank [A]',
       summary: `Glue up a flat ${fmtMm(topD, units)} × ${fmtMm(topL, units)} blank for removable top [A].`,
       instructions: [
-        `Mill 3/4" ${sp.shortLabel} stock flat and straight; edge-glue strips slightly wider than ${fmtMm(topD, units)}.`,
+        `Mill ${tDisp} ${sp.shortLabel} stock flat and straight; edge-glue strips slightly wider than ${fmtMm(topD, units)}.`,
         'Alternate clamp bars above and below the blank to keep it dead flat.',
         'Scrape semi-cured glue squeeze-out after 20 min, cure 4 hrs, then rip/crosscut square (check diagonals match!).',
       ],
@@ -971,9 +1040,9 @@ export async function build(forge, rawParams = {}) {
       id: 'machine_side_joinery',
       phase: 'machine_joinery',
       title: 'Cut Side Frame Stiles & Rails [B–E]',
-      summary: 'Mill matching left & right rail-and-stile frames with centered 1/4" panel grooves.',
+      summary: `Mill matching left & right rail-and-stile frames with centered ${plyDisp} panel grooves.`,
       instructions: [
-        `Cut front stiles [B] (${fmtMm(caseH, units)}), back stiles [C] (${fmtMm(caseH, units)}), and rails [D, E] (${fmtMm(sideRailLen, units)}).`,
+        `Cut front stiles [B] (${fmtMm(caseH, units)}), back stiles [C] (${fmtMm(caseH, units)}), and rails [D, E] (${fmtMm(sideRailCutLen, units)}).`,
         'Rout matching tongue-and-groove joints across all 8 frame parts (test fit on scrap first!).',
         'IMPORTANT: Mark INSIDE/TOP faces clearly — [B] is 1-1/4" wide (front) and [C] is 2" wide (back). Build a mirrored LEFT and RIGHT pair.',
       ],
@@ -996,7 +1065,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Shape & Pre-Finish Side Panels [I]',
       summary: 'Sand and stain raised side panels BEFORE glue-up so seasonal shrinkage never reveals raw wood.',
       instructions: [
-        `Plane/resaw panels [I] to 1/2" thick and bevel edges to fit snugly into the 1/4" grooves.`,
+        `Plane/resaw panels [I] to ${panDisp} thick and bevel edges to fit snugly into the ${plyDisp} grooves.`,
         'Size panel width 1/8" narrower than rail shoulder span for seasonal cross-grain expansion.',
         'Sand 120 → 220 grit and apply stain/pre-conditioner to panel fields NOW (leave glue tenons bare!).',
       ],
@@ -1017,7 +1086,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Build Pocket-Hole Front Frame [F, G, H]',
       summary: `Assemble face frame with hidden ${sp.screwLabel} on the inside face.`,
       instructions: [
-        `Cut stiles [F] (${fmtMm(caseH, units)}) and rails [G, H] (${fmtMm(frontRailLen, units)}).`,
+        `Cut stiles [F] (${fmtMm(caseH, units)}) and rails [G, H] (${fmtMm(frontRailCutLen, units)}).`,
         `Bore 2 pocket holes per end of bottom rail [G] and ${hasDoors ? '1' : '2'} per end of top rail [H] on the BACK (inside) face.`,
         `Clamp dead flush on a flat workbench and drive ${sp.screwLengthNote} — keep speed low to avoid stripping.`,
       ],
@@ -1026,7 +1095,7 @@ export async function build(forge, rawParams = {}) {
       builtSolids: ['B_L', 'C_L', 'D_L', 'E_L', 'B_R', 'C_R', 'D_R', 'E_R', 'I_L', 'I_R', 'F_L', 'F_R', 'G_front_bot', 'H_front_top'],
       approachVectors: { F_L: [-80, 0, 120], F_R: [80, 0, 120], G_front_bot: [0, -60, 120], H_front_top: [0, 60, 120] },
       trajectories: pocketTraj,
-      fastenerLine: `6× ${sp.screwLengthNote} · NDS SF ${(jointRes.summary?.minJointSF ?? 0).toFixed(1)}×`,
+      fastenerLine: `${hasDoors ? 6 : 8}× ${sp.screwLengthNote} · NDS SF ${(jointRes.summary?.minJointSF ?? 0).toFixed(1)}×`,
       toolsUsed: ['Pocket-hole jig', 'Drill w/ SQ2 driver', 'Face-frame clamps'],
       fastenersUsed: [{ qty: hasDoors ? 6 : 8, spec: sp.screwLengthNote, joint: '[G, H] → [F]' }],
       tip: `Because you chose ${sp.shortLabel}, use ${sp.kind === 'hardwood' ? 'FINE thread (#7)' : 'COARSE thread (#8)'} pocket screws.`,
@@ -1037,15 +1106,16 @@ export async function build(forge, rawParams = {}) {
       id: 'kerf_and_biscuits',
       phase: 'machine_joinery',
       title: 'Cut Fastener Kerfs, Rabbets & Biscuits',
-      summary: 'Machine 7/16" tabletop-fastener kerf inside [E], rear rabbet in [C], and #20 biscuit slots.',
+      summary: `Machine 7/16" tabletop-fastener kerf inside [E], rear rabbet in [C] (${plyDisp}), and #20 biscuit slots.`,
       instructions: [
         'On the table saw, cut a 1/8" kerf 7/16" down from the top inner edge of side top rails [E] for the figure-8/Z-clips.',
-        'Cut a 1/4" wide × 3/8" deep rabbet on the back inside edge of rear side stiles [C] to receive back panel [O].',
+        `Cut a ${plyDisp} wide × 3/8" deep rabbet on the back inside edge of rear side stiles [C] to receive back panel [O].`,
         'Cut two #20 biscuit slots on the front edge of [B] and matching back face of [F] (2" from top & bottom).',
       ],
       activePartKeys: ['E', 'C', 'B', 'F'],
       activeSolids: ['E_L', 'E_R', 'C_L', 'C_R', 'B_L', 'B_R', 'F_L', 'F_R'],
       builtSolids: ['B_L', 'C_L', 'D_L', 'E_L', 'B_R', 'C_R', 'D_R', 'E_R', 'I_L', 'I_R', 'F_L', 'F_R', 'G_front_bot', 'H_front_top'],
+      physicalSpec: { rabbetWidthMm: Math.round(PLY * 100) },
       trajectories: biscuitTraj,
       fastenerLine: '4× #20 biscuits align sides [B] flush to face frame [F]',
       toolsUsed: ['Table saw', 'Biscuit joiner', 'Featherboard'],
@@ -1083,7 +1153,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Measure-to-Fit & Install Back Rails [J]',
       summary: 'Measure actual span inside cured sides before cutting and pocket-screwing upper & lower back rails.',
       instructions: [
-        `Measure side-to-side between inner faces (target ${fmtMm(backRailLen, units)}) and crosscut both rails [J] to match.`,
+        `Measure side-to-side between inner faces (target ${fmtMm(backRailCutLen, units)}) and crosscut both rails [J] to match.`,
         'Bore 2 pocket holes per end facing inward/rearward and drive screws into back stiles [C].',
       ],
       activePartKeys: ['J'],
@@ -1104,25 +1174,27 @@ export async function build(forge, rawParams = {}) {
     {
       id: 'miter_base_molding',
       phase: 'subassembly',
-      title: 'Miter, Arch & Attach Base Molding [P]',
-      summary: 'Test-fit 45° front corner miters using 3/4" scrap spacer blocks; fasten silently from inside.',
+      title: 'Miter, Arch & Attach Base Molding [PF, PS]',
+      summary: `Test-fit 45° front corner miters using ${tDisp} scrap spacer blocks; fasten silently from inside.`,
       instructions: [
-        `Cut 3 pieces to wrap the base, ease the top outer edge with a 1/4" round-over bit, and cut the ${fmtMm(archRise, units)} bottom arch curve.`,
-        'Set two 3/4" scrap spacer blocks flush on the front rail to position molding evenly while fine-tuning both 45° miters.',
+        `Cut 1 front piece [PF] (${fmtMm(moldFrontCutLen, units)}, 45° both ends) and 2 side pieces [PS] (${fmtMm(moldSideCutLen, units)}, 45° front / square rear).`,
+        `Ease the top outer edge with a 1/4" round-over bit, and cut the ${fmtMm(archRise, units)} bottom arch curve.`,
+        `Set two ${tDisp} scrap spacer blocks flush on the front rail to position molding evenly while fine-tuning both 45° miters.`,
         'Clamp tight and drive #8 × 1-1/4" wood screws from INSIDE the cabinet so zero screw heads show outside!',
       ],
-      activePartKeys: ['P'],
+      activePartKeys: ['PF', 'PS'],
       activeSolids: ['P_front', 'P_left', 'P_right'],
       builtSolids: ['B_L', 'C_L', 'D_L', 'E_L', 'B_R', 'C_R', 'D_R', 'E_R', 'I_L', 'I_R', 'F_L', 'F_R', 'G_front_bot', 'H_front_top', 'J_bot', 'J_top', 'P_front', 'P_left', 'P_right'],
+      physicalSpec: { archRiseMm: Math.round(archRise * 100) },
       approachVectors: { P_front: [0, 0, 120], P_left: [-120, 0, 0], P_right: [120, 0, 0] },
       trajectories: moldScrewTraj,
       spacerGuides: [
-        { pos: [-caseW * 0.3, moldH * 0.5, halfD + GAP * 0.5 + 9.5], size: [19.05, 19.05, 19.05], label: '3/4" spacer' },
-        { pos: [caseW * 0.3, moldH * 0.5, halfD + GAP * 0.5 + 9.5], size: [19.05, 19.05, 19.05], label: '3/4" spacer' },
+        { pos: [-caseW * 0.3, moldH * 0.5, halfD + GAP * 0.5 + T * 0.5], size: [T, T, T], label: `${tDisp} spacer` },
+        { pos: [caseW * 0.3, moldH * 0.5, halfD + GAP * 0.5 + T * 0.5], size: [T, T, T], label: `${tDisp} spacer` },
       ],
       fastenerLine: '8× #8 × 1-1/4" flathead screws driven from INSIDE carcase',
       toolsUsed: ['Miter saw', 'Jigsaw / bandsaw', 'Router (1/4" round-over)', 'Clamps'],
-      fastenersUsed: [{ qty: 8, spec: '#8 × 1-1/4" wood screws', joint: '[G, D] → [P] (inside)' }],
+      fastenersUsed: [{ qty: 8, spec: '#8 × 1-1/4" wood screws', joint: '[G, D] → [PF, PS] (inside)' }],
       tip: 'Flex a thin strip of hardboard between layout marks (2" from ends, 1/2" up at center) to draw a smooth arch.',
       videoDurationSec: 3.4,
       camera: { yawDeg: 32, pitchDeg: 16, distScale: 0.98, focus: [0, moldH * 0.7, halfD * 0.4] },
@@ -1185,11 +1257,11 @@ export async function build(forge, rawParams = {}) {
     {
       id: 'install_bottom_and_back',
       phase: 'carcase',
-      title: 'Fit 1/4" Plywood Bottom [K] & Back [O]',
+      title: `Fit ${plyDisp} Plywood Bottom [K] & Back [O]`,
       summary: 'Drop in the storage floor and fasten the recessed back panel to lock cabinet square.',
       instructions: [
-        `Cut cabinet bottom [K] (${fmtMm(backRailLen, units)} × ${fmtMm(kDepth, units)}) from 1/4" plywood and set flush onto bottom rails.`,
-        `Cut back [O] (${fmtMm(backRailLen, units)} × ${fmtMm(caseH, units)}) to nest cleanly in the rear rabbets and fasten.`,
+        `Cut cabinet bottom [K] (${fmtMm(backRailCutLen, units)} × ${fmtMm(kDepthCut, units)}) from ${plyDisp} plywood and set flush onto bottom rails.`,
+        `Cut back [O] (${fmtMm(backRailCutLen, units)} × ${fmtMm(caseH, units)}) to nest cleanly in the rear rabbets and fasten.`,
       ],
       activePartKeys: ['K', 'O'],
       activeSolids: ['K_bottom', 'O_back'],
@@ -1211,7 +1283,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Cut Equal-Spaced Bowl Holes in Top [A]',
       summary: `Use the 1:1 printable template to mark Ø ${fmtMm(cutoutDia, units)} openings spaced ${fmtMm(bowlGap_in * IN, units)} apart.`,
       instructions: [
-        `Round top [A] outer edges with a 1/4" round-over bit (leave the back-bottom corner crisp).`,
+        'Round top [A] outer edges with a 1/4" round-over bit (leave the back-bottom corner crisp).',
         `Lay out bowl centers equal-spaced: (Length − 2×${fmtMm(cutoutDia, units)}) ÷ 3 = ${fmtMm(bowlGap_in * IN, units)} margin.`,
         'Drill a 3/8" starter hole inside each circle, cut slowly with a jigsaw, and drum-sand edges smooth.',
       ],
@@ -1222,6 +1294,7 @@ export async function build(forge, rawParams = {}) {
         'F_L', 'F_R', 'G_front_bot', 'H_front_top', 'J_bot', 'J_top',
         'P_front', 'P_left', 'P_right', ...doorSolidNames, 'K_bottom', 'O_back', 'A_top',
       ])],
+      physicalSpec: { cutoutDiaMm: Math.round(cutoutDia * 100), bowlSpacingMm: Math.round(bowlCenterX * 200) },
       approachVectors: { A_top: [0, 120, 0] },
       toolsUsed: ['Compass or 1:1 Studio Template', 'Jigsaw', '1/4" round-over bit', 'Drum sander'],
       fastenersUsed: [],
@@ -1239,7 +1312,7 @@ export async function build(forge, rawParams = {}) {
         sp.finishNote,
         'Apply stain with grain (wipe excess after 5–15 min; let dry 24 hrs), then apply 2 thin coats of spar urethane, sanding lightly with 220-grit between coats. Cure several days.',
       ],
-      activePartKeys: ['A', 'P'],
+      activePartKeys: ['A', 'PF', 'PS'],
       activeSolids: ['A_top', 'P_front', 'P_left', 'P_right'],
       builtSolids: [...new Set([
         'B_L', 'C_L', 'D_L', 'E_L', 'B_R', 'C_R', 'D_R', 'E_R', 'I_L', 'I_R',
@@ -1288,18 +1361,22 @@ export async function build(forge, rawParams = {}) {
     },
   );
 
-  // Shopping list dynamically tied to real cut-list board counts
+  // Shopping list dynamically tied to real cut-list board counts (unit-independent stockSpec for stable checkboxes)
+  const stkFt = (sec) => ((cutListsBySection[sec]?.stockLen || 2438.4) > 2500 ? "10'" : "8'");
   const n1x10 = cutListsBySection['1x10']?.sticksUsed || 1;
   const n1x6 = cutListsBySection['1x6']?.sticksUsed || 2;
   const n1x4 = cutListsBySection['1x4']?.sticksUsed || 1;
   const nPly = sheetNest.sheetsUsed || 1;
+  const customStockNote = (Math.abs(solidThickIn - 0.75) > 0.005 || Math.abs(plyThickIn - 0.25) > 0.005 || Math.abs(actualPanelIn - 0.5) > 0.005)
+    ? ` · Stock ${tDisp}/${plyDisp}/${panDisp}`
+    : '';
   const shoppingList = [
-    { id: 'stk_1x10', partKeys: 'A, I' + (hasDoors ? ', N' : ''), item: `1×10 × 8' ${sp.shortLabel}`, qty: `${n1x10} board(s)`, estUsd: Math.round(n1x10 * 8 * sp.boardCostPerLf * 1.35) },
-    { id: 'stk_1x6', partKeys: 'B, C, D, E, F, G, H, J', item: `1×6 × 8' ${sp.shortLabel}`, qty: `${n1x6} board(s)`, estUsd: Math.round(n1x6 * 8 * sp.boardCostPerLf) },
-    { id: 'stk_1x4', partKeys: 'P' + (hasDoors ? ', L, M' : ''), item: `1×4 × 8' ${sp.shortLabel}`, qty: `${n1x4} board(s)`, estUsd: Math.round(n1x4 * 8 * sp.boardCostPerLf * 0.78) },
-    { id: 'stk_ply', partKeys: 'K, O', item: '1/4" Hardwood Plywood (4\'×4\' half-sheet)', qty: `${nPly} sheet(s)`, estUsd: 24 * nPly },
-    { id: 'cots_bowls', partKeys: 'BW', item: `Stainless Dog Bowls (Ø ${fmtMm(bowlDia, units)} rim)`, qty: '2 bowls', estUsd: 26, vendorNote: 'Measure real bowls before cutting top!' },
-    { id: 'cots_hw', partKeys: 'TT' + (hasDoors ? ', HG' : ''), item: hasDoors ? '4× Z-Clips + 2 pr Butt Hinges + Screws' : '4× Tabletop Z-Clips + Screws', qty: '1 kit', estUsd: hasDoors ? 24 : 11 },
+    { id: 'stk_1x10', partKeys: 'A, I' + (hasDoors ? ', N' : ''), item: `1×10 × ${stkFt('1x10')} ${sp.shortLabel} (actual ${tDisp})`, stockSpec: `1x10x${stkFt('1x10')}_${speciesKey}`, physicalSpec: { t: Math.round(T * 100), panT: Math.round(PAN_T * 100) }, qty: `${n1x10} board(s)`, estUsd: Math.round(n1x10 * (stkFt('1x10') === "10'" ? 10 : 8) * sp.boardCostPerLf * 1.35) },
+    { id: 'stk_1x6', partKeys: 'B, C, D, E, F, G, H, J', item: `1×6 × ${stkFt('1x6')} ${sp.shortLabel} (actual ${tDisp})`, stockSpec: `1x6x${stkFt('1x6')}_${speciesKey}`, physicalSpec: { t: Math.round(T * 100) }, qty: `${n1x6} board(s)`, estUsd: Math.round(n1x6 * (stkFt('1x6') === "10'" ? 10 : 8) * sp.boardCostPerLf) },
+    { id: 'stk_1x4', partKeys: 'PF, PS' + (hasDoors ? ', L, M' : ''), item: `1×4 × ${stkFt('1x4')} ${sp.shortLabel} (actual ${tDisp})`, stockSpec: `1x4x${stkFt('1x4')}_${speciesKey}`, physicalSpec: { t: Math.round(T * 100) }, qty: `${n1x4} board(s)`, estUsd: Math.round(n1x4 * (stkFt('1x4') === "10'" ? 10 : 8) * sp.boardCostPerLf * 0.78) },
+    { id: 'stk_ply', partKeys: 'K, O', item: `${plyDisp} Hardwood Plywood (4'×4' half-sheet)`, stockSpec: 'ply_half_sheet', physicalSpec: { plyT: Math.round(PLY * 100) }, qty: `${nPly} sheet(s)`, estUsd: 24 * nPly },
+    { id: 'cots_bowls', partKeys: 'BW', item: `Stainless Dog Bowls (Ø ${fmtMm(bowlDia, units)} rim)`, stockSpec: 'Stainless Dog Bowls', physicalSpec: { bowlDiaMm: Math.round(bowlDia * 100) }, qty: '2 bowls', estUsd: 26, vendorNote: 'Measure real bowls before cutting top!' },
+    { id: 'cots_hw', partKeys: 'TT' + (hasDoors ? ', HG' : ''), item: hasDoors ? '4× Z-Clips + 2 pr Butt Hinges + Screws' : '4× Tabletop Z-Clips + Screws', stockSpec: hasDoors ? 'hw_doors' : 'hw_open', qty: '1 kit', estUsd: hasDoors ? 24 : 11 },
   ];
   const estTotalUsd = shoppingList.reduce((acc, item) => acc + (item.estUsd || 0), 0);
 
@@ -1307,6 +1384,18 @@ export async function build(forge, rawParams = {}) {
 
   const dimsSummary = `${fmtMm(topL, units)} W × ${fmtMm(topD, units)} D × ${fmtMm(overallH, units)} H`;
   const pocketSF = Number.isFinite(jointRes.summary?.minJointSF) ? jointRes.summary.minJointSF : 0;
+  const pocketOk = pocketSF >= 2.0;
+  const geomOk = report.ok && report.interferences.length === 0;
+  const allOk = geomOk && fea.ok && pocketOk;
+  const verificationWarnings = [];
+  if (!report.ok) verificationWarnings.push('One or more generated solids are not watertight.');
+  if (report.interferences.length > 0) verificationWarnings.push(`${report.interferences.length} 3D interference pair(s) detected.`);
+  if (!fea.ok) verificationWarnings.push('Structural FEA solver did not converge.');
+  if (!pocketOk) verificationWarnings.push(`Modeled pocket-screw joint safety factor is ${pocketSF.toFixed(1)}× (target ≥ 2.0×) — check wood species or thickness.`);
+  const severity = (!geomOk || !fea.ok) ? 'fail' : (allOk ? 'pass' : 'warn');
+  const verificationBadge = allOk
+    ? `Watertight · 0 Clashes · NDS Pocket SF ${pocketSF.toFixed(1)}×`
+    : `${!geomOk ? 'GEOMETRY WARN' : 'STRUCTURAL WARN'} · ${report.interferences.length} Clashes · NDS Pocket SF ${pocketSF.toFixed(1)}×`;
 
   const buildPlan = createBuildPlan({
     project: {
@@ -1319,10 +1408,10 @@ export async function build(forge, rawParams = {}) {
       overallDimsMm: { width: topL, depth: topD, height: overallH },
       dimsSummary,
       speciesLabel: sp.label,
-      fitToItemNote: `Sized to Ø ${fmtMm(bowlDia, units)} bowls (lip ${fmtMm(bowlLip, units)} → cutout Ø ${fmtMm(cutoutDia, units)})${doorsAutoDisabled ? ' · Open front auto-enabled below 10-1/2"' : ''}`,
+      fitToItemNote: `Sized to Ø ${fmtMm(bowlDia, units)} bowls (lip ${fmtMm(bowlLip, units)} → cutout Ø ${fmtMm(cutoutDia, units)})${customStockNote}${doorsAutoDisabled ? ' · Open front auto-enabled below 10-1/2"' : ''}`,
     },
     tools: {
-      hand: ['Pocket-hole jig (15° stepped bore)', 'Adjustable framing square', 'Pipe / parallel bar clamps (4+)', 'Sanding block', '3/4" & 3/32" scrap spacers'],
+      hand: ['Pocket-hole jig (15° stepped bore)', 'Adjustable framing square', 'Pipe / parallel bar clamps (4+)', 'Sanding block', `${tDisp} & 3/32" scrap spacers`],
       power: ['Table saw (rip + crosscut)', 'Miter saw', 'Router table (T&G, 1/4" round-over, 3/8" cove)', 'Biscuit joiner (#20)', 'Jigsaw', 'Cordless drill w/ SQ2 bit', 'Orbital sander'],
       bitsAndConsumables: ['Wood glue + wet cleanup rag', 'Sandpaper: 120, 150, 220-grit', 'Self-centering hinge pilot bit', 'Natural-bristle brush & lint-free rags', 'Safety glasses, respirator & nitrile gloves'],
     },
@@ -1331,12 +1420,12 @@ export async function build(forge, rawParams = {}) {
       { qty: hasDoors ? 6 : 8, spec: sp.screwLengthNote, joint: 'Front rails [G, H] → Front stiles [F]', note: `Auto-matched to ${sp.kind}` },
       { qty: 8, spec: sp.screwLengthNote, joint: 'Back rails [J] → Back stiles [C]', note: 'Pocket holes on hidden inside face' },
       { qty: 4, spec: '#20 hardwood biscuits', joint: 'Side front stiles [B] ↔ Face frame [F]', note: '2 per vertical edge' },
-      { qty: 8, spec: '#8 × 1-1/4" flathead wood screws', joint: 'Carcase [G, D] → Base molding [P]', note: 'Driven from INSIDE — zero exposed heads' },
+      { qty: 8, spec: '#8 × 1-1/4" flathead wood screws', joint: 'Carcase [G, D] → Base molding [PF, PS]', note: 'Driven from INSIDE — zero exposed heads' },
       { qty: 4, spec: 'Brass Fig-8 / Z-clip tabletop fasteners', joint: 'Side top rails [E] → Top [A]', note: 'Allows cross-grain wood movement' },
       ...(hasDoors ? [{ qty: 4, spec: '1/4" overlay butt hinges w/ #6 screws', joint: 'Door stiles [L] ↔ Face frame [F]', note: 'Drive 1 screw/hinge first to align gap' }] : []),
     ],
     jigsAndSpacers: [
-      { name: 'Two 3/4" × 3/4" scrap spacer blocks', usedIn: 'Step 9', purpose: 'Holds base molding [P] evenly while tuning 45° corner miters.' },
+      { name: `Two ${tDisp} × ${tDisp} scrap spacer blocks`, usedIn: 'Step 9', purpose: 'Holds base molding [PF, PS] evenly while tuning 45° corner miters.' },
       ...(hasDoors ? [{ name: '3/32" center gap shim (or stacked playing cards)', usedIn: 'Step 11', purpose: 'Locks crisp symmetrical reveal between doors.' }] : []),
       { name: '1:1 Printable Bowl Cutout Template', usedIn: `Step ${hasDoors ? 13 : 11}`, purpose: 'True-scale jigsaw cut guide + 1" calibration check square (under Cuts & Templates tab).' },
     ],
@@ -1375,7 +1464,13 @@ export async function build(forge, rawParams = {}) {
         ]
         : [{ actionId: 'lift_top', startT: 0, endT: 1.0, peak: 1 }],
     },
-    verificationBadge: `Watertight · ${report.interferences.length} Clashes · NDS Pocket SF ${pocketSF.toFixed(1)}×`,
+    verification: {
+      ok: allOk,
+      severity,
+      warnings: verificationWarnings,
+      badge: verificationBadge,
+    },
+    verificationBadge,
     steps,
   });
 
@@ -1419,7 +1514,21 @@ export async function build(forge, rawParams = {}) {
   // Expose live structural, fabrication & template payload right alongside standard report
   return {
     ...report,
-    params: { bowlDiaIn, bowlLipIn, heightIn, includeDoors: wantDoors, hasDoors, doorsAutoDisabled, woodSpecies: speciesKey, units },
+    ok: allOk,
+    warnings: [...(report.warnings || []), ...verificationWarnings],
+    params: {
+      bowlDiaIn,
+      bowlLipIn,
+      heightIn,
+      solidThickIn,
+      plyThickIn,
+      panelThickIn: actualPanelIn,
+      includeDoors: wantDoors,
+      hasDoors,
+      doorsAutoDisabled,
+      woodSpecies: speciesKey,
+      units,
+    },
     species: sp,
     cutoutDiaMm: cutoutDia,
     bowlDiaMm: bowlDia,
@@ -1442,12 +1551,12 @@ export async function build(forge, rawParams = {}) {
       minSF: fea.summary?.minSafetyFactor ?? 999,
       jointSF: pocketSF,
       jointLabel: sp.screwLabel,
-      statusOk: pocketSF >= 2.0,
+      statusOk: pocketOk,
     },
     headerMeta: {
       subLabel: sp.shortLabel,
-      verifyBadge: `✓ ${report.interferences.length} Clashes · NDS SF ${pocketSF.toFixed(1)}×`,
-      verifyOk: report.interferences.length === 0 && pocketSF >= 2.0,
+      verifyBadge: `${allOk ? '✓' : '⚠'} ${report.interferences.length} Clashes · NDS SF ${pocketSF.toFixed(1)}×${!pocketOk ? ' WARN' : ''}`,
+      verifyOk: allOk,
       preflightBadge: `NDS ${sp.screwLabel} · SF ${pocketSF.toFixed(1)}× · Defl ${maxDispMm.toFixed(2)} mm`,
     },
     controlNotes: {
@@ -1457,7 +1566,8 @@ export async function build(forge, rawParams = {}) {
     },
     liveStats: [
       { label: 'Overall', value: dimsSummary },
-      { label: 'Bowl Cutout', value: `Ø ${formatInchesFrac(cutoutDia, 16)} (${cutoutDia.toFixed(1)} mm)` },
+      { label: 'Bowl Cutout', value: `Ø ${formatInchesFrac(cutoutDia, 32)} (${cutoutDia.toFixed(1)} mm)` },
+      { label: 'Actual Stock', value: `${tDisp} solid · ${plyDisp} ply · ${panDisp} panel` },
       { label: 'Screws', value: sp.screwLabel },
       { label: 'NDS Joint SF', value: `${pocketSF.toFixed(2)}× · Defl ${maxDispMm.toFixed(3)} mm` },
       { label: 'Stock', value: `${totalLumber} boards + ${sheetNest.sheetsUsed} half-sheet · ~$${estTotalUsd}` },
@@ -1465,9 +1575,9 @@ export async function build(forge, rawParams = {}) {
     ],
     cutsMeta: {
       title: 'Cutting List, Board Maps & 1:1 Bowl Template',
-      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions',
-      lumberCardTitle: `1D Lumber Cut-List Map (8 ft ${sp.shortLabel})`,
-      sheetCardTitle: '2D Plywood Half-Sheet Nest (4\' × 4\')',
+      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Exact 1/32" cut reconciliation',
+      lumberCardTitle: `1D Lumber Cut-List Map (${has10ftStock ? '8–10 ft' : '8 ft'} ${sp.shortLabel})`,
+      sheetCardTitle: `2D Plywood Half-Sheet Nest (${plyDisp}, 4' × 4')`,
       templateCardTitle: `1:1 Printable Bowl Cutout & Calibration Template (Ø ${(cutoutDia / 25.4).toFixed(3)}" cut line)`,
       templateFilename: 'dog-feeder-bowl-template-1to1.svg',
     },

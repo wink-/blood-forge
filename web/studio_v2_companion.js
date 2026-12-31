@@ -800,17 +800,31 @@ function _sv2_drawBroadcastHud(ctx, W, H, hud, globalProgress, isLight) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, H * 0.62, W, H * 0.38);
 
-  const cardH = hud.tip || hud.safety ? fs(132) : fs(106);
+  const isClosing = hud.mode === 'closing';
+  const closingStatus = hud.status || 'pass';
+  const cardBorderCol = isClosing
+    ? (closingStatus === 'fail' ? 'rgba(239,68,68,0.68)' : (closingStatus === 'warn' ? 'rgba(245,158,11,0.62)' : (isLight ? 'rgba(22,163,74,0.36)' : 'rgba(34,197,94,0.42)')))
+    : (isLight ? 'rgba(15,23,42,0.14)' : 'rgba(56,189,248,0.28)');
+  const accentCol = isClosing
+    ? (closingStatus === 'fail' ? '#ef4444' : (closingStatus === 'warn' ? '#f59e0b' : '#22c55e'))
+    : (hud.mode === 'action' ? '#22d3ee' : '#f59e0b');
+  const badgeCol = isClosing
+    ? (closingStatus === 'fail'
+      ? (isLight ? '#dc2626' : '#fb7185')
+      : (closingStatus === 'warn' ? (isLight ? '#b45309' : '#fbbf24') : '#16a34a'))
+    : (isLight ? '#b45309' : '#fbbf24');
+
+  const cardH = hud.tip || hud.safety ? fs(134) : fs(106);
   const cardY = H - pad - cardH - fs(12);
   const cardW = W - pad * 2;
   ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,36,0.88)';
-  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(56,189,248,0.28)';
-  ctx.lineWidth = Math.max(1, scale);
+  ctx.strokeStyle = cardBorderCol;
+  ctx.lineWidth = Math.max(isClosing && closingStatus !== 'pass' ? 2 : 1, scale);
   _sv2_roundRect(ctx, pad, cardY, cardW, cardH, fs(12));
   ctx.fill(); ctx.stroke();
 
   // Accent bar on left
-  ctx.fillStyle = hud.mode === 'closing' ? '#22c55e' : (hud.mode === 'action' ? '#22d3ee' : '#f59e0b');
+  ctx.fillStyle = accentCol;
   _sv2_roundRect(ctx, pad, cardY, fs(6), cardH, fs(3));
   ctx.fill();
 
@@ -819,7 +833,7 @@ function _sv2_drawBroadcastHud(ctx, W, H, hud, globalProgress, isLight) {
 
   // Badge line
   ctx.font = `700 ${fs(12)}px ui-monospace, SFMono-Regular, monospace`;
-  ctx.fillStyle = hud.mode === 'closing' ? '#16a34a' : (isLight ? '#b45309' : '#fbbf24');
+  ctx.fillStyle = badgeCol;
   ctx.fillText(String(hud.badge || '').toUpperCase(), tx, ty);
 
   // Title line
@@ -838,18 +852,23 @@ function _sv2_drawBroadcastHud(ctx, W, H, hud, globalProgress, isLight) {
   if (hud.fastenerLine || (hud.activePartChips && hud.activePartChips.length)) {
     ty += fs(22);
     ctx.font = `600 ${fs(12.5)}px ui-monospace, SFMono-Regular, monospace`;
-    ctx.fillStyle = isLight ? '#0369a1' : '#38bdf8';
+    ctx.fillStyle = isClosing && closingStatus === 'warn'
+      ? (isLight ? '#92400e' : '#fcd34d')
+      : (isClosing && closingStatus === 'fail' ? (isLight ? '#b91c1c' : '#fda4af') : (isLight ? '#0369a1' : '#38bdf8'));
     const infoLine = hud.fastenerLine || hud.activePartChips.slice(0, 3).join('  ·  ');
     ctx.fillText(_sv2_clipText(ctx, infoLine, cardW - fs(44)), tx, ty);
   }
 
-  // Tip or Safety line
+  // Tip or Safety/Warning line
   if (hud.safety || hud.tip) {
     ty += fs(21);
     const isSaf = Boolean(hud.safety);
+    const isWarnLbl = hud.safetyLabel === 'WARNING';
     ctx.font = `600 ${fs(12)}px ui-sans-serif, system-ui, sans-serif`;
-    ctx.fillStyle = isSaf ? (isLight ? '#be123c' : '#fb7185') : (isLight ? '#92400e' : '#fcd34d');
-    const prefix = isSaf ? 'SAFETY: ' : 'TIP: ';
+    ctx.fillStyle = isSaf
+      ? (isWarnLbl ? (isLight ? '#b45309' : '#fbbf24') : (isLight ? '#be123c' : '#fb7185'))
+      : (isLight ? '#92400e' : '#fcd34d');
+    const prefix = isSaf ? `${hud.safetyLabel || 'SAFETY'}: ` : 'TIP: ';
     ctx.fillText(_sv2_clipText(ctx, prefix + (hud.safety || hud.tip), cardW - fs(44)), tx, ty);
   }
 
@@ -973,6 +992,129 @@ function _sv2_feaHeatColor(util) {
   return stops[stops.length - 1][1];
 }
 
+function _sv2_computePartModelMat(pp, { explodePct = 0, extent = 600, centerY = 200, heightMm = 400, extraOff = null, actTrans = null, rotInfo = null } = {}) {
+  let tx = (extraOff ? extraOff[0] : 0) + (actTrans ? actTrans[0] : 0);
+  let ty = (extraOff ? extraOff[1] : 0) + (actTrans ? actTrans[1] : 0);
+  let tz = (extraOff ? extraOff[2] : 0) + (actTrans ? actTrans[2] : 0);
+  if (explodePct > 0.001) {
+    const cx = (pp.bbox.min[0] + pp.bbox.max[0]) * 0.5;
+    const cy = (pp.bbox.min[1] + pp.bbox.max[1]) * 0.5;
+    const cz = (pp.bbox.min[2] + pp.bbox.max[2]) * 0.5;
+    const topLiftBoost = cy > heightMm * 0.85 ? extent * 0.14 * explodePct : 0;
+    tx += cx * explodePct * 0.45;
+    ty += (cy - centerY) * explodePct * 0.62 + topLiftBoost;
+    tz += cz * explodePct * 0.72;
+  }
+  if (rotInfo && Math.abs(rotInfo.angleDeg) > 0.05) {
+    const ang = (rotInfo.angleDeg * Math.PI) / 180;
+    const toPivot = _sv2_mat4Trans(-rotInfo.pivot[0], -rotInfo.pivot[1], -rotInfo.pivot[2]);
+    const rot = _sv2_mat4RotY(ang);
+    const back = _sv2_mat4Trans(rotInfo.pivot[0] + tx, rotInfo.pivot[1] + ty, rotInfo.pivot[2] + tz);
+    return _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
+  }
+  if (tx || ty || tz) {
+    return _sv2_mat4Trans(tx, ty, tz);
+  }
+  return _sv2_mat4Id();
+}
+
+function _sv2_bboxCorners(bb) {
+  const [x0, y0, z0] = bb.min;
+  const [x1, y1, z1] = bb.max;
+  return [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+  ];
+}
+
+function _sv2_computeAutoFramedCamera(items, { yawDeg = 34, pitchDeg = 22, aspect = 1.5, fillFracX = 0.80, fillFracY = 0.80, yShiftFrac = 0, near = 8 } = {}) {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const corners = [];
+  for (const it of items) {
+    for (const c of _sv2_bboxCorners(it.packed.bbox)) {
+      const wc = _sv2_transformPt(it.modelMat, c);
+      corners.push(wc);
+      if (wc[0] < minX) minX = wc[0];
+      if (wc[1] < minY) minY = wc[1];
+      if (wc[2] < minZ) minZ = wc[2];
+      if (wc[0] > maxX) maxX = wc[0];
+      if (wc[1] > maxY) maxY = wc[1];
+      if (wc[2] > maxZ) maxZ = wc[2];
+    }
+  }
+  if (!corners.length || !Number.isFinite(minX)) return null;
+  const center = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+  const yr = (yawDeg * Math.PI) / 180;
+  const pr = (pitchDeg * Math.PI) / 180;
+  const zAxis = [Math.cos(pr) * Math.sin(yr), Math.sin(pr), Math.cos(pr) * Math.cos(yr)];
+  // right = normalize(cross([0,1,0], zAxis)) = [zAxis.z, 0, -zAxis.x] / len
+  let rx = zAxis[2], ry = 0, rz = -zAxis[0];
+  const rl = Math.hypot(rx, rz) || 1;
+  rx /= rl; rz /= rl;
+  const up = [
+    zAxis[1] * rz - zAxis[2] * ry,
+    zAxis[2] * rx - zAxis[0] * rz,
+    zAxis[0] * ry - zAxis[1] * rx,
+  ];
+  const fy = 1.0 / Math.tan((38 * Math.PI) / 360);
+  const fx = fy / Math.max(0.25, aspect);
+  let reqDist = near + 80;
+  for (const p of corners) {
+    const dx = p[0] - center[0];
+    const dy = p[1] - center[1];
+    const dz = p[2] - center[2];
+    const vx = dx * rx + dy * ry + dz * rz;
+    const vy = dx * up[0] + dy * up[1] + dz * up[2];
+    const vz = dx * zAxis[0] + dy * zAxis[1] + dz * zAxis[2];
+    const dX = vz + (fx * Math.abs(vx)) / Math.max(0.15, fillFracX);
+    const dY = vz + (fy * Math.abs(vy)) / Math.max(0.15, fillFracY);
+    const dN = vz + near + 40;
+    reqDist = Math.max(reqDist, dX, dY, dN);
+  }
+  const target = [
+    center[0] - up[0] * (yShiftFrac * reqDist / fy),
+    center[1] - up[1] * (yShiftFrac * reqDist / fy),
+    center[2] - up[2] * (yShiftFrac * reqDist / fy),
+  ];
+  return { target, dist: reqDist, center };
+}
+
+function _sv2_loadCompletedSteps(raw) {
+  const m = new Map();
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (typeof id === 'string') m.set(id, { signature: null, summary: '' });
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [id, entry] of Object.entries(raw)) {
+      if (entry && typeof entry === 'object') {
+        m.set(id, { signature: entry.signature || null, summary: String(entry.summary || '') });
+      } else {
+        m.set(id, { signature: null, summary: '' });
+      }
+    }
+  }
+  return m;
+}
+
+function _sv2_loadInvalidatedSteps(raw) {
+  const m = new Map();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, entry] of Object.entries(raw)) {
+      if (entry && typeof entry === 'object') {
+        m.set(id, {
+          stepNumber: Number(entry.stepNumber) || 1,
+          title: String(entry.title || id),
+          prevSummary: String(entry.prevSummary || ''),
+          nextSummary: String(entry.nextSummary || ''),
+        });
+      }
+    }
+  }
+  return m;
+}
+
 export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo }) {
   const recipeList = Array.isArray(recipes) && recipes.length ? recipes : (recipe ? [recipe] : []);
   if (!recipeList.length) throw new Error('mountStudioV2 requires at least one recipe.');
@@ -999,13 +1141,22 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     theme: gSaved.theme || saved.theme || 'dark',
     stepIdx: 0, // 0..steps.length-1
     stepAnimStart: performance.now(),
-    completedSteps: new Set(Array.isArray(saved.completedSteps) ? saved.completedSteps : []),
+    completedSteps: _sv2_loadCompletedSteps(saved.completedSteps),
+    invalidatedSteps: _sv2_loadInvalidatedSteps(saved.invalidatedSteps),
     checkedItems: new Set(Array.isArray(saved.checkedItems) ? saved.checkedItems : []),
+    checkedItemsMeta: new Map(
+      saved.checkedItemsMeta && typeof saved.checkedItemsMeta === 'object'
+        ? Object.entries(saved.checkedItemsMeta)
+        : [],
+    ),
+    invalidatedChecks: new Set(Array.isArray(saved.invalidatedChecks) ? saved.invalidatedChecks : []),
     selectedPartKey: null,
     selectedCutLabel: null,
     futureMode: 'ghost', // ghost | hide
     colorMode: 'pbr', // pbr | fea
     explodePct: 0,
+    preExplodeCam: null,
+    camAnim: null,
     actionStates: {},
     cutawayOn: false,
     finishTab: 'recommended',
@@ -1017,6 +1168,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     recording: false,
     cam: { yawDeg: 34, pitchDeg: 22, dist: 1200, target: [0, 190, 0] },
     res: null,
+    resRecipeId: null,
     timeline: null,
     packedParts: [],
     lastRebuildMs: 0,
@@ -1033,8 +1185,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       }));
       localStorage.setItem(`bf_studio_v2_${state.activeRecipeId}_v2`, JSON.stringify({
         params: state.params,
-        completedSteps: [...state.completedSteps],
+        completedSteps: Object.fromEntries(state.completedSteps),
+        invalidatedSteps: Object.fromEntries(state.invalidatedSteps),
         checkedItems: [...state.checkedItems],
+        checkedItemsMeta: Object.fromEntries(state.checkedItemsMeta),
+        invalidatedChecks: [...state.invalidatedChecks],
       }));
     } catch { /* ignore storage quota */ }
   };
@@ -1145,10 +1300,12 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     .sv2-chip:hover, .sv2-chip.sel { border-color: var(--accent2); color: var(--accent2); }
     .sv2-ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; line-height: 1.45; }
     .sv2-callout { border-radius: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.45; border: 1px solid; }
-    .sv2-callout.tip { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.35); color: #fcd34d; }
-    .sv2.light .sv2-callout.tip { color: #92400e; }
+    .sv2-callout.tip, .sv2-callout.warn { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.45); color: #fcd34d; }
+    .sv2.light .sv2-callout.tip, .sv2.light .sv2-callout.warn { color: #92400e; }
     .sv2-callout.saf { background: rgba(244,63,94,0.11); border-color: rgba(244,63,94,0.38); color: #fda4af; }
     .sv2.light .sv2-callout.saf { color: #9f1239; }
+    .sv2-callout ul { margin: 5px 0 0; padding-left: 18px; }
+    .sv2-stale-links { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
     .sv2-kv { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; background: var(--surface2); border-radius: 8px; font-size: 12px; }
     .sv2-kv b { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
     .sv2-film {
@@ -1162,6 +1319,12 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     }
     .sv2-fbtn.active { border-color: var(--accent); background: rgba(245,158,11,0.16); color: var(--ink); }
     .sv2-fbtn.done { border-color: rgba(34,197,94,0.5); color: var(--ok); }
+    .sv2-fbtn.stale { border-color: rgba(245,158,11,0.75); color: var(--accent); background: rgba(245,158,11,0.10); }
+    .sv2-badge-upd {
+      display: inline-block; margin-left: 5px; padding: 1px 5px; border-radius: 4px;
+      font: 700 9.5px/1.2 ui-monospace, monospace; color: var(--accent);
+      background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.45);
+    }
     .sv2-page { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
     .sv2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
     .sv2-card {
@@ -1187,12 +1350,36 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     }
     .sv2-scrub { flex: 1; min-width: 180px; accent-color: var(--accent); cursor: pointer; }
     .sv2-drawer {
-      position: absolute; top: 0; right: 0; bottom: 0; width: 320px; max-width: 92vw;
+      position: absolute; top: 0; right: 0; bottom: 0; width: 344px; max-width: 94vw;
       background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--panel-shadow);
       padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; z-index: 30;
     }
-    .sv2-slrow { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-    .sv2-slrow label { display: flex; justify-content: space-between; font-weight: 600; }
+    .sv2-slrow { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .sv2-slrow label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; }
+    .sv2-dim-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .sv2-dim-in {
+      width: 108px; flex-shrink: 0; background: var(--surface2); color: var(--ink);
+      border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px;
+      font: 600 11.5px ui-monospace, SFMono-Regular, monospace; text-align: right;
+    }
+    .sv2-dim-in:focus { outline: none; border-color: var(--accent2); }
+    .sv2-dim-in:is(:user-invalid, .user-invalid-fallback) { border-color: #fb7185; background: rgba(244,63,94,0.12); }
+    .sv2-dim-in:is(:user-valid, .user-valid-fallback) { border-color: rgba(34,197,94,0.55); }
+    .sv2-err-msg { display: none; font-size: 11px; color: #fda4af; line-height: 1.3; }
+    .sv2.light .sv2-err-msg { color: #be123c; }
+    .sv2-slrow:has(.sv2-dim-in:is(:user-invalid, .user-invalid-fallback)) .sv2-err-msg { display: block; }
+    .sv2-err-msg.show { display: block; }
+    .sv2-stock-hdr {
+      margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line);
+      font: 800 10.5px/1 ui-monospace, monospace; letter-spacing: 0.06em; color: var(--accent); text-transform: uppercase;
+    }
+    .sv2-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+    .sv2-preset-chip {
+      border: 1px solid var(--line); background: var(--surface2); color: var(--muted);
+      border-radius: 5px; padding: 2px 6px; font: 600 10.5px ui-monospace, monospace; cursor: pointer;
+    }
+    .sv2-preset-chip:hover { color: var(--ink); border-color: var(--accent2); }
+    .sv2-preset-chip.active { color: #0b0f17; background: var(--accent2); border-color: var(--accent2); }
     .sv2-slrow input[type=range] { width: 100%; accent-color: var(--accent); }
     .sv2-slrow select { background: var(--surface2); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
     .sv2-exports { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px; background: var(--surface2); border-top: 1px solid var(--line); align-items: center; }
@@ -1204,6 +1391,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     }
     .sv2-chbtn.active { border-color: var(--accent); background: rgba(245,158,11,0.16); }
     .sv2-hidden { display: none !important; }
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important; clip-path: inset(50%) !important; overflow: hidden !important;
+      width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
+      border: 0 !important; white-space: nowrap !important;
+    }
     @media (max-width: 860px) {
       .sv2-main { flex-direction: column; }
       .sv2-side { width: 100%; max-width: none; border-left: none; border-top: 1px solid var(--line); max-height: 44vh; }
@@ -1283,6 +1475,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           </div>
           <div class="sv2-exports sv2-hidden" id="sv2ExportStrip">
             <b style="font-size:11.5px;color:var(--muted);margin-right:4px">SHOP PACKET:</b>
+            <button class="sv2-btn pri" data-exp="packet_print">🖨 Print Shop Packet</button>
+            <button class="sv2-btn" data-exp="packet_html">Shop Packet (.html)</button>
             <button class="sv2-btn" data-exp="stl">.STL</button>
             <button class="sv2-btn" data-exp="3mf">.3MF</button>
             <button class="sv2-btn" data-exp="glb">.GLB</button>
@@ -1312,6 +1506,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       </div>
 
       <footer class="sv2-film" id="sv2Film"></footer>
+      <div id="sv2Announcer" class="visually-hidden" aria-live="polite"></div>
     </div>
   `;
 
@@ -1444,17 +1639,206 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     `;
   }
 
+  const announcerEl = document.getElementById('sv2Announcer');
+  let _announceTimer = null;
+  function _sv2_announce(msg) {
+    if (!announcerEl) return;
+    clearTimeout(_announceTimer);
+    if (!msg) {
+      announcerEl.textContent = '';
+      return;
+    }
+    _announceTimer = setTimeout(() => {
+      announcerEl.textContent = '';
+      requestAnimationFrame(() => { announcerEl.textContent = msg; });
+    }, 500);
+  }
+
+  const _sv2_supportsUserInvalid = (() => {
+    try { return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('selector(:user-invalid)'); }
+    catch { return false; }
+  })();
+
+  function syncFieldAria(el, errMsg, announce = false) {
+    if (!el) return;
+    const msg = String(errMsg || '');
+    const errId = el.dataset.errId || '';
+    const errEl = errId ? document.getElementById(errId) : null;
+    if (typeof el.setCustomValidity === 'function') el.setCustomValidity(msg);
+    const described = new Set((el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+    if (msg) {
+      el.setAttribute('aria-invalid', 'true');
+      if (errId) described.add(errId);
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.add('show');
+      }
+      if (!_sv2_supportsUserInvalid) {
+        el.classList.add('user-invalid-fallback');
+        el.classList.remove('user-valid-fallback');
+      }
+      if (announce) _sv2_announce(msg);
+    } else {
+      el.removeAttribute('aria-invalid');
+      if (errId) described.delete(errId);
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.remove('show');
+      }
+      if (!_sv2_supportsUserInvalid) {
+        el.classList.remove('user-invalid-fallback');
+        el.classList.add('user-valid-fallback');
+      }
+    }
+    if (described.size) el.setAttribute('aria-describedby', [...described].join(' '));
+    else el.removeAttribute('aria-describedby');
+  }
+
+  function renderVerificationBanner(bp) {
+    const ver = bp?.verification;
+    if (!ver || (ver.ok !== false && (!ver.warnings || !ver.warnings.length))) return '';
+    const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
+    const cls = sev === 'fail' ? 'saf' : 'warn';
+    const title = sev === 'fail'
+      ? 'Verification Failed — Do Not Cut or Build As-Is'
+      : 'Review Structural / Geometry Warnings Before Building';
+    const list = Array.isArray(ver.warnings) && ver.warnings.length
+      ? `<ul>${ver.warnings.map((w) => `<li>${_sv2_esc(w)}</li>`).join('')}</ul>`
+      : '';
+    return `<div class="sv2-callout ${cls}" role="alert"><b>${_sv2_esc(title)}</b>${list}</div>`;
+  }
+
+  function generatePrintableShopPacketHtml() {
+    if (!state.res) return '';
+    let previewDataUrl = '';
+    try {
+      if ((state.tab === 'guide' || state.tab === 'video') && glCanvas.width >= 32 && glCanvas.height >= 32) {
+        renderFrameNow(performance.now());
+      }
+      if (glCanvas.width >= 32 && glCanvas.height >= 32) {
+        previewDataUrl = glCanvas.toDataURL('image/png');
+      }
+    } catch { previewDataUrl = ''; }
+    return renderPrintableShopPacketHtml(state.res, {
+      previewDataUrl,
+      units: state.params.units || 'in_frac',
+      fractionDenom: 32,
+    });
+  }
+
+  function openPrintableShopPacket() {
+    const html = generatePrintableShopPacketHtml();
+    if (!html) return;
+    let opened = false;
+    try {
+      const w = window.open('', '_blank');
+      if (w && w.document) {
+        w.document.open();
+        w.document.write(html);
+        w.document.close();
+        opened = true;
+      }
+    } catch { opened = false; }
+    if (opened) return;
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(() => {
+        try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); } catch { /* ignore */ }
+        setTimeout(() => { iframe.remove(); }, 60000);
+      }, 250);
+    } else {
+      iframe.remove();
+    }
+  }
+
+  function formatLenForInput(valIn) {
+    const n = Number(valIn);
+    if (!Number.isFinite(n)) return '';
+    if (state.params.units === 'mm') return `${(n * 25.4).toFixed(1)} mm`;
+    return formatInchesFrac(n * 25.4, 32);
+  }
+
   async function rebuild(keepCam = false) {
     const t0 = performance.now();
+    const hadPrevRes = Boolean(state.res && state.resRecipeId === state.activeRecipeId);
     const res = await activeRecipe.build(forge, state.params);
     state.lastRebuildMs = performance.now() - t0;
     state.res = res;
+    state.resRecipeId = state.activeRecipeId;
     state.timeline = buildTimeline(res.buildPlan, { focus: res.camera.target });
     state.packedParts = res.allParts.map((s) => _sv2_packPart(s, res.grainAxes[s.name] || 'none'));
     renderer.uploadParts(state.packedParts);
 
+    const stepById = new Map(res.buildPlan.steps.map((s) => [s.id, s]));
+    const shopByKey = new Map(res.buildPlan.shoppingList.map((s) => [`shop_${s.id}`, s]));
+
+    // Hydrate legacy null signatures on first load and reconcile changes on rebuilds.
+    for (const [id, entry] of [...state.completedSteps.entries()]) {
+      const st = stepById.get(id);
+      if (!st) {
+        state.completedSteps.delete(id);
+        continue;
+      }
+      if (!entry || !entry.signature) {
+        state.completedSteps.set(id, { signature: st.signature, summary: st.partSnapshot || '' });
+      } else if (hadPrevRes && entry.signature !== st.signature) {
+        state.completedSteps.delete(id);
+        state.invalidatedSteps.set(id, {
+          stepNumber: st.number,
+          title: st.title,
+          prevSummary: entry.summary || 'previous dimensions',
+          nextSummary: st.partSnapshot || 'updated dimensions',
+        });
+      }
+    }
+    for (const [id, inv] of [...state.invalidatedSteps.entries()]) {
+      const st = stepById.get(id);
+      if (!st) {
+        state.invalidatedSteps.delete(id);
+      } else {
+        state.invalidatedSteps.set(id, { ...inv, stepNumber: st.number, title: st.title });
+      }
+    }
+    for (const cid of [...state.checkedItems]) {
+      if (!cid.startsWith('shop_')) continue;
+      const item = shopByKey.get(cid);
+      if (!item) {
+        state.checkedItems.delete(cid);
+        state.checkedItemsMeta.delete(cid);
+        continue;
+      }
+      const prevSig = state.checkedItemsMeta.get(cid);
+      if (!prevSig) {
+        state.checkedItemsMeta.set(cid, item.signature);
+      } else if (hadPrevRes && prevSig !== item.signature) {
+        state.checkedItems.delete(cid);
+        state.checkedItemsMeta.delete(cid);
+        state.invalidatedChecks.add(cid);
+      }
+    }
+    for (const cid of [...state.invalidatedChecks]) {
+      if (!shopByKey.has(cid)) state.invalidatedChecks.delete(cid);
+    }
+
     if (state.stepIdx >= res.buildPlan.steps.length) state.stepIdx = res.buildPlan.steps.length - 1;
-    if (!keepCam) focusCameraOnStep(res.buildPlan.steps[state.stepIdx]);
+    if (!keepCam) {
+      state.preExplodeCam = null;
+      state.camAnim = null;
+      focusCameraOnStep(res.buildPlan.steps[state.stepIdx]);
+    } else if (state.explodePct > 0.05) {
+      const framed = computeExplodeCam(state.explodePct, state.cam.yawDeg, state.cam.pitchDeg);
+      if (framed) {
+        state.cam.dist = framed.dist;
+        state.cam.target = framed.target;
+      }
+    }
     if (state.selectedPartKey && !res.buildPlan.partDirectory[state.selectedPartKey]) {
       state.selectedPartKey = null;
     }
@@ -1480,11 +1864,21 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     state.params = { ...activeRecipe.meta.defaults, ...(ps.params || {}) };
     state.stepIdx = 0;
     state.stepAnimStart = performance.now();
-    state.completedSteps = new Set(Array.isArray(ps.completedSteps) ? ps.completedSteps : []);
+    state.completedSteps = _sv2_loadCompletedSteps(ps.completedSteps);
+    state.invalidatedSteps = _sv2_loadInvalidatedSteps(ps.invalidatedSteps);
     state.checkedItems = new Set(Array.isArray(ps.checkedItems) ? ps.checkedItems : []);
+    state.checkedItemsMeta = new Map(
+      ps.checkedItemsMeta && typeof ps.checkedItemsMeta === 'object'
+        ? Object.entries(ps.checkedItemsMeta)
+        : [],
+    );
+    state.invalidatedChecks = new Set(Array.isArray(ps.invalidatedChecks) ? ps.invalidatedChecks : []);
     state.selectedPartKey = null;
     state.selectedCutLabel = null;
     state.explodePct = 0;
+    state.preExplodeCam = null;
+    state.camAnim = null;
+    state.resRecipeId = null;
     state.actionStates = {};
     state.colorMode = 'pbr';
     state.cutawayOn = false;
@@ -1549,14 +1943,17 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     if (!r) return;
     if (state.tab === 'video') {
       const sample = sampleTimeline(state.timeline, state.videoTimeSec);
+      const verOk = r.buildPlan.verification?.ok !== false;
+      const closingDesc = verOk ? 'verified closing card.' : 'review-warnings closing card.';
       sideEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b style="font-size:14px">Video Storyboard</b>
           <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${fmtSec(state.timeline.totalSec)} total</span>
         </div>
         <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
-          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live mechanism check & verified closing card.
+          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live mechanism check &amp; ${closingDesc}
         </p>
+        ${!verOk ? renderVerificationBanner(r.buildPlan) : ''}
         <div class="sv2-chapters">
           ${state.timeline.chapters.map((ch) => `
             <button class="sv2-chbtn ${ch.index === sample.chapterIndex ? 'active' : ''}" data-t="${ch.startSec + 0.05}">
@@ -1578,13 +1975,32 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     const bp = r.buildPlan;
     const st = bp.steps[state.stepIdx];
     const done = state.completedSteps.has(st.id);
+    const curInv = state.invalidatedSteps.get(st.id);
+    const staleList = [...state.invalidatedSteps.entries()]
+      .sort((a, b) => (a[1].stepNumber || 0) - (b[1].stepNumber || 0));
+    const staleBanner = staleList.length
+      ? `<div class="sv2-callout warn" role="status">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <b>${staleList.length} completed step${staleList.length === 1 ? '' : 's'} invalidated by updated dimensions</b>
+            <button class="sv2-btn" id="sv2DismissStale" style="padding:2px 7px;font-size:10.5px">Dismiss</button>
+          </div>
+          <div class="sv2-stale-links">
+            ${staleList.map(([, v]) => `<button class="sv2-chip" data-jump-step="${v.stepNumber}">↻ Step ${v.stepNumber}</button>`).join('')}
+          </div>
+        </div>`
+      : '';
+    const stepStaleCallout = curInv
+      ? `<div class="sv2-callout warn"><b>Re-verify this step:</b> part specs changed (${_sv2_esc(curInv.prevSummary)} → ${_sv2_esc(curInv.nextSummary)}).</div>`
+      : '';
     sideEl.innerHTML = `
+      ${staleBanner}
       <div class="sv2-step-hdr">
         <span class="sv2-phase" style="background:${st.phaseColor}">STEP ${st.number} OF ${bp.steps.length} · ${_sv2_esc(st.phaseLabel.toUpperCase())}</span>
         <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${state.completedSteps.size}/${bp.steps.length} done</span>
       </div>
       <h2 class="sv2-step-title">${_sv2_esc(st.title)}</h2>
       <p class="sv2-step-sum">${_sv2_esc(st.summary)}</p>
+      ${stepStaleCallout}
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="sv2-btn" id="sPrev" ${state.stepIdx === 0 ? 'disabled' : ''}>← Prev</button>
         <button class="sv2-btn pri" id="sNext" ${state.stepIdx >= bp.steps.length - 1 ? 'disabled' : ''}>Next →</button>
@@ -1612,13 +2028,29 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     document.getElementById('sNext').onclick = () => goToStep(state.stepIdx + 2);
     document.getElementById('sReplay').onclick = () => { state.stepAnimStart = performance.now(); };
     document.getElementById('sDone').onclick = () => {
-      if (state.completedSteps.has(st.id)) state.completedSteps.delete(st.id);
-      else state.completedSteps.add(st.id);
+      if (state.completedSteps.has(st.id)) {
+        state.completedSteps.delete(st.id);
+      } else {
+        state.completedSteps.set(st.id, { signature: st.signature, summary: st.partSnapshot || '' });
+        state.invalidatedSteps.delete(st.id);
+      }
       persist();
       renderSide();
       renderFilmstrip();
     };
-    sideEl.querySelectorAll('.sv2-chip').forEach((chip) => {
+    const dismissBtn = document.getElementById('sv2DismissStale');
+    if (dismissBtn) {
+      dismissBtn.onclick = () => {
+        state.invalidatedSteps.clear();
+        persist();
+        renderSide();
+        renderFilmstrip();
+      };
+    }
+    sideEl.querySelectorAll('button[data-jump-step]').forEach((btn) => {
+      btn.onclick = () => goToStep(Number(btn.dataset.jumpStep));
+    });
+    sideEl.querySelectorAll('.sv2-chip[data-pk]').forEach((chip) => {
       chip.onclick = () => selectPart(chip.dataset.pk);
     });
   }
@@ -1627,12 +2059,17 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     const bp = state.res?.buildPlan;
     if (!bp) return;
     filmEl.innerHTML = bp.steps.map((st, idx) => {
+      const isDone = state.completedSteps.has(st.id);
+      const isStale = state.invalidatedSteps.has(st.id);
       const cls = ['sv2-fbtn'];
       if (idx === state.stepIdx && state.tab === 'guide') cls.push('active');
-      if (state.completedSteps.has(st.id)) cls.push('done');
-      return `<button class="${cls.join(' ')}" data-idx="${idx}" title="${_sv2_esc(st.title)}">
+      if (isDone) cls.push('done');
+      else if (isStale) cls.push('stale');
+      const glyph = isDone ? '✓' : (isStale ? '↻' : '');
+      const tipSuffix = isStale ? ' (Specs changed — re-verify)' : '';
+      return `<button class="${cls.join(' ')}" data-idx="${idx}" title="${_sv2_esc(st.title + tipSuffix)}">
         <span style="width:7px;height:7px;border-radius:99px;background:${st.phaseColor}"></span>
-        <span>${st.number}${state.completedSteps.has(st.id) ? '✓' : ''}</span>
+        <span>${st.number}${glyph}</span>
       </button>`;
     }).join('');
     filmEl.querySelectorAll('.sv2-fbtn').forEach((b) => {
@@ -1647,9 +2084,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     const r = state.res;
     if (!r) return;
     const bp = r.buildPlan;
+    const shopSigMap = new Map(bp.shoppingList.map((s) => [`shop_${s.id}`, s.signature]));
     const chk = (id, label, sub = '') => {
       const on = state.checkedItems.has(id);
-      return `<label class="sv2-chk ${on ? 'checked' : ''}"><input type="checkbox" data-cid="${_sv2_esc(id)}" ${on ? 'checked' : ''}><span>${_sv2_esc(label)}${sub ? ` <small style="color:var(--muted)">(${_sv2_esc(sub)})</small>` : ''}</span></label>`;
+      const isUpd = state.invalidatedChecks.has(id);
+      return `<label class="sv2-chk ${on ? 'checked' : ''}"><input type="checkbox" data-cid="${_sv2_esc(id)}" ${on ? 'checked' : ''}><span>${_sv2_esc(label)}${sub ? ` <small style="color:var(--muted)">(${_sv2_esc(sub)})</small>` : ''}${isUpd ? '<span class="sv2-badge-upd">Updated</span>' : ''}</span></label>`;
     };
     const totalShop = bp.shoppingList.reduce((a, b) => a + (b.estUsd || 0), 0);
     preflightEl.innerHTML = `
@@ -1658,8 +2097,12 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           <h2 style="margin:0;font-size:20px">Pre-Flight Dashboard & Bill of Materials</h2>
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
-        <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
+          <button class="sv2-btn pri" id="pfPrintBtn">🖨 Print Shop Packet</button>
+        </div>
       </div>
+      ${renderVerificationBanner(bp)}
       <div class="sv2-grid">
         <div class="sv2-card">
           <h3>Shopping List (Store Units) <span style="color:var(--accent)">~$${totalShop}</span></h3>
@@ -1698,10 +2141,19 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         </div>
       </div>
     `;
+    document.getElementById('pfPrintBtn').onclick = () => openPrintableShopPacket();
     preflightEl.querySelectorAll('input[data-cid]').forEach((inp) => {
       inp.onchange = () => {
-        if (inp.checked) state.checkedItems.add(inp.dataset.cid);
-        else state.checkedItems.delete(inp.dataset.cid);
+        const cid = inp.dataset.cid;
+        if (inp.checked) {
+          state.checkedItems.add(cid);
+          if (shopSigMap.has(cid)) state.checkedItemsMeta.set(cid, shopSigMap.get(cid));
+          state.invalidatedChecks.delete(cid);
+          inp.closest('.sv2-chk')?.querySelector('.sv2-badge-upd')?.remove();
+        } else {
+          state.checkedItems.delete(cid);
+          state.checkedItemsMeta.delete(cid);
+        }
         inp.closest('.sv2-chk').classList.toggle('checked', inp.checked);
         persist();
       };
@@ -1742,11 +2194,13 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           <h2 style="margin:0;font-size:20px">${_sv2_esc(cm.title || 'Cutting List & Board Maps')}</h2>
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(cm.subtitle || 'Click any part row to highlight it in 3D · 1/8" kerf · 1" end trim')}</div>
         </div>
-        ${hasTpl ? `<div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="sv2-btn pri" id="dlTplBtn">↓ Download 1:1 Template SVG</button>
-          <button class="sv2-btn" id="prTplBtn">Print Template</button>
-        </div>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="sv2-btn pri" id="ctPrintPacketBtn">🖨 Print Shop Packet</button>
+          ${hasTpl ? `<button class="sv2-btn" id="dlTplBtn">↓ Download 1:1 Template SVG</button>
+          <button class="sv2-btn" id="prTplBtn">Print Template</button>` : ''}
+        </div>
       </div>
+      ${renderVerificationBanner(bp)}
       <div class="sv2-card">
         <h3>Master Cutting List (Grouped by Sub-Assembly)</h3>
         <div style="overflow-x:auto">
@@ -1771,6 +2225,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         <div class="sv2-svg-box paper">${r.templateSvg}</div>
       </div>` : ''}
     `;
+    document.getElementById('ctPrintPacketBtn').onclick = () => openPrintableShopPacket();
     cutsEl.querySelectorAll('tr[data-pk]').forEach((tr) => {
       tr.onclick = () => {
         selectPart(tr.dataset.pk);
@@ -1797,21 +2252,51 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
 
     if (custBoundRecipeId !== state.activeRecipeId) {
       custBoundRecipeId = state.activeRecipeId;
+      let stockHeaderShown = false;
       ctrlWrap.innerHTML = controls.map((c) => {
+        const hdr = (c.group === 'stock' && !stockHeaderShown)
+          ? (stockHeaderShown = true, '<div class="sv2-stock-hdr">Actual Stock Thickness</div>')
+          : '';
+        if (c.type === 'length') {
+          const presetsHtml = Array.isArray(c.presets) && c.presets.length
+            ? `<div class="sv2-presets">${c.presets.map((p) => `<button type="button" class="sv2-preset-chip" data-pkey="${_sv2_esc(c.key)}" data-pval="${_sv2_esc(p)}">${_sv2_esc(p)}</button>`).join('')}</div>`
+            : '';
+          return `${hdr}<div class="sv2-slrow">
+            <div class="sv2-dim-head">
+              <label for="dt_${_sv2_esc(c.key)}">${_sv2_esc(c.label)}</label>
+              <input type="text" class="sv2-dim-in" id="dt_${_sv2_esc(c.key)}" data-err-id="de_${_sv2_esc(c.key)}" inputmode="text" autocomplete="off" spellcheck="false" />
+            </div>
+            <input type="range" id="ds_${_sv2_esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" aria-label="${_sv2_esc(c.label)} slider" />
+            ${presetsHtml}
+            <div class="sv2-err-msg" id="de_${_sv2_esc(c.key)}"></div>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
+        if (c.type === 'number_range') {
+          return `${hdr}<div class="sv2-slrow">
+            <div class="sv2-dim-head">
+              <label for="dt_${_sv2_esc(c.key)}">${_sv2_esc(c.label)}</label>
+              <input type="text" class="sv2-dim-in" id="dt_${_sv2_esc(c.key)}" data-err-id="de_${_sv2_esc(c.key)}" inputmode="decimal" autocomplete="off" />
+            </div>
+            <input type="range" id="ds_${_sv2_esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" aria-label="${_sv2_esc(c.label)} slider" />
+            <div class="sv2-err-msg" id="de_${_sv2_esc(c.key)}"></div>
+            ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
+          </div>`;
+        }
         if (c.type === 'range') {
-          return `<div class="sv2-slrow">
+          return `${hdr}<div class="sv2-slrow">
             <label><span>${_sv2_esc(c.label)}</span><span id="dv_${_sv2_esc(c.key)}"></span></label>
             <input type="range" id="ds_${_sv2_esc(c.key)}" min="${c.min}" max="${c.max}" step="${c.step}" />
           </div>`;
         }
         if (c.type === 'checkbox') {
-          return `<div class="sv2-slrow">
+          return `${hdr}<div class="sv2-slrow">
             <label style="align-items:center"><span>${_sv2_esc(c.label)}</span><input type="checkbox" id="ds_${_sv2_esc(c.key)}" /></label>
             ${c.noteKey ? `<small id="dn_${_sv2_esc(c.noteKey)}" style="color:var(--muted);font-size:11px"></small>` : ''}
           </div>`;
         }
         if (c.type === 'select') {
-          return `<div class="sv2-slrow">
+          return `${hdr}<div class="sv2-slrow">
             <label><span>${_sv2_esc(c.label)}</span></label>
             <select id="ds_${_sv2_esc(c.key)}">
               ${(c.options || []).map((o) => `<option value="${_sv2_esc(o.value)}">${_sv2_esc(o.label)}</option>`).join('')}
@@ -1824,31 +2309,157 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
 
       for (const c of controls) {
         const el = document.getElementById(`ds_${c.key}`);
-        if (!el) continue;
-        if (c.type === 'range') {
+        const txtEl = document.getElementById(`dt_${c.key}`);
+        if (c.type === 'length' && txtEl && el) {
+          const commitLen = (announce = true) => {
+            const raw = txtEl.value;
+            let inches;
+            try {
+              const defUnit = state.params.units === 'mm' ? 'mm' : 'in';
+              inches = parseLengthInches(raw, defUnit);
+            } catch (err) {
+              syncFieldAria(txtEl, err?.message || `Enter a valid measurement (e.g. 10 3/32" or 18 mm).`, announce);
+              return;
+            }
+            if (inches < c.min - 1e-6 || inches > c.max + 1e-6) {
+              const rangeMsg = state.params.units === 'mm'
+                ? `Enter ${(c.min * 25.4).toFixed(1)}–${(c.max * 25.4).toFixed(1)} mm.`
+                : `Enter ${formatInchesFrac(c.min * 25.4, 32)} to ${formatInchesFrac(c.max * 25.4, 32)}.`;
+              syncFieldAria(txtEl, rangeMsg, announce);
+              return;
+            }
+            const clamped = Math.max(c.min, Math.min(c.max, inches));
+            syncFieldAria(txtEl, '', false);
+            el.value = String(clamped);
+            txtEl.value = formatLenForInput(clamped);
+            if (Math.abs(clamped - Number(state.params[c.key] ?? NaN)) > 1e-6) {
+              scheduleRebuild({ [c.key]: clamped });
+            }
+          };
+          el.oninput = () => {
+            const v = Number(el.value);
+            syncFieldAria(txtEl, '', false);
+            txtEl.value = formatLenForInput(v);
+            scheduleRebuild({ [c.key]: v });
+          };
+          txtEl.oninput = () => {
+            if (txtEl.getAttribute('aria-invalid') === 'true') {
+              try {
+                const defUnit = state.params.units === 'mm' ? 'mm' : 'in';
+                const inches = parseLengthInches(txtEl.value, defUnit);
+                if (inches >= c.min - 1e-6 && inches <= c.max + 1e-6) syncFieldAria(txtEl, '', false);
+              } catch { /* wait for blur/Enter */ }
+            }
+          };
+          txtEl.onkeydown = (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitLen(true);
+            }
+          };
+          txtEl.onblur = () => commitLen(true);
+        } else if (c.type === 'number_range' && txtEl && el) {
+          const commitNum = (announce = true) => {
+            const stripped = txtEl.value.replace(new RegExp(`${(c.suffix || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+            const n = Number(stripped);
+            if (!stripped || !Number.isFinite(n)) {
+              syncFieldAria(txtEl, `Enter a number between ${c.min} and ${c.max}${c.suffix || ''}.`, announce);
+              return;
+            }
+            if (n < c.min || n > c.max) {
+              syncFieldAria(txtEl, `Enter ${c.min}–${c.max}${c.suffix || ''}.`, announce);
+              return;
+            }
+            syncFieldAria(txtEl, '', false);
+            el.value = String(n);
+            txtEl.value = `${n}${c.suffix || ''}`;
+            if (Math.abs(n - Number(state.params[c.key] ?? NaN)) > 1e-6) {
+              scheduleRebuild({ [c.key]: n });
+            }
+          };
+          el.oninput = () => {
+            const v = Number(el.value);
+            syncFieldAria(txtEl, '', false);
+            txtEl.value = `${v}${c.suffix || ''}`;
+            scheduleRebuild({ [c.key]: v });
+          };
+          txtEl.oninput = () => {
+            if (txtEl.getAttribute('aria-invalid') === 'true') {
+              const stripped = txtEl.value.replace(new RegExp(`${(c.suffix || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+              const n = Number(stripped);
+              if (stripped && Number.isFinite(n) && n >= c.min && n <= c.max) syncFieldAria(txtEl, '', false);
+            }
+          };
+          txtEl.onkeydown = (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitNum(true);
+            }
+          };
+          txtEl.onblur = () => commitNum(true);
+        } else if (c.type === 'range' && el) {
           el.oninput = () => {
             const valEl = document.getElementById(`dv_${c.key}`);
             if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
             scheduleRebuild({ [c.key]: Number(el.value) });
           };
-        } else if (c.type === 'checkbox') {
+        } else if (c.type === 'checkbox' && el) {
           el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.checked });
-        } else if (c.type === 'select') {
+        } else if (c.type === 'select' && el) {
           el.onchange = (e) => scheduleRebuild({ [c.key]: e.target.value });
         }
       }
+
+      ctrlWrap.querySelectorAll('.sv2-preset-chip').forEach((chip) => {
+        chip.onclick = () => {
+          const key = chip.dataset.pkey;
+          const pval = chip.dataset.pval;
+          const ctrl = controls.find((x) => x.key === key);
+          if (!ctrl) return;
+          try {
+            const inches = parseLengthInches(pval, 'in');
+            const clamped = Math.max(ctrl.min, Math.min(ctrl.max, inches));
+            const txtEl = document.getElementById(`dt_${key}`);
+            const rngEl = document.getElementById(`ds_${key}`);
+            if (txtEl) {
+              syncFieldAria(txtEl, '', false);
+              txtEl.value = formatLenForInput(clamped);
+            }
+            if (rngEl) rngEl.value = String(clamped);
+            scheduleRebuild({ [key]: clamped });
+          } catch { /* ignore bad preset */ }
+        };
+      });
     }
 
     for (const c of controls) {
       const el = document.getElementById(`ds_${c.key}`);
-      if (!el) continue;
-      if (c.type === 'range') {
+      const txtEl = document.getElementById(`dt_${c.key}`);
+      if (c.type === 'length') {
+        const curVal = Number(state.params[c.key] ?? c.min);
+        if (el) el.value = String(curVal);
+        if (txtEl && !(document.activeElement === txtEl && txtEl.getAttribute('aria-invalid') === 'true')) {
+          txtEl.value = formatLenForInput(curVal);
+        }
+        ctrlWrap.querySelectorAll(`.sv2-preset-chip[data-pkey="${c.key}"]`).forEach((chip) => {
+          try {
+            const pIn = parseLengthInches(chip.dataset.pval, 'in');
+            chip.classList.toggle('active', Math.abs(pIn - curVal) < 0.002);
+          } catch { chip.classList.remove('active'); }
+        });
+      } else if (c.type === 'number_range') {
+        const curVal = state.params[c.key] ?? c.min;
+        if (el) el.value = String(curVal);
+        if (txtEl && !(document.activeElement === txtEl && txtEl.getAttribute('aria-invalid') === 'true')) {
+          txtEl.value = `${curVal}${c.suffix || ''}`;
+        }
+      } else if (c.type === 'range' && el) {
         el.value = state.params[c.key] ?? '';
         const valEl = document.getElementById(`dv_${c.key}`);
         if (valEl) valEl.textContent = `${el.value}${c.suffix || ''}`;
-      } else if (c.type === 'checkbox') {
+      } else if (c.type === 'checkbox' && el) {
         el.checked = Boolean(state.params[c.key]);
-      } else if (c.type === 'select') {
+      } else if (c.type === 'select' && el) {
         el.value = state.params[c.key] ?? '';
       }
       if (c.noteKey) {
@@ -1921,8 +2532,55 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   };
   const clampDist = (dist) => {
     const ext = getModelExtent();
-    return Math.max(Math.min(280, ext * 0.32), Math.min(Math.max(3600, ext * 4.5), dist));
+    return Math.max(Math.min(280, ext * 0.32), Math.min(Math.max(5200, ext * 6.5), dist));
   };
+
+  function computeExplodeCam(explodePct, yawDeg, pitchDeg, opts = {}) {
+    const r = state.res;
+    if (!r || !state.packedParts.length) return null;
+    const extent = getModelExtent();
+    const heightMm = r.overallDimsMm.height;
+    const centerY = heightMm * 0.5;
+    const aspect = opts.aspect || (glCanvas.width / Math.max(1, glCanvas.height)) || 1.5;
+    const fillFracX = opts.fillFracX ?? 0.80;
+    const fillFracY = opts.fillFracY ?? 0.78;
+    const yShiftFrac = opts.yShiftFrac ?? 0;
+    const activeStepObj = r.buildPlan.steps[state.stepIdx];
+    const visSet = opts.visibleSet || new Set(activeStepObj?.builtSolids || r.buildPlan.allSolids);
+    const items = [];
+    for (const pp of state.packedParts) {
+      const isVisible = visSet.has(pp.name);
+      const isGhost = !isVisible && state.tab !== 'video' && state.futureMode === 'ghost';
+      if (!isVisible && !isGhost) continue;
+      items.push({
+        packed: pp,
+        modelMat: _sv2_computePartModelMat(pp, { explodePct, extent, centerY, heightMm }),
+      });
+    }
+    const framed = _sv2_computeAutoFramedCamera(items, { yawDeg, pitchDeg, aspect, fillFracX, fillFracY, yShiftFrac });
+    if (!framed) return null;
+    return { target: framed.target, dist: clampDist(framed.dist), center: framed.center };
+  }
+
+  function animateCameraTo(targetCam, durationMs = 280) {
+    if (!targetCam) return;
+    state.camAnim = {
+      from: {
+        yawDeg: state.cam.yawDeg,
+        pitchDeg: state.cam.pitchDeg,
+        dist: state.cam.dist,
+        target: [...state.cam.target],
+      },
+      to: {
+        yawDeg: targetCam.yawDeg ?? state.cam.yawDeg,
+        pitchDeg: targetCam.pitchDeg ?? state.cam.pitchDeg,
+        dist: clampDist(targetCam.dist ?? state.cam.dist),
+        target: [...(targetCam.target || state.cam.target)],
+      },
+      startMs: performance.now(),
+      durMs: Math.max(1, durationMs),
+    };
+  }
 
   // Computes per-frame model matrix + styling + dynamic lines & renders frame synchronously
   function renderFrameNow(nowMs) {
@@ -1939,27 +2597,43 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     const isVideo = state.tab === 'video';
     const extent = getModelExtent();
 
+    if (!isVideo && state.camAnim) {
+      const a = state.camAnim;
+      const t = Math.max(0, Math.min(1, (nowMs - a.startMs) / a.durMs));
+      const e = 1 - Math.pow(1 - t, 3);
+      state.cam.yawDeg = a.from.yawDeg + (a.to.yawDeg - a.from.yawDeg) * e;
+      state.cam.pitchDeg = a.from.pitchDeg + (a.to.pitchDeg - a.from.pitchDeg) * e;
+      state.cam.dist = a.from.dist + (a.to.dist - a.from.dist) * e;
+      state.cam.target = [
+        a.from.target[0] + (a.to.target[0] - a.from.target[0]) * e,
+        a.from.target[1] + (a.to.target[1] - a.from.target[1]) * e,
+        a.from.target[2] + (a.to.target[2] - a.from.target[2]) * e,
+      ];
+      if (t >= 1) state.camAnim = null;
+    }
+
     let visibleSet, activeSet, partOffsets, actionVals = {};
     let explodePct = 0, trajProgress = 0, showSpacers = false, cutawayFront = false, hudData = null;
     let camYaw = state.cam.yawDeg, camPitch = state.cam.pitchDeg, camDist = state.cam.dist, camTarget = state.cam.target;
     let activeStepObj = null;
+    let videoSample = null;
 
     if (isVideo) {
-      const sample = sampleTimeline(state.timeline, state.videoTimeSec);
-      visibleSet = sample.visibleSolids;
-      activeSet = sample.activeSolids;
-      partOffsets = sample.partOffsets;
-      actionVals = sample.actionValues || {};
-      explodePct = sample.explodePct;
-      trajProgress = sample.trajectoryProgress;
-      showSpacers = sample.showSpacers;
-      cutawayFront = sample.cutawayFront;
-      hudData = sample.hud;
-      activeStepObj = sample.chapter.kind === 'step' ? sample.chapter.step : null;
-      camYaw = sample.camera.yawDeg;
-      camPitch = sample.camera.pitchDeg;
-      camDist = r.camera.dist * sample.camera.distScale;
-      camTarget = sample.camera.focus;
+      videoSample = sampleTimeline(state.timeline, state.videoTimeSec);
+      visibleSet = videoSample.visibleSolids;
+      activeSet = videoSample.activeSolids;
+      partOffsets = videoSample.partOffsets;
+      actionVals = videoSample.actionValues || {};
+      explodePct = videoSample.explodePct;
+      trajProgress = videoSample.trajectoryProgress;
+      showSpacers = videoSample.showSpacers;
+      cutawayFront = videoSample.cutawayFront;
+      hudData = videoSample.hud;
+      activeStepObj = videoSample.chapter.kind === 'step' ? videoSample.chapter.step : null;
+      camYaw = videoSample.camera.yawDeg;
+      camPitch = videoSample.camera.pitchDeg;
+      camDist = r.camera.dist * videoSample.camera.distScale;
+      camTarget = [...videoSample.camera.focus];
     } else {
       activeStepObj = bp.steps[state.stepIdx];
       visibleSet = new Set(activeStepObj.builtSolids);
@@ -1986,29 +2660,9 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       cutawayFront = state.cutawayOn || activeStepObj.cutawayFront;
     }
 
-    // Camera matrix with extent-scaled far plane
-    const yr = (camYaw * Math.PI) / 180;
-    const pr = (camPitch * Math.PI) / 180;
-    const eye = [
-      camTarget[0] + camDist * Math.cos(pr) * Math.sin(yr),
-      camTarget[1] + camDist * Math.sin(pr),
-      camTarget[2] + camDist * Math.cos(pr) * Math.cos(yr),
-    ];
-    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, Math.max(9000, extent * 12)), _sv2_mat4LookAt(eye, camTarget));
-    state.lastFrameVP = vp;
-    state.lastCamEye = eye;
-
-    const frameUni = new Float32Array(32);
-    frameUni.set(vp, 0);
-    frameUni[16] = eye[0]; frameUni[17] = eye[1]; frameUni[18] = eye[2]; frameUni[19] = 1;
-    frameUni[20] = r.overallDimsMm.depth * 0.5 - 60;
-    frameUni[21] = cutawayFront ? 1.0 : 0.0;
-    frameUni[22] = 0; frameUni[23] = 0;
-    frameUni[24] = 0.55; frameUni[25] = 0.85; frameUni[26] = 0.62; frameUni[27] = 0;
-    frameUni[28] = -0.62; frameUni[29] = 0.35; frameUni[30] = -0.58; frameUni[31] = 0;
-
     // Group center for explode & FEA member lookup
-    const centerY = r.overallDimsMm.height * 0.5;
+    const heightMm = r.overallDimsMm.height;
+    const centerY = heightMm * 0.5;
     const selSolids = new Set(state.selectedPartKey ? (bp.partDirectory[state.selectedPartKey]?.solidNames || []) : []);
     const showFea = !isVideo && state.colorMode === 'fea' && Boolean(r.fea);
     const memberUtil = new Map();
@@ -2042,33 +2696,15 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       const isGhost = !isVisible && !isVideo && state.futureMode === 'ghost';
       if (!isVisible && !isGhost) continue;
 
-      let mm = _sv2_mat4Id();
-      const extraOff = partOffsets.get(pp.name);
-      const actTrans = solidTransMap.get(pp.name);
-      let tx = (extraOff ? extraOff[0] : 0) + (actTrans ? actTrans[0] : 0);
-      let ty = (extraOff ? extraOff[1] : 0) + (actTrans ? actTrans[1] : 0);
-      let tz = (extraOff ? extraOff[2] : 0) + (actTrans ? actTrans[2] : 0);
-
-      if (explodePct > 0.001) {
-        const cx = (pp.bbox.min[0] + pp.bbox.max[0]) * 0.5;
-        const cy = (pp.bbox.min[1] + pp.bbox.max[1]) * 0.5;
-        const cz = (pp.bbox.min[2] + pp.bbox.max[2]) * 0.5;
-        const topLiftBoost = cy > r.overallDimsMm.height * 0.85 ? extent * 0.14 * explodePct : 0;
-        tx += cx * explodePct * 0.45;
-        ty += (cy - centerY) * explodePct * 0.62 + topLiftBoost;
-        tz += cz * explodePct * 0.72;
-      }
-
-      const rotInfo = solidRotMap.get(pp.name);
-      if (rotInfo && Math.abs(rotInfo.angleDeg) > 0.05) {
-        const ang = (rotInfo.angleDeg * Math.PI) / 180;
-        const toPivot = _sv2_mat4Trans(-rotInfo.pivot[0], -rotInfo.pivot[1], -rotInfo.pivot[2]);
-        const rot = _sv2_mat4RotY(ang);
-        const back = _sv2_mat4Trans(rotInfo.pivot[0] + tx, rotInfo.pivot[1] + ty, rotInfo.pivot[2] + tz);
-        mm = _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
-      } else if (tx || ty || tz) {
-        mm = _sv2_mat4Trans(tx, ty, tz);
-      }
+      const mm = _sv2_computePartModelMat(pp, {
+        explodePct,
+        extent,
+        centerY,
+        heightMm,
+        extraOff: partOffsets.get(pp.name) || null,
+        actTrans: solidTransMap.get(pp.name) || null,
+        rotInfo: solidRotMap.get(pp.name) || null,
+      });
 
       const isActive = activeSet.has(pp.name);
       const isSel = selSolids.has(pp.name);
@@ -2106,6 +2742,49 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       });
     }
     state.lastDrawList = drawList;
+
+    // Auto-frame Video explode_overview so exploded parts clear the lower-third HUD card & stay in frame
+    if (isVideo && videoSample?.chapter?.kind === 'explode_overview' && explodePct > 0.001) {
+      const solidItems = drawList.filter((d) => !d.wireOnly);
+      const framed = _sv2_computeAutoFramedCamera(solidItems, {
+        yawDeg: camYaw,
+        pitchDeg: camPitch,
+        aspect,
+        fillFracX: 0.78,
+        fillFracY: 0.62,
+        yShiftFrac: 0.21,
+      });
+      if (framed) {
+        const blend = Math.min(1, explodePct / 0.25);
+        camDist = Math.max(camDist, framed.dist);
+        camTarget = [
+          camTarget[0] + (framed.target[0] - camTarget[0]) * blend,
+          camTarget[1] + (framed.target[1] - camTarget[1]) * blend,
+          camTarget[2] + (framed.target[2] - camTarget[2]) * blend,
+        ];
+      }
+    }
+
+    // Camera matrix with extent-scaled far plane
+    const yr = (camYaw * Math.PI) / 180;
+    const pr = (camPitch * Math.PI) / 180;
+    const eye = [
+      camTarget[0] + camDist * Math.cos(pr) * Math.sin(yr),
+      camTarget[1] + camDist * Math.sin(pr),
+      camTarget[2] + camDist * Math.cos(pr) * Math.cos(yr),
+    ];
+    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, Math.max(9000, extent * 12)), _sv2_mat4LookAt(eye, camTarget));
+    state.lastFrameVP = vp;
+    state.lastCamEye = eye;
+
+    const frameUni = new Float32Array(32);
+    frameUni.set(vp, 0);
+    frameUni[16] = eye[0]; frameUni[17] = eye[1]; frameUni[18] = eye[2]; frameUni[19] = 1;
+    frameUni[20] = r.overallDimsMm.depth * 0.5 - 60;
+    frameUni[21] = cutawayFront ? 1.0 : 0.0;
+    frameUni[22] = 0; frameUni[23] = 0;
+    frameUni[24] = 0.55; frameUni[25] = 0.85; frameUni[26] = 0.62; frameUni[27] = 0;
+    frameUni[28] = -0.62; frameUni[29] = 0.35; frameUni[30] = -0.58; frameUni[31] = 0;
 
     // Build dynamic lines: auto-scaled floor grid + animated dashed trajectories + spacer block wireframes
     const gridStep = extent > 1100 ? 152.4 : 63.5;
@@ -2150,6 +2829,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
   };
   glCanvas.addEventListener('pointerdown', (e) => {
+    state.camAnim = null;
     activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try { glCanvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     if (activePtrs.size === 1) {
@@ -2234,6 +2914,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   glCanvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (state.tab === 'video') return;
+    state.camAnim = null;
     state.cam.dist = clampDist(state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09));
   }, { passive: false });
 
@@ -2247,7 +2928,45 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   };
   document.getElementById('sv2CustBtn').onclick = () => drawerEl.classList.toggle('sv2-hidden');
   document.getElementById('dClose').onclick = () => drawerEl.classList.add('sv2-hidden');
-  document.getElementById('tExplode').onclick = () => { state.explodePct = state.explodePct > 0.1 ? 0 : 0.85; updateHeader(); };
+  document.getElementById('tExplode').onclick = () => {
+    if (state.explodePct > 0.1) {
+      state.explodePct = 0;
+      const restore = state.preExplodeCam;
+      state.preExplodeCam = null;
+      if (restore) {
+        animateCameraTo(restore, 260);
+      } else {
+        const st = state.res?.buildPlan?.steps?.[state.stepIdx];
+        if (st?.camera) {
+          const baseDist = state.res?.camera?.dist || 1100;
+          animateCameraTo({
+            yawDeg: st.camera.yawDeg,
+            pitchDeg: st.camera.pitchDeg,
+            dist: baseDist * (st.camera.distScale || 1),
+            target: [...st.camera.focus],
+          }, 260);
+        }
+      }
+    } else {
+      state.preExplodeCam = {
+        yawDeg: state.cam.yawDeg,
+        pitchDeg: state.cam.pitchDeg,
+        dist: state.cam.dist,
+        target: [...state.cam.target],
+      };
+      state.explodePct = 0.85;
+      const framed = computeExplodeCam(state.explodePct, state.cam.yawDeg, state.cam.pitchDeg);
+      if (framed) {
+        animateCameraTo({
+          yawDeg: state.cam.yawDeg,
+          pitchDeg: state.cam.pitchDeg,
+          dist: framed.dist,
+          target: framed.target,
+        }, 280);
+      }
+    }
+    updateHeader();
+  };
   document.getElementById('tFea').onclick = () => {
     if (!state.res?.fea) return;
     state.colorMode = state.colorMode === 'fea' ? 'pbr' : 'fea';
@@ -2256,7 +2975,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   document.getElementById('tFuture').onclick = () => { state.futureMode = state.futureMode === 'ghost' ? 'hide' : 'ghost'; updateHeader(); };
   document.getElementById('tCut').onclick = () => { state.cutawayOn = !state.cutawayOn; updateHeader(); };
   document.getElementById('tReset').onclick = () => {
-    state.explodePct = 0; state.actionStates = {}; state.cutawayOn = false;
+    state.explodePct = 0; state.preExplodeCam = null; state.camAnim = null;
+    state.actionStates = {}; state.cutawayOn = false;
     focusCameraOnStep(state.res.buildPlan.steps[state.stepIdx]);
     updateHeader();
   };
@@ -2372,7 +3092,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       if (!r) return;
       const slug = activeRecipe.meta.id.replace(/_/g, '-');
       const kind = btn.dataset.exp;
-      if (kind === 'stl') {
+      if (kind === 'packet_print') {
+        openPrintableShopPacket();
+      } else if (kind === 'packet_html') {
+        _sv2_download(generatePrintableShopPacketHtml(), `${slug}-shop-packet.html`, 'text/html');
+      } else if (kind === 'stl') {
         const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
         _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
       } else if (kind === '3mf') {
@@ -2435,6 +3159,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         params: { ...r?.params },
         interferences: r?.interferences?.length ?? -1,
         ok: Boolean(r?.ok),
+        explodePct: state.explodePct,
         pocketScrewType: r?.feaSummary?.pocketScrewType,
         pocketJointSF: r?.feaSummary?.pocketJointSF,
         lastRebuildMs: state.lastRebuildMs,
@@ -2463,6 +3188,109 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       renderFrameNow(performance.now());
       return this.getState();
     },
+    setExplode(pct, { animate = false } = {}) {
+      const p = Math.max(0, Math.min(1, Number(pct) || 0));
+      state.camAnim = null;
+      if (p > 0.05) {
+        if (!state.preExplodeCam) {
+          state.preExplodeCam = {
+            yawDeg: state.cam.yawDeg,
+            pitchDeg: state.cam.pitchDeg,
+            dist: state.cam.dist,
+            target: [...state.cam.target],
+          };
+        }
+        state.explodePct = p;
+        const framed = computeExplodeCam(state.explodePct, state.cam.yawDeg, state.cam.pitchDeg);
+        if (framed) {
+          if (animate) animateCameraTo({ yawDeg: state.cam.yawDeg, pitchDeg: state.cam.pitchDeg, dist: framed.dist, target: framed.target }, 280);
+          else { state.cam.dist = framed.dist; state.cam.target = framed.target; }
+        }
+      } else {
+        state.explodePct = 0;
+        const restore = state.preExplodeCam;
+        state.preExplodeCam = null;
+        if (restore) {
+          if (animate) animateCameraTo(restore, 260);
+          else state.cam = { ...restore, target: [...restore.target] };
+        }
+      }
+      updateHeader();
+      renderFrameNow(performance.now());
+      return this.getCamera();
+    },
+    getCamera() {
+      return {
+        yawDeg: state.cam.yawDeg,
+        pitchDeg: state.cam.pitchDeg,
+        dist: state.cam.dist,
+        target: [...state.cam.target],
+        explodePct: state.explodePct,
+      };
+    },
+    getProjectedBounds() {
+      const vp = state.lastFrameVP;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      let count = 0;
+      let allInFront = true;
+      for (const d of state.lastDrawList) {
+        if (d.wireOnly) continue;
+        count++;
+        for (const c of _sv2_bboxCorners(d.packed.bbox)) {
+          const wc = _sv2_transformPt(d.modelMat, c);
+          const x = vp[0] * wc[0] + vp[4] * wc[1] + vp[8] * wc[2] + vp[12];
+          const y = vp[1] * wc[0] + vp[5] * wc[1] + vp[9] * wc[2] + vp[13];
+          const w = vp[3] * wc[0] + vp[7] * wc[1] + vp[11] * wc[2] + vp[15];
+          if (w <= 0.001) { allInFront = false; continue; }
+          const nx = x / w;
+          const ny = y / w;
+          if (nx < minX) minX = nx;
+          if (nx > maxX) maxX = nx;
+          if (ny < minY) minY = ny;
+          if (ny > maxY) maxY = ny;
+        }
+      }
+      const allInFrame = count > 0 && allInFront && minX >= -0.99 && maxX <= 0.99 && minY >= -0.99 && maxY <= 0.99;
+      return { minX, maxX, minY, maxY, allInFrame, count };
+    },
+    markStepDone(stepIdOrNum, done = true) {
+      const steps = state.res?.buildPlan?.steps || [];
+      const st = typeof stepIdOrNum === 'number'
+        ? steps.find((s) => s.number === stepIdOrNum)
+        : steps.find((s) => s.id === stepIdOrNum);
+      if (st) {
+        if (done) {
+          state.completedSteps.set(st.id, { signature: st.signature, summary: st.partSnapshot || '' });
+          state.invalidatedSteps.delete(st.id);
+        } else {
+          state.completedSteps.delete(st.id);
+        }
+        persist();
+        renderSide();
+        renderFilmstrip();
+      }
+      return this.getProgress();
+    },
+    getProgress() {
+      return {
+        completed: [...state.completedSteps.keys()],
+        invalidated: Object.fromEntries(state.invalidatedSteps),
+        checkedItems: [...state.checkedItems],
+        invalidatedChecks: [...state.invalidatedChecks],
+      };
+    },
+    getVerification() {
+      return {
+        ok: Boolean(state.res?.ok),
+        headerVerifyOk: state.res?.headerMeta?.verifyOk !== false,
+        headerVerifyBadge: state.res?.headerMeta?.verifyBadge || '',
+        verification: state.res?.buildPlan?.verification || null,
+        warnings: state.res?.warnings || [],
+      };
+    },
+    getPrintableShopPacketHtml() {
+      return generatePrintableShopPacketHtml();
+    },
     async setParams(patch) {
       Object.assign(state.params, patch);
       await rebuild(true);
@@ -2476,12 +3304,14 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     },
     goToStep(num) {
       if (state.tab !== 'guide') setTab('guide');
+      state.camAnim = null;
       goToStep(num);
       state.stepAnimStart = performance.now() - 2000; // jump straight to landed + trajectories visible
       renderFrameNow(performance.now());
       return this.getState();
     },
     selectPart(key) {
+      state.camAnim = null;
       state.selectedPartKey = key;
       if (key) focusCameraOnPartKey(key);
       renderPartPill(); renderSide(); renderCuts();

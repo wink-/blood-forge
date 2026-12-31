@@ -16,11 +16,8 @@ import { renderSheetNestSVG } from '../sdk/sheet_nest.mjs';
 const IN = 25.4;
 const LBF_TO_N = 4.4482216;
 const GAP = 0.25;
-const LEG_W = 88.9;     // 4x4 actual (3-1/2")
-const APRON_T = 38.1;   // 2x4 / 2x6 actual thickness (1-1/2")
 const H_2X4 = 88.9;     // 2x4 actual width (3-1/2")
 const H_2X6 = 139.7;    // 2x6 actual width (5-1/2")
-const PLY_T = 19.05;    // 3/4" Baltic Birch
 const EDGE_T = 19.05;   // 3/4" Hard Maple edge-banding
 const OVERHANG = 63.5;  // 2-1/2" clamping overhang on all 4 sides
 const SHELF_Y = 200;    // Lower stretcher centerline height (mm)
@@ -31,13 +28,16 @@ export const meta = {
   title: 'Heavy Workshop Workbench',
   shortTitle: 'Workbench',
   subtitle: 'Half-Lap 4×4 Douglas Fir · Baltic Birch Top · L/360 FEA & Sliding Vise',
-  customizeIntro: 'Drag dimensions, load, or racking force to re-solve the Blood WASM half-lap frame, auto-size 2×4 → 2×6 aprons, update FEA stress colors, cut-lists & 1:1 drill template live.',
+  customizeIntro: 'Type exact fractions down to 1/32" (e.g. 72 3/32", 23/32", 18 mm) or drag sliders to re-solve the Blood WASM half-lap frame, auto-size 2×4 → 2×6 aprons, FEA stress colors, cut-lists & 1:1 drill template live.',
   domain: 'workshop_workbench',
   defaultMode: 'pbr',
   defaults: {
     lengthIn: 60,
     depthIn: 24,
     heightIn: 34,
+    plyThickIn: 0.75,
+    apronThickIn: 1.5,
+    legWidthIn: 3.5,
     loadLbf: 400,
     rackingLbf: 100,
     apronStock: 'auto',
@@ -53,11 +53,44 @@ export const meta = {
     { key: 'rackingLbf', label: 'Racking Force (lbf)', min: 50, max: 300, step: 25 },
   ],
   controls: [
-    { key: 'lengthIn', type: 'range', label: 'Bench Length', min: 48, max: 96, step: 6, suffix: '"' },
-    { key: 'depthIn', type: 'range', label: 'Bench Depth', min: 20, max: 36, step: 2, suffix: '"' },
-    { key: 'heightIn', type: 'range', label: 'Work Height', min: 30, max: 38, step: 1, suffix: '"' },
-    { key: 'loadLbf', type: 'range', label: 'Vertical Load', min: 200, max: 1000, step: 50, suffix: ' lbf' },
-    { key: 'rackingLbf', type: 'range', label: 'Racking Force', min: 50, max: 300, step: 25, suffix: ' lbf' },
+    { key: 'lengthIn', type: 'length', label: 'Bench Length', min: 48, max: 96, step: 6, suffix: '"' },
+    { key: 'depthIn', type: 'length', label: 'Bench Depth', min: 20, max: 36, step: 2, suffix: '"' },
+    { key: 'heightIn', type: 'length', label: 'Work Height', min: 30, max: 38, step: 1, suffix: '"' },
+    { key: 'loadLbf', type: 'number_range', label: 'Vertical Load', min: 200, max: 1000, step: 50, suffix: ' lbf' },
+    { key: 'rackingLbf', type: 'number_range', label: 'Racking Force', min: 50, max: 300, step: 25, suffix: ' lbf' },
+    {
+      key: 'plyThickIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual 3/4" Ply Thickness',
+      min: 0.5,
+      max: 1.0,
+      step: 0.03125,
+      suffix: '"',
+      presets: ['11/16"', '23/32"', '18 mm', '3/4"'],
+    },
+    {
+      key: 'apronThickIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual 2× Apron Thickness',
+      min: 1.125,
+      max: 2.0,
+      step: 0.0625,
+      suffix: '"',
+      presets: ['1-3/8"', '1-7/16"', '1-1/2"'],
+    },
+    {
+      key: 'legWidthIn',
+      type: 'length',
+      group: 'stock',
+      label: 'Actual 4×4 Post Width',
+      min: 3.0,
+      max: 4.0,
+      step: 0.0625,
+      suffix: '"',
+      presets: ['3-1/4"', '3-3/8"', '3-1/2"'],
+    },
     {
       key: 'apronStock',
       type: 'select',
@@ -86,8 +119,8 @@ export const meta = {
 
 function fmtMm(mm, units = 'in_frac') {
   if (units === 'mm') return `${mm.toFixed(1)} mm`;
-  if (units === 'both') return `${formatInchesFrac(mm, 16)} (${mm.toFixed(1)} mm)`;
-  return formatInchesFrac(mm, 16);
+  if (units === 'both') return `${formatInchesFrac(mm, 32)} (${mm.toFixed(1)} mm)`;
+  return formatInchesFrac(mm, 32);
 }
 
 function fmtDims3(tMm, wMm, lMm, units = 'in_frac') {
@@ -96,14 +129,14 @@ function fmtDims3(tMm, wMm, lMm, units = 'in_frac') {
 
 /**
  * Builds a watertight 4x4 leg with two clean half-lap notches on the +Z face (rotateY(180) for back legs).
- * 2D polygon coords (u, w) map via extrude(LEG_W, true) + rotateZ(90) -> world (x=±LEG_W/2, y=u, z=-w).
+ * 2D polygon coords (u, w) map via extrude(legW, true) + rotateZ(90) -> world (x=±legW/2, y=u, z=-w).
  */
-function buildNotchedLeg(CrossSection, legH, apronH, lowerH, metaObj, isBack) {
+function buildNotchedLeg(CrossSection, legH, apronH, lowerH, legW, apronT, metaObj, isBack) {
   const u0 = SHELF_Y - lowerH * 0.5 - GAP;
   const u1 = SHELF_Y + lowerH * 0.5 + GAP;
   const u2 = legH - apronH - GAP;
-  const half = LEG_W * 0.5;
-  const wNotch = -half + APRON_T + GAP; // -w = half - APRON_T - GAP -> notch on +Z face
+  const half = legW * 0.5;
+  const wNotch = -half + apronT + GAP; // -w = half - apronT - GAP -> notch on +Z face
   const poly = [
     [0, -half],
     [u0, -half],
@@ -116,14 +149,13 @@ function buildNotchedLeg(CrossSection, legH, apronH, lowerH, metaObj, isBack) {
     [legH, half],
     [0, half],
   ];
-  let s = CrossSection.from(poly).extrude(LEG_W, true).rotateZ(90);
+  let s = CrossSection.from(poly).extrude(legW, true).rotateZ(90);
   if (isBack) s = s.rotateY(180);
   return s.withMeta(metaObj);
 }
 
-function buildDrillTemplateSvg({ apronH, is2x6, includeDogHoles, units }) {
+function buildDrillTemplateSvg({ legW, apronH, is2x6, includeDogHoles, units }) {
   const padMm = 18;
-  const legW = LEG_W; // 88.9 mm
   const blockH = apronH + 14;
   const dogCardW = 84;
   const gapMm = 18;
@@ -150,9 +182,9 @@ function buildDrillTemplateSvg({ apronH, is2x6, includeDogHoles, units }) {
   <text x="${padMm}" y="${padMm - 3}" font-size="4.6" font-weight="700" fill="${strokeMain}">1:1 PRINT TEMPLATE — ${is2x6 ? '2×6' : '2×4'} HALF-LAP CARRIAGE BOLTS${includeDogHoles ? ' &amp; 3/4" DOG HOLE' : ''}</text>
   <text x="${padMm}" y="${padMm + 4}" font-size="3.1" fill="#475569">Print at 100% scale (Actual Size). Verify 1" calibration square before drilling!</text>
 
-  <!-- Half-lap joint face outline (3-1/2" wide leg) -->
+  <!-- Half-lap joint face outline (actual leg width) -->
   <rect x="${bx.toFixed(1)}" y="${(by + 7).toFixed(1)}" width="${legW.toFixed(1)}" height="${apronH.toFixed(1)}" fill="#f8fafc" stroke="${strokeDim}" stroke-width="0.6" stroke-dasharray="3,2"/>
-  <text x="${bCx.toFixed(1)}" y="${(by + 4).toFixed(1)}" text-anchor="middle" font-size="3.1" font-weight="700" fill="${strokeDim}">3-1/2" × ${is2x6 ? '5-1/2"' : '3-1/2"'} HALF-LAP (${fmtMm(apronH, units)})</text>
+  <text x="${bCx.toFixed(1)}" y="${(by + 4).toFixed(1)}" text-anchor="middle" font-size="3.1" font-weight="700" fill="${strokeDim}">${fmtMm(legW, units)} × ${fmtMm(apronH, units)} HALF-LAP</text>
 
   <!-- Two 3/8" carriage bolt holes (Ø 9.53 mm / 3/8" bit) -->
   <line x1="${bCx.toFixed(1)}" y1="${(by + 7).toFixed(1)}" x2="${bCx.toFixed(1)}" y2="${(by + 7 + apronH).toFixed(1)}" stroke="#94a3b8" stroke-width="0.35" stroke-dasharray="2,2"/>
@@ -184,7 +216,7 @@ function buildDrillTemplateSvg({ apronH, is2x6, includeDogHoles, units }) {
 </svg>`;
 }
 
-function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 }) {
+function solveBenchFea(FrameModel, { fx, fz, legH, apronH, legW, apronT, loadN, rackN, use2x6 }) {
   const upperY = legH - apronH * 0.5;
   const fm = new FrameModel();
   const nodes = [
@@ -200,9 +232,9 @@ function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 
   fm.defSupport('FL0', true, true, true, false, false, false);
 
   fm.addMaterial('Fir', 'douglas_fir');
-  fm.addSection('S4x4', 'lumber_4x4')
-    .addSection('S2x4', 'lumber_2x4')
-    .addSection('SUpper', use2x6 ? 'lumber_2x6' : 'lumber_2x4');
+  fm.addSection('S4x4', { b: legW, h: legW, t: 0 })
+    .addSection('S2x4', { b: apronT, h: H_2X4, t: 0 })
+    .addSection('SUpper', { b: apronT, h: use2x6 ? H_2X6 : H_2X4, t: 0 });
 
   // Legs
   fm.addMember('L1a', 'BL0', 'BL1', 'Fir', 'S4x4').addMember('L1b', 'BL1', 'BL2', 'Fir', 'S4x4');
@@ -228,6 +260,7 @@ function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 
   fm.addNodalLoad('BL2', 'FX', rackN * 0.5, 'Rack');
 
   const fea = fm.solve({ Live: 1.0, Rack: 1.0 }, 11);
+  const jointEmbed = Math.max(40, legW - 3.9);
   const jointRes = fea.ok
     ? fm.checkJoints(fea, [
       {
@@ -238,7 +271,7 @@ function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 
         type: 'lag_bolt',
         fastener: 'sae_3_8',
         count: 2,
-        embedMm: 85,
+        embedMm: jointEmbed,
         spacingMm: apronH * 0.48,
         woodMat: 'douglas_fir',
       },
@@ -250,7 +283,7 @@ function solveBenchFea(FrameModel, { fx, fz, legH, apronH, loadN, rackN, use2x6 
         type: 'lag_bolt',
         fastener: 'sae_3_8',
         count: 2,
-        embedMm: 85,
+        embedMm: jointEmbed,
         spacingMm: apronH * 0.48,
         woodMat: 'douglas_fir',
       },
@@ -265,6 +298,12 @@ export async function build(forge, rawParams = {}) {
   const lengthIn = Math.max(48, Math.min(96, Number(p.lengthIn) || 60));
   const depthIn = Math.max(20, Math.min(36, Number(p.depthIn) || 24));
   const heightIn = Math.max(30, Math.min(38, Number(p.heightIn) || 34));
+  const plyThickIn = Math.max(0.5, Math.min(1.0, Number(p.plyThickIn) || 0.75));
+  const apronThickIn = Math.max(1.125, Math.min(2.0, Number(p.apronThickIn) || 1.5));
+  const legWidthIn = Math.max(3.0, Math.min(4.0, Number(p.legWidthIn) || 3.5));
+  const PLY_T = plyThickIn * IN;
+  const APRON_T = apronThickIn * IN;
+  const LEG_W = legWidthIn * IN;
   const loadLbf = Math.max(200, Math.min(1000, Number(p.loadLbf) || 400));
   const rackingLbf = Math.max(50, Math.min(300, Number(p.rackingLbf) || 100));
   const apronStockReq = p.apronStock === '2x4' || p.apronStock === '2x6' ? p.apronStock : 'auto';
@@ -278,8 +317,9 @@ export async function build(forge, rawParams = {}) {
   const loadN = loadLbf * LBF_TO_N;
   const rackN = rackingLbf * LBF_TO_N;
 
-  const topT = PLY_T * 2 + 2 * GAP;
-  const legH = H - topT;
+  const topTNom = PLY_T * 2;
+  const topT = topTNom + 2 * GAP;
+  const legH = H - topTNom;
   const fx = L * 0.5 - OVERHANG - LEG_W * 0.5;
   const fz = D * 0.5 - OVERHANG - LEG_W * 0.5;
   const frameW = 2 * fx + LEG_W;
@@ -290,7 +330,7 @@ export async function build(forge, rawParams = {}) {
   let use2x6 = apronStockReq === '2x6';
   let autoUpgraded2x6 = false;
   let { fea, jointRes } = solveBenchFea(FrameModel, {
-    fx, fz, legH, apronH: use2x6 ? H_2X6 : H_2X4, loadN, rackN, use2x6,
+    fx, fz, legH, apronH: use2x6 ? H_2X6 : H_2X4, legW: LEG_W, apronT: APRON_T, loadN, rackN, use2x6,
   });
   if (
     apronStockReq === 'auto'
@@ -299,7 +339,7 @@ export async function build(forge, rawParams = {}) {
     use2x6 = true;
     autoUpgraded2x6 = true;
     ({ fea, jointRes } = solveBenchFea(FrameModel, {
-      fx, fz, legH, apronH: H_2X6, loadN, rackN, use2x6: true,
+      fx, fz, legH, apronH: H_2X6, legW: LEG_W, apronT: APRON_T, loadN, rackN, use2x6: true,
     }));
   }
   const apronH = use2x6 ? H_2X6 : H_2X4;
@@ -332,7 +372,7 @@ export async function build(forge, rawParams = {}) {
     ['LEG_BR', fx, -fz, true],
   ];
   for (const [name, x, z, isBack] of legSpecs) {
-    addPart(buildNotchedLeg(CrossSection, legH, apronH, H_2X4, { name, ...firLegMat }, isBack).translate(x, 0, z), 'y');
+    addPart(buildNotchedLeg(CrossSection, legH, apronH, H_2X4, LEG_W, APRON_T, { name, ...firLegMat }, isBack).translate(x, 0, z), 'y');
   }
 
   // ── 4. UPPER LONG APRONS (B) & LOWER LONG STRETCHERS (D) ──
@@ -383,10 +423,11 @@ export async function build(forge, rawParams = {}) {
     }
   }
 
-  // ── 8. CORNER-NOTCHED 3/4" BALTIC BIRCH LOWER SHELF (G) ──
-  const shelfW = frameW - 2.0;
-  const shelfD = frameD - 2.0;
-  const notchS = LEG_W + 2.0;
+  // ── 8. CORNER-NOTCHED BALTIC BIRCH LOWER SHELF (G) ──
+  const shelfClear = (1 / 8) * IN;
+  const shelfW = frameW - shelfClear;
+  const shelfD = frameD - shelfClear;
+  const notchS = LEG_W + shelfClear;
   const shelfCS = CrossSection.rect(shelfW, shelfD, true)
     .subtract(CrossSection.rect(notchS, notchS, true).translate(-fx, -fz))
     .subtract(CrossSection.rect(notchS, notchS, true).translate(fx, -fz))
@@ -395,7 +436,7 @@ export async function build(forge, rawParams = {}) {
   const shelfBotY = SHELF_Y + H_2X4 * 0.5 + GAP;
   addPart(shelfCS.extrude(PLY_T).translate(0, shelfBotY, 0).withMeta({ name: 'SHELF_LOW', ...birchSubMat }), 'x');
 
-  // ── 9. DOUBLE-LAMINATED 1-1/2" BALTIC BIRCH BENCHTOP (H) + DOG HOLES ──
+  // ── 9. DOUBLE-LAMINATED BALTIC BIRCH BENCHTOP (H) + DOG HOLES ──
   const coreL = L - 2 * EDGE_T - 2 * GAP;
   const coreD = D - 2 * EDGE_T - 2 * GAP;
   const dogHoleXs = [];
@@ -417,13 +458,14 @@ export async function build(forge, rawParams = {}) {
   addPart(topCS.extrude(PLY_T).translate(0, topLowerY, 0).withMeta({ name: 'TOP_LOWER', ...birchSubMat }), 'x');
   addPart(topCS.extrude(PLY_T).translate(0, topUpperY, 0).withMeta({ name: 'TOP_UPPER', ...birchMat }), 'x');
 
-  // ── 10. HARDWOOD MAPLE EDGE-BANDING (I) ──
-  const edgeMidY = legH + topT * 0.5;
-  addPart(Solid.box(L, topT, EDGE_T, true, { name: 'EDGE_F', ...mapleMat }).translate(0, edgeMidY, D * 0.5 - EDGE_T * 0.5), 'x');
-  addPart(Solid.box(L, topT, EDGE_T, true, { name: 'EDGE_B', ...mapleMat }).translate(0, edgeMidY, -D * 0.5 + EDGE_T * 0.5), 'x');
+  // ── 10. HARDWOOD MAPLE EDGE-BANDING (IF, IE) ──
+  const topTGeom = PLY_T * 2 + GAP;
+  const edgeMidY = legH + GAP + topTGeom * 0.5;
+  addPart(Solid.box(L, topTGeom, EDGE_T, true, { name: 'EDGE_F', ...mapleMat }).translate(0, edgeMidY, D * 0.5 - EDGE_T * 0.5), 'x');
+  addPart(Solid.box(L, topTGeom, EDGE_T, true, { name: 'EDGE_B', ...mapleMat }).translate(0, edgeMidY, -D * 0.5 + EDGE_T * 0.5), 'x');
   const sideEdgeLen = D - 2 * EDGE_T - 2 * GAP;
-  addPart(Solid.box(EDGE_T, topT, sideEdgeLen, true, { name: 'EDGE_L', ...mapleMat }).translate(-L * 0.5 + EDGE_T * 0.5, edgeMidY, 0), 'z');
-  addPart(Solid.box(EDGE_T, topT, sideEdgeLen, true, { name: 'EDGE_R', ...mapleMat }).translate(L * 0.5 - EDGE_T * 0.5, edgeMidY, 0), 'z');
+  addPart(Solid.box(EDGE_T, topTGeom, sideEdgeLen, true, { name: 'EDGE_L', ...mapleMat }).translate(-L * 0.5 + EDGE_T * 0.5, edgeMidY, 0), 'z');
+  addPart(Solid.box(EDGE_T, topTGeom, sideEdgeLen, true, { name: 'EDGE_R', ...mapleMat }).translate(L * 0.5 - EDGE_T * 0.5, edgeMidY, 0), 'z');
 
   // ── 11. OPTIONAL SLIDING FRONT WOODWORKING VISE (VS) ──
   const viseSolids = [];
@@ -455,98 +497,65 @@ export async function build(forge, rawParams = {}) {
     viseSolids.push('VISE_MOUNT', 'VISE_ROD_L', 'VISE_ROD_R', 'VISE_SCREW', 'VISE_CHEEK', 'VISE_JAW', 'VISE_HANDLE');
   }
 
-  // ── 12. 1D LUMBER CUT-LIST & 2D 4'×8' BALTIC BIRCH SHEET NEST ──
-  const lumberItems = [
-    { label: '[A] 4×4 Notched Legs', length: Math.round(legH), section: '4x4', qty: 4 },
-    { label: `[B] Upper Long Aprons`, length: Math.round(frameW), section: apronSecLabel, qty: 2 },
-    { label: `[C] Upper End Stretchers`, length: Math.round(shortSpan), section: apronSecLabel, qty: 2 },
-    { label: `[F] Upper Cross-Bearers`, length: Math.round(bearerLen), section: apronSecLabel, qty: bearerXs.length },
-    { label: '[D] Lower Long Stretchers', length: Math.round(frameW), section: '2x4', qty: 2 },
-    { label: '[E] Lower End Stretchers', length: Math.round(shortSpan), section: '2x4', qty: 2 },
-    { label: '[I] Front/Back Maple Band', length: Math.round(L), section: '1x2', qty: 2 },
-    { label: '[I] End Maple Band', length: Math.round(sideEdgeLen), section: '1x2', qty: 2 },
-  ];
-  const cutsBySecRaw = {};
-  const expandedCuts = [];
-  for (const c of lumberItems) {
-    if (!cutsBySecRaw[c.section]) cutsBySecRaw[c.section] = [];
-    for (let i = 0; i < c.qty; i++) {
-      const item = { label: c.label, length: c.length, section: c.section, miterStart: 0, miterEnd: 0 };
-      cutsBySecRaw[c.section].push(item);
-      expandedCuts.push(item);
-    }
-  }
-  const stockLenForSec = (items) => {
-    const maxLen = Math.max(...items.map((x) => x.length));
-    return maxLen > 2400 ? 3048 : 2438.4; // Auto 10 ft stock when 96" cut + 1" trim exceeds 8 ft
-  };
-  const cutListsBySection = {};
-  for (const [sec, items] of Object.entries(cutsBySecRaw)) {
-    cutListsBySection[sec] = optimizeCutList(items, stockLenForSec(items), 3.175, { endTrim: 25.4 });
-  }
-  const has10ftStock = expandedCuts.some((x) => x.length > 2400);
-  const cutList = optimizeCutList(expandedCuts, has10ftStock ? 3048 : 2438.4, 3.175, { endTrim: 25.4 });
-  const cutListSvg = renderCutListSVG({ cutListsBySection }, {
-    title: `Heavy Workshop Workbench — ${has10ftStock ? '8–10 ft' : '8 ft'} Lumber Cut-List (1" end trim)`,
-    units,
-    fractionDenom: 16,
-    theme: 'dark',
-  });
+  // ── 12. EXACT NOMINAL SHOP CUT LENGTHS & MASTER PART DIRECTORY ──
+  // 3D solids use GAP=0.25mm for zero-touch BVH checks; cut lists use exact shop dimensions with zero rounding.
+  const legHCut = legH;
+  const frameWCut = frameW;
+  const shortSpanCut = frameD - 2 * LEG_W;
+  const bearerLenCut = frameD - 2 * APRON_T;
+  const coreLCut = L - 2 * EDGE_T;
+  const coreDCut = D - 2 * EDGE_T;
+  const sideEdgeCutLen = D - 2 * EDGE_T;
+  const legWDisp = fmtMm(LEG_W, units);
+  const apronTDisp = fmtMm(APRON_T, units);
+  const plyTDisp = fmtMm(PLY_T, units);
+  const topTDisp = fmtMm(topTNom, units);
+  const apronHDisp = fmtMm(apronH, units);
 
-  const sheetParts = [
-    { name: '[H] Benchtop Core Ply (×2)', width: Math.round(coreL), height: Math.round(coreD), qty: 2 },
-    { name: '[G] Lower Shelf (notched)', width: Math.round(shelfW), height: Math.round(shelfD), qty: 1 },
-  ];
-  const sheetNest = nestSheets(sheetParts, 2438.4, 1219.2, 3.175);
-  const sheetNestSvg = renderSheetNestSVG(sheetNest, {
-    title: '3/4" Baltic Birch Full-Sheet Nest (4\' × 8\')',
-    units,
-    fractionDenom: 16,
-    theme: 'dark',
-  });
-
-  const templateSvg = buildDrillTemplateSvg({ apronH, is2x6: use2x6, includeDogHoles, units });
-
-  // ── 13. PART DIRECTORY (A..I + CB, VS) ──
   const partDirectory = {
     A: {
       key: 'A', name: 'Half-Lap Notched Legs', group: 'Base Frame', qty: 4,
-      dimsMm: { t: LEG_W, w: LEG_W, l: legH }, dimsLabel: fmtDims3(LEG_W, LEG_W, legH, units),
+      dimsMm: { t: LEG_W, w: LEG_W, l: legHCut }, dimsLabel: fmtDims3(LEG_W, LEG_W, legHCut, units),
       material: 'Douglas Fir 4×4', grainAxis: 'y', jointFixity: 'bolted',
       solidNames: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'], stockSourceId: 'stk_4x4', cutLabels: ['[A] 4×4 Notched Legs'],
-      notes: `Cut two 1-1/2" deep half-lap notches on the outer face: ${fmtMm(apronH, units)} upper + 3-1/2" lower.`,
+      physicalSpec: {
+        apronT: Math.round(APRON_T * 100),
+        upperNotchH: Math.round(apronH * 100),
+        lowerNotchH: Math.round(H_2X4 * 100),
+      },
+      notes: `Cut two ${apronTDisp} deep half-lap notches on the outer face: ${apronHDisp} upper + 3-1/2" lower.`,
     },
     B: {
       key: 'B', name: `Upper Long Aprons (${apronSecLabel})`, group: 'Base Frame', qty: 2,
-      dimsMm: { t: APRON_T, w: apronH, l: frameW }, dimsLabel: fmtDims3(APRON_T, apronH, frameW, units),
+      dimsMm: { t: APRON_T, w: apronH, l: frameWCut }, dimsLabel: fmtDims3(APRON_T, apronH, frameWCut, units),
       material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'x', jointFixity: 'bolted',
       solidNames: ['APRON_UF', 'APRON_UB'], stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[B] Upper Long Aprons'],
       notes: autoUpgraded2x6 ? 'Auto-upgraded to 2×6 to satisfy L/360 stiffness target!' : 'Rests directly on lower shelf of upper half-lap notch.',
     },
     C: {
       key: 'C', name: `Upper End Stretchers (${apronSecLabel})`, group: 'Base Frame', qty: 2,
-      dimsMm: { t: APRON_T, w: apronH, l: shortSpan }, dimsLabel: fmtDims3(APRON_T, apronH, shortSpan, units),
+      dimsMm: { t: APRON_T, w: apronH, l: shortSpanCut }, dimsLabel: fmtDims3(APRON_T, apronH, shortSpanCut, units),
       material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'z', jointFixity: 'glued',
       solidNames: ['STRETCH_UL', 'STRETCH_UR'], stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[C] Upper End Stretchers'],
       notes: 'Flush inside end legs; pocket-screwed or lag-bolted into 4×4 leg faces.',
     },
     D: {
       key: 'D', name: 'Lower Long Stretchers (2×4)', group: 'Base Frame', qty: 2,
-      dimsMm: { t: APRON_T, w: H_2X4, l: frameW }, dimsLabel: fmtDims3(APRON_T, H_2X4, frameW, units),
+      dimsMm: { t: APRON_T, w: H_2X4, l: frameWCut }, dimsLabel: fmtDims3(APRON_T, H_2X4, frameWCut, units),
       material: 'Douglas Fir 2×4', grainAxis: 'x', jointFixity: 'bolted',
       solidNames: ['APRON_LF', 'APRON_LB'], stockSourceId: 'stk_2x4', cutLabels: ['[D] Lower Long Stretchers'],
       notes: 'Locks bottom frame against racking & carries lower birch shelf [G].',
     },
     E: {
       key: 'E', name: 'Lower End Stretchers (2×4)', group: 'Base Frame', qty: 2,
-      dimsMm: { t: APRON_T, w: H_2X4, l: shortSpan }, dimsLabel: fmtDims3(APRON_T, H_2X4, shortSpan, units),
+      dimsMm: { t: APRON_T, w: H_2X4, l: shortSpanCut }, dimsLabel: fmtDims3(APRON_T, H_2X4, shortSpanCut, units),
       material: 'Douglas Fir 2×4', grainAxis: 'z', jointFixity: 'glued',
       solidNames: ['STRETCH_LL', 'STRETCH_LR'], stockSourceId: 'stk_2x4', cutLabels: ['[E] Lower End Stretchers'],
       notes: 'Supports edges of lower Baltic Birch shelf [G].',
     },
     F: {
       key: 'F', name: `Upper Cross-Bearers (${apronSecLabel})`, group: 'Base Frame', qty: bearerXs.length,
-      dimsMm: { t: APRON_T, w: apronH, l: bearerLen }, dimsLabel: fmtDims3(APRON_T, apronH, bearerLen, units),
+      dimsMm: { t: APRON_T, w: apronH, l: bearerLenCut }, dimsLabel: fmtDims3(APRON_T, apronH, bearerLenCut, units),
       material: `Douglas Fir ${apronSecLabel}`, grainAxis: 'z', jointFixity: 'fastened',
       solidNames: bearerNames, stockSourceId: use2x6 ? 'stk_2x6' : 'stk_2x4', cutLabels: ['[F] Upper Cross-Bearers'],
       notes: 'Eliminates hammering bounce under center of laminated benchtop.',
@@ -554,23 +563,31 @@ export async function build(forge, rawParams = {}) {
     G: {
       key: 'G', name: 'Corner-Notched Lower Shelf', group: 'Top & Shelf', qty: 1,
       dimsMm: { t: PLY_T, w: shelfD, l: shelfW }, dimsLabel: fmtDims3(PLY_T, shelfD, shelfW, units),
-      material: '3/4" Baltic Birch', grainAxis: 'x', jointFixity: 'fastened',
+      material: `${plyTDisp} Baltic Birch`, materialSpec: 'baltic_birch_ply', grainAxis: 'x', jointFixity: 'fastened',
       solidNames: ['SHELF_LOW'], stockSourceId: 'stk_ply', cutLabels: ['[G] Lower Shelf (notched)'],
-      notes: 'Notch all 4 corners 3-1/2" × 3-1/2" to wrap tightly around legs [A].',
+      notes: `Notch all 4 corners ${fmtMm(notchS, units)} × ${fmtMm(notchS, units)} to wrap cleanly around legs [A].`,
     },
     H: {
       key: 'H', name: 'Laminated Benchtop Core (×2)', group: 'Top & Shelf', qty: 2,
-      dimsMm: { t: PLY_T * 2, w: coreD, l: coreL }, dimsLabel: fmtDims3(PLY_T * 2, coreD, coreL, units),
-      material: '3/4" Baltic Birch (×2)', grainAxis: 'x', jointFixity: 'glued',
+      dimsMm: { t: PLY_T, w: coreDCut, l: coreLCut }, dimsLabel: fmtDims3(PLY_T, coreDCut, coreLCut, units),
+      material: `${plyTDisp} Baltic Birch (×2)`, materialSpec: 'baltic_birch_ply_x2', grainAxis: 'x', jointFixity: 'glued',
       solidNames: ['TOP_LOWER', 'TOP_UPPER'], stockSourceId: 'stk_ply', cutLabels: ['[H] Benchtop Core Ply (×2)'],
-      notes: includeDogHoles ? `${dogHoleXs.length}× Ø 3/4" bench dog holes at 6" o.c. in front overhang.` : 'Face-glued double 3/4" Baltic Birch (1-1/2" total slab).',
+      physicalSpec: { dogHoleCount: dogHoleXs.length, includeDogHoles },
+      notes: `2× ${plyTDisp} laminated = ${topTDisp} total slab${includeDogHoles ? ` · ${dogHoleXs.length}× Ø 3/4" bench dog holes at 6" o.c.` : ''}.`,
     },
-    I: {
-      key: 'I', name: 'Maple Edge-Banding (1×2)', group: 'Top & Shelf', qty: 4,
-      dimsMm: { t: EDGE_T, w: topT, l: L }, dimsLabel: fmtDims3(EDGE_T, topT, L, units),
+    IF: {
+      key: 'IF', name: 'Maple Edge-Banding — Front & Back (1×2)', group: 'Top & Shelf', qty: 2,
+      dimsMm: { t: EDGE_T, w: topTNom, l: L }, dimsLabel: fmtDims3(EDGE_T, topTNom, L, units),
       material: 'Hard Maple', grainAxis: 'x', jointFixity: 'glued',
-      solidNames: ['EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'], stockSourceId: 'stk_maple', cutLabels: ['[I] Front/Back Maple Band', '[I] End Maple Band'],
-      notes: 'Protects plywood edges from dents & gives flush clamping face.',
+      solidNames: ['EDGE_F', 'EDGE_B'], stockSourceId: 'stk_maple', cutLabels: ['[IF] Front/Back Maple Band'],
+      notes: `Covers full ${fmtMm(L, units)} front & back plywood edges (${topTDisp} tall) for flush clamping.`,
+    },
+    IE: {
+      key: 'IE', name: 'Maple Edge-Banding — Left & Right Ends (1×2)', group: 'Top & Shelf', qty: 2,
+      dimsMm: { t: EDGE_T, w: topTNom, l: sideEdgeCutLen }, dimsLabel: fmtDims3(EDGE_T, topTNom, sideEdgeCutLen, units),
+      material: 'Hard Maple', grainAxis: 'z', jointFixity: 'glued',
+      solidNames: ['EDGE_L', 'EDGE_R'], stockSourceId: 'stk_maple', cutLabels: ['[IE] End Maple Band'],
+      notes: 'Fits snugly between front & back maple bands [IF] to seal end grain.',
     },
     CB: {
       key: 'CB', name: '3/8" × 5" Carriage Bolts & Nuts', group: 'Hardware', qty: 16,
@@ -589,6 +606,58 @@ export async function build(forge, rawParams = {}) {
       notes: 'Mounted flush on front apron [B] with replaceable maple jaw cheek.',
     };
   }
+
+  // ── 13. 1D LUMBER CUT-LIST & 2D 4'×8' BALTIC BIRCH SHEET NEST (derived 1:1 from partDirectory!) ──
+  const lumberItems = [
+    { label: '[A] 4×4 Notched Legs', length: partDirectory.A.dimsMm.l, section: '4x4', qty: partDirectory.A.qty },
+    { label: '[B] Upper Long Aprons', length: partDirectory.B.dimsMm.l, section: apronSecLabel, qty: partDirectory.B.qty },
+    { label: '[C] Upper End Stretchers', length: partDirectory.C.dimsMm.l, section: apronSecLabel, qty: partDirectory.C.qty },
+    { label: '[F] Upper Cross-Bearers', length: partDirectory.F.dimsMm.l, section: apronSecLabel, qty: partDirectory.F.qty },
+    { label: '[D] Lower Long Stretchers', length: partDirectory.D.dimsMm.l, section: '2x4', qty: partDirectory.D.qty },
+    { label: '[E] Lower End Stretchers', length: partDirectory.E.dimsMm.l, section: '2x4', qty: partDirectory.E.qty },
+    { label: '[IF] Front/Back Maple Band', length: partDirectory.IF.dimsMm.l, section: '1x2', qty: partDirectory.IF.qty },
+    { label: '[IE] End Maple Band', length: partDirectory.IE.dimsMm.l, section: '1x2', qty: partDirectory.IE.qty },
+  ];
+  const cutsBySecRaw = {};
+  const expandedCuts = [];
+  for (const c of lumberItems) {
+    if (!cutsBySecRaw[c.section]) cutsBySecRaw[c.section] = [];
+    for (let i = 0; i < c.qty; i++) {
+      const item = { label: c.label, length: c.length, section: c.section, miterStart: 0, miterEnd: 0 };
+      cutsBySecRaw[c.section].push(item);
+      expandedCuts.push(item);
+    }
+  }
+  const stockLenForSec = (items) => {
+    const maxLen = Math.max(...items.map((x) => x.length));
+    return maxLen > 2400 ? 3048 : 2438.4; // Auto 10 ft stock when cut + 1" trim exceeds 8 ft
+  };
+  const cutListsBySection = {};
+  for (const [sec, items] of Object.entries(cutsBySecRaw)) {
+    cutListsBySection[sec] = optimizeCutList(items, stockLenForSec(items), 3.175, { endTrim: 25.4 });
+  }
+  const has10ftStock = expandedCuts.some((x) => x.length > 2400);
+  const cutList = optimizeCutList(expandedCuts, has10ftStock ? 3048 : 2438.4, 3.175, { endTrim: 25.4 });
+  const cutListSvg = renderCutListSVG({ cutListsBySection }, {
+    title: `Heavy Workshop Workbench — ${has10ftStock ? '8–10 ft' : '8 ft'} Lumber Cut-List (1" end trim)`,
+    units,
+    fractionDenom: 32,
+    theme: 'dark',
+  });
+
+  const sheetParts = [
+    { name: '[H] Benchtop Core Ply (×2)', width: partDirectory.H.dimsMm.l, height: partDirectory.H.dimsMm.w, qty: partDirectory.H.qty },
+    { name: '[G] Lower Shelf (notched)', width: partDirectory.G.dimsMm.l, height: partDirectory.G.dimsMm.w, qty: partDirectory.G.qty },
+  ];
+  const sheetNest = nestSheets(sheetParts, 2438.4, 1219.2, { kerf: 3.175 });
+  const sheetNestSvg = renderSheetNestSVG(sheetNest, {
+    title: `${plyTDisp} Baltic Birch Full-Sheet Nest (4' × 8')`,
+    units,
+    fractionDenom: 32,
+    theme: 'dark',
+  });
+
+  const templateSvg = buildDrillTemplateSvg({ legW: LEG_W, apronH, is2x6: use2x6, includeDogHoles, units });
 
   // ── 14. DYNAMIC TRAJECTORIES & BUILD PLAN (13 / 12 steps) ──
   const boltTraj = [
@@ -610,10 +679,10 @@ export async function build(forge, rawParams = {}) {
       id: 'mill_cut_legs',
       phase: 'mill_cut',
       title: 'Select Straight 4×4 Stock & Cut Legs [A]',
-      summary: `Crosscut 4 straight, dry 4×4 Douglas Fir legs to exactly ${fmtMm(legH, units)} so all feet sit dead flat.`,
+      summary: `Crosscut 4 straight, dry 4×4 Douglas Fir legs (${legWDisp} sq) to exactly ${fmtMm(legHCut, units)} so all feet sit dead flat.`,
       instructions: [
         'Pick clear, kiln-dried 4×4 timbers with minimal twist or checks; joint/plane flat if warped.',
-        `Gang-cut all 4 legs [A] to ${fmtMm(legH, units)} with a stop block so they match to 1/32".`,
+        `Gang-cut all 4 legs [A] to ${fmtMm(legHCut, units)} with a stop block so they match to 1/32".`,
         'Label front-left (FL), front-right (FR), back-left (BL), and back-right (BR) faces clearly.',
       ],
       activePartKeys: ['A'],
@@ -630,15 +699,16 @@ export async function build(forge, rawParams = {}) {
       id: 'cut_half_lap_notches',
       phase: 'machine_joinery',
       title: 'Cut Half-Lap Notches in All 4 Legs [A]',
-      summary: `Dado 1-1/2" deep half-lap pockets at top (${fmtMm(apronH, units)}) and lower stretcher (3-1/2") so aprons bear on solid wood.`,
+      summary: `Dado ${apronTDisp} deep half-lap pockets at top (${apronHDisp}) and lower stretcher (3-1/2") so aprons bear on solid wood.`,
       instructions: [
-        `Set table saw dado stack (or circular saw kerfs + chisel) to 1-1/2" depth — test fit an apron offcut first!`,
-        `Cut the upper half-lap notch ${fmtMm(apronH, units)} tall at the top outer face of each leg.`,
+        `Set table saw dado stack (or circular saw kerfs + chisel) to ${apronTDisp} depth — test fit an apron offcut first!`,
+        `Cut the upper half-lap notch ${apronHDisp} tall at the top outer face of each leg.`,
         `Cut the lower notch 3-1/2" tall centered at ${fmtMm(SHELF_Y, units)} from the floor.`,
       ],
       activePartKeys: ['A'],
       activeSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
       builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR'],
+      physicalSpec: { apronT: Math.round(APRON_T * 100), upperNotchH: Math.round(apronH * 100) },
       spacerGuides: [
         { pos: [-fx, upperY, fz + LEG_W * 0.5 - APRON_T * 0.5], size: [LEG_W + 4, apronH, APRON_T], label: 'Upper notch' },
         { pos: [fx, SHELF_Y, fz + LEG_W * 0.5 - APRON_T * 0.5], size: [LEG_W + 4, H_2X4, APRON_T], label: 'Lower notch' },
@@ -655,7 +725,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Build Left & Right End Frames [C, E]',
       summary: `Join front and back legs with upper [C] (${apronSecLabel}) and lower [E] (2×4) end stretchers.`,
       instructions: [
-        `Cut upper end stretchers [C] and lower end stretchers [E] to ${fmtMm(shortSpan, units)}.`,
+        `Cut upper end stretchers [C] and lower end stretchers [E] to ${fmtMm(shortSpanCut, units)}.`,
         'Glue and clamp squarely between paired FL/BL and FR/BR legs; reinforce from inside with 2-1/2" structural screws.',
         'Check both end frames stand dead plumb on a flat floor before adding long aprons.',
       ],
@@ -674,20 +744,21 @@ export async function build(forge, rawParams = {}) {
       title: `Bolt Upper Long Aprons [B] (${apronSecLabel})`,
       summary: 'Seat upper long aprons into top half-lap notches and clamp rigid with 3/8" × 5" carriage bolts.',
       instructions: [
-        `Crosscut both upper aprons [B] to full frame width ${fmtMm(frameW, units)}.`,
+        `Crosscut both upper aprons [B] to full frame width ${fmtMm(frameWCut, units)}.`,
         'Use the 1:1 Drill Template under Cuts & Templates to drill two 3/8" through-holes per corner joint.',
         'Seat carriage bolt heads flush outside, snug washers + nuts inside (re-tighten after 1 week of shop acclimation).',
       ],
       activePartKeys: ['B', 'CB'],
       activeSolids: ['APRON_UF', 'APRON_UB', ...boltNames],
       builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', ...boltNames],
+      physicalSpec: { apronSecLabel, apronH: Math.round(apronH * 100), legW: Math.round(LEG_W * 100) },
       approachVectors: { APRON_UF: [0, 80, 140], APRON_UB: [0, 80, -140] },
       trajectories: boltTraj,
       fastenerLine: '8× upper 3/8" × 5" carriage bolts · Double-shear racking joint',
       toolsUsed: ['Drill w/ 3/8" auger bit', '9/16" socket / wrench', 'Mallet'],
       fastenersUsed: [{ qty: 8, spec: '3/8" × 5" carriage bolts + washers/nuts', joint: '[B] → [A] (upper)' }],
       tip: autoUpgraded2x6
-        ? 'FEA auto-upgraded your upper aprons from 2×4 to 2×6 to keep deflection below L/360!'
+        ? 'FEA auto-upgraded your upper aprons from 2×4 to 2×6 to keep deflection below L/360 and bolt SF healthy!'
         : 'Stagger bolt height cleanly inside the half-lap so horizontal shear resists racking like a truss.',
       videoDurationSec: 3.4,
       camera: { yawDeg: 24, pitchDeg: 20, distScale: 0.98, focus: [0, upperY, fz * 0.4] },
@@ -698,7 +769,7 @@ export async function build(forge, rawParams = {}) {
       title: 'Bolt Lower Stretchers [D] & Square Frame',
       summary: 'Lock base geometry with 2×4 lower stretchers and verify matching diagonals before tightening bolts.',
       instructions: [
-        `Seat lower stretchers [D] (${fmtMm(frameW, units)}) into the lower half-lap notches.`,
+        `Seat lower stretchers [D] (${fmtMm(frameWCut, units)}) into the lower half-lap notches.`,
         'Drive remaining 8 carriage bolts snug, measure corner-to-corner diagonals, and adjust until equal within 1/16".',
       ],
       activePartKeys: ['D'],
@@ -721,7 +792,7 @@ export async function build(forge, rawParams = {}) {
       title: `Install ${bearerXs.length} Upper Cross-Bearers [F]`,
       summary: `Add ${bearerXs.length} ${apronSecLabel} internal ribs flush with the top edge to kill hammering bounce.`,
       instructions: [
-        `Crosscut ${bearerXs.length} cross-bearers [F] to ${fmtMm(bearerLen, units)}.`,
+        `Crosscut ${bearerXs.length} cross-bearers [F] to ${fmtMm(bearerLenCut, units)}.`,
         'Space evenly between front & back upper aprons, keep dead flush with top of legs, and drive two 3" screws through aprons at each end.',
       ],
       activePartKeys: ['F'],
@@ -738,11 +809,11 @@ export async function build(forge, rawParams = {}) {
     {
       id: 'notch_lower_shelf',
       phase: 'subassembly',
-      title: 'Notch & Drop 3/4" Birch Lower Shelf [G]',
-      summary: 'Cut four 3-1/2" corner notches in the plywood shelf so it drops flush around all four legs.',
+      title: `Notch & Drop ${plyTDisp} Birch Lower Shelf [G]`,
+      summary: `Cut four ${fmtMm(notchS, units)} corner notches in the plywood shelf so it drops flush around all four legs.`,
       instructions: [
         `Cut lower shelf [G] to ${fmtMm(shelfW, units)} × ${fmtMm(shelfD, units)} from your 4'×8' Baltic Birch sheet nest.`,
-        'Mark and cut 3-1/2" × 3-1/2" corner notches with a jigsaw, test-drop onto lower stretchers [D, E], and tack with 1-1/2" screws.',
+        `Mark and cut ${fmtMm(notchS, units)} × ${fmtMm(notchS, units)} corner notches with a jigsaw, test-drop onto lower stretchers [D, E], and tack with 1-1/2" screws.`,
       ],
       activePartKeys: ['G'],
       activeSolids: ['SHELF_LOW'],
@@ -756,8 +827,8 @@ export async function build(forge, rawParams = {}) {
     {
       id: 'laminate_benchtop',
       phase: 'subassembly',
-      title: 'Laminate Double 1-1/2" Birch Benchtop [H]',
-      summary: `Face-glue two ${fmtMm(coreL, units)} × ${fmtMm(coreD, units)} 3/4" Baltic Birch sheets into a dead-flat mass slab.`,
+      title: `Laminate Double ${topTDisp} Birch Benchtop [H]`,
+      summary: `Face-glue two ${fmtMm(coreLCut, units)} × ${fmtMm(coreDCut, units)} ${plyTDisp} Baltic Birch sheets into a dead-flat mass slab.`,
       instructions: [
         'Roll an even film of Titebond III across the bottom sheet using a short-nap roller.',
         'Lower the second sheet aligned flush; weigh down evenly across the center with tool boxes/sandbags and clamp edges overnight.',
@@ -775,13 +846,13 @@ export async function build(forge, rawParams = {}) {
     {
       id: 'maple_edge_banding',
       phase: 'subassembly',
-      title: 'Glue & Flush-Trim Maple Edge-Banding [I]',
-      summary: 'Wrap all 4 raw plywood edges in solid 3/4" Hard Maple for dent resistance and a crisp clamping lip.',
+      title: 'Glue & Flush-Trim Maple Edge-Banding [IF, IE]',
+      summary: `Wrap all 4 raw plywood edges in solid 3/4" Hard Maple (${topTDisp} tall) for dent resistance and a crisp clamping lip.`,
       instructions: [
-        `Glue and clamp side maple bands [I] (${fmtMm(sideEdgeLen, units)}), then front/back bands (${fmtMm(L, units)}).`,
+        `Glue and clamp end maple bands [IE] (${fmtMm(sideEdgeCutLen, units)}), then front/back bands [IF] (${fmtMm(L, units)}).`,
         'Flush-trim top/bottom edges with a router flush-trim bit and ease top corners lightly with a 1/8" chamfer.',
       ],
-      activePartKeys: ['I'],
+      activePartKeys: ['IF', 'IE'],
       activeSolids: ['EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
       builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
       approachVectors: { EDGE_F: [0, 0, 120], EDGE_B: [0, 0, -120], EDGE_L: [-120, 0, 0], EDGE_R: [120, 0, 0] },
@@ -810,6 +881,7 @@ export async function build(forge, rawParams = {}) {
       activePartKeys: ['H'],
       activeSolids: ['TOP_UPPER'],
       builtSolids: ['LEG_FL', 'LEG_FR', 'LEG_BL', 'LEG_BR', 'STRETCH_UL', 'STRETCH_UR', 'STRETCH_LL', 'STRETCH_LR', 'APRON_UF', 'APRON_UB', 'APRON_LF', 'APRON_LB', ...boltNames, ...bearerNames, 'SHELF_LOW', 'TOP_LOWER', 'TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
+      physicalSpec: { includeDogHoles, dogHoleCount: dogHoleXs.length },
       toolsUsed: includeDogHoles ? ['3/4" Forstner bit', 'Plumb drill guide', 'Chamfer bit'] : ['4 ft straightedge', 'Sanding block'],
       fastenersUsed: [],
       tip: includeDogHoles ? 'Never push hard through the exit ply — pause 1/8" early or back tightly with scrap.' : 'Toggle 3/4" Bench Dog Holes in Customize anytime.',
@@ -869,7 +941,7 @@ export async function build(forge, rawParams = {}) {
       'Wipe 1 coat Danish oil into top and frame (keeps wood warm and repairable; let cure 24 hrs).',
       'Optional: add 2 thin coats satin wipe-on poly to the shelf and lower frame so dust brushes off easily.',
     ],
-    activePartKeys: ['H', 'I'],
+    activePartKeys: ['H', 'IF', 'IE'],
     activeSolids: ['TOP_UPPER', 'EDGE_F', 'EDGE_B', 'EDGE_L', 'EDGE_R'],
     builtSolids: [...parts.map((s) => s.name)],
     toolsUsed: ['Orbital sander (120/180)', 'Lint-free rags', 'Respirator & nitrile gloves'],
@@ -879,20 +951,25 @@ export async function build(forge, rawParams = {}) {
     camera: { yawDeg: 34, pitchDeg: 24, distScale: 1.08, focus: [0, H * 0.48, 0] },
   });
 
-  // Shopping list & BOM dynamically tied to cut-lists
+  // Shopping list & BOM dynamically tied to per-section cut-list stock lengths (8' vs 10')
+  const stkFt = (sec) => ((cutListsBySection[sec]?.stockLen || 2438.4) > 2500 ? "10'" : "8'");
+  const stkMult = (sec) => (stkFt(sec) === "10'" ? 1.25 : 1);
   const n4x4 = cutListsBySection['4x4']?.sticksUsed || 2;
   const n2xUpper = cutListsBySection[apronSecLabel]?.sticksUsed || 2;
   const n2x4Low = apronSecLabel === '2x4' ? 0 : (cutListsBySection['2x4']?.sticksUsed || 1);
   const n1x2 = cutListsBySection['1x2']?.sticksUsed || 2;
   const nPly = sheetNest.sheetsUsed || 2;
+  const customStockNote = (Math.abs(plyThickIn - 0.75) > 0.005 || Math.abs(apronThickIn - 1.5) > 0.005 || Math.abs(legWidthIn - 3.5) > 0.005)
+    ? ` · Stock ${plyTDisp} ply / ${apronTDisp} apron / ${legWDisp} post`
+    : '';
   const shoppingList = [
-    { id: 'stk_4x4', partKeys: 'A', item: '4×4 × 8\' Douglas Fir #2', qty: `${n4x4} post(s)`, estUsd: n4x4 * 16 },
-    { id: 'stk_upper', partKeys: apronSecLabel === '2x4' ? 'B, C, D, E, F' : 'B, C, F', item: `${apronSecLabel} × 8' Douglas Fir #2`, qty: `${n2xUpper} board(s)`, estUsd: n2xUpper * (use2x6 ? 9 : 6) },
-    ...(n2x4Low > 0 ? [{ id: 'stk_2x4', partKeys: 'D, E', item: '2×4 × 8\' Douglas Fir #2', qty: `${n2x4Low} board(s)`, estUsd: n2x4Low * 6 }] : []),
-    { id: 'stk_maple', partKeys: 'I', item: '1×2 × 8\' Hard Maple (S4S)', qty: `${n1x2} board(s)`, estUsd: n1x2 * 11 },
-    { id: 'stk_ply', partKeys: 'G, H', item: '3/4" Baltic Birch Ply (4\'×8\' sheet)', qty: `${nPly} sheet(s)`, estUsd: nPly * 78 },
-    { id: 'cots_hw', partKeys: 'CB', item: '3/8" × 5" Carriage Bolts + Washers/Nuts', qty: '16 sets', estUsd: 26 },
-    ...(hasVise ? [{ id: 'cots_vise', partKeys: 'VS', item: '7" Cast-Iron Front Woodworking Vise', qty: '1 unit', estUsd: 68 }] : []),
+    { id: 'stk_4x4', partKeys: 'A', item: `4×4 × ${stkFt('4x4')} Douglas Fir #2 (actual ${legWDisp})`, stockSpec: `4x4x${stkFt('4x4')}`, physicalSpec: { legW: Math.round(LEG_W * 100) }, qty: `${n4x4} post(s)`, estUsd: Math.round(n4x4 * 16 * stkMult('4x4')) },
+    { id: 'stk_upper', partKeys: apronSecLabel === '2x4' ? 'B, C, D, E, F' : 'B, C, F', item: `${apronSecLabel} × ${stkFt(apronSecLabel)} Douglas Fir #2 (actual ${apronTDisp})`, stockSpec: `${apronSecLabel}x${stkFt(apronSecLabel)}`, physicalSpec: { apronT: Math.round(APRON_T * 100) }, qty: `${n2xUpper} board(s)`, estUsd: Math.round(n2xUpper * (use2x6 ? 9 : 6) * stkMult(apronSecLabel)) },
+    ...(n2x4Low > 0 ? [{ id: 'stk_2x4', partKeys: 'D, E', item: `2×4 × ${stkFt('2x4')} Douglas Fir #2 (actual ${apronTDisp})`, stockSpec: `2x4x${stkFt('2x4')}`, physicalSpec: { apronT: Math.round(APRON_T * 100) }, qty: `${n2x4Low} board(s)`, estUsd: Math.round(n2x4Low * 6 * stkMult('2x4')) }] : []),
+    { id: 'stk_maple', partKeys: 'IF, IE', item: `1×2 × ${stkFt('1x2')} Hard Maple (S4S)`, stockSpec: `1x2x${stkFt('1x2')}`, qty: `${n1x2} board(s)`, estUsd: Math.round(n1x2 * 11 * stkMult('1x2')) },
+    { id: 'stk_ply', partKeys: 'G, H', item: `${plyTDisp} Baltic Birch Ply (4'×8' sheet)`, stockSpec: 'baltic_birch_4x8', physicalSpec: { plyT: Math.round(PLY_T * 100) }, qty: `${nPly} sheet(s)`, estUsd: nPly * 78 },
+    { id: 'cots_hw', partKeys: 'CB', item: '3/8" × 5" Carriage Bolts + Washers/Nuts', stockSpec: 'carriage_bolts_16', qty: '16 sets', estUsd: 26 },
+    ...(hasVise ? [{ id: 'cots_vise', partKeys: 'VS', item: '7" Cast-Iron Front Woodworking Vise', stockSpec: 'front_vise_7in', qty: '1 unit', estUsd: 68 }] : []),
   ];
   const estTotalUsd = shoppingList.reduce((acc, i) => acc + (i.estUsd || 0), 0);
 
@@ -903,8 +980,21 @@ export async function build(forge, rawParams = {}) {
   const minSF = fea.summary?.minSafetyFactor ?? 0;
   const jointSF = Number.isFinite(jointRes.summary?.minJointSF) ? jointRes.summary.minJointSF : 0;
   const deflOk = maxDispMm <= limitDefl;
-  const sfOk = minSF >= 2.0 && jointSF >= 1.5;
-  const allOk = report.ok && fea.ok && deflOk && sfOk;
+  const frameSfOk = minSF >= 2.0;
+  const boltSfOk = jointSF >= 1.5;
+  const sfOk = frameSfOk && boltSfOk;
+  const geomOk = report.ok && report.interferences.length === 0;
+  const allOk = geomOk && fea.ok && deflOk && sfOk;
+  const verificationWarnings = [];
+  if (!report.ok) verificationWarnings.push('One or more generated solids are not watertight.');
+  if (report.interferences.length > 0) verificationWarnings.push(`${report.interferences.length} 3D interference pair(s) detected.`);
+  if (!fea.ok) verificationWarnings.push('Structural FEA solver did not converge.');
+  if (!deflOk) verificationWarnings.push(`Mid-span deflection ${maxDispMm.toFixed(2)} mm exceeds L/360 limit (${limitDefl.toFixed(2)} mm).`);
+  if (!frameSfOk) verificationWarnings.push(`Modeled frame safety factor is ${minSF.toFixed(1)}× (target ≥ 2.0×).`);
+  if (!boltSfOk) verificationWarnings.push(`Modeled 3/8" bolt joint safety factor is ${jointSF.toFixed(1)}× (target ≥ 1.5×) — upgrade Upper Apron Stock to Auto / 2×6 or reduce load.`);
+  const severity = (!geomOk || !fea.ok) ? 'fail' : (allOk ? 'pass' : 'warn');
+  const boltTag = `Bolt SF ${jointSF.toFixed(1)}×${boltSfOk ? '' : ' WARN'}`;
+  const verificationBadge = `Watertight: ${report.ok ? 'YES' : 'NO'} · ${report.interferences.length} Clashes · L/360 ${deflOk ? 'PASS' : 'WARN'} · SF ${minSF.toFixed(1)}× · ${boltTag}`;
 
   const feaPartMap = {
     LEG_FL: ['L4a', 'L4b'],
@@ -953,7 +1043,7 @@ export async function build(forge, rawParams = {}) {
       overallDimsMm: { width: L, depth: D, height: H },
       dimsSummary,
       speciesLabel: `Douglas Fir ${apronSecLabel} + Baltic Birch`,
-      fitToItemNote: `${loadLbf} lbf load + ${rackingLbf} lbf racking · L/360 = ${limitDefl.toFixed(2)} mm${autoUpgraded2x6 ? ' · Auto-upgraded 2×4→2×6' : ''}`,
+      fitToItemNote: `${loadLbf} lbf load + ${rackingLbf} lbf racking · L/360 = ${limitDefl.toFixed(2)} mm${customStockNote}${autoUpgraded2x6 ? ' · Auto-upgraded 2×4→2×6' : ''}`,
     },
     tools: {
       hand: ['Framing square & tape measure', '9/16" socket wrench', 'Chisel & block plane', 'Bar / parallel clamps (6+)'],
@@ -997,8 +1087,8 @@ export async function build(forge, rawParams = {}) {
       title: hasVise ? 'Open Vise & Lift Laminated Top' : 'Lift Laminated Benchtop Demo',
       subtitle: hasVise
         ? 'Cast-iron vise cycles 5" cleanly clear of front leg; laminated top lifts to expose cross-bearers.'
-        : 'Double 1-1/2" Baltic Birch slab lifts cleanly off Douglas Fir cross-bearers.',
-      fastenerLine: `${loadLbf} lbf · Max defl ${maxDispMm.toFixed(2)} mm vs L/360 ${limitDefl.toFixed(2)} mm · SF ${minSF.toFixed(1)}×`,
+        : `Double ${topTDisp} Baltic Birch slab lifts cleanly off Douglas Fir cross-bearers.`,
+      fastenerLine: `${loadLbf} lbf · Max defl ${maxDispMm.toFixed(2)} mm vs L/360 ${limitDefl.toFixed(2)} mm · SF ${minSF.toFixed(1)}× · ${boltTag}`,
       sequence: hasVise
         ? [
           { actionId: 'vise', startT: 0, endT: 0.56, peak: 1 },
@@ -1006,7 +1096,13 @@ export async function build(forge, rawParams = {}) {
         ]
         : [{ actionId: 'lift_top', startT: 0, endT: 1.0, peak: 1 }],
     },
-    verificationBadge: `Watertight · ${report.interferences.length} Clashes · L/360 ${deflOk ? 'PASS' : 'WARN'} · SF ${minSF.toFixed(1)}×`,
+    verification: {
+      ok: allOk,
+      severity,
+      warnings: verificationWarnings,
+      badge: verificationBadge,
+    },
+    verificationBadge,
     steps,
   });
 
@@ -1015,7 +1111,23 @@ export async function build(forge, rawParams = {}) {
   return {
     ...report,
     ok: allOk,
-    params: { lengthIn, depthIn, heightIn, loadLbf, rackingLbf, apronStock: apronStockReq, effectiveApronStock: apronSecLabel, autoUpgraded2x6, includeVise: hasVise, includeDogHoles, units },
+    warnings: [...(report.warnings || []), ...verificationWarnings],
+    params: {
+      lengthIn,
+      depthIn,
+      heightIn,
+      plyThickIn,
+      apronThickIn,
+      legWidthIn,
+      loadLbf,
+      rackingLbf,
+      apronStock: apronStockReq,
+      effectiveApronStock: apronSecLabel,
+      autoUpgraded2x6,
+      includeVise: hasVise,
+      includeDogHoles,
+      units,
+    },
     overallDimsMm: { width: L, depth: D, height: H },
     grainAxes,
     buildPlan,
@@ -1038,29 +1150,32 @@ export async function build(forge, rawParams = {}) {
     },
     headerMeta: {
       subLabel: `${apronSecLabel} Fir + Birch`,
-      verifyBadge: `${allOk ? '✓' : '⚠'} ${report.interferences.length} Clashes · SF ${minSF.toFixed(1)}× · ${deflOk ? 'L/360 OK' : 'DEFL WARN'}`,
-      verifyOk: allOk && report.interferences.length === 0,
-      preflightBadge: `${loadLbf} lbf · Defl ${maxDispMm.toFixed(2)} / ${limitDefl.toFixed(2)} mm · Lag SF ${jointSF.toFixed(1)}×`,
+      verifyBadge: `${allOk ? '✓' : '⚠'} ${report.interferences.length} Clashes · SF ${minSF.toFixed(1)}× · ${boltTag} · ${deflOk ? 'L/360 OK' : 'DEFL WARN'}`,
+      verifyOk: allOk,
+      preflightBadge: `${loadLbf} lbf · Defl ${maxDispMm.toFixed(2)} / ${limitDefl.toFixed(2)} mm · Lag SF ${jointSF.toFixed(1)}×${boltSfOk ? '' : ' WARN'}`,
     },
     controlNotes: {
       apronStock: autoUpgraded2x6
-        ? `Auto-upgraded to 2×6 (2×4 exceeded L/360 or SF < 2.0 at ${lengthIn}" / ${loadLbf} lbf).`
-        : `Using ${apronSecLabel} Douglas Fir upper aprons.`,
+        ? `Auto-upgraded to 2×6 (2×4 exceeded L/360, Frame SF < 2.0, or Bolt SF < 1.5 at ${fmtMm(L, units)} / ${loadLbf} lbf).`
+        : (!boltSfOk
+          ? `WARNING: Forced ${apronSecLabel} gives ${jointSF.toFixed(1)}× bolt SF (< 1.5× target). Switch to Auto or 2×6!`
+          : `Using ${apronSecLabel} Douglas Fir upper aprons.`),
       includeVise: hasVise ? '7" cast-iron vise w/ 5" travel & maple cheek.' : 'Clean unobstructed front apron.',
     },
     liveStats: [
       { label: 'Overall', value: dimsSummary },
       { label: 'Upper Apron', value: `${apronSecLabel} Fir${autoUpgraded2x6 ? ' (auto-upgraded)' : ''}` },
+      { label: 'Actual Stock', value: `${plyTDisp} ply · ${apronTDisp} apron · ${legWDisp} post` },
       { label: 'Deflection', value: `${maxDispMm.toFixed(2)} mm / ${limitDefl.toFixed(2)} mm (L/360)` },
       { label: 'Stress / SF', value: `${maxVmMpa.toFixed(2)} MPa · Frame ${minSF.toFixed(1)}× · Bolt ${jointSF.toFixed(1)}×` },
-      { label: 'Stock', value: `${totalLumber} boards + ${nPly} sheet(s) · ~$${estTotalUsd}` },
+      { label: 'Stock', value: `${totalLumber} boards (${has10ftStock ? '8–10 ft' : '8 ft'}) + ${nPly} sheet(s) · ~$${estTotalUsd}` },
       { label: 'Clashes / Solid', value: `${report.interferences.length} · Watertight: ${report.ok ? 'YES' : 'NO'}` },
     ],
     cutsMeta: {
       title: 'Cutting List, 4\'×8\' Nest & 1:1 Bolt Template',
-      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions',
-      lumberCardTitle: `1D Lumber Cut-List Map (8 ft Douglas Fir & Maple)`,
-      sheetCardTitle: '2D Baltic Birch Full-Sheet Nest (4\' × 8\')',
+      subtitle: 'Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Exact 1/32" cut reconciliation',
+      lumberCardTitle: `1D Lumber Cut-List Map (${has10ftStock ? '8–10 ft' : '8 ft'} Douglas Fir & Maple)`,
+      sheetCardTitle: `2D Baltic Birch Full-Sheet Nest (${plyTDisp}, 4' × 8')`,
       templateCardTitle: `1:1 Printable ${apronSecLabel} Carriage-Bolt${includeDogHoles ? ' & 3/4" Dog-Hole' : ''} Drill Template`,
       templateFilename: 'workbench-drill-template-1to1.svg',
     },

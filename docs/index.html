@@ -2110,13 +2110,41 @@ function _unClean(n) {
   return Number.isFinite(n) ? Number(n.toFixed(9)) : n;
 }
 
+const _UN_UNICODE_FRACS = {
+  '¼': '1/4',
+  '½': '1/2',
+  '¾': '3/4',
+  '⅛': '1/8',
+  '⅜': '3/8',
+  '⅝': '5/8',
+  '⅞': '7/8',
+  '⅓': '1/3',
+  '⅔': '2/3',
+  '⅕': '1/5',
+  '⅖': '2/5',
+  '⅗': '3/5',
+  '⅘': '4/5',
+  '⅙': '1/6',
+  '⅚': '5/6',
+};
+
+function _unNormUnicodeFracs(str) {
+  let out = String(str)
+    .replace(/[″”]/g, '"')
+    .replace(/[′’]/g, "'")
+    .replace(/[–—]/g, '-');
+  out = out.replace(/(\d)\s*([¼½¾⅛⅜⅝⅞⅓⅔⅕⅖⅗⅘⅙⅚])/g, (_, d, ch) => `${d} ${_UN_UNICODE_FRACS[ch]}`);
+  out = out.replace(/([¼½¾⅛⅜⅝⅞⅓⅔⅕⅖⅗⅘⅙⅚])/g, (ch) => _UN_UNICODE_FRACS[ch]);
+  return out;
+}
+
 function parseLengthMm(val, fallback = 0) {
   const direct = _unNum(val, fallback);
   if (direct !== null) return direct;
   if (typeof val !== 'string') {
     throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length "${val}". Use a number (mm) or string like "60 in", "5' 6\\"", "3/4 in", "1524 mm".`);
   }
-  const s = val.trim();
+  const s = _unNormUnicodeFracs(val).trim();
   if (!s) return fallback;
 
   // Compound feet + inches: "5' 6\"", "5ft 6in", "5'6.5\"", "5 ft 6 1/2 in", "5' 6-1/2\""
@@ -2141,6 +2169,34 @@ function parseLengthMm(val, fallback = 0) {
   if (unit === 'in' || unit === 'inch' || unit === 'inches' || unit === '"') return _unClean(num * 25.4);
   if (unit === 'ft' || unit === 'foot' || unit === 'feet' || unit === "'") return _unClean(num * 304.8);
   throw new ForgeError('INPUT_UNIT_PARSE', `Unknown length unit "${m[2]}" in "${val}". Supported: mm, cm, m, in, ft, ', ".`);
+}
+
+function parseLengthInches(val, defaultUnit = 'in') {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric length: ${val}`);
+    return val;
+  }
+  if (typeof val !== 'string') {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid length "${val}". Use fractions like 10 3/32", 23/32", 18 mm, or 5' 6-3/8".`);
+  }
+  const s = _unNormUnicodeFracs(val).trim();
+  if (!s) {
+    throw new ForgeError('INPUT_UNIT_PARSE', 'Enter a measurement (e.g., 10 1/4", 10 3/32", 23/32", or 18 mm).');
+  }
+  const hasFtIn = /^([+-]?\d+(?:\.\d+)?)\s*(?:'|ft|foot|feet)\s*[- ]?\s*(\d+(?:\.\d+)?|\d+[\s-]+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+)\s*(?:"|in|inch|inches)?$/i.test(s);
+  const singleWithUnit = s.match(/^([+-]?(?:\d+[\s-]+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|\.\d+))\s*([a-zA-Z"'°]+)$/);
+  if (hasFtIn || singleWithUnit) {
+    return _unClean(parseLengthMm(s) / 25.4);
+  }
+  const bareMatch = s.match(/^([+-]?(?:\d+[\s-]+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?|\.\d+))$/);
+  if (!bareMatch) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Cannot parse "${val}". Use e.g. 10 3/32", 10-1/4, 23/32", or 18 mm.`);
+  }
+  const num = _unParseFractionOrFloat(bareMatch[1]);
+  if (!Number.isFinite(num)) {
+    throw new ForgeError('INPUT_UNIT_PARSE', `Invalid numeric length "${val}".`);
+  }
+  return defaultUnit === 'mm' ? _unClean(num / 25.4) : _unClean(num);
 }
 
 function parseMassKg(val, fallback = 0) {
@@ -2284,6 +2340,7 @@ function formatMmImperial(mm) {
 
 const units = {
   parseLengthMm,
+  parseLengthInches,
   parseMassKg,
   parseForceN,
   parseAngleDeg,
