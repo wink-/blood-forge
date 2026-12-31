@@ -1,0 +1,2282 @@
+// Blood Forge Studio v2 — End-to-End Interactive Build Companion & Video Engine
+// Zero external dependencies, zero CDN requests, offline single-file safe.
+// Features:
+//   - Per-part WebGPU + WebGL2 PBR/wood-grain renderer with CAD crease outlines
+//   - Dynamic 60 FPS fly-ins, hinged door swings, removable top lift, bowl drops, explode
+//   - Animated dashed fastener trajectories & translucent amber spacer blocks
+//   - Exact raycast Click-to-Trace (3D <-> Part Key <-> Cut-List <-> Step Card)
+//   - Page-2 Pre-Flight & BOM dashboard with localStorage checklists
+//   - Embedded 1D Cut-List SVG, 2D Sheet-Nest SVG & 1:1 printable Template SVG
+//   - Deterministic Video Timeline + Broadcast Lower-Third HUD + one-click MediaRecorder export
+//   - Live Blood WASM Customize drawer + Shop Packet exports (.STL, .3MF, .GLB, manifest, MD)
+
+const _sv2_WGSL_SOLID = `
+struct FrameUni {
+  viewProj: mat4x4<f32>,
+  eyePos: vec4<f32>,
+  clipCfg: vec4<f32>, // x: clipZ, y: clipZOn, z: clipY, w: clipYOn
+  lightA: vec4<f32>,
+  lightB: vec4<f32>,
+}
+struct PartUni {
+  modelMat: mat4x4<f32>,
+  tintMode: vec4<f32>, // rgb: tint/highlight color, w: mixAmt (0=built, >0 highlight)
+  extra: vec4<f32>,    // x: alpha, y: grainCode (0 none, 1 x, 2 y, 3 z), z: dimMul, w: selected
+}
+@group(0) @binding(0) var<uniform> uFrame: FrameUni;
+@group(1) @binding(0) var<uniform> uPart: PartUni;
+
+struct VIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) col: vec3<f32>,
+  @location(3) matInfo: vec4<f32>, // x: rough, y: metal, z: grainCode
+}
+struct VOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) wPos: vec3<f32>,
+  @location(1) wNrm: vec3<f32>,
+  @location(2) lPos: vec3<f32>,
+  @location(3) baseCol: vec3<f32>,
+  @location(4) matInfo: vec4<f32>,
+}
+
+@vertex
+fn vsMain(vi: VIn) -> VOut {
+  var vo: VOut;
+  let wp = uPart.modelMat * vec4<f32>(vi.pos, 1.0);
+  vo.clipPos = uFrame.viewProj * wp;
+  vo.wPos = wp.xyz;
+  vo.wNrm = (uPart.modelMat * vec4<f32>(vi.nrm, 0.0)).xyz;
+  vo.lPos = vi.pos;
+  vo.baseCol = vi.col;
+  vo.matInfo = vi.matInfo;
+  return vo;
+}
+
+@fragment
+fn fsMain(fi: VOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  if (uFrame.clipCfg.y > 0.5 && fi.wPos.z > uFrame.clipCfg.x) { discard; }
+  if (uFrame.clipCfg.w > 0.5 && fi.wPos.y > uFrame.clipCfg.z) { discard; }
+
+  var nV = normalize(fi.wNrm);
+  if (!isFront) { nV = -nV; }
+  let vV = normalize(uFrame.eyePos.xyz - fi.wPos);
+  let lA = normalize(uFrame.lightA.xyz);
+  let lB = normalize(uFrame.lightB.xyz);
+
+  var albedo = fi.baseCol;
+  // Subtle procedural wood grain along part's grainAxis (local coords)
+  let gCode = i32(fi.matInfo.z + 0.5);
+  if (gCode > 0) {
+    var crossCoord = fi.lPos.x + fi.lPos.z * 0.65;
+    var alongCoord = fi.lPos.y;
+    if (gCode == 1) { crossCoord = fi.lPos.y + fi.lPos.z * 0.85; alongCoord = fi.lPos.x; }
+    else if (gCode == 3) { crossCoord = fi.lPos.y + fi.lPos.x * 0.85; alongCoord = fi.lPos.z; }
+    let ring = sin(crossCoord * 0.24 + sin(alongCoord * 0.015) * 2.2) * 0.5 + 0.5;
+    let fine = sin(crossCoord * 0.95 + alongCoord * 0.008) * 0.5 + 0.5;
+    let gMod = 0.90 + ring * 0.14 + fine * 0.05;
+    albedo = albedo * gMod;
+  }
+
+  let ndlA = max(dot(nV, lA), 0.0);
+  let ndlB = max(dot(nV, lB), 0.0);
+  let hemi = 0.5 + 0.5 * nV.y;
+  let rough = clamp(fi.matInfo.x, 0.1, 0.98);
+  let metal = clamp(fi.matInfo.y, 0.0, 1.0);
+  let hA = normalize(lA + vV);
+  let shin = mix(84.0, 10.0, rough * rough);
+  let spec = pow(max(dot(nV, hA), 0.0), shin) * mix(0.20, 0.92, metal) * (1.0 - rough * 0.6);
+  let fres = pow(1.0 - max(dot(nV, vV), 0.0), 3.0) * 0.16;
+
+  var lit = albedo * (0.28 + 0.16 * hemi + ndlA * 0.72 + ndlB * 0.28) + vec3<f32>(spec * 0.95 + fres * mix(0.18, 0.85, metal));
+  lit = lit * uPart.extra.z;
+  if (!isFront) { lit = lit * 0.78; }
+  if (uPart.tintMode.w > 0.001) {
+    lit = mix(lit, uPart.tintMode.rgb, clamp(uPart.tintMode.w, 0.0, 0.65));
+  }
+  if (uPart.extra.w > 0.5) {
+    lit = mix(lit, vec3<f32>(0.22, 0.74, 0.97), 0.16 + fres * 1.4);
+  }
+  let gamma = pow(max(lit, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  return vec4<f32>(gamma, uPart.extra.x);
+}
+`;
+
+const _sv2_WGSL_LINE = `
+struct FrameUni {
+  viewProj: mat4x4<f32>,
+  eyePos: vec4<f32>,
+  clipCfg: vec4<f32>,
+  lightA: vec4<f32>,
+  lightB: vec4<f32>,
+}
+struct LineUni {
+  modelMat: mat4x4<f32>,
+  overrideCol: vec4<f32>, // w > 0 => override vertex colors
+}
+@group(0) @binding(0) var<uniform> uFrame: FrameUni;
+@group(1) @binding(0) var<uniform> uLine: LineUni;
+
+struct LIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) col: vec3<f32>,
+}
+struct LOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) wPos: vec3<f32>,
+  @location(1) col: vec3<f32>,
+}
+
+@vertex
+fn vsLine(li: LIn) -> LOut {
+  var lo: LOut;
+  let wp = uLine.modelMat * vec4<f32>(li.pos, 1.0);
+  lo.clipPos = uFrame.viewProj * wp;
+  lo.wPos = wp.xyz;
+  lo.col = select(li.col, uLine.overrideCol.rgb, uLine.overrideCol.w > 0.5);
+  return lo;
+}
+
+@fragment
+fn fsLine(lo: LOut) -> @location(0) vec4<f32> {
+  if (uFrame.clipCfg.y > 0.5 && lo.wPos.z > uFrame.clipCfg.x) { discard; }
+  if (uFrame.clipCfg.w > 0.5 && lo.wPos.y > uFrame.clipCfg.z) { discard; }
+  return vec4<f32>(lo.col, 1.0);
+}
+`;
+
+// Column-major 4x4 helpers (prefixed _sv2_ to avoid collisions)
+function _sv2_mat4Id() {
+  const m = new Float32Array(16);
+  m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+  return m;
+}
+
+function _sv2_mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return o;
+}
+
+function _sv2_mat4Trans(x, y, z) {
+  const m = _sv2_mat4Id();
+  m[12] = x; m[13] = y; m[14] = z;
+  return m;
+}
+
+function _sv2_mat4RotY(rad) {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = _sv2_mat4Id();
+  m[0] = c; m[2] = -s;
+  m[8] = s; m[10] = c;
+  return m;
+}
+
+function _sv2_mat4Persp(fovy, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovy * 0.5);
+  const m = new Float32Array(16);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = far / (near - far);
+  m[11] = -1;
+  m[14] = (far * near) / (near - far);
+  return m;
+}
+
+function _sv2_mat4LookAt(eye, focus, up = [0, 1, 0]) {
+  let zx = eye[0] - focus[0], zy = eye[1] - focus[1], zz = eye[2] - focus[2];
+  let zl = Math.hypot(zx, zy, zz) || 1;
+  zx /= zl; zy /= zl; zz /= zl;
+  let xx = up[1] * zz - up[2] * zy;
+  let xy = up[2] * zx - up[0] * zz;
+  let xz = up[0] * zy - up[1] * zx;
+  let xl = Math.hypot(xx, xy, xz) || 1;
+  xx /= xl; xy /= xl; xz /= xl;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const m = new Float32Array(16);
+  m[0] = xx; m[4] = xy; m[8] = xz; m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+  m[1] = yx; m[5] = yy; m[9] = yz; m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+  m[2] = zx; m[6] = zy; m[10] = zz; m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+  m[15] = 1;
+  return m;
+}
+
+function _sv2_mat4InvRigid(m) {
+  // Inverse of rigid transform (rotation + translation)
+  const o = new Float32Array(16);
+  o[0] = m[0]; o[1] = m[4]; o[2] = m[8];
+  o[4] = m[1]; o[5] = m[5]; o[6] = m[9];
+  o[8] = m[2]; o[9] = m[6]; o[10] = m[10];
+  const tx = m[12], ty = m[13], tz = m[14];
+  o[12] = -(o[0] * tx + o[4] * ty + o[8] * tz);
+  o[13] = -(o[1] * tx + o[5] * ty + o[9] * tz);
+  o[14] = -(o[2] * tx + o[6] * ty + o[10] * tz);
+  o[15] = 1;
+  return o;
+}
+
+function _sv2_transformPt(m, p) {
+  return [
+    m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+    m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+    m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+  ];
+}
+
+function _sv2_transformDir(m, d) {
+  return [
+    m[0] * d[0] + m[4] * d[1] + m[8] * d[2],
+    m[1] * d[0] + m[5] * d[1] + m[9] * d[2],
+    m[2] * d[0] + m[6] * d[1] + m[10] * d[2],
+  ];
+}
+
+function _sv2_grainCode(axis) {
+  if (axis === 'x') return 1;
+  if (axis === 'y') return 2;
+  if (axis === 'z') return 3;
+  return 0;
+}
+
+function _sv2_esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function _sv2_download(bytes, filename, mime = 'application/octet-stream') {
+  const blob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Packs a Blood Forge Solid into interleaved GPU vertex buffer + sharp crease CAD edges.
+ */
+function _sv2_packPart(solid, grainAxis) {
+  const v = solid.verts;
+  const t = solid.tris;
+  const nTri = (t.length / 3) | 0;
+  const col = solid.color || [0.7, 0.52, 0.32];
+  const rough = solid.roughness ?? 0.72;
+  const metal = solid.metalness ?? 0.0;
+  const gCode = solid.role === 'cots' ? 0 : _sv2_grainCode(grainAxis);
+
+  const verts = new Float32Array(nTri * 3 * 13);
+  const faceN = new Float32Array(nTri * 3);
+
+  for (let i = 0; i < nTri; i++) {
+    const i0 = t[i * 3] * 3;
+    const i1 = t[i * 3 + 1] * 3;
+    const i2 = t[i * 3 + 2] * 3;
+    const ax = v[i0], ay = v[i0 + 1], az = v[i0 + 2];
+    const bx = v[i1], by = v[i1 + 1], bz = v[i1 + 2];
+    const cx = v[i2], cy = v[i2 + 1], cz = v[i2 + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    faceN[i * 3] = nx; faceN[i * 3 + 1] = ny; faceN[i * 3 + 2] = nz;
+
+    const base = i * 39;
+    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
+    for (let k = 0; k < 3; k++) {
+      const o = base + k * 13;
+      verts[o] = pts[k][0]; verts[o + 1] = pts[k][1]; verts[o + 2] = pts[k][2];
+      verts[o + 3] = nx; verts[o + 4] = ny; verts[o + 5] = nz;
+      verts[o + 6] = col[0]; verts[o + 7] = col[1]; verts[o + 8] = col[2];
+      verts[o + 9] = rough; verts[o + 10] = metal; verts[o + 11] = gCode; verts[o + 12] = 0;
+    }
+  }
+
+  // Extract crease/boundary edges (normal angle > 22 deg) using spatial vertex hash so split vertices match
+  const qKey = (idx) => `${Math.round(v[idx * 3] * 100)},${Math.round(v[idx * 3 + 1] * 100)},${Math.round(v[idx * 3 + 2] * 100)}`;
+  const edgeMap = new Map();
+  for (let i = 0; i < nTri; i++) {
+    const tri = [t[i * 3], t[i * 3 + 1], t[i * 3 + 2]];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e];
+      const b = tri[(e + 1) % 3];
+      const ka = qKey(a);
+      const kb = qKey(b);
+      const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      let rec = edgeMap.get(key);
+      if (!rec) {
+        edgeMap.set(key, { a, b, f0: i, f1: -1 });
+      } else if (rec.f1 === -1) {
+        rec.f1 = i;
+      }
+    }
+  }
+  const cosThresh = Math.cos((22 * Math.PI) / 180);
+  const edgePts = [];
+  for (const rec of edgeMap.values()) {
+    let keep = rec.f1 === -1;
+    if (!keep) {
+      const n0 = rec.f0 * 3;
+      const n1 = rec.f1 * 3;
+      const dot = faceN[n0] * faceN[n1] + faceN[n0 + 1] * faceN[n1 + 1] + faceN[n0 + 2] * faceN[n1 + 2];
+      keep = dot < cosThresh;
+    }
+    if (keep) {
+      edgePts.push(
+        v[rec.a * 3], v[rec.a * 3 + 1], v[rec.a * 3 + 2], 0.08, 0.09, 0.11,
+        v[rec.b * 3], v[rec.b * 3 + 1], v[rec.b * 3 + 2], 0.08, 0.09, 0.11,
+      );
+    }
+  }
+  const edges = new Float32Array(edgePts);
+  const bb = solid.bbox();
+  return {
+    name: solid.name,
+    role: solid.role || 'part',
+    solid,
+    verts,
+    vertCount: nTri * 3,
+    edges,
+    edgeVertCount: (edges.length / 6) | 0,
+    bbox: bb,
+  };
+}
+
+function _sv2_buildGridLines(extentMm = 680, stepMm = 63.5, isLight = false) {
+  const arr = [];
+  const col = isLight ? [0.76, 0.79, 0.84] : [0.16, 0.21, 0.28];
+  const axisColX = isLight ? [0.78, 0.35, 0.30] : [0.42, 0.20, 0.20];
+  const axisColZ = isLight ? [0.22, 0.48, 0.72] : [0.18, 0.34, 0.50];
+  const n = Math.ceil(extentMm / stepMm);
+  for (let i = -n; i <= n; i++) {
+    const p = i * stepMm;
+    const isZero = i === 0;
+    const cX = isZero ? axisColX : col;
+    const cZ = isZero ? axisColZ : col;
+    arr.push(-n * stepMm, -0.4, p, ...cX, n * stepMm, -0.4, p, ...cX);
+    arr.push(p, -0.4, -n * stepMm, ...cZ, p, -0.4, n * stepMm, ...cZ);
+  }
+  return new Float32Array(arr);
+}
+
+function _sv2_hexToRgb(hex) {
+  const s = String(hex || '#38bdf8').replace('#', '');
+  const n = parseInt(s.length === 3 ? s.split('').map((c) => c + c).join('') : s, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function _sv2_pushBoxWire(out, center, size, colRgb) {
+  const hx = size[0] * 0.5, hy = size[1] * 0.5, hz = size[2] * 0.5;
+  const cx = center[0], cy = center[1], cz = center[2];
+  const p = [
+    [cx - hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz - hz],
+    [cx + hx, cy - hy, cz + hz], [cx - hx, cy - hy, cz + hz],
+    [cx - hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz - hz],
+    [cx + hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz + hz],
+  ];
+  const idx = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+  for (const [a, b] of idx) {
+    out.push(...p[a], ...colRgb, ...p[b], ...colRgb);
+  }
+}
+
+function _sv2_pushDashedTraj(out, from, to, progress, colRgb) {
+  const pr = Math.max(0.05, Math.min(1, progress));
+  const segs = 9;
+  const head = [
+    from[0] + (to[0] - from[0]) * pr,
+    from[1] + (to[1] - from[1]) * pr,
+    from[2] + (to[2] - from[2]) * pr,
+  ];
+  for (let i = 0; i < segs; i += 2) {
+    const t0 = Math.min(pr, i / segs);
+    const t1 = Math.min(pr, (i + 1) / segs);
+    if (t1 <= t0) break;
+    out.push(
+      from[0] + (to[0] - from[0]) * t0, from[1] + (to[1] - from[1]) * t0, from[2] + (to[2] - from[2]) * t0, ...colRgb,
+      from[0] + (to[0] - from[0]) * t1, from[1] + (to[1] - from[1]) * t1, from[2] + (to[2] - from[2]) * t1, ...colRgb,
+    );
+  }
+  // Tiny diamond arrowhead at tip
+  const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ux = dx / len, uy = dy / len, uz = dz / len;
+  const s = 4.5;
+  out.push(head[0], head[1], head[2], ...colRgb, head[0] - ux * s * 1.8 + uy * s, head[1] - uy * s * 1.8 - ux * s, head[2] - uz * s * 1.8, ...colRgb);
+  out.push(head[0], head[1], head[2], ...colRgb, head[0] - ux * s * 1.8 - uy * s, head[1] - uy * s * 1.8 + ux * s, head[2] - uz * s * 1.8, ...colRgb);
+}
+
+/**
+ * Dual WebGPU + WebGL2 per-part renderer. Uploads geometry once per rebuild;
+ * zero buffer rebuilds during 60 FPS animation/video playback.
+ */
+async function _sv2_createRenderer(canvas, onWarn) {
+  if (typeof navigator !== 'undefined' && navigator.gpu) {
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error('No WebGPU adapter');
+      const device = await adapter.requestDevice();
+      device.addEventListener('uncapturederror', (ev) => onWarn(ev.error?.message || String(ev)));
+      const ctx = canvas.getContext('webgpu');
+      if (!ctx) throw new Error('No WebGPU canvas context');
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+
+      device.pushErrorScope('validation');
+      const sMod = device.createShaderModule({ label: 'sv2_solid', code: _sv2_WGSL_SOLID });
+      const lMod = device.createShaderModule({ label: 'sv2_line', code: _sv2_WGSL_LINE });
+      const frameBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+      const frameBgl = device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+      });
+      const partBgl = device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+      });
+      const solidPipe = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [frameBgl, partBgl] }),
+        vertex: {
+          module: sMod, entryPoint: 'vsMain',
+          buffers: [{
+            arrayStride: 52,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x3' },
+              { shaderLocation: 3, offset: 36, format: 'float32x4' },
+            ],
+          }],
+        },
+        fragment: { module: sMod, entryPoint: 'fsMain', targets: [{ format }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+      const linePipe = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [frameBgl, partBgl] }),
+        vertex: {
+          module: lMod, entryPoint: 'vsLine',
+          buffers: [{
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          }],
+        },
+        fragment: { module: lMod, entryPoint: 'fsLine', targets: [{ format }] },
+        primitive: { topology: 'line-list' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+      });
+      const frameBg = device.createBindGroup({ layout: frameBgl, entries: [{ binding: 0, resource: { buffer: frameBuf } }] });
+      const err = await device.popErrorScope();
+      if (err) throw new Error(err.message);
+
+      let partObjs = [];
+      let dynBuf = device.createBuffer({ size: 240000, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      let dynUniBuf = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      let dynUniBg = device.createBindGroup({ layout: partBgl, entries: [{ binding: 0, resource: { buffer: dynUniBuf } }] });
+      let depthTex = null;
+
+      return {
+        backend: 'WebGPU',
+        uploadParts(packedParts) {
+          for (const po of partObjs) {
+            po.vBuf?.destroy();
+            po.eBuf?.destroy();
+            po.uBuf?.destroy();
+            po.lBuf?.destroy();
+          }
+          partObjs = packedParts.map((pp) => {
+            const vBuf = device.createBuffer({ size: Math.max(64, pp.verts.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+            device.queue.writeBuffer(vBuf, 0, pp.verts);
+            const eBuf = pp.edgeVertCount > 0
+              ? device.createBuffer({ size: Math.max(64, pp.edges.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+              : null;
+            if (eBuf) device.queue.writeBuffer(eBuf, 0, pp.edges);
+            const uBuf = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+            const lBuf = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+            return {
+              name: pp.name,
+              vertCount: pp.vertCount,
+              edgeVertCount: pp.edgeVertCount,
+              vBuf,
+              eBuf,
+              uBuf,
+              lBuf,
+              uBg: device.createBindGroup({ layout: partBgl, entries: [{ binding: 0, resource: { buffer: uBuf } }] }),
+              lBg: device.createBindGroup({ layout: partBgl, entries: [{ binding: 0, resource: { buffer: lBuf } }] }),
+            };
+          });
+        },
+        drawScene({ frameUni, drawList, dynLines, clearRgb, onAfterSubmit }) {
+          const curTex = ctx.getCurrentTexture();
+          if (!depthTex || depthTex.width !== curTex.width || depthTex.height !== curTex.height) {
+            depthTex?.destroy();
+            depthTex = device.createTexture({
+              size: [Math.max(1, curTex.width), Math.max(1, curTex.height)],
+              format: 'depth24plus',
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+          }
+          device.queue.writeBuffer(frameBuf, 0, frameUni);
+          const partUniTmp = new Float32Array(24);
+          const lineUniTmp = new Float32Array(20);
+
+          const dynCount = dynLines ? (dynLines.length / 6) | 0 : 0;
+          if (dynCount > 0) {
+            if (dynLines.byteLength > dynBuf.size) {
+              dynBuf.destroy();
+              dynBuf = device.createBuffer({ size: Math.ceil(dynLines.byteLength * 1.5), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+            }
+            device.queue.writeBuffer(dynBuf, 0, dynLines);
+            lineUniTmp.set(_sv2_mat4Id(), 0);
+            lineUniTmp[16] = 0; lineUniTmp[17] = 0; lineUniTmp[18] = 0; lineUniTmp[19] = 0;
+            device.queue.writeBuffer(dynUniBuf, 0, lineUniTmp);
+          }
+
+          const byName = new Map(partObjs.map((p) => [p.name, p]));
+          for (const d of drawList) {
+            const po = byName.get(d.name);
+            if (!po) continue;
+            partUniTmp.set(d.modelMat, 0);
+            partUniTmp[16] = d.tint[0]; partUniTmp[17] = d.tint[1]; partUniTmp[18] = d.tint[2]; partUniTmp[19] = d.tintMix;
+            partUniTmp[20] = 1.0; partUniTmp[21] = 0; partUniTmp[22] = d.dimMul; partUniTmp[23] = d.selected ? 1.0 : 0.0;
+            device.queue.writeBuffer(po.uBuf, 0, partUniTmp);
+
+            lineUniTmp.set(d.modelMat, 0);
+            lineUniTmp[16] = d.edgeCol[0]; lineUniTmp[17] = d.edgeCol[1]; lineUniTmp[18] = d.edgeCol[2]; lineUniTmp[19] = 1.0;
+            device.queue.writeBuffer(po.lBuf, 0, lineUniTmp);
+          }
+
+          const enc = device.createCommandEncoder();
+          const pass = enc.beginRenderPass({
+            colorAttachments: [{
+              view: curTex.createView(),
+              clearValue: { r: clearRgb[0], g: clearRgb[1], b: clearRgb[2], a: 1.0 },
+              loadOp: 'clear', storeOp: 'store',
+            }],
+            depthStencilAttachment: {
+              view: depthTex.createView(),
+              depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store',
+            },
+          });
+
+          pass.setPipeline(solidPipe);
+          pass.setBindGroup(0, frameBg);
+          for (const d of drawList) {
+            if (d.wireOnly) continue;
+            const po = byName.get(d.name);
+            if (!po || po.vertCount === 0) continue;
+            pass.setBindGroup(1, po.uBg);
+            pass.setVertexBuffer(0, po.vBuf);
+            pass.draw(po.vertCount);
+          }
+
+          pass.setPipeline(linePipe);
+          pass.setBindGroup(0, frameBg);
+          for (const d of drawList) {
+            const po = byName.get(d.name);
+            if (!po || !po.eBuf || po.edgeVertCount === 0) continue;
+            pass.setBindGroup(1, po.lBg);
+            pass.setVertexBuffer(0, po.eBuf);
+            pass.draw(po.edgeVertCount);
+          }
+          if (dynCount > 0) {
+            pass.setBindGroup(1, dynUniBg);
+            pass.setVertexBuffer(0, dynBuf);
+            pass.draw(dynCount);
+          }
+          pass.end();
+          device.queue.submit([enc.finish()]);
+          if (onAfterSubmit) onAfterSubmit();
+        },
+      };
+    } catch (e) {
+      onWarn(`WebGPU unavailable (${e.message}), using WebGL2 renderer.`);
+    }
+  }
+
+  // Full-featured WebGL2 fallback with per-part matrices, wood grain, edges, and clipping
+  const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+  if (!gl) throw new Error('Neither WebGPU nor WebGL2 is available in this browser.');
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  };
+  const sProg = gl.createProgram();
+  gl.attachShader(sProg, compile(gl.VERTEX_SHADER, `#version 300 es
+    layout(location=0) in vec3 pos; layout(location=1) in vec3 nrm; layout(location=2) in vec3 col; layout(location=3) in vec4 mr;
+    uniform mat4 vp; uniform mat4 mm;
+    out vec3 vW; out vec3 vL; out vec3 vN; out vec3 vC; out vec4 vM;
+    void main(){ vec4 wp = mm * vec4(pos,1.0); vW=wp.xyz; vL=pos; vN=(mm*vec4(nrm,0.0)).xyz; vC=col; vM=mr; gl_Position=vp*wp; }`));
+  gl.attachShader(sProg, compile(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float;
+    in vec3 vW; in vec3 vL; in vec3 vN; in vec3 vC; in vec4 vM;
+    uniform vec4 eyePos; uniform vec4 clipCfg; uniform vec4 tint; uniform vec4 extra;
+    uniform vec4 lightA; uniform vec4 lightB;
+    out vec4 o;
+    void main(){
+      if(clipCfg.y>0.5 && vW.z>clipCfg.x) discard;
+      if(clipCfg.w>0.5 && vW.y>clipCfg.z) discard;
+      vec3 n = normalize(vN); if(!gl_FrontFacing) n = -n;
+      vec3 v = normalize(eyePos.xyz - vW);
+      vec3 la = normalize(lightA.xyz); vec3 lb = normalize(lightB.xyz);
+      vec3 a = vC;
+      int gc = int(vM.z + 0.5);
+      if(gc > 0){
+        float cc = (gc==1) ? vL.y+vL.z*0.85 : (gc==3 ? vL.y+vL.x*0.85 : vL.x+vL.z*0.65);
+        float ac = (gc==1) ? vL.x : (gc==3 ? vL.z : vL.y);
+        float ring = sin(cc*0.24 + sin(ac*0.015)*2.2)*0.5+0.5;
+        a *= (0.90 + ring*0.14);
+      }
+      float ndlA = max(dot(n,la),0.0); float ndlB = max(dot(n,lb),0.0);
+      float hemi = 0.5+0.5*n.y; float rough = clamp(vM.x,0.1,0.98); float metal = clamp(vM.y,0.0,1.0);
+      vec3 h = normalize(la+v);
+      float spec = pow(max(dot(n,h),0.0), mix(84.0,10.0,rough*rough)) * mix(0.20,0.92,metal)*(1.0-rough*0.6);
+      float fres = pow(1.0-max(dot(n,v),0.0),3.0)*0.16;
+      vec3 lit = a*(0.28+0.16*hemi+ndlA*0.72+ndlB*0.28) + vec3(spec*0.95 + fres*mix(0.18,0.85,metal));
+      lit *= extra.z; if(!gl_FrontFacing) lit *= 0.78;
+      if(tint.w > 0.001) lit = mix(lit, tint.rgb, clamp(tint.w,0.0,0.65));
+      if(extra.w > 0.5) lit = mix(lit, vec3(0.22,0.74,0.97), 0.16+fres*1.4);
+      o = vec4(pow(max(lit,vec3(0.0)), vec3(1.0/2.2)), 1.0);
+    }`));
+  gl.linkProgram(sProg);
+
+  const lProg = gl.createProgram();
+  gl.attachShader(lProg, compile(gl.VERTEX_SHADER, `#version 300 es
+    layout(location=0) in vec3 pos; layout(location=1) in vec3 col;
+    uniform mat4 vp; uniform mat4 mm; uniform vec4 oc;
+    out vec3 vW; out vec3 vC;
+    void main(){ vec4 wp = mm*vec4(pos,1.0); vW=wp.xyz; vC = oc.w>0.5 ? oc.rgb : col; gl_Position=vp*wp; }`));
+  gl.attachShader(lProg, compile(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; in vec3 vW; in vec3 vC; uniform vec4 clipCfg; out vec4 o;
+    void main(){ if(clipCfg.y>0.5 && vW.z>clipCfg.x) discard; if(clipCfg.w>0.5 && vW.y>clipCfg.z) discard; o=vec4(vC,1.0); }`));
+  gl.linkProgram(lProg);
+
+  let partObjs = [];
+  const dynBuf = gl.createBuffer();
+
+  return {
+    backend: 'WebGL2',
+    uploadParts(packedParts) {
+      for (const p of partObjs) {
+        gl.deleteBuffer(p.vBuf);
+        if (p.eBuf) gl.deleteBuffer(p.eBuf);
+      }
+      partObjs = packedParts.map((pp) => {
+        const vBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, pp.verts, gl.STATIC_DRAW);
+        let eBuf = null;
+        if (pp.edgeVertCount > 0) {
+          eBuf = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, eBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, pp.edges, gl.STATIC_DRAW);
+        }
+        return { name: pp.name, vertCount: pp.vertCount, edgeVertCount: pp.edgeVertCount, vBuf, eBuf };
+      });
+    },
+    drawScene({ frameUni, drawList, dynLines, clearRgb, onAfterSubmit }) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.clearColor(clearRgb[0], clearRgb[1], clearRgb[2], 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      const vp = frameUni.subarray(0, 16);
+      const eye = frameUni.subarray(16, 20);
+      const clip = frameUni.subarray(20, 24);
+      const lA = frameUni.subarray(24, 28);
+      const lB = frameUni.subarray(28, 32);
+      const byName = new Map(partObjs.map((p) => [p.name, p]));
+
+      gl.useProgram(sProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(sProg, 'vp'), false, vp);
+      gl.uniform4fv(gl.getUniformLocation(sProg, 'eyePos'), eye);
+      gl.uniform4fv(gl.getUniformLocation(sProg, 'clipCfg'), clip);
+      gl.uniform4fv(gl.getUniformLocation(sProg, 'lightA'), lA);
+      gl.uniform4fv(gl.getUniformLocation(sProg, 'lightB'), lB);
+
+      const uMM = gl.getUniformLocation(sProg, 'mm');
+      const uTint = gl.getUniformLocation(sProg, 'tint');
+      const uExtra = gl.getUniformLocation(sProg, 'extra');
+      for (const d of drawList) {
+        if (d.wireOnly) continue;
+        const po = byName.get(d.name);
+        if (!po || po.vertCount === 0) continue;
+        gl.uniformMatrix4fv(uMM, false, d.modelMat);
+        gl.uniform4f(uTint, d.tint[0], d.tint[1], d.tint[2], d.tintMix);
+        gl.uniform4f(uExtra, 1.0, 0, d.dimMul, d.selected ? 1.0 : 0.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, po.vBuf);
+        for (const [loc, sz, off] of [[0, 3, 0], [1, 3, 12], [2, 3, 24], [3, 4, 36]]) {
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, sz, gl.FLOAT, false, 52, off);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, po.vertCount);
+      }
+
+      gl.depthFunc(gl.LEQUAL);
+      gl.useProgram(lProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(lProg, 'vp'), false, vp);
+      gl.uniform4fv(gl.getUniformLocation(lProg, 'clipCfg'), clip);
+      const lMM = gl.getUniformLocation(lProg, 'mm');
+      const lOC = gl.getUniformLocation(lProg, 'oc');
+      for (const d of drawList) {
+        const po = byName.get(d.name);
+        if (!po || !po.eBuf || po.edgeVertCount === 0) continue;
+        gl.uniformMatrix4fv(lMM, false, d.modelMat);
+        gl.uniform4f(lOC, d.edgeCol[0], d.edgeCol[1], d.edgeCol[2], 1.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, po.eBuf);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3);
+        gl.drawArrays(gl.LINES, 0, po.edgeVertCount);
+      }
+      if (dynLines && dynLines.length >= 6) {
+        gl.uniformMatrix4fv(lMM, false, _sv2_mat4Id());
+        gl.uniform4f(lOC, 0, 0, 0, 0.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, dynLines, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        gl.drawArrays(gl.LINES, 0, (dynLines.length / 6) | 0);
+      }
+      if (onAfterSubmit) onAfterSubmit();
+    },
+  };
+}
+
+/**
+ * Draws the crisp lower-third broadcast HUD onto a 2D canvas context
+ * for both live Video-tab preview and exported MP4/WebM video frames.
+ */
+function _sv2_drawBroadcastHud(ctx, W, H, hud, globalProgress, isLight) {
+  ctx.clearRect(0, 0, W, H);
+  if (!hud) return;
+
+  const pad = Math.round(W * 0.025);
+  const scale = Math.max(0.75, W / 1280);
+  const fs = (n) => Math.round(n * scale);
+
+  // Subtle top-right watermark chip
+  ctx.save();
+  const wmText = 'BLOOD FORGE STUDIO v2';
+  ctx.font = `700 ${fs(12)}px ui-monospace, SFMono-Regular, monospace`;
+  const wmW = ctx.measureText(wmText).width + fs(20);
+  ctx.fillStyle = isLight ? 'rgba(255,255,255,0.86)' : 'rgba(11,15,23,0.78)';
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.16)' : 'rgba(148,163,184,0.28)';
+  ctx.lineWidth = 1;
+  _sv2_roundRect(ctx, W - pad - wmW, pad, wmW, fs(26), fs(6));
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = isLight ? '#0f172a' : '#e2e8f0';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(wmText, W - pad - wmW + fs(10), pad + fs(13));
+
+  // Bottom lower-third gradient backing
+  const grad = ctx.createLinearGradient(0, H * 0.62, 0, H);
+  if (isLight) {
+    grad.addColorStop(0, 'rgba(241,245,249,0)');
+    grad.addColorStop(0.55, 'rgba(241,245,249,0.78)');
+    grad.addColorStop(1, 'rgba(241,245,249,0.96)');
+  } else {
+    grad.addColorStop(0, 'rgba(9,13,20,0)');
+    grad.addColorStop(0.55, 'rgba(9,13,20,0.78)');
+    grad.addColorStop(1, 'rgba(9,13,20,0.96)');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, H * 0.62, W, H * 0.38);
+
+  const cardH = hud.tip || hud.safety ? fs(132) : fs(106);
+  const cardY = H - pad - cardH - fs(12);
+  const cardW = W - pad * 2;
+  ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,36,0.88)';
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(56,189,248,0.28)';
+  ctx.lineWidth = Math.max(1, scale);
+  _sv2_roundRect(ctx, pad, cardY, cardW, cardH, fs(12));
+  ctx.fill(); ctx.stroke();
+
+  // Accent bar on left
+  ctx.fillStyle = hud.mode === 'closing' ? '#22c55e' : (hud.mode === 'action' ? '#22d3ee' : '#f59e0b');
+  _sv2_roundRect(ctx, pad, cardY, fs(6), cardH, fs(3));
+  ctx.fill();
+
+  let tx = pad + fs(22);
+  let ty = cardY + fs(22);
+
+  // Badge line
+  ctx.font = `700 ${fs(12)}px ui-monospace, SFMono-Regular, monospace`;
+  ctx.fillStyle = hud.mode === 'closing' ? '#16a34a' : (isLight ? '#b45309' : '#fbbf24');
+  ctx.fillText(String(hud.badge || '').toUpperCase(), tx, ty);
+
+  // Title line
+  ty += fs(28);
+  ctx.font = `800 ${fs(hud.mode === 'hero' ? 30 : 23)}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
+  ctx.fillText(_sv2_clipText(ctx, hud.title || '', cardW - fs(44)), tx, ty);
+
+  // Subtitle line
+  ty += fs(24);
+  ctx.font = `500 ${fs(14)}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.fillStyle = isLight ? '#334155' : '#cbd5e1';
+  ctx.fillText(_sv2_clipText(ctx, hud.subtitle || '', cardW - fs(44)), tx, ty);
+
+  // Fastener / part chips line
+  if (hud.fastenerLine || (hud.activePartChips && hud.activePartChips.length)) {
+    ty += fs(22);
+    ctx.font = `600 ${fs(12.5)}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillStyle = isLight ? '#0369a1' : '#38bdf8';
+    const infoLine = hud.fastenerLine || hud.activePartChips.slice(0, 3).join('  ·  ');
+    ctx.fillText(_sv2_clipText(ctx, infoLine, cardW - fs(44)), tx, ty);
+  }
+
+  // Tip or Safety line
+  if (hud.safety || hud.tip) {
+    ty += fs(21);
+    const isSaf = Boolean(hud.safety);
+    ctx.font = `600 ${fs(12)}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.fillStyle = isSaf ? (isLight ? '#be123c' : '#fb7185') : (isLight ? '#92400e' : '#fcd34d');
+    const prefix = isSaf ? 'SAFETY: ' : 'TIP: ';
+    ctx.fillText(_sv2_clipText(ctx, prefix + (hud.safety || hud.tip), cardW - fs(44)), tx, ty);
+  }
+
+  // Bottom progress bar
+  const barY = H - pad - fs(6);
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.25)';
+  _sv2_roundRect(ctx, pad, barY, cardW, fs(5), fs(2.5));
+  ctx.fill();
+  ctx.fillStyle = '#f59e0b';
+  _sv2_roundRect(ctx, pad, barY, Math.max(fs(6), cardW * Math.max(0, Math.min(1, globalProgress))), fs(5), fs(2.5));
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function _sv2_roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function _sv2_clipText(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let out = text;
+  while (out.length > 4 && ctx.measureText(out + '…').width > maxW) {
+    out = out.slice(0, -1);
+  }
+  return out + '…';
+}
+
+function _sv2_raycastTriangle(ro, rd, v0, v1, v2) {
+  const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
+  const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
+  const px = rd[1] * e2z - rd[2] * e2y;
+  const py = rd[2] * e2x - rd[0] * e2z;
+  const pz = rd[0] * e2y - rd[1] * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) < 1e-8) return null;
+  const inv = 1 / det;
+  const tx = ro[0] - v0[0], ty = ro[1] - v0[1], tz = ro[2] - v0[2];
+  const u = (tx * px + ty * py + tz * pz) * inv;
+  if (u < 0 || u > 1) return null;
+  const qx = ty * e1z - tz * e1y;
+  const qy = tz * e1x - tx * e1z;
+  const qz = tx * e1y - ty * e1x;
+  const v = (rd[0] * qx + rd[1] * qy + rd[2] * qz) * inv;
+  if (v < 0 || u + v > 1) return null;
+  const dist = (e2x * qx + e2y * qy + e2z * qz) * inv;
+  return dist > 0.001 ? dist : null;
+}
+
+function _sv2_raycastAabb(ro, rd, min, max) {
+  let tmin = -Infinity, tmax = Infinity;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(rd[i]) < 1e-8) {
+      if (ro[i] < min[i] || ro[i] > max[i]) return false;
+    } else {
+      const o = 1 / rd[i];
+      let t1 = (min[i] - ro[i]) * o;
+      let t2 = (max[i] - ro[i]) * o;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > tmin) tmin = t1;
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return false;
+    }
+  }
+  return tmax >= 0;
+}
+
+function _sv2_mat4InvGeneral(m) {
+  // General 4x4 inverse for ray unprojection
+  const inv = new Float32Array(16);
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  let det = m[0]*inv[0]+m[1]*inv[4]+m[2]*inv[8]+m[3]*inv[12];
+  if (Math.abs(det) < 1e-12) return null;
+  det = 1 / det;
+  for (let i = 0; i < 16; i++) inv[i] *= det;
+  return inv;
+}
+
+export async function mountStudioV2({ forge, recipe, wasmInfo, speciesPresets }) {
+  const root = document.getElementById('app');
+  const STORAGE_KEY = `bf_studio_v2_${recipe.meta.id}_v1`;
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch { saved = {}; }
+
+  const state = {
+    params: { ...recipe.meta.defaults, ...(saved.params || {}) },
+    tab: 'guide', // guide | preflight | cuts | video
+    theme: saved.theme || 'dark',
+    stepIdx: 0, // 0..steps.length-1
+    stepAnimStart: performance.now(),
+    completedSteps: new Set(Array.isArray(saved.completedSteps) ? saved.completedSteps : []),
+    checkedItems: new Set(Array.isArray(saved.checkedItems) ? saved.checkedItems : []),
+    selectedPartKey: null,
+    selectedCutLabel: null,
+    futureMode: 'ghost', // ghost | hide
+    explodePct: 0,
+    doorsOpen: false,
+    topLifted: false,
+    cutawayOn: false,
+    finishTab: 'recommended',
+    customizeOpen: false,
+    videoPlaying: false,
+    videoTimeSec: 0,
+    videoSpeed: 1.0,
+    videoLastTick: 0,
+    recording: false,
+    cam: { yawDeg: 34, pitchDeg: 22, dist: 1200, target: [0, 190, 0] },
+    res: null,
+    timeline: null,
+    packedParts: [],
+    lastRebuildMs: 0,
+    lastDrawList: [],
+    lastFrameVP: _sv2_mat4Id(),
+    lastCamEye: [0, 0, 0],
+  };
+
+  const persist = () => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        params: state.params,
+        theme: state.theme,
+        completedSteps: [...state.completedSteps],
+        checkedItems: [...state.checkedItems],
+      }));
+    } catch { /* ignore storage quota */ }
+  };
+
+  const css = `
+    * { box-sizing: border-box; }
+    body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .sv2 {
+      --bg: #0a0f17; --surface: #111826; --surface2: #182234; --line: #263349;
+      --ink: #ecf2fa; --muted: #93a3bc; --accent: #f59e0b; --accent2: #38bdf8;
+      --ok: #22c55e; --bad: #fb7185; --panel-shadow: 0 10px 30px rgba(0,0,0,0.35);
+      width: 100vw; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+      background: var(--bg); color: var(--ink); font-size: 13px;
+    }
+    .sv2.light {
+      --bg: #f1f5f9; --surface: #ffffff; --surface2: #e2e8f0; --line: #cbd5e1;
+      --ink: #0f172a; --muted: #475569; --accent: #d97706; --accent2: #0284c7;
+      --ok: #16a34a; --bad: #be123c; --panel-shadow: 0 8px 24px rgba(15,23,42,0.10);
+    }
+    .sv2-hdr {
+      display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+      background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; min-height: 50px;
+    }
+    .sv2-brand { display: flex; flex-direction: column; min-width: 180px; }
+    .sv2-brand b { font-size: 15px; letter-spacing: -0.01em; }
+    .sv2-brand span { font-size: 11px; color: var(--muted); }
+    .sv2-pill {
+      font: 600 11px/1 ui-monospace, SFMono-Regular, monospace;
+      padding: 5px 8px; border-radius: 999px; border: 1px solid var(--line);
+      background: var(--surface2); color: var(--ink); white-space: nowrap;
+    }
+    .sv2-pill.ok { border-color: rgba(34,197,94,0.45); color: var(--ok); background: rgba(34,197,94,0.10); }
+    .sv2-tabs { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; }
+    .sv2-tab {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 6px 11px; border-radius: 7px; font-weight: 600; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    .sv2-tab:hover { color: var(--ink); background: var(--surface2); }
+    .sv2-tab.active { color: #0b0f17; background: var(--accent); border-color: var(--accent); }
+    .sv2.light .sv2-tab.active { color: #ffffff; }
+    .sv2-btn {
+      border: 1px solid var(--line); background: var(--surface2); color: var(--ink);
+      padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    }
+    .sv2-btn:hover { border-color: var(--accent2); }
+    .sv2-btn.pri { background: var(--accent); color: #0b0f17; border-color: var(--accent); }
+    .sv2.light .sv2-btn.pri { color: #fff; }
+    .sv2-btn.on { background: rgba(56,189,248,0.18); border-color: var(--accent2); color: var(--accent2); }
+    .sv2-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .sv2-main { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
+    .sv2-viewport-wrap {
+      flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column;
+      background: var(--bg);
+    }
+    .sv2-canvas-box { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+    canvas.sv2-gl { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+    canvas.sv2-gl:active { cursor: grabbing; }
+    canvas.sv2-hud { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .sv2-vtools {
+      position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 5px; max-width: calc(100% - 20px);
+    }
+    .sv2-vtools .sv2-btn { padding: 4px 8px; font-size: 11px; background: rgba(17,24,38,0.82); backdrop-filter: blur(6px); }
+    .sv2.light .sv2-vtools .sv2-btn { background: rgba(255,255,255,0.88); }
+    .sv2-vtools .sv2-btn.on { background: rgba(56,189,248,0.24); border-color: var(--accent2); color: var(--accent2); }
+    .sv2-part-pill {
+      position: absolute; bottom: 12px; left: 12px; right: 12px; max-width: 560px;
+      background: var(--surface); border: 1px solid var(--accent2); border-radius: 10px;
+      padding: 9px 12px; box-shadow: var(--panel-shadow); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .sv2-part-pill .key {
+      background: var(--accent2); color: #0b0f17; font: 800 13px/1 ui-monospace, monospace;
+      padding: 6px 8px; border-radius: 6px;
+    }
+    .sv2-side {
+      width: 400px; max-width: 42vw; background: var(--surface); border-left: 1px solid var(--line);
+      display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 14px; gap: 12px;
+    }
+    .sv2-step-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sv2-phase { font: 700 11px/1 ui-monospace, monospace; padding: 4px 7px; border-radius: 5px; color: #0b0f17; }
+    .sv2-step-title { font-size: 18px; font-weight: 800; line-height: 1.25; margin: 2px 0 0; }
+    .sv2-step-sum { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
+    .sv2-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .sv2-chip {
+      border: 1px solid var(--line); background: var(--surface2); color: var(--ink);
+      padding: 4px 8px; border-radius: 6px; font-size: 11.5px; cursor: pointer; font-weight: 600;
+    }
+    .sv2-chip:hover, .sv2-chip.sel { border-color: var(--accent2); color: var(--accent2); }
+    .sv2-ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; line-height: 1.45; }
+    .sv2-callout { border-radius: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.45; border: 1px solid; }
+    .sv2-callout.tip { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.35); color: #fcd34d; }
+    .sv2.light .sv2-callout.tip { color: #92400e; }
+    .sv2-callout.saf { background: rgba(244,63,94,0.11); border-color: rgba(244,63,94,0.38); color: #fda4af; }
+    .sv2.light .sv2-callout.saf { color: #9f1239; }
+    .sv2-kv { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; background: var(--surface2); border-radius: 8px; font-size: 12px; }
+    .sv2-kv b { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .sv2-film {
+      display: flex; align-items: center; gap: 5px; padding: 7px 10px;
+      background: var(--surface); border-top: 1px solid var(--line); overflow-x: auto; flex-shrink: 0;
+    }
+    .sv2-fbtn {
+      flex-shrink: 0; border: 1px solid var(--line); background: var(--surface2); color: var(--muted);
+      border-radius: 6px; padding: 5px 8px; cursor: pointer; font: 700 11px/1 ui-monospace, monospace;
+      display: flex; align-items: center; gap: 4px;
+    }
+    .sv2-fbtn.active { border-color: var(--accent); background: rgba(245,158,11,0.16); color: var(--ink); }
+    .sv2-fbtn.done { border-color: rgba(34,197,94,0.5); color: var(--ok); }
+    .sv2-page { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+    .sv2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+    .sv2-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .sv2-card h3 { margin: 0; font-size: 13.5px; font-weight: 800; display: flex; justify-content: space-between; align-items: center; }
+    .sv2-chk { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; cursor: pointer; font-size: 12.5px; line-height: 1.35; }
+    .sv2-chk input { margin-top: 2px; accent-color: var(--ok); }
+    .sv2-chk.checked span { text-decoration: line-through; opacity: 0.58; }
+    table.sv2-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.sv2-tbl th, table.sv2-tbl td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    table.sv2-tbl th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+    table.sv2-tbl tr.click { cursor: pointer; }
+    table.sv2-tbl tr.click:hover { background: var(--surface2); }
+    table.sv2-tbl tr.sel { background: rgba(56,189,248,0.16); }
+    .sv2-svg-box { width: 100%; overflow-x: auto; background: #0f1623; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+    .sv2-svg-box svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    .sv2-svg-box.paper { background: #fff; }
+    .sv2-video-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px;
+      background: var(--surface); border-top: 1px solid var(--line);
+    }
+    .sv2-scrub { flex: 1; min-width: 180px; accent-color: var(--accent); cursor: pointer; }
+    .sv2-drawer {
+      position: absolute; top: 0; right: 0; bottom: 0; width: 320px; max-width: 92vw;
+      background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--panel-shadow);
+      padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; z-index: 30;
+    }
+    .sv2-slrow { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .sv2-slrow label { display: flex; justify-content: space-between; font-weight: 600; }
+    .sv2-slrow input[type=range] { width: 100%; accent-color: var(--accent); }
+    .sv2-slrow select { background: var(--surface2); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+    .sv2-exports { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px; background: var(--surface2); border-top: 1px solid var(--line); align-items: center; }
+    .sv2-chapters { display: flex; flex-direction: column; gap: 4px; }
+    .sv2-chbtn {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--surface2); border: 1px solid var(--line); color: var(--ink);
+      padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px; text-align: left;
+    }
+    .sv2-chbtn.active { border-color: var(--accent); background: rgba(245,158,11,0.16); }
+    .sv2-hidden { display: none !important; }
+    @media (max-width: 860px) {
+      .sv2-main { flex-direction: column; }
+      .sv2-side { width: 100%; max-width: none; border-left: none; border-top: 1px solid var(--line); max-height: 44vh; }
+    }
+    @media (max-width: 640px) {
+      .sv2-hdr { padding: 6px 10px; gap: 6px; min-height: 0; }
+      .sv2-brand { min-width: 0; }
+      .sv2-brand span, #sv2Dims { display: none; }
+      .sv2-tabs { width: 100%; order: 10; margin-left: 0; gap: 3px; padding-bottom: 2px; }
+      .sv2-tab { padding: 5px 6px; font-size: 10.5px; }
+      .sv2-vtools { top: 6px; left: 6px; gap: 4px; }
+      .sv2-vtools .sv2-btn { padding: 4px 6px; font-size: 10.5px; }
+      .sv2-side { max-height: 42dvh; padding: 10px 12px; -webkit-overflow-scrolling: touch; }
+      .sv2-part-pill { bottom: 8px; left: 8px; right: 8px; padding: 7px 10px; gap: 6px; }
+    }
+  `;
+
+  const styleEl = document.createElement('style');
+  styleEl.textContent = css;
+  document.head.appendChild(styleEl);
+
+  root.innerHTML = `
+    <div class="sv2 ${state.theme === 'light' ? 'light' : ''}" id="sv2Root">
+      <header class="sv2-hdr">
+        <div class="sv2-brand">
+          <b>🐕 Dog Feeding Station</b>
+          <span id="sv2Sub">Studio v2 · Blood WASM (${_sv2_esc(wasmInfo)})</span>
+        </div>
+        <span class="sv2-pill" id="sv2Dims">—</span>
+        <span class="sv2-pill ok" id="sv2Ver">Verifying…</span>
+        <nav class="sv2-tabs">
+          <button class="sv2-tab active" data-tab="guide">Build Guide</button>
+          <button class="sv2-tab" data-tab="preflight">Pre-Flight & BOM</button>
+          <button class="sv2-tab" data-tab="cuts">Cuts & Templates</button>
+          <button class="sv2-tab" data-tab="video">Video & Export</button>
+        </nav>
+        <button class="sv2-btn" id="sv2CustBtn">⚙ Customize</button>
+        <button class="sv2-btn" id="sv2ThemeBtn" title="Toggle Light/Dark theme">◐</button>
+      </header>
+
+      <div class="sv2-main">
+        <!-- Live 3D viewport shared between Guide and Video tabs -->
+        <div class="sv2-viewport-wrap" id="sv2ViewWrap">
+          <div class="sv2-canvas-box">
+            <canvas class="sv2-gl" id="sv2Gl"></canvas>
+            <canvas class="sv2-hud" id="sv2Hud"></canvas>
+            <div class="sv2-vtools" id="sv2Vtools">
+              <button class="sv2-btn" id="tExplode">Explode</button>
+              <button class="sv2-btn" id="tDoors">Doors</button>
+              <button class="sv2-btn" id="tTop">Lift Top</button>
+              <button class="sv2-btn" id="tFuture">Future: Ghost</button>
+              <button class="sv2-btn" id="tCut">Cutaway</button>
+              <button class="sv2-btn" id="tReset">Reset</button>
+            </div>
+            <div class="sv2-part-pill sv2-hidden" id="sv2PartPill"></div>
+          </div>
+          <!-- Video bar shown on video tab -->
+          <div class="sv2-video-bar sv2-hidden" id="sv2VideoBar">
+            <button class="sv2-btn pri" id="vPlayBtn">▶ Play</button>
+            <span id="vTimeLbl" style="font:600 12px ui-monospace,monospace;min-width:88px">0:00 / 0:00</span>
+            <input type="range" class="sv2-scrub" id="vScrub" min="0" max="100" step="0.05" value="0" />
+            <select id="vSpeed" class="sv2-btn" style="padding:5px 7px">
+              <option value="1">1×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+            <button class="sv2-btn pri" id="vRecBtn">● Record & Download Video</button>
+          </div>
+          <div class="sv2-exports sv2-hidden" id="sv2ExportStrip">
+            <b style="font-size:11.5px;color:var(--muted);margin-right:4px">SHOP PACKET:</b>
+            <button class="sv2-btn" data-exp="stl">.STL</button>
+            <button class="sv2-btn" data-exp="3mf">.3MF</button>
+            <button class="sv2-btn" data-exp="glb">.GLB</button>
+            <button class="sv2-btn" data-exp="manifest">scene.manifest.json</button>
+            <button class="sv2-btn" data-exp="md">README_SHOP.md</button>
+            <button class="sv2-btn" data-exp="tpl">1:1 Template SVG</button>
+          </div>
+        </div>
+
+        <!-- Right side panel for Guide & Video chapters -->
+        <aside class="sv2-side" id="sv2Side"></aside>
+
+        <!-- Full-width tab pages -->
+        <div class="sv2-page sv2-hidden" id="sv2Preflight"></div>
+        <div class="sv2-page sv2-hidden" id="sv2Cuts"></div>
+
+        <!-- Slide-over live parametric Customize drawer -->
+        <div class="sv2-drawer sv2-hidden" id="sv2Drawer">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <b style="font-size:15px">Live Parametric Sizing</b>
+            <button class="sv2-btn" id="dClose">✕</button>
+          </div>
+          <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
+            Every slider re-solves the real Blood WASM geometry, NDS pocket-screw check, 1D cut-list, sheet nest & 1:1 bowl template live.
+          </p>
+          <div class="sv2-slrow">
+            <label><span>Bowl Outer Rim</span><span id="dv_bowlDiaIn"></span></label>
+            <input type="range" id="ds_bowlDiaIn" min="6" max="12" step="0.25" />
+          </div>
+          <div class="sv2-slrow">
+            <label><span>Bowl Rim Lip Width</span><span id="dv_bowlLipIn"></span></label>
+            <input type="range" id="ds_bowlLipIn" min="0.25" max="0.625" step="0.0625" />
+          </div>
+          <div class="sv2-slrow">
+            <label><span>Station Height</span><span id="dv_heightIn"></span></label>
+            <input type="range" id="ds_heightIn" min="8" max="20" step="0.5" />
+          </div>
+          <div class="sv2-slrow">
+            <label style="align-items:center"><span>Hinged Storage Doors</span><input type="checkbox" id="ds_includeDoors" /></label>
+            <small id="dv_doorNote" style="color:var(--muted);font-size:11px"></small>
+          </div>
+          <div class="sv2-slrow">
+            <label><span>Wood Species</span></label>
+            <select id="ds_woodSpecies"></select>
+          </div>
+          <div class="sv2-slrow">
+            <label><span>Display Units</span></label>
+            <select id="ds_units">
+              <option value="in_frac">Fractional Inches (tape measure)</option>
+              <option value="mm">Millimeters (mm)</option>
+              <option value="both">Both (in + mm)</option>
+            </select>
+          </div>
+          <div class="sv2-kv" id="dv_liveStats"></div>
+        </div>
+      </div>
+
+      <footer class="sv2-film" id="sv2Film"></footer>
+    </div>
+  `;
+
+  const elRoot = document.getElementById('sv2Root');
+  const glCanvas = document.getElementById('sv2Gl');
+  const hudCanvas = document.getElementById('sv2Hud');
+  const hudCtx = hudCanvas.getContext('2d');
+  const viewWrap = document.getElementById('sv2ViewWrap');
+  const sideEl = document.getElementById('sv2Side');
+  const preflightEl = document.getElementById('sv2Preflight');
+  const cutsEl = document.getElementById('sv2Cuts');
+  const filmEl = document.getElementById('sv2Film');
+  const drawerEl = document.getElementById('sv2Drawer');
+  const partPillEl = document.getElementById('sv2PartPill');
+  const vtoolsEl = document.getElementById('sv2Vtools');
+  const videoBarEl = document.getElementById('sv2VideoBar');
+  const exportStripEl = document.getElementById('sv2ExportStrip');
+  const vScrub = document.getElementById('vScrub');
+  const vTimeLbl = document.getElementById('vTimeLbl');
+  const vPlayBtn = document.getElementById('vPlayBtn');
+  const vRecBtn = document.getElementById('vRecBtn');
+
+  // Offscreen 1280x720 composite canvas for crisp video recording
+  const compCanvas = document.createElement('canvas');
+  compCanvas.width = 1280;
+  compCanvas.height = 720;
+  const compCtx = compCanvas.getContext('2d');
+
+  // Populate species select
+  const selSpecies = document.getElementById('ds_woodSpecies');
+  for (const sp of Object.values(speciesPresets)) {
+    const opt = document.createElement('option');
+    opt.value = sp.id;
+    opt.textContent = sp.label;
+    selSpecies.appendChild(opt);
+  }
+
+  let warnMsg = '';
+  const renderer = await _sv2_createRenderer(glCanvas, (m) => { warnMsg = m; console.warn('[Studio v2]', m); });
+
+  const resizeCanvas = () => {
+    if (state.recording) {
+      if (glCanvas.width !== 1280 || glCanvas.height !== 720) {
+        glCanvas.width = 1280; glCanvas.height = 720;
+        hudCanvas.width = 1280; hudCanvas.height = 720;
+      }
+      return;
+    }
+    const box = glCanvas.parentElement;
+    const rect = box.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (glCanvas.width !== w || glCanvas.height !== h) {
+      glCanvas.width = w; glCanvas.height = h;
+      hudCanvas.width = w; hudCanvas.height = h;
+    }
+  };
+  new ResizeObserver(resizeCanvas).observe(glCanvas.parentElement);
+
+  const fmtSec = (s) => {
+    const m = Math.floor(s / 60);
+    const sec = Math.floor(s % 60);
+    return `${m}:${String(sec).padStart(2, '0')}`;
+  };
+
+  function focusCameraOnStep(step) {
+    if (!step?.camera) return;
+    const baseDist = state.res?.camera?.dist || 1100;
+    state.cam = {
+      yawDeg: step.camera.yawDeg,
+      pitchDeg: step.camera.pitchDeg,
+      dist: baseDist * (step.camera.distScale || 1),
+      target: [...step.camera.focus],
+    };
+  }
+
+  function focusCameraOnPartKey(key) {
+    const pInfo = state.res?.buildPlan?.partDirectory?.[key];
+    if (!pInfo) return;
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const sName of pInfo.solidNames) {
+      const pp = state.packedParts.find((p) => p.name === sName);
+      if (!pp) continue;
+      minX = Math.min(minX, pp.bbox.min[0]); minY = Math.min(minY, pp.bbox.min[1]); minZ = Math.min(minZ, pp.bbox.min[2]);
+      maxX = Math.max(maxX, pp.bbox.max[0]); maxY = Math.max(maxY, pp.bbox.max[1]); maxZ = Math.max(maxZ, pp.bbox.max[2]);
+    }
+    if (!Number.isFinite(minX)) return;
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    state.cam.target = [cx, cy, cz];
+    state.cam.dist = Math.max(480, Math.min(1800, diag * 2.2));
+  }
+
+  async function rebuild(keepCam = false) {
+    const t0 = performance.now();
+    const res = await recipe.build(forge, state.params);
+    state.lastRebuildMs = performance.now() - t0;
+    state.res = res;
+    state.timeline = buildTimeline(res.buildPlan, { focus: res.camera.target });
+    state.packedParts = res.allParts.map((s) => _sv2_packPart(s, res.grainAxes[s.name] || 'none'));
+    renderer.uploadParts(state.packedParts);
+
+    if (state.stepIdx >= res.buildPlan.steps.length) state.stepIdx = res.buildPlan.steps.length - 1;
+    if (!keepCam) focusCameraOnStep(res.buildPlan.steps[state.stepIdx]);
+    if (state.selectedPartKey && !res.buildPlan.partDirectory[state.selectedPartKey]) {
+      state.selectedPartKey = null;
+    }
+    state.videoTimeSec = Math.min(state.videoTimeSec, state.timeline.totalSec);
+    vScrub.max = String(state.timeline.totalSec);
+    updateHeader();
+    renderCustomizeDrawer();
+    renderSide();
+    renderFilmstrip();
+    renderPreflight();
+    renderCuts();
+    renderPartPill();
+    persist();
+  }
+
+  function updateHeader() {
+    const r = state.res;
+    if (!r) return;
+    document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${r.species.shortLabel} · ${r.buildPlan.steps.length} steps`;
+    document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
+    document.getElementById('sv2Ver').textContent = `✓ ${r.interferences.length} Clashes · NDS SF ${r.feaSummary.pocketJointSF.toFixed(1)}×`;
+    document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+    document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
+    document.getElementById('tDoors').classList.toggle('on', state.doorsOpen);
+    document.getElementById('tDoors').disabled = !r.params.hasDoors;
+    document.getElementById('tTop').classList.toggle('on', state.topLifted);
+    document.getElementById('tFuture').textContent = `Future: ${state.futureMode === 'ghost' ? 'Ghost' : 'Hide'}`;
+    document.getElementById('tCut').classList.toggle('on', state.cutawayOn);
+  }
+
+  function renderPartPill() {
+    const key = state.selectedPartKey;
+    const p = key ? state.res?.buildPlan?.partDirectory?.[key] : null;
+    if (!p || state.tab === 'video') {
+      partPillEl.classList.add('sv2-hidden');
+      return;
+    }
+    partPillEl.classList.remove('sv2-hidden');
+    const stepJump = p.steps?.length ? p.steps[0] : 1;
+    partPillEl.innerHTML = `
+      <span class="key">${_sv2_esc(p.key)}</span>
+      <div style="flex:1;min-width:160px">
+        <div style="font-weight:700;font-size:12.5px">${_sv2_esc(p.name)} <span style="color:var(--muted);font-weight:500">(×${p.qty})</span></div>
+        <div style="font:500 11px ui-monospace,monospace;color:var(--muted)">${_sv2_esc(p.dimsLabel)} · ${_sv2_esc(p.material)} · Grain: ${p.grainAxis.toUpperCase()} · ${_sv2_esc(p.jointFixity)}</div>
+      </div>
+      ${p.cutLabels.length ? `<button class="sv2-btn" id="ppCutBtn">Cut-List</button>` : ''}
+      <button class="sv2-btn" id="ppStepBtn">Step ${stepJump}</button>
+      <button class="sv2-btn" id="ppCloseBtn">✕</button>
+    `;
+    document.getElementById('ppCloseBtn').onclick = () => { state.selectedPartKey = null; renderPartPill(); renderSide(); renderCuts(); };
+    document.getElementById('ppStepBtn').onclick = () => goToStep(stepJump);
+    const cb = document.getElementById('ppCutBtn');
+    if (cb) cb.onclick = () => { state.selectedCutLabel = p.cutLabels[0]; setTab('cuts'); };
+  }
+
+  function renderSide() {
+    const r = state.res;
+    if (!r) return;
+    if (state.tab === 'video') {
+      const sample = sampleTimeline(state.timeline, state.videoTimeSec);
+      sideEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b style="font-size:14px">Video Storyboard</b>
+          <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${fmtSec(state.timeline.totalSec)} total</span>
+        </div>
+        <p style="margin:0;color:var(--muted);font-size:12px;line-height:1.4">
+          Deterministic 1280×720 choreography driven straight from the live BuildPlan — hero orbit, explode, ${r.buildPlan.steps.length} steps, live door/top/bowl demo & verified closing card.
+        </p>
+        <div class="sv2-chapters">
+          ${state.timeline.chapters.map((ch) => `
+            <button class="sv2-chbtn ${ch.index === sample.chapterIndex ? 'active' : ''}" data-t="${ch.startSec + 0.05}">
+              <span style="display:flex;align-items:center;gap:6px">
+                <span style="width:8px;height:8px;border-radius:99px;background:${ch.color};display:inline-block"></span>
+                <span>${_sv2_esc(ch.label)}</span>
+              </span>
+              <span style="font:600 10.5px ui-monospace,monospace;color:var(--muted)">${fmtSec(ch.startSec)}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      sideEl.querySelectorAll('.sv2-chbtn').forEach((btn) => {
+        btn.onclick = () => seekTimeline(Number(btn.dataset.t));
+      });
+      return;
+    }
+
+    const bp = r.buildPlan;
+    const st = bp.steps[state.stepIdx];
+    const done = state.completedSteps.has(st.id);
+    sideEl.innerHTML = `
+      <div class="sv2-step-hdr">
+        <span class="sv2-phase" style="background:${st.phaseColor}">STEP ${st.number} OF ${bp.steps.length} · ${_sv2_esc(st.phaseLabel.toUpperCase())}</span>
+        <span style="font:600 11px ui-monospace,monospace;color:var(--muted)">${state.completedSteps.size}/${bp.steps.length} done</span>
+      </div>
+      <h2 class="sv2-step-title">${_sv2_esc(st.title)}</h2>
+      <p class="sv2-step-sum">${_sv2_esc(st.summary)}</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="sv2-btn" id="sPrev" ${state.stepIdx === 0 ? 'disabled' : ''}>← Prev</button>
+        <button class="sv2-btn pri" id="sNext" ${state.stepIdx >= bp.steps.length - 1 ? 'disabled' : ''}>Next →</button>
+        <button class="sv2-btn" id="sReplay">↺ Replay</button>
+        <button class="sv2-btn ${done ? 'on' : ''}" id="sDone">${done ? '✓ Done' : 'Mark Done'}</button>
+      </div>
+      <div class="sv2-kv">
+        <b>Active Parts (click to highlight & trace)</b>
+        <div class="sv2-chips">
+          ${st.activePartKeys.map((pk) => {
+            const p = bp.partDirectory[pk];
+            return `<button class="sv2-chip ${state.selectedPartKey === pk ? 'sel' : ''}" data-pk="${pk}">[${pk}] ${_sv2_esc(p?.name || pk)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+      <ol class="sv2-ol">
+        ${st.instructions.map((line) => `<li>${_sv2_esc(line)}</li>`).join('')}
+      </ol>
+      ${st.fastenersUsed.length ? `<div class="sv2-kv"><b>Fasteners</b>${st.fastenersUsed.map((f) => `<div><b>${f.qty}×</b> ${_sv2_esc(f.spec)} <span style="color:var(--muted)">(${_sv2_esc(f.joint || '')})</span></div>`).join('')}</div>` : ''}
+      ${st.toolsUsed.length ? `<div class="sv2-kv"><b>Tools for This Step</b><div>${st.toolsUsed.map(_sv2_esc).join(' · ')}</div></div>` : ''}
+      ${st.tip ? `<div class="sv2-callout tip"><b>Woodworker’s Tip:</b> ${_sv2_esc(st.tip)}</div>` : ''}
+      ${st.safety ? `<div class="sv2-callout saf"><b>Safety:</b> ${_sv2_esc(st.safety)}</div>` : ''}
+    `;
+    document.getElementById('sPrev').onclick = () => goToStep(state.stepIdx);
+    document.getElementById('sNext').onclick = () => goToStep(state.stepIdx + 2);
+    document.getElementById('sReplay').onclick = () => { state.stepAnimStart = performance.now(); };
+    document.getElementById('sDone').onclick = () => {
+      if (state.completedSteps.has(st.id)) state.completedSteps.delete(st.id);
+      else state.completedSteps.add(st.id);
+      persist();
+      renderSide();
+      renderFilmstrip();
+    };
+    sideEl.querySelectorAll('.sv2-chip').forEach((chip) => {
+      chip.onclick = () => selectPart(chip.dataset.pk);
+    });
+  }
+
+  function renderFilmstrip() {
+    const bp = state.res?.buildPlan;
+    if (!bp) return;
+    filmEl.innerHTML = bp.steps.map((st, idx) => {
+      const cls = ['sv2-fbtn'];
+      if (idx === state.stepIdx && state.tab === 'guide') cls.push('active');
+      if (state.completedSteps.has(st.id)) cls.push('done');
+      return `<button class="${cls.join(' ')}" data-idx="${idx}" title="${_sv2_esc(st.title)}">
+        <span style="width:7px;height:7px;border-radius:99px;background:${st.phaseColor}"></span>
+        <span>${st.number}${state.completedSteps.has(st.id) ? '✓' : ''}</span>
+      </button>`;
+    }).join('');
+    filmEl.querySelectorAll('.sv2-fbtn').forEach((b) => {
+      b.onclick = () => {
+        if (state.tab !== 'guide') setTab('guide');
+        goToStep(Number(b.dataset.idx) + 1);
+      };
+    });
+  }
+
+  function renderPreflight() {
+    const r = state.res;
+    if (!r) return;
+    const bp = r.buildPlan;
+    const chk = (id, label, sub = '') => {
+      const on = state.checkedItems.has(id);
+      return `<label class="sv2-chk ${on ? 'checked' : ''}"><input type="checkbox" data-cid="${_sv2_esc(id)}" ${on ? 'checked' : ''}><span>${_sv2_esc(label)}${sub ? ` <small style="color:var(--muted)">(${_sv2_esc(sub)})</small>` : ''}</span></label>`;
+    };
+    const totalShop = bp.shoppingList.reduce((a, b) => a + (b.estUsd || 0), 0);
+    preflightEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 style="margin:0;font-size:20px">Pre-Flight Dashboard & Bill of Materials</h2>
+          <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
+        </div>
+        <span class="sv2-pill ok">NDS ${_sv2_esc(r.feaSummary.pocketScrewLabel)} · SF ${r.feaSummary.pocketJointSF.toFixed(1)}× · Defl ${r.feaSummary.maxDeflectionMm.toFixed(2)} mm</span>
+      </div>
+      <div class="sv2-grid">
+        <div class="sv2-card">
+          <h3>Shopping List (Store Units) <span style="color:var(--accent)">~$${totalShop}</span></h3>
+          ${bp.shoppingList.map((s) => chk(`shop_${s.id}`, `${s.qty} — ${s.item}`, `Parts ${s.partKeys}${s.estUsd ? ` · ~$${s.estUsd}` : ''}`)).join('')}
+        </div>
+        <div class="sv2-card">
+          <h3>Fasteners Mapped to Joints</h3>
+          <table class="sv2-tbl">
+            <thead><tr><th>Qty</th><th>Fastener</th><th>Joint</th></tr></thead>
+            <tbody>
+              ${bp.fastenersByJoint.map((f) => `<tr><td><b>${f.qty}×</b></td><td>${_sv2_esc(f.spec)}</td><td>${_sv2_esc(f.joint)}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="sv2-card">
+          <h3>Tools Required</h3>
+          <b style="font-size:11px;color:var(--muted)">HAND TOOLS</b>
+          ${bp.tools.hand.map((t, i) => chk(`th_${i}`, t)).join('')}
+          <b style="font-size:11px;color:var(--muted);margin-top:6px">POWER TOOLS</b>
+          ${bp.tools.power.map((t, i) => chk(`tp_${i}`, t)).join('')}
+          <b style="font-size:11px;color:var(--muted);margin-top:6px">BITS & CONSUMABLES</b>
+          ${bp.tools.bitsAndConsumables.map((t, i) => chk(`tb_${i}`, t)).join('')}
+        </div>
+        <div class="sv2-card">
+          <h3>Shop Jigs & Spacer Blocks</h3>
+          ${bp.jigsAndSpacers.map((j, i) => chk(`jg_${i}`, j.name, `${j.usedIn} — ${j.purpose}`)).join('')}
+          <h3 style="margin-top:10px">Wood Finishing Schedule</h3>
+          <div style="display:flex;gap:6px">
+            <button class="sv2-btn ${state.finishTab === 'recommended' ? 'on' : ''}" id="finRec">Recommended</button>
+            <button class="sv2-btn ${state.finishTab === 'alternate' ? 'on' : ''}" id="finAlt">Alternate (Low-Odor)</button>
+          </div>
+          <ol class="sv2-ol" style="font-size:12px">
+            ${(bp.finishing[state.finishTab] || []).map((l) => `<li>${_sv2_esc(l)}</li>`).join('')}
+          </ol>
+          ${bp.finishing.safetyWarnings.map((w) => `<div class="sv2-callout saf">${_sv2_esc(w)}</div>`).join('')}
+        </div>
+      </div>
+    `;
+    preflightEl.querySelectorAll('input[data-cid]').forEach((inp) => {
+      inp.onchange = () => {
+        if (inp.checked) state.checkedItems.add(inp.dataset.cid);
+        else state.checkedItems.delete(inp.dataset.cid);
+        inp.closest('.sv2-chk').classList.toggle('checked', inp.checked);
+        persist();
+      };
+    });
+    document.getElementById('finRec').onclick = () => { state.finishTab = 'recommended'; renderPreflight(); };
+    document.getElementById('finAlt').onclick = () => { state.finishTab = 'alternate'; renderPreflight(); };
+  }
+
+  function renderCuts() {
+    const r = state.res;
+    if (!r) return;
+    const bp = r.buildPlan;
+    const groups = {};
+    for (const p of Object.values(bp.partDirectory)) {
+      if (!groups[p.group]) groups[p.group] = [];
+      groups[p.group].push(p);
+    }
+    const tblRows = Object.entries(groups).map(([grp, list]) => `
+      <tr><td colspan="6" style="background:var(--surface2);font-weight:800;font-size:11px;text-transform:uppercase;color:var(--accent)">${_sv2_esc(grp)}</td></tr>
+      ${list.map((p) => `
+        <tr class="click ${state.selectedPartKey === p.key ? 'sel' : ''}" data-pk="${p.key}">
+          <td><b style="color:var(--accent2)">[${p.key}]</b></td>
+          <td><b>${_sv2_esc(p.name)}</b></td>
+          <td>${p.qty}</td>
+          <td style="font-family:ui-monospace,monospace">${_sv2_esc(p.dimsLabel)}</td>
+          <td>${_sv2_esc(p.material)} · ${p.grainAxis.toUpperCase()}</td>
+          <td style="color:var(--muted)">${_sv2_esc(p.notes)}</td>
+        </tr>
+      `).join('')}
+    `).join('');
+
+    cutsEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 style="margin:0;font-size:20px">Cutting List, Board Maps & 1:1 Bowl Template</h2>
+          <div style="color:var(--muted);font-size:12.5px">Click any part row to highlight it in 3D · 1/8" kerf · 1" factory end trim · Zero stale dimensions</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="sv2-btn pri" id="dlTplBtn">↓ Download 1:1 Template SVG</button>
+          <button class="sv2-btn" id="prTplBtn">Print Template</button>
+        </div>
+      </div>
+      <div class="sv2-card">
+        <h3>Master Cutting List (Grouped by Sub-Assembly)</h3>
+        <div style="overflow-x:auto">
+          <table class="sv2-tbl">
+            <thead><tr><th>Key</th><th>Part</th><th>Qty</th><th>T × W × L</th><th>Stock · Grain</th><th>Joinery / Note</th></tr></thead>
+            <tbody>${tblRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sv2-grid">
+        <div class="sv2-card">
+          <h3>1D Lumber Cut-List Map (8 ft ${r.species.shortLabel})</h3>
+          <div class="sv2-svg-box">${r.cutListSvg}</div>
+        </div>
+        <div class="sv2-card">
+          <h3>2D Plywood Half-Sheet Nest (4' × 4')</h3>
+          <div class="sv2-svg-box">${r.sheetNestSvg}</div>
+        </div>
+      </div>
+      <div class="sv2-card">
+        <h3>1:1 Printable Bowl Cutout & Calibration Template (Ø ${(r.cutoutDiaMm / 25.4).toFixed(3)}" cut line)</h3>
+        <div class="sv2-svg-box paper">${r.templateSvg}</div>
+      </div>
+    `;
+    cutsEl.querySelectorAll('tr[data-pk]').forEach((tr) => {
+      tr.onclick = () => {
+        selectPart(tr.dataset.pk);
+        setTab('guide');
+      };
+    });
+    document.getElementById('dlTplBtn').onclick = () => _sv2_download(r.templateSvg, `dog-feeder-bowl-template-1to1.svg`, 'image/svg+xml');
+    document.getElementById('prTplBtn').onclick = () => {
+      const w = window.open('', '_blank');
+      if (w) { w.document.write(r.templateSvg); w.document.close(); setTimeout(() => w.print(), 250); }
+    };
+  }
+
+  function renderCustomizeDrawer() {
+    const r = state.res;
+    if (!r) return;
+    document.getElementById('ds_bowlDiaIn').value = state.params.bowlDiaIn;
+    document.getElementById('dv_bowlDiaIn').textContent = `${state.params.bowlDiaIn}"`;
+    document.getElementById('ds_bowlLipIn').value = state.params.bowlLipIn;
+    document.getElementById('dv_bowlLipIn').textContent = `${state.params.bowlLipIn}"`;
+    document.getElementById('ds_heightIn').value = state.params.heightIn;
+    document.getElementById('dv_heightIn').textContent = `${state.params.heightIn}"`;
+    document.getElementById('ds_includeDoors').checked = Boolean(state.params.includeDoors);
+    document.getElementById('dv_doorNote').textContent = r.params.doorsAutoDisabled
+      ? 'Auto-switched to open front below 10-1/2" height.'
+      : (r.params.hasDoors ? '1/4" overlay raised-panel doors active.' : 'Open front for small dogs / easy cleaning.');
+    document.getElementById('ds_woodSpecies').value = r.params.woodSpecies;
+    document.getElementById('ds_units').value = r.params.units;
+
+    const totalLumber = (r.cutListsBySection['1x10']?.sticksUsed || 0)
+      + (r.cutListsBySection['1x6']?.sticksUsed || 0)
+      + (r.cutListsBySection['1x4']?.sticksUsed || 0);
+    document.getElementById('dv_liveStats').innerHTML = `
+      <b>Live Blood WASM Solve (${state.lastRebuildMs.toFixed(0)} ms)</b>
+      <div>Overall: <b>${_sv2_esc(r.buildPlan.project.dimsSummary)}</b></div>
+      <div>Bowl Cutout: <b>Ø ${formatInchesFrac(r.cutoutDiaMm, 16)}</b> (${r.cutoutDiaMm.toFixed(1)} mm)</div>
+      <div>Screws: <b>${_sv2_esc(r.feaSummary.pocketScrewLabel)}</b></div>
+      <div>NDS Joint SF: <b>${r.feaSummary.pocketJointSF.toFixed(2)}×</b> · Max Defl: <b>${r.feaSummary.maxDeflectionMm.toFixed(3)} mm</b></div>
+      <div>Stock: <b>${totalLumber} boards</b> + <b>${r.sheetNest.sheetsUsed} half-sheet</b> · Est. <b>$${r.buildPlan.project.estCostUsd}</b></div>
+      <div>Clashes: <b>${r.interferences.length}</b> · Watertight: <b>${r.ok ? 'YES' : 'NO'}</b></div>
+    `;
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    if (tab !== 'video') state.videoPlaying = false;
+    vPlayBtn.textContent = state.videoPlaying ? '⏸ Pause' : '▶ Play';
+    const is3d = tab === 'guide' || tab === 'video';
+    viewWrap.classList.toggle('sv2-hidden', !is3d);
+    sideEl.classList.toggle('sv2-hidden', !is3d);
+    filmEl.classList.toggle('sv2-hidden', tab !== 'guide');
+    preflightEl.classList.toggle('sv2-hidden', tab !== 'preflight');
+    cutsEl.classList.toggle('sv2-hidden', tab !== 'cuts');
+    vtoolsEl.classList.toggle('sv2-hidden', tab === 'video');
+    videoBarEl.classList.toggle('sv2-hidden', tab !== 'video');
+    exportStripEl.classList.toggle('sv2-hidden', tab !== 'video');
+    updateHeader();
+    renderSide();
+    renderFilmstrip();
+    renderPartPill();
+    if (tab === 'video') seekTimeline(state.videoTimeSec);
+    if (is3d) setTimeout(resizeCanvas, 0);
+  }
+
+  function goToStep(stepNum) {
+    const bp = state.res?.buildPlan;
+    if (!bp) return;
+    const idx = Math.max(0, Math.min(bp.steps.length - 1, stepNum - 1));
+    state.stepIdx = idx;
+    state.stepAnimStart = performance.now();
+    focusCameraOnStep(bp.steps[idx]);
+    renderSide();
+    renderFilmstrip();
+  }
+
+  function selectPart(partKey) {
+    state.selectedPartKey = state.selectedPartKey === partKey ? null : partKey;
+    if (state.selectedPartKey) focusCameraOnPartKey(state.selectedPartKey);
+    renderPartPill();
+    renderSide();
+    renderCuts();
+  }
+
+  function seekTimeline(tSec) {
+    if (!state.timeline) return;
+    state.videoTimeSec = Math.max(0, Math.min(state.timeline.totalSec, Number(tSec) || 0));
+    vScrub.value = String(state.videoTimeSec);
+    vTimeLbl.textContent = `${fmtSec(state.videoTimeSec)} / ${fmtSec(state.timeline.totalSec)}`;
+    renderFrameNow(performance.now());
+  }
+
+  // Computes per-frame model matrix + styling + dynamic lines & renders frame synchronously
+  function renderFrameNow(nowMs) {
+    const r = state.res;
+    if (!r || !state.timeline) return;
+    resizeCanvas();
+    const isLight = state.theme === 'light';
+    const clearRgb = isLight ? [0.94, 0.96, 0.98] : [0.04, 0.06, 0.095];
+
+    const W = glCanvas.width;
+    const H = glCanvas.height;
+    const aspect = W / Math.max(1, H);
+    const bp = r.buildPlan;
+    const isVideo = state.tab === 'video';
+
+    let visibleSet, activeSet, partOffsets, doorAngleDeg = 0, topLiftMm = 0, bowlDropMm = 0;
+    let explodePct = 0, trajProgress = 0, showSpacers = false, cutawayFront = false, hudData = null;
+    let camYaw = state.cam.yawDeg, camPitch = state.cam.pitchDeg, camDist = state.cam.dist, camTarget = state.cam.target;
+    let activeStepObj = null;
+
+    if (isVideo) {
+      const sample = sampleTimeline(state.timeline, state.videoTimeSec);
+      visibleSet = sample.visibleSolids;
+      activeSet = sample.activeSolids;
+      partOffsets = sample.partOffsets;
+      doorAngleDeg = sample.doorAngleDeg;
+      topLiftMm = sample.topLiftMm;
+      bowlDropMm = sample.bowlDropMm;
+      explodePct = sample.explodePct;
+      trajProgress = sample.trajectoryProgress;
+      showSpacers = sample.showSpacers;
+      cutawayFront = sample.cutawayFront;
+      hudData = sample.hud;
+      activeStepObj = sample.chapter.kind === 'step' ? sample.chapter.step : null;
+      camYaw = sample.camera.yawDeg;
+      camPitch = sample.camera.pitchDeg;
+      camDist = r.camera.dist * sample.camera.distScale;
+      camTarget = sample.camera.focus;
+    } else {
+      activeStepObj = bp.steps[state.stepIdx];
+      visibleSet = new Set(activeStepObj.builtSolids);
+      activeSet = new Set(activeStepObj.activeSolids);
+      partOffsets = new Map();
+      const elapsed = (nowMs - state.stepAnimStart) / 1000;
+      const flyT = Math.min(1, elapsed / 0.72);
+      const ease = 1 - Math.pow(1 - flyT, 3);
+      for (const sName of activeSet) {
+        const vec = activeStepObj.approachVectors[sName];
+        if (vec && ease < 1) {
+          partOffsets.set(sName, [vec[0] * (1 - ease), vec[1] * (1 - ease), vec[2] * (1 - ease)]);
+        }
+      }
+      trajProgress = Math.max(0.25, Math.min(1, (elapsed - 0.15) / 0.85));
+      showSpacers = activeStepObj.spacerGuides.length > 0;
+      explodePct = state.explodePct;
+      doorAngleDeg = state.doorsOpen ? 96 : (activeStepObj.testDoorSwing && elapsed > 0.7 && elapsed < 2.2 ? Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 58 : 0);
+      topLiftMm = state.topLifted ? 140 : 0;
+      bowlDropMm = state.topLifted ? 105 : 0;
+      cutawayFront = state.cutawayOn || activeStepObj.cutawayFront;
+    }
+
+    // Camera matrix
+    const yr = (camYaw * Math.PI) / 180;
+    const pr = (camPitch * Math.PI) / 180;
+    const eye = [
+      camTarget[0] + camDist * Math.cos(pr) * Math.sin(yr),
+      camTarget[1] + camDist * Math.sin(pr),
+      camTarget[2] + camDist * Math.cos(pr) * Math.cos(yr),
+    ];
+    const vp = _sv2_mat4Mul(_sv2_mat4Persp((38 * Math.PI) / 180, aspect, 8, 9000), _sv2_mat4LookAt(eye, camTarget));
+    state.lastFrameVP = vp;
+    state.lastCamEye = eye;
+
+    const frameUni = new Float32Array(32);
+    frameUni.set(vp, 0);
+    frameUni[16] = eye[0]; frameUni[17] = eye[1]; frameUni[18] = eye[2]; frameUni[19] = 1;
+    frameUni[20] = r.overallDimsMm.depth * 0.5 - 60;
+    frameUni[21] = cutawayFront ? 1.0 : 0.0;
+    frameUni[22] = 0; frameUni[23] = 0;
+    frameUni[24] = 0.55; frameUni[25] = 0.85; frameUni[26] = 0.62; frameUni[27] = 0;
+    frameUni[28] = -0.62; frameUni[29] = 0.35; frameUni[30] = -0.58; frameUni[31] = 0;
+
+    // Group center for explode
+    const centerY = r.overallDimsMm.height * 0.5;
+    const selSolids = new Set(state.selectedPartKey ? (bp.partDirectory[state.selectedPartKey]?.solidNames || []) : []);
+
+    // Door pivot lookup
+    const doorPivotMap = {};
+    for (const dp of Object.values(r.doorPivots || {})) {
+      for (const sn of dp.solids) doorPivotMap[sn] = dp;
+    }
+
+    const drawList = [];
+    for (const pp of state.packedParts) {
+      const isVisible = visibleSet.has(pp.name);
+      const isGhost = !isVisible && !isVideo && state.futureMode === 'ghost';
+      if (!isVisible && !isGhost) continue;
+
+      let mm = _sv2_mat4Id();
+      const extraOff = partOffsets.get(pp.name);
+      let tx = extraOff ? extraOff[0] : 0;
+      let ty = extraOff ? extraOff[1] : 0;
+      let tz = extraOff ? extraOff[2] : 0;
+
+      if (pp.name === 'A_top') ty += topLiftMm;
+      if (pp.name === 'BOWL_L' || pp.name === 'BOWL_R') ty += topLiftMm + bowlDropMm;
+      if (explodePct > 0.001) {
+        const cx = (pp.bbox.min[0] + pp.bbox.max[0]) * 0.5;
+        const cy = (pp.bbox.min[1] + pp.bbox.max[1]) * 0.5;
+        const cz = (pp.bbox.min[2] + pp.bbox.max[2]) * 0.5;
+        tx += cx * explodePct * 0.52;
+        ty += (cy - centerY) * explodePct * 0.65 + (pp.name.startsWith('BOWL') ? explodePct * 140 : (pp.name === 'A_top' ? explodePct * 70 : 0));
+        tz += cz * explodePct * 0.85;
+      }
+
+      const dp = doorPivotMap[pp.name];
+      if (dp && Math.abs(doorAngleDeg) > 0.05) {
+        const ang = (doorAngleDeg * dp.dir * Math.PI) / 180;
+        const toPivot = _sv2_mat4Trans(-dp.pivot[0], -dp.pivot[1], -dp.pivot[2]);
+        const rot = _sv2_mat4RotY(ang);
+        const back = _sv2_mat4Trans(dp.pivot[0] + tx, dp.pivot[1] + ty, dp.pivot[2] + tz);
+        mm = _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
+      } else if (tx || ty || tz) {
+        mm = _sv2_mat4Trans(tx, ty, tz);
+      }
+
+      const isActive = activeSet.has(pp.name);
+      const isSel = selSolids.has(pp.name);
+      const edgeCol = isSel
+        ? [0.22, 0.74, 0.97]
+        : (isGhost
+          ? (isLight ? [0.68, 0.72, 0.78] : [0.24, 0.31, 0.42])
+          : (isActive ? [0.98, 0.75, 0.14] : [0.09, 0.08, 0.07]));
+      const tint = isActive ? [0.98, 0.70, 0.22] : [0, 0, 0];
+      const tintMix = isActive ? 0.14 : 0.0;
+      const dimMul = isActive ? 1.08 : (isVisible ? 0.92 : 0.5);
+
+      drawList.push({
+        name: pp.name,
+        packed: pp,
+        modelMat: mm,
+        tint,
+        tintMix,
+        edgeCol,
+        dimMul,
+        selected: isSel,
+        wireOnly: isGhost,
+      });
+    }
+    state.lastDrawList = drawList;
+
+    // Build dynamic lines: floor grid + animated dashed trajectories + spacer block wireframes
+    const dynArr = Array.from(_sv2_buildGridLines(640, 63.5, isLight));
+    if (activeStepObj && activeStepObj.trajectories.length && trajProgress > 0.01) {
+      for (const tr of activeStepObj.trajectories) {
+        _sv2_pushDashedTraj(dynArr, tr.from, tr.to, trajProgress, _sv2_hexToRgb(tr.color));
+      }
+    }
+    if (activeStepObj && showSpacers && activeStepObj.spacerGuides.length) {
+      for (const sg of activeStepObj.spacerGuides) {
+        _sv2_pushBoxWire(dynArr, sg.pos, sg.size, [0.98, 0.75, 0.14]);
+      }
+    }
+
+    renderer.drawScene({
+      frameUni,
+      drawList,
+      dynLines: new Float32Array(dynArr),
+      clearRgb,
+      onAfterSubmit: () => {
+        if (isVideo) {
+          _sv2_drawBroadcastHud(hudCtx, W, H, hudData, state.videoTimeSec / Math.max(0.01, state.timeline.totalSec), isLight);
+          if (state.recording) {
+            compCtx.drawImage(glCanvas, 0, 0, compCanvas.width, compCanvas.height);
+            compCtx.drawImage(hudCanvas, 0, 0, compCanvas.width, compCanvas.height);
+          }
+        } else {
+          hudCtx.clearRect(0, 0, W, H);
+        }
+      },
+    });
+  }
+
+  // Orbit + Pinch-to-Zoom + Click-to-Trace raycasting
+  const activePtrs = new Map();
+  let dragging = false, movedPx = 0, lx = 0, ly = 0, pinchPrevDist = 0, didPinch = false;
+  const _sv2_pinchDist = () => {
+    const pts = [...activePtrs.values()];
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  };
+  glCanvas.addEventListener('pointerdown', (e) => {
+    activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { glCanvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (activePtrs.size === 1) {
+      dragging = true; movedPx = 0; didPinch = false; lx = e.clientX; ly = e.clientY;
+    } else if (activePtrs.size === 2) {
+      pinchPrevDist = _sv2_pinchDist();
+      didPinch = true;
+      dragging = false;
+    }
+  });
+  glCanvas.addEventListener('pointermove', (e) => {
+    if (!activePtrs.has(e.pointerId)) return;
+    activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePtrs.size === 2 && state.tab !== 'video') {
+      const d = _sv2_pinchDist();
+      if (pinchPrevDist > 0 && d > 0) {
+        state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (pinchPrevDist / Math.max(1, d))));
+      }
+      pinchPrevDist = d;
+      return;
+    }
+    if (activePtrs.size !== 1 || !dragging) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly;
+    movedPx += Math.hypot(dx, dy);
+    lx = e.clientX; ly = e.clientY;
+    if (state.tab === 'video') return;
+    state.cam.yawDeg -= dx * 0.45;
+    state.cam.pitchDeg = Math.max(-25, Math.min(82, state.cam.pitchDeg + dy * 0.38));
+  });
+  const _sv2_endPointer = (e, allowTap) => {
+    activePtrs.delete(e.pointerId);
+    if (activePtrs.size === 0) {
+      dragging = false;
+      pinchPrevDist = 0;
+    }
+    if (allowTap && !didPinch && movedPx < 8 && state.tab !== 'video') {
+      // Exact raycast Click-to-Trace
+      const rect = glCanvas.getBoundingClientRect();
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+      const invVP = _sv2_mat4InvGeneral(state.lastFrameVP);
+      if (!invVP) return;
+      const unproj = (z) => {
+        const x = invVP[0] * ndcX + invVP[4] * ndcY + invVP[8] * z + invVP[12];
+        const y = invVP[1] * ndcX + invVP[5] * ndcY + invVP[9] * z + invVP[13];
+        const zz = invVP[2] * ndcX + invVP[6] * ndcY + invVP[10] * z + invVP[14];
+        const w = invVP[3] * ndcX + invVP[7] * ndcY + invVP[11] * z + invVP[15];
+        return [x / w, y / w, zz / w];
+      };
+      const near = unproj(-1);
+      const far = unproj(1);
+      const rdx = far[0] - near[0], rdy = far[1] - near[1], rdz = far[2] - near[2];
+      const rl = Math.hypot(rdx, rdy, rdz) || 1;
+      const rdW = [rdx / rl, rdy / rl, rdz / rl];
+      let bestDist = Infinity, bestSolid = null;
+      for (const d of state.lastDrawList) {
+        if (d.wireOnly) continue;
+        const invM = _sv2_mat4InvGeneral(d.modelMat) || _sv2_mat4InvRigid(d.modelMat);
+        const ro = _sv2_transformPt(invM, near);
+        const rd = _sv2_transformDir(invM, rdW);
+        if (!_sv2_raycastAabb(ro, rd, d.packed.bbox.min, d.packed.bbox.max)) continue;
+        const v = d.packed.solid.verts;
+        const t = d.packed.solid.tris;
+        for (let i = 0; i < t.length; i += 3) {
+          const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
+          const dist = _sv2_raycastTriangle(ro, rd, [v[i0], v[i0 + 1], v[i0 + 2]], [v[i1], v[i1 + 1], v[i1 + 2]], [v[i2], v[i2 + 1], v[i2 + 2]]);
+          if (dist !== null && dist < bestDist) { bestDist = dist; bestSolid = d.name; }
+        }
+      }
+      if (bestSolid) {
+        const pInfo = state.res.buildPlan.getPartBySolid(bestSolid);
+        if (pInfo) selectPart(pInfo.key);
+      } else {
+        state.selectedPartKey = null;
+        renderPartPill();
+        renderSide();
+      }
+    }
+  };
+  glCanvas.addEventListener('pointerup', (e) => _sv2_endPointer(e, true));
+  glCanvas.addEventListener('pointercancel', (e) => _sv2_endPointer(e, false));
+  glCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (state.tab === 'video') return;
+    state.cam.dist = Math.max(300, Math.min(3400, state.cam.dist * (1 + Math.sign(e.deltaY) * 0.09)));
+  }, { passive: false });
+
+  // Wire buttons
+  document.querySelectorAll('.sv2-tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+  document.getElementById('sv2ThemeBtn').onclick = () => {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    elRoot.classList.toggle('light', state.theme === 'light');
+    persist();
+  };
+  document.getElementById('sv2CustBtn').onclick = () => drawerEl.classList.toggle('sv2-hidden');
+  document.getElementById('dClose').onclick = () => drawerEl.classList.add('sv2-hidden');
+  document.getElementById('tExplode').onclick = () => { state.explodePct = state.explodePct > 0.1 ? 0 : 0.85; updateHeader(); };
+  document.getElementById('tDoors').onclick = () => { state.doorsOpen = !state.doorsOpen; updateHeader(); };
+  document.getElementById('tTop').onclick = () => { state.topLifted = !state.topLifted; updateHeader(); };
+  document.getElementById('tFuture').onclick = () => { state.futureMode = state.futureMode === 'ghost' ? 'hide' : 'ghost'; updateHeader(); };
+  document.getElementById('tCut').onclick = () => { state.cutawayOn = !state.cutawayOn; updateHeader(); };
+  document.getElementById('tReset').onclick = () => {
+    state.explodePct = 0; state.doorsOpen = false; state.topLifted = false; state.cutawayOn = false;
+    focusCameraOnStep(state.res.buildPlan.steps[state.stepIdx]);
+    updateHeader();
+  };
+
+  // Customize sliders (debounced 60ms)
+  let rebuildTimer = null;
+  const scheduleRebuild = (patch) => {
+    Object.assign(state.params, patch);
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(() => rebuild(true), 60);
+  };
+  for (const k of ['bowlDiaIn', 'bowlLipIn', 'heightIn']) {
+    const inp = document.getElementById(`ds_${k}`);
+    inp.oninput = () => {
+      document.getElementById(`dv_${k}`).textContent = `${inp.value}"`;
+      scheduleRebuild({ [k]: Number(inp.value) });
+    };
+  }
+  document.getElementById('ds_includeDoors').onchange = (e) => scheduleRebuild({ includeDoors: e.target.checked });
+  document.getElementById('ds_woodSpecies').onchange = (e) => scheduleRebuild({ woodSpecies: e.target.value });
+  document.getElementById('ds_units').onchange = (e) => scheduleRebuild({ units: e.target.value });
+
+  // Video controls
+  vPlayBtn.onclick = () => {
+    if (!state.timeline) return;
+    if (state.videoTimeSec >= state.timeline.totalSec - 0.05) state.videoTimeSec = 0;
+    state.videoPlaying = !state.videoPlaying;
+    state.videoLastTick = performance.now();
+    vPlayBtn.textContent = state.videoPlaying ? '⏸ Pause' : '▶ Play';
+  };
+  vScrub.oninput = () => seekTimeline(Number(vScrub.value));
+  document.getElementById('vSpeed').onchange = (e) => { state.videoSpeed = Number(e.target.value) || 1; };
+
+  function pickRecorderMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    for (const m of ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4;codecs=avc1', 'video/mp4']) {
+      try { if (MediaRecorder.isTypeSupported(m)) return m; } catch { /* ignore */ }
+    }
+    return '';
+  }
+
+  async function recordVideoPass(maxDurationMs = 0) {
+    if (typeof MediaRecorder === 'undefined' || !compCanvas.captureStream) {
+      throw new Error('MediaRecorder / captureStream unavailable in this browser.');
+    }
+    const prevTab = state.tab;
+    setTab('video');
+    state.videoTimeSec = 0;
+    state.videoPlaying = false;
+    state.recording = true;
+    resizeCanvas();
+    renderFrameNow(performance.now());
+    vRecBtn.disabled = true;
+
+    const mime = pickRecorderMime();
+    const stream = compCanvas.captureStream(30);
+    const track = stream.getVideoTracks()[0];
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3500000 } : undefined);
+    } catch {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    }
+    const chunks = [];
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+
+    const donePromise = new Promise((resolve) => {
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'video/webm' });
+        resolve({ blob, mimeType: blob.type, bytes: blob.size });
+      };
+    });
+    recorder.start(120);
+
+    const startWall = performance.now();
+    const targetDurMs = maxDurationMs > 0 ? maxDurationMs : (state.timeline.totalSec * 1000) / Math.max(1, state.videoSpeed);
+    let framesRendered = 0;
+    await new Promise((resolve) => {
+      const step = () => {
+        const elapsed = performance.now() - startWall;
+        const pct = Math.min(1, elapsed / targetDurMs);
+        state.videoTimeSec = Math.min(state.timeline.totalSec, (maxDurationMs > 0 ? (elapsed / 1000) : pct * state.timeline.totalSec));
+        vScrub.value = String(state.videoTimeSec);
+        vTimeLbl.textContent = `${fmtSec(state.videoTimeSec)} / ${fmtSec(state.timeline.totalSec)}`;
+        vRecBtn.textContent = `● Recording ${Math.round(pct * 100)}%`;
+        renderFrameNow(performance.now());
+        if (track && typeof track.requestFrame === 'function') track.requestFrame();
+        framesRendered++;
+        if ((elapsed >= targetDurMs && framesRendered >= 10) || elapsed >= targetDurMs + 3000) resolve();
+        else requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    if (recorder.state === 'recording') {
+      recorder.stop();
+    }
+    const out = await donePromise;
+    state.recording = false;
+    resizeCanvas();
+    vRecBtn.disabled = false;
+    vRecBtn.textContent = '● Record & Download Video';
+    if (maxDurationMs > 0 && prevTab !== 'video') setTab(prevTab);
+    return out;
+  }
+
+  vRecBtn.onclick = async () => {
+    try {
+      const { blob, mimeType } = await recordVideoPass(0);
+      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+      _sv2_download(blob, `dog-feeding-station-build-guide.${ext}`, mimeType);
+    } catch (e) {
+      alert(`Video export failed: ${e.message}`);
+    }
+  };
+
+  // Shop packet exports
+  exportStripEl.querySelectorAll('button[data-exp]').forEach((btn) => {
+    btn.onclick = () => {
+      const r = state.res;
+      if (!r) return;
+      const kind = btn.dataset.exp;
+      if (kind === 'stl') {
+        const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
+        _sv2_download(merged.toSTL(), 'dog-feeding-station.stl', 'model/stl');
+      } else if (kind === '3mf') {
+        _sv2_download(forge.export3MF(r.exportParts, { title: 'Dog Feeding Station' }), 'dog-feeding-station.3mf', 'model/3mf');
+      } else if (kind === 'glb') {
+        _sv2_download(forge.exportGLB(r), 'dog-feeding-station.glb', 'model/gltf-binary');
+      } else if (kind === 'manifest') {
+        const glb = forge.exportGLB(r);
+        const manifest = forge.buildSceneManifest(r, { glbBytes: glb });
+        _sv2_download(JSON.stringify(manifest, null, 2), 'scene.manifest.json', 'application/json');
+      } else if (kind === 'md') {
+        _sv2_download(forge.renderShopMarkdown(r, null, { units: state.params.units }), 'README_SHOP.md', 'text/markdown');
+      } else if (kind === 'tpl') {
+        _sv2_download(r.templateSvg, 'dog-feeder-bowl-template-1to1.svg', 'image/svg+xml');
+      }
+    };
+  });
+
+  // Main animation loop
+  let rafId = 0;
+  let lastChIdx = -1;
+  const loop = (now) => {
+    if (state.tab === 'video' && state.videoPlaying && state.timeline && !state.recording) {
+      const dt = Math.min(0.1, (now - (state.videoLastTick || now)) / 1000);
+      state.videoLastTick = now;
+      state.videoTimeSec += dt * state.videoSpeed;
+      if (state.videoTimeSec >= state.timeline.totalSec) {
+        state.videoTimeSec = state.timeline.totalSec;
+        state.videoPlaying = false;
+        vPlayBtn.textContent = '▶ Play';
+      }
+      vScrub.value = String(state.videoTimeSec);
+      vTimeLbl.textContent = `${fmtSec(state.videoTimeSec)} / ${fmtSec(state.timeline.totalSec)}`;
+      const curCh = sampleTimeline(state.timeline, state.videoTimeSec).chapterIndex;
+      if (curCh !== lastChIdx) { lastChIdx = curCh; renderSide(); }
+    }
+    if ((state.tab === 'guide' || state.tab === 'video') && !state.recording) {
+      renderFrameNow(now);
+    }
+    rafId = requestAnimationFrame(loop);
+  };
+
+  await rebuild(false);
+  rafId = requestAnimationFrame(loop);
+
+  // Public automation/test hook
+  window.__STUDIO_V2_API__ = {
+    getState() {
+      return {
+        backend: renderer.backend,
+        tab: state.tab,
+        stepNumber: state.stepIdx + 1,
+        totalSteps: state.res?.buildPlan?.steps?.length || 0,
+        selectedPartKey: state.selectedPartKey,
+        params: { ...state.res?.params },
+        interferences: state.res?.interferences?.length ?? -1,
+        ok: Boolean(state.res?.ok),
+        pocketScrewType: state.res?.feaSummary?.pocketScrewType,
+        pocketJointSF: state.res?.feaSummary?.pocketJointSF,
+        lastRebuildMs: state.lastRebuildMs,
+        timelineSec: state.timeline?.totalSec || 0,
+        videoTimeSec: state.videoTimeSec,
+        warnMsg,
+      };
+    },
+    async setParams(patch) {
+      Object.assign(state.params, patch);
+      await rebuild(true);
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    setTab(tab) {
+      setTab(tab);
+      if (tab === 'guide' || tab === 'video') renderFrameNow(performance.now());
+      return this.getState();
+    },
+    goToStep(num) {
+      if (state.tab !== 'guide') setTab('guide');
+      goToStep(num);
+      state.stepAnimStart = performance.now() - 2000; // jump straight to landed + trajectories visible
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    selectPart(key) {
+      state.selectedPartKey = key;
+      if (key) focusCameraOnPartKey(key);
+      renderPartPill(); renderSide(); renderCuts();
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    seekTimeline(tSec) {
+      if (state.tab !== 'video') setTab('video');
+      seekTimeline(tSec);
+      renderSide();
+      return this.getState();
+    },
+    captureCompositeDataUrl() {
+      renderFrameNow(performance.now());
+      const tmp = document.createElement('canvas');
+      tmp.width = Math.max(1, glCanvas.width);
+      tmp.height = Math.max(1, glCanvas.height);
+      const tCtx = tmp.getContext('2d');
+      tCtx.drawImage(glCanvas, 0, 0, tmp.width, tmp.height);
+      if (state.tab === 'video') tCtx.drawImage(hudCanvas, 0, 0, tmp.width, tmp.height);
+      return tmp.toDataURL('image/png');
+    },
+    async recordClip(durationMs = 1600) {
+      const out = await recordVideoPass(durationMs);
+      return { ok: out.bytes > 0, mimeType: out.mimeType, bytes: out.bytes };
+    },
+    toggleCustomize(open) {
+      drawerEl.classList.toggle('sv2-hidden', open === undefined ? undefined : !open);
+    },
+    destroy() { cancelAnimationFrame(rafId); },
+  };
+}
