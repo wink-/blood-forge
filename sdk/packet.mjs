@@ -1,6 +1,7 @@
 // Zero-dependency shop-ready fabrication packet Markdown renderer (`README_SHOP.md`).
 // All internal helpers use the `_pk` prefix for pack_studio.mjs concatenation safety.
 
+import { reportReadyToShip } from './diagnostics.mjs';
 import { formatCompared, formatDimPair, formatInchesFrac, formatLength } from './units.mjs';
 
 function _pkEsc(s) {
@@ -144,7 +145,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   const metrics = r.metrics || {};
   const interCount = Array.isArray(r.interferences) ? r.interferences.length : 0;
   const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
-  const reviewNotReady = ok && r.review && r.review.readyToShip === false;
+  const ready = reportReadyToShip(r);
   const failedGoalsCount = Array.isArray(r.review?.failedGoals)
     ? r.review.failedGoals.length
     : Array.isArray(r.review?.goalChecks)
@@ -152,10 +153,10 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       : 0;
   const statusLabel = !ok
     ? 'CHECK WARNINGS'
-    : interCount > 0
-      ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
-      : reviewNotReady
-        ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'goals unmet'})`
+    : !ready
+      ? `NEEDS CHANGES (${failedGoalsCount > 0 ? `${failedGoalsCount} goal${failedGoalsCount === 1 ? '' : 's'} unmet` : 'review blockers'})`
+      : interCount > 0
+        ? `PASS WITH WARNINGS (${interCount} interference pair${interCount === 1 ? '' : 's'})`
         : warnCount > 0
           ? `PASS (${warnCount} WARNING${warnCount === 1 ? '' : 'S'})`
           : 'PASS';
@@ -215,14 +216,14 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
   if (Array.isArray(r.review?.goalChecks) && r.review.goalChecks.length > 0) {
     lines.push('## Goal Acceptance Review');
     lines.push('');
-    lines.push(`- **Ready to Ship:** ${r.review.readyToShip ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
+    lines.push(`- **Ready to Ship:** ${ready ? 'YES' : 'NO'} (\`${r.review.status}\`)`);
     lines.push('');
     lines.push('| Goal | Status | Actual | Target | Hint |');
     lines.push('| --- | :---: | --- | --- | --- |');
     const noCompBuckling = !r.fea?.summary?.governingBucklingMember;
     for (const g of r.review.goalChecks) {
       const gName = g.goal ?? g.name ?? g.key ?? '';
-      const gStatus = g.status ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
+      const gStatus = g.status ?? g.outcome?.toUpperCase() ?? ((g.pass ?? g.ok) ? 'PASS' : 'FAIL');
       const gActual = (gName === 'minBucklingSF' && Number(g.actual) >= 999 && noCompBuckling)
         ? 'N/A (no compression)'
         : (g.actual ?? '—');

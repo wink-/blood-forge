@@ -239,3 +239,40 @@ export function serializeForgeError(err, opts = {}) {
   if (fix) out.fix = String(fix);
   return out;
 }
+
+// Shared by review, optimization and the SDK renderers, including serialized reports.
+export function verificationEvidence(report) {
+  let poseCnt = 0;
+  let strokeCnt = 0;
+  const hasPoseMetric = Number.isFinite(report?.metrics?.poseInterferences);
+  const hasStrokeMetric = Number.isFinite(report?.metrics?.strokeViolationCount);
+  if (hasPoseMetric) poseCnt = Math.max(0, report.metrics.poseInterferences);
+  if (hasStrokeMetric) strokeCnt = Math.max(0, report.metrics.strokeViolationCount);
+  const poses = report?.poseSummary ?? report?.poses;
+  if (poses && typeof poses === 'object') {
+    let sumPose = 0;
+    let sumStroke = report.strokeViolations?.length || 0;
+    for (const p of Object.values(poses)) {
+      if (!p || typeof p !== 'object') continue;
+      const ic = Number.isFinite(p.interferenceCount) ? p.interferenceCount : (Array.isArray(p.interferences) ? p.interferences.length : 0);
+      const sc = Number.isFinite(p.sweepInterferenceCount) ? p.sweepInterferenceCount : (Array.isArray(p.sweepInterferences) ? p.sweepInterferences.length : 0);
+      sumPose += Math.max(0, ic) + Math.max(0, sc);
+      sumStroke += Array.isArray(p.strokeViolations) ? p.strokeViolations.length : 0;
+    }
+    poseCnt = Math.max(poseCnt, sumPose);
+    strokeCnt = Math.max(strokeCnt, sumStroke);
+  }
+  const baseCnt = Array.isArray(report?.interferences) ? report.interferences.length : 0;
+  strokeCnt = Math.max(strokeCnt, report?.strokeViolations?.length || 0);
+  const joints = report?.feaJoints?.joints ?? report?.fea?.joints?.joints;
+  const prohibitedJoints = Array.isArray(joints) ? joints.filter((j) => j?.prohibited) : [];
+  const blockers = Array.isArray(report?.diagnostics) ? report.diagnostics.filter((d) => d?.severity === 'blocker') : [];
+  // Base contact is advisory unless strictInterference or a goal requires clearance.
+  const blocked = Boolean(blockers.length || prohibitedJoints.length || poseCnt || strokeCnt);
+  return { baseCnt, poseCnt, strokeCnt, prohibitedJoints, blockers, blocked };
+}
+
+export function reportReadyToShip(report) {
+  return report?.ok === true && !verificationEvidence(report).blocked
+    && (!report.review || report.review.readyToShip === true);
+}

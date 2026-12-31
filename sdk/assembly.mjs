@@ -1121,6 +1121,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let flaggedOverhangTris = 0;
       let severeOverhangTris = 0;
       let worstOverhangDeg = 0;
+      let draftPartCount = 0;
       let undercutTris = 0;
       let shallowDraftTris = 0;
       let minDraftFoundDeg = 90;
@@ -1266,6 +1267,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         }
         if (dr) {
+          draftPartCount++;
           undercutTris += dr.undercutTris;
           shallowDraftTris += dr.flaggedTris - dr.undercutTris;
           minDraftFoundDeg = Math.min(minDraftFoundDeg, dr.minFoundDeg);
@@ -1780,18 +1782,25 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       } : null;
 
       // Pairwise 3D BVH + Moller interference detection across assembly parts.
-      const interferences = [];
       const interferenceTolMm = thresholds.interferenceTolMm ?? 0.15;
+      const validateTolerance = (tol) => {
+        if (!Number.isFinite(tol) || tol < 0) throw new Error('Interference tolerance must be a finite, non-negative number in mm.');
+      };
+      validateTolerance(interferenceTolMm);
+      // Keep the verified pair exclusions even if the caller later edits the assembly.
+      const excludedPairs = new Set(componentInternalPairs);
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
-      if (interferenceChecked) {
+      const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
+        validateTolerance(tolMm);
+        const interferences = [];
         for (let i = 0; i < activeEntries.length; i++) {
           if (activeEntries[i].allowOverlap) continue;
           for (let j = i + 1; j < activeEntries.length; j++) {
             if (activeEntries[j].allowOverlap) continue;
             if (activeEntries[i].role === 'keepout' && activeEntries[j].role === 'keepout') continue;
             if (baseSleevePairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            if (componentInternalPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, interferenceTolMm);
+            if (excludedPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
+            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, tolMm);
             if (hit.collides) {
               const keepoutTag = (activeEntries[i].role === 'keepout' || activeEntries[j].role === 'keepout') ? ' [keepout]' : '';
               interferences.push({
@@ -1802,7 +1811,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 samplePoint: hit.samplePoint,
                 maxPenetration: hit.maxPenetration,
               });
-              addDiag('GEOM_INTERFERENCE', {
+              if (emitDiagnostics) addDiag('GEOM_INTERFERENCE', {
                 severity: thresholds.strictInterference ? 'blocker' : 'warning',
                 target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
                 message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
@@ -1817,7 +1826,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
           }
         }
-      }
+        return interferences;
+      };
+      const interferences = interferenceChecked ? measureBaseInterferences(interferenceTolMm, true) : [];
       if (componentStrokeViolations.length > 0) {
         for (const sv of componentStrokeViolations) {
           addDiag('POSE_STROKE_LIMIT', {
@@ -2279,194 +2290,205 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let totalSweepInterferences = 0;
       let totalStrokeViolations = componentStrokeViolations.length;
       let anyStrokeViolation = componentStrokeViolations.length > 0;
-      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
-        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
-          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
-          const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : posesOpts.sweepSteps;
-          const stepsNum = Number(rawSteps);
-          const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
-          const poseStages = rawPoseCfg.stages;
-          const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
-            ? rawPoseCfg.transforms
-            : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
+      const poseChecks = new Map();
+      const defaultSteps = posesOpts.sweepSteps;
+      const measurePose = (rawPoseCfg, tolMm) => {
+        validateTolerance(tolMm);
+        const rawSteps = rawPoseCfg.sweepSteps !== undefined ? rawPoseCfg.sweepSteps : defaultSteps;
+        const stepsNum = Number(rawSteps);
+        const steps = Number.isFinite(stepsNum) ? Math.max(0, Math.min(24, Math.floor(stepsNum))) : 0;
+        const poseStages = rawPoseCfg.stages;
+        const partOverrides = (rawPoseCfg.transforms && typeof rawPoseCfg.transforms === 'object' && !Array.isArray(rawPoseCfg.transforms))
+          ? rawPoseCfg.transforms
+          : Object.fromEntries(Object.entries(rawPoseCfg).filter(([k]) => k !== 'sweepSteps' && k !== 'transforms' && k !== 'stages'));
 
-          const sweepMap = new Map();
-          const linkStatsMap = new Map();
-          const strokeViolMap = new Map();
-          const checkStroke = (ls, length, t, tol) => {
-            const low = ls.minLen !== null && length < ls.minLen - tol;
-            const high = ls.maxLen !== null && length > ls.maxLen + tol;
-            if (!low && !high) return;
-            const kind = low ? 'bottom_out' : 'over_stroke';
-            const key = `${ls.part}\0${kind}`;
-            const prev = strokeViolMap.get(key);
-            if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
-            strokeViolMap.set(key, {
-              part: ls.part,
-              ...(ls.component ? { component: ls.component } : {}),
-              ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-              kind,
-              actualLen: Number(length.toFixed(2)),
-              limitLen: low ? ls.minLen : ls.maxLen,
-              atT: Number(t.toFixed(3)),
-              rawLen: length,
-            });
-          };
-          const recordLinkSamples = (samples, isEnd) => {
-            for (const ls of samples) {
-              const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
-              let rec = linkStatsMap.get(ls.part);
-              if (!rec) {
-                rec = {
-                  part: ls.part,
-                  ...(ls.component ? { component: ls.component } : {}),
-                  ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
-                  mode: ls.mode,
-                  anchorEnd: ls.anchorEnd,
-                  baseLenMm: Number(ls.L0.toFixed(2)),
-                  endLenMm: Number(ls.L1.toFixed(2)),
-                  minObservedMm: ls.L0,
-                  maxObservedMm: ls.L0,
-                  ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
-                  ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
-                  _tol: lsTol,
-                };
-                linkStatsMap.set(ls.part, rec);
-                // Mounted component base faults are counted once at assembly level.
-                if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
-              }
-              rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
-              rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
-              if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
-              checkStroke(ls, ls.L1, ls.t, lsTol);
+        const sweepMap = new Map();
+        const linkStatsMap = new Map();
+        const strokeViolMap = new Map();
+        const checkStroke = (ls, length, t, tol) => {
+          const low = ls.minLen !== null && length < ls.minLen - tol;
+          const high = ls.maxLen !== null && length > ls.maxLen + tol;
+          if (!low && !high) return;
+          const kind = low ? 'bottom_out' : 'over_stroke';
+          const key = `${ls.part}\0${kind}`;
+          const prev = strokeViolMap.get(key);
+          if (prev && (low ? length >= prev.rawLen : length <= prev.rawLen)) return;
+          strokeViolMap.set(key, {
+            part: ls.part,
+            ...(ls.component ? { component: ls.component } : {}),
+            ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+            kind,
+            actualLen: Number(length.toFixed(2)),
+            limitLen: low ? ls.minLen : ls.maxLen,
+            atT: Number(t.toFixed(3)),
+            rawLen: length,
+          });
+        };
+        const recordLinkSamples = (samples, isEnd) => {
+          for (const ls of samples) {
+            const lsTol = ls.tol !== undefined && Number.isFinite(Number(ls.tol)) ? Number(ls.tol) : 1e-6;
+            let rec = linkStatsMap.get(ls.part);
+            if (!rec) {
+              rec = {
+                part: ls.part,
+                ...(ls.component ? { component: ls.component } : {}),
+                ...(ls.rodPart ? { rodPart: ls.rodPart } : {}),
+                mode: ls.mode,
+                anchorEnd: ls.anchorEnd,
+                baseLenMm: Number(ls.L0.toFixed(2)),
+                endLenMm: Number(ls.L1.toFixed(2)),
+                minObservedMm: ls.L0,
+                maxObservedMm: ls.L0,
+                ...(ls.minLen !== null ? { minLenMm: ls.minLen } : {}),
+                ...(ls.maxLen !== null ? { maxLenMm: ls.maxLen } : {}),
+                _tol: lsTol,
+              };
+              linkStatsMap.set(ls.part, rec);
+              // Mounted component base faults are counted once at assembly level.
+              if (!ls.component) checkStroke(ls, ls.L0, 0, lsTol);
             }
-          };
+            rec.minObservedMm = Math.min(rec.minObservedMm, ls.L1);
+            rec.maxObservedMm = Math.max(rec.maxObservedMm, ls.L1);
+            if (isEnd) rec.endLenMm = Number(ls.L1.toFixed(2));
+            checkStroke(ls, ls.L1, ls.t, lsTol);
+          }
+        };
 
-          if (steps >= 2) {
-            for (let k = 1; k < steps; k++) {
-              const t = k / steps;
-              const stepRes = evalPoseAt(partOverrides, t, poseStages);
-              recordLinkSamples(stepRes.linkSamples, false);
-              const se = stepRes.posedEntries;
-              for (let i = 0; i < se.length; i++) {
-                if (se[i].allowOverlap) continue;
-                for (let j = i + 1; j < se.length; j++) {
-                  if (se[j].allowOverlap) continue;
-                  if (!se[i].moved && !se[j].moved) continue;
-                  if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
-                  const pk = pairKey(se[i].solid.name, se[j].solid.name);
-                  if (stepRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-                  const hit = se[i].solid.intersects(se[j].solid, interferenceTolMm);
-                  if (hit.collides) {
-                    const pen = Number(hit.maxPenetration ?? 0) || 0;
-                    const rec = sweepMap.get(pk);
-                    if (!rec) {
-                      sweepMap.set(pk, {
-                        partA: se[i].solid.name,
-                        partB: se[j].solid.name,
-                        firstT: Number(t.toFixed(3)),
-                        worstT: Number(t.toFixed(3)),
-                        maxPenetration: pen,
-                        hitSteps: 1,
-                        samplePoint: hit.samplePoint,
-                      });
-                    } else {
-                      rec.hitSteps += 1;
-                      if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
-                        rec.maxPenetration = pen;
-                        rec.worstT = Number(t.toFixed(3));
-                        rec.samplePoint = hit.samplePoint;
-                      }
+        if (steps >= 2) {
+          for (let k = 1; k < steps; k++) {
+            const t = k / steps;
+            const stepRes = evalPoseAt(partOverrides, t, poseStages);
+            recordLinkSamples(stepRes.linkSamples, false);
+            const se = stepRes.posedEntries;
+            for (let i = 0; i < se.length; i++) {
+              if (se[i].allowOverlap) continue;
+              for (let j = i + 1; j < se.length; j++) {
+                if (se[j].allowOverlap) continue;
+                if (!se[i].moved && !se[j].moved) continue;
+                if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
+                const pk = pairKey(se[i].solid.name, se[j].solid.name);
+                if (stepRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+                const hit = se[i].solid.intersects(se[j].solid, tolMm);
+                if (hit.collides) {
+                  const pen = Number(hit.maxPenetration ?? 0) || 0;
+                  const rec = sweepMap.get(pk);
+                  if (!rec) {
+                    sweepMap.set(pk, {
+                      partA: se[i].solid.name,
+                      partB: se[j].solid.name,
+                      firstT: Number(t.toFixed(3)),
+                      worstT: Number(t.toFixed(3)),
+                      maxPenetration: pen,
+                      hitSteps: 1,
+                      samplePoint: hit.samplePoint,
+                    });
+                  } else {
+                    rec.hitSteps += 1;
+                    if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
+                      rec.maxPenetration = pen;
+                      rec.worstT = Number(t.toFixed(3));
+                      rec.samplePoint = hit.samplePoint;
                     }
                   }
                 }
               }
             }
           }
+        }
 
-          const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
-          recordLinkSamples(endRes.linkSamples, true);
-          const posedEntries = endRes.posedEntries;
-          const posedSolids = endRes.posedSolids;
+        const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
+        recordLinkSamples(endRes.linkSamples, true);
+        const posedEntries = endRes.posedEntries;
+        const posedSolids = endRes.posedSolids;
 
-          const pInts = [];
-          for (let i = 0; i < posedEntries.length; i++) {
-            if (posedEntries[i].allowOverlap) continue;
-            for (let j = i + 1; j < posedEntries.length; j++) {
-              if (posedEntries[j].allowOverlap) continue;
-              if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
-              const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
-              if (endRes.sleevePairs.has(pk) || componentInternalPairs.has(pk)) continue;
-              const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, interferenceTolMm);
-              if (hit.collides) {
-                pInts.push({
-                  partA: posedEntries[i].solid.name,
-                  partB: posedEntries[j].solid.name,
-                  intersectingTris: hit.intersectingTris,
-                  contained: hit.contained,
-                  samplePoint: hit.samplePoint,
-                  maxPenetration: hit.maxPenetration,
-                });
-              }
+        const pInts = [];
+        for (let i = 0; i < posedEntries.length; i++) {
+          if (posedEntries[i].allowOverlap) continue;
+          for (let j = i + 1; j < posedEntries.length; j++) {
+            if (posedEntries[j].allowOverlap) continue;
+            if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
+            const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
+            if (endRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
+            const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, tolMm);
+            if (hit.collides) {
+              pInts.push({
+                partA: posedEntries[i].solid.name,
+                partB: posedEntries[j].solid.name,
+                intersectingTris: hit.intersectingTris,
+                contained: hit.contained,
+                samplePoint: hit.samplePoint,
+                maxPenetration: hit.maxPenetration,
+              });
             }
           }
+        }
 
-          let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
-          let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
-          let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
-          let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
-          let nkPCount = 0;
-          for (const pe of posedEntries) {
-            const b = pe.solid.bbox();
-            if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
-            if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
-            if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
-            if (pe.role !== 'keepout') {
-              nkPCount++;
-              if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
-              if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
-              if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
-            }
+        let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+        let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+        let nkPMinX = Infinity, nkPMinY = Infinity, nkPMinZ = Infinity;
+        let nkPMaxX = -Infinity, nkPMaxY = -Infinity, nkPMaxZ = -Infinity;
+        let nkPCount = 0;
+        for (const pe of posedEntries) {
+          const b = pe.solid.bbox();
+          if (b.min[0] < pMinX) pMinX = b.min[0]; if (b.max[0] > pMaxX) pMaxX = b.max[0];
+          if (b.min[1] < pMinY) pMinY = b.min[1]; if (b.max[1] > pMaxY) pMaxY = b.max[1];
+          if (b.min[2] < pMinZ) pMinZ = b.min[2]; if (b.max[2] > pMaxZ) pMaxZ = b.max[2];
+          if (pe.role !== 'keepout') {
+            nkPCount++;
+            if (b.min[0] < nkPMinX) nkPMinX = b.min[0]; if (b.max[0] > nkPMaxX) nkPMaxX = b.max[0];
+            if (b.min[1] < nkPMinY) nkPMinY = b.min[1]; if (b.max[1] > nkPMaxY) nkPMaxY = b.max[1];
+            if (b.min[2] < nkPMinZ) nkPMinZ = b.min[2]; if (b.max[2] > nkPMaxZ) nkPMaxZ = b.max[2];
           }
-          const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
-            ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
-            : (posedSolids.length > 0 && Number.isFinite(pMinX)
-              ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
-              : [0, 0, 0]);
-          const poseDims = posedSolids.length > 0
-            ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
-            : '0 × 0 × 0';
+        }
+        const sizeMm = nkPCount > 0 && Number.isFinite(nkPMinX)
+          ? [nkPMaxX - nkPMinX, nkPMaxY - nkPMinY, nkPMaxZ - nkPMinZ]
+          : (posedSolids.length > 0 && Number.isFinite(pMinX)
+            ? [pMaxX - pMinX, pMaxY - pMinY, pMaxZ - pMinZ]
+            : [0, 0, 0]);
+        const poseDims = posedSolids.length > 0
+          ? `${fmtDim(sizeMm[0])} × ${fmtDim(sizeMm[1])} × ${fmtDim(sizeMm[2])}`
+          : '0 × 0 × 0';
 
-          const sweepPairs = [...sweepMap.values()];
-          const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
-            const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
-            const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
-              && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
-            return {
-              ...rec,
-              minObservedMm: Number(rec.minObservedMm.toFixed(2)),
-              maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
-              ...(hasLimit ? { inRange } : {}),
-            };
-          });
-          const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
-
-          const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
-          const basePoseMeta = {
-            ok: poseOk,
-            interferenceCount: pInts.length,
-            interferences: pInts,
-            dimensionsMm: poseDims,
-            sizeMm,
-            ...(steps >= 2 ? {
-              sweepSteps: steps,
-              sweepInterferenceCount: sweepPairs.length,
-              sweepInterferences: sweepPairs,
-            } : {}),
-            ...(linkages.length > 0 ? { linkages } : {}),
-            ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+        const sweepPairs = [...sweepMap.values()];
+        const linkages = [...linkStatsMap.values()].map(({ _tol, ...rec }) => {
+          const hasLimit = rec.minLenMm !== undefined || rec.maxLenMm !== undefined;
+          const inRange = (rec.minLenMm === undefined || rec.minObservedMm >= rec.minLenMm - _tol)
+            && (rec.maxLenMm === undefined || rec.maxObservedMm <= rec.maxLenMm + _tol);
+          return {
+            ...rec,
+            minObservedMm: Number(rec.minObservedMm.toFixed(2)),
+            maxObservedMm: Number(rec.maxObservedMm.toFixed(2)),
+            ...(hasLimit ? { inRange } : {}),
           };
-          poses[poseName] = { ...basePoseMeta, parts: posedSolids, ...(endRes.posedPorts ? { ports: endRes.posedPorts } : {}) };
+        });
+        const strokeViolations = [...strokeViolMap.values()].map(({ rawLen: _rawLen, ...rest }) => rest);
+
+        const poseOk = pInts.length === 0 && sweepPairs.length === 0 && strokeViolations.length === 0;
+        const basePoseMeta = {
+          tolMm,
+          ok: poseOk,
+          interferenceCount: pInts.length,
+          interferences: pInts,
+          dimensionsMm: poseDims,
+          sizeMm,
+          ...(steps >= 2 ? {
+            sweepSteps: steps,
+            sweepInterferenceCount: sweepPairs.length,
+            sweepInterferences: sweepPairs,
+          } : {}),
+          ...(linkages.length > 0 ? { linkages } : {}),
+          ...(strokeViolations.length > 0 ? { strokeViolations } : {}),
+        };
+        return { summary: basePoseMeta, parts: posedSolids, ports: endRes.posedPorts };
+      };
+      if (posesSpec && typeof posesSpec === 'object' && Object.keys(posesSpec).length > 0) {
+        for (const [poseName, rawPoseCfg] of Object.entries(posesSpec)) {
+          if (!rawPoseCfg || typeof rawPoseCfg !== 'object') continue;
+          const config = _asClonePlain(rawPoseCfg);
+          const { summary: basePoseMeta, parts, ports } = measurePose(config, interferenceTolMm);
+          poseChecks.set(poseName, (tolMm) => measurePose(config, tolMm).summary);
+          const { interferences: pInts, sweepInterferences: sweepPairs = [], strokeViolations = [] } = basePoseMeta;
+          poses[poseName] = { ...basePoseMeta, parts, ...(ports ? { ports } : {}) };
           poseSummary[poseName] = basePoseMeta;
           poseInterferences += pInts.length + sweepPairs.length;
           totalSweepInterferences += sweepPairs.length;
@@ -2647,9 +2669,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
 
+      const draft = (domain === 'cast_cement' || thresholds.checkDraft) ? {
+        mode: 'mold_draft',
+        draftPartCount,
+        minDraftReqDeg: minDraftDeg,
+        minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
+        undercutTris,
+        shallowDraftTris,
+      } : null;
       const dfm = (domain === '3d_print' || thresholds.checkOverhang)
         ? {
             mode: 'overhang',
+            ...(draft ? { draft } : {}),
             maxAllowedDeg: maxOverhangDeg,
             flaggedTris: flaggedOverhangTris,
             severeTris: severeOverhangTris,
@@ -2657,15 +2688,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             ...(overhangByPart.length > 0 ? { byPart: overhangByPart } : {}),
             ...(printOrientedSummary ? { printOrientedSummary } : {}),
           }
-        : (domain === 'cast_cement' || thresholds.checkDraft)
-          ? {
-              mode: 'mold_draft',
-              minDraftReqDeg: minDraftDeg,
-              minFoundDeg: Number(minDraftFoundDeg.toFixed(1)),
-              undercutTris,
-              shallowDraftTris,
-            }
-          : null;
+        : draft;
 
       const useExBounds = exEnvCount > 0 && Number.isFinite(exMinX);
       const useNkBounds = !useExBounds && nkEnvCount > 0 && Number.isFinite(nkMinX);
@@ -2754,6 +2777,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         detachedParts,
         interferences,
         interferenceChecked,
+        interferenceTolMm,
+        measureBaseInterferences: (tolMm) => measureBaseInterferences(tolMm),
+        measurePoseInterferences(name, tolMm = interferenceTolMm) {
+          const check = poseChecks.get(name);
+          if (!check) throw new Error(`Unknown pose "${name}".`);
+          return check(tolMm);
+        },
         ...(poseCount > 0 ? { poses, poseSummary } : {}),
         ...(componentStrokeViolations.length > 0 ? { strokeViolations: componentStrokeViolations.slice() } : {}),
         ports: portsJson,
@@ -2790,6 +2820,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             detachedParts: report.detachedParts,
             interferences: report.interferences,
             interferenceChecked: report.interferenceChecked,
+            interferenceTolMm: report.interferenceTolMm,
             ...(report.poseSummary ? { poseSummary: report.poseSummary } : {}),
             ...(report.strokeViolations ? { strokeViolations: report.strokeViolations } : {}),
             ports: report.ports,
@@ -2963,6 +2994,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const partsToSlice = report.printParts?.length ? report.printParts : exportParts;
           const sr = forge.slice(partsToSlice, { title, ...sliceOpts });
           report.sliceSummary = sr;
+          report._sliceOptsKey = JSON.stringify(sliceOpts);
           return sr;
         },
         toLayerSVG(layerOpts = {}) {

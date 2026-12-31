@@ -1694,9 +1694,14 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     else el.removeAttribute('aria-describedby');
   }
 
+  function verifiedBuild(r) {
+    return r?.buildPlan?.verification?.ok === true && r.headerMeta?.verifyOk !== false;
+  }
+
   function renderVerificationBanner(bp) {
     const ver = bp?.verification;
-    if (!ver || (ver.ok !== false && (!ver.warnings || !ver.warnings.length))) return '';
+    if (!ver || ver.hasResult === false) return '<div class="sv2-callout warn" role="alert">Unverified build. Review before building.</div>';
+    if (ver.ok === true && !ver.warnings?.length) return '';
     const sev = ver.severity || (ver.ok ? 'pass' : 'warn');
     const cls = sev === 'fail' ? 'saf' : 'warn';
     const title = sev === 'fail'
@@ -1898,9 +1903,9 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     document.getElementById('sv2Sub').textContent = `Studio v2 · ${renderer.backend} · ${subLbl} · ${r.buildPlan.steps.length} steps`;
     document.getElementById('sv2Dims').textContent = r.buildPlan.project.dimsSummary;
     const verEl = document.getElementById('sv2Ver');
-    verEl.textContent = hm.verifyBadge || `✓ ${r.interferences.length} Clashes`;
-    verEl.classList.toggle('ok', hm.verifyOk !== false);
-    verEl.classList.toggle('warn', hm.verifyOk === false);
+    verEl.textContent = verifiedBuild(r) ? (hm.verifyBadge || 'Verification passed') : r.buildPlan.verificationBadge || 'Review required';
+    verEl.classList.toggle('ok', verifiedBuild(r));
+    verEl.classList.toggle('warn', !verifiedBuild(r));
     document.querySelectorAll('.sv2-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.getElementById('tExplode').classList.toggle('on', state.explodePct > 0.05);
     const tFeaBtn = document.getElementById('tFea');
@@ -1943,7 +1948,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     if (!r) return;
     if (state.tab === 'video') {
       const sample = sampleTimeline(state.timeline, state.videoTimeSec);
-      const verOk = r.buildPlan.verification?.ok !== false;
+      const verOk = verifiedBuild(r);
       const closingDesc = verOk ? 'verified closing card.' : 'review-warnings closing card.';
       sideEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2098,7 +2103,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           <div style="color:var(--muted);font-size:12.5px">${_sv2_esc(bp.project.fitToItemNote)} · Est. ${bp.project.estBuildHours} · Est. $${totalShop}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="sv2-pill ${r.headerMeta?.verifyOk === false ? 'warn' : 'ok'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.headerMeta?.verifyBadge || `✓ ${r.interferences.length} Clashes`)}</span>
+          <span class="sv2-pill ${verifiedBuild(r) ? 'ok' : 'warn'}">${_sv2_esc(r.headerMeta?.preflightBadge || r.buildPlan.verificationBadge || 'Unverified')}</span>
           <button class="sv2-btn pri" id="pfPrintBtn">🖨 Print Shop Packet</button>
         </div>
       </div>
@@ -3282,7 +3287,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     getVerification() {
       return {
         ok: Boolean(state.res?.ok),
-        headerVerifyOk: state.res?.headerMeta?.verifyOk !== false,
+        headerVerifyOk: verifiedBuild(state.res),
         headerVerifyBadge: state.res?.headerMeta?.verifyBadge || '',
         verification: state.res?.buildPlan?.verification || null,
         warnings: state.res?.warnings || [],

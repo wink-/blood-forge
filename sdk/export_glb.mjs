@@ -2,6 +2,7 @@
 // Produces right-handed +Y-up SI-meter (mm * 0.001) GLB 2.0 files compatible with
 // Bloodshot's `Geometry3D.glb_scene` and Blender/Baku core glTF import with zero add-ons.
 // All private helpers and constants use the `_gb` prefix for bundler concatenation safety.
+import { reportReadyToShip } from './diagnostics.mjs';
 import { formatLength } from './units.mjs';
 import { VERSION } from './version.mjs';
 
@@ -1397,7 +1398,7 @@ export function buildSceneManifest(input, opts = {}) {
     glb_path: opts.glbPath ?? 'model.glb',
     glb_sha256: glbSha256,
     report_path: opts.reportPath ?? 'report.json',
-    ready_to_ship: report ? Boolean(report.review ? report.review.readyToShip : report.ok) : true,
+    ready_to_ship: reportReadyToShip(report),
     units_display: { units: unitMode, fraction_denom: fracDenom },
     origin_offset_mm: built.originOffsetMm.map((v) => _gbRound(v, 3)),
     envelope_m: built.envelopeM,

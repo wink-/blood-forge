@@ -275,6 +275,8 @@ export const BUILDER_SCHEMAS = {
         },
         bom: { type: 'Array<{item, qty, note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
+        interferenceTolMm: { type: 'number', default: 0.15, min: 0 },
+        checkDraft: { type: 'boolean', default: false, note: 'Also measure mold draft outside cast_cement, including alongside print overhangs.' },
         strictInterference: { type: 'boolean', default: false },
       },
       example: {
@@ -4380,6 +4382,8 @@ function _bdBuildAssembly(forge, raw) {
 
   const verifyOpts = {
     checkInterference: raw.checkInterference !== false,
+    interferenceTolMm: raw.interferenceTolMm,
+    checkDraft: raw.checkDraft === true,
     strictInterference: Boolean(raw.strictInterference),
   };
   if (feaSpec) {

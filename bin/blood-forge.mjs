@@ -15,6 +15,7 @@ import {
   VERSION,
   appendReportDiagnostic,
   buildReview,
+  validateGoals,
   checkDxfClearance,
   compileCodemodeScript,
   createForge,
@@ -29,7 +30,8 @@ import {
   renderShopMarkdown,
   serializeForgeError,
 } from '../sdk/index.mjs';
-import { writeSliceArtifacts } from './slice-artifacts.mjs';
+import { withArtifactBatch } from './artifact-batch.mjs';
+import { preparePrintExport, writeSliceArtifacts } from './slice-artifacts.mjs';
 import { createComponentLibrary } from '../sdk/library.mjs';
 import { formatVerifyFailures } from '../sdk/component_verify.mjs';
 
@@ -44,7 +46,7 @@ const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
 const CLI_BOOL_FLAGS = new Set([
-  '--packet', '--stl', '--3mf', '--glb', '--scene-manifest', '--include-proxies', '--svg', '--png', '--show-ports', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
+  '--packet', '--require-ready', '--stl', '--3mf', '--glb', '--scene-manifest', '--include-proxies', '--svg', '--png', '--show-ports', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
   '--slice', '--layer-svg', '--layer-png', '--codemode', '--json',
   '--no-edges', '--callouts', '--auto-orient', '--verified-only', '--global', '--draft', '--help', '-h',
 ]);
@@ -121,6 +123,7 @@ function printUsage(subcmd = 'help') {
   ].join('\n');
   const commonFlags = [
     '  With --print-bed or a packed 3D print packet, slices and layers use the packed layout. Multi-plate exports add <slug>_bed_pN files.',
+    '            --require-ready  Skip writes when the export review fails. Omit for diagnostic packets.',
     '  Output:  --title STR  --out-dir DIR  --out-name SLUG  --packet  --stl  --3mf  --glb  --scene-manifest  --include-proxies  --svg  --png  --show-ports  --sheet-nest-svg  --cut-list-svg  --theme dark|light  --units mm|in_frac|both  --fraction-denom 8|16|32|64  --dxf  --print-bed  --codemode  --json (write <slug>.report.json to --out-dir; stdout is always JSON)  --diff prev.json',
     '  Render:  --color-by material|fea|overhang|mold_draft|part  --view all|top|bottom|front|back|left|right|iso|iso_back  --pose NAME  --pose-a NAME  --pose-b NAME',
     '           --yaw DEG  --pitch DEG  --section-pct PCT  --section-y MM  --explode PCT  --callouts  --no-edges  --detail fast|high  --project-dir DIR',
@@ -476,315 +479,305 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
   const artifactNotes = [];
   const needDir = wantPacket || wantStl || want3mf || wantGlb || wantSceneManifest || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
   if (!needDir) return { filesWritten, artifactNotes };
-  mkdirSync(resolve(outDir), { recursive: true });
+  const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
+  const prepared = preparePrintExport(forge, res, {
+    parts: bedParts, packet: wantPacket, printBed: wantPrintBed, shop: wantPacket,
+    sliceRequested: wantSlice || wantLayerSvg || wantLayerPng,
+    sliceOpts, bedOpts, dxfOpts, previous: opts.prevReport, artifactNotes,
+  });
+  const { bed, bedSummary, slice, review, printBedFailed } = prepared;
+  if (bedSummary) summary.printBed = bedSummary;
+  if (slice) summary.slice = slice;
+  if (printBedFailed) summary.ok = false;
+  res.review = summary.review = review;
+  syncWarnings(res, summary);
+  if (opts.prevReport) summary.diff = diffReports(opts.prevReport, summary);
+  if (!review.readyToShip && (args.includes('--require-ready') || summary.optimization)) {
+    summary.ok = false;
+    artifactNotes.push('Artifacts skipped because the export review did not pass.');
+    return { filesWritten, artifactNotes, printBedFailed };
+  }
 
-  const doStl = wantPacket || wantStl;
-  const do3mf = wantPacket || want3mf;
-  const doGlb = Boolean(wantGlb);
-  const doSceneManifest = Boolean(wantSceneManifest);
-  const doSvg = wantPacket || wantSvg;
-  const doPng = wantPacket || wantPng;
-  const doDxf = wantPacket || wantDxf;
-  const doJson = wantPacket || wantJson;
-  const doCodemode = wantPacket || wantCodemode;
-  const unitOpts = {};
-  if (renderOpts.units !== undefined) unitOpts.units = renderOpts.units;
-  if (renderOpts.fractionDenom !== undefined) unitOpts.fractionDenom = renderOpts.fractionDenom;
+  withArtifactBatch(outDir, (stageFile) => {
+    const doStl = wantPacket || wantStl;
+    const do3mf = wantPacket || want3mf;
+    const doGlb = Boolean(wantGlb);
+    const doSceneManifest = Boolean(wantSceneManifest);
+    const doSvg = wantPacket || wantSvg;
+    const doPng = wantPacket || wantPng;
+    const doDxf = wantPacket || wantDxf;
+    const doJson = wantPacket || wantJson;
+    const doCodemode = wantPacket || wantCodemode;
+    const unitOpts = {};
+    if (renderOpts.units !== undefined) unitOpts.units = renderOpts.units;
+    if (renderOpts.fractionDenom !== undefined) unitOpts.fractionDenom = renderOpts.fractionDenom;
 
-  if (doStl) {
-    const stl = typeof res.toSTL === 'function'
-      ? res.toSTL()
-      : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL({ zUp: res.domain === '3d_print' }) : null);
-    if (stl && stl.byteLength > 0) {
-      const p = resolve(outDir, `${slug}.stl`);
-      writeFileSync(p, stl);
-      filesWritten.push(p);
-    }
-  }
-  if (do3mf) {
-    const mergedMfOpts = { ...mfOpts };
-    if (Number.isFinite(bedOpts.bedW) && bedOpts.bedW > 0) mergedMfOpts.bedW = bedOpts.bedW;
-    if (Number.isFinite(bedOpts.bedD) && bedOpts.bedD > 0) mergedMfOpts.bedD = bedOpts.bedD;
-    const hasMf = Object.keys(mergedMfOpts).length > 0;
-    const mfArg = hasMf ? { title: res.title || slug, ...mergedMfOpts } : (res.title || slug);
-    const mf = typeof res.to3MF === 'function'
-      ? res.to3MF(hasMf ? mergedMfOpts : undefined)
-      : (res.exportParts?.length ? export3MF(res.exportParts, mfArg) : null);
-    if (mf) {
-      const p = resolve(outDir, `${slug}.3mf`);
-      writeFileSync(p, mf);
-      filesWritten.push(p);
-    }
-  }
-  let glbBytesForManifest = null;
-  if (doGlb) {
-    const glbOpts = {
-      title: res.title || slug,
-      ...(includeProxies ? { includeProxies: true } : {}),
-      ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
-    };
-    const glb = typeof res.toGLB === 'function' ? res.toGLB(glbOpts) : exportGLB(res, glbOpts);
-    if (glb && glb.byteLength > 0) {
-      glbBytesForManifest = glb;
-      const p = resolve(outDir, `${slug}.glb`);
-      writeFileSync(p, glb);
-      filesWritten.push(p);
-    }
-  }
-  if (doSvg) {
-    const svgOpts = { ...renderOpts };
-    delete svgOpts.view;
-    const svg = typeof res.toBlueprintSVG === 'function' ? res.toBlueprintSVG(svgOpts) : renderBlueprintSVG(res, svgOpts);
-    const p = resolve(outDir, `${slug}.blueprint.svg`);
-    writeFileSync(p, svg, 'utf8');
-    filesWritten.push(p);
-  }
-  if (doPng) {
-    const png = forge.renderBlueprintPNG(res, renderOpts);
-    const p = resolve(outDir, `${slug}.blueprint.png`);
-    writeFileSync(p, png);
-    filesWritten.push(p);
-  }
-  if (wantPacket) {
-    if (res.fea?.ok) {
-      const feaOpts = { ...renderOpts, view: 'all', colorBy: 'fea' };
-      const feaPng = forge.renderBlueprintPNG(res, feaOpts);
-      if (feaPng && feaPng.byteLength > 0) {
-        const p = resolve(outDir, `${slug}-fea.blueprint.png`);
-        writeFileSync(p, feaPng);
+    if (doStl) {
+      const stl = typeof res.toSTL === 'function'
+        ? res.toSTL()
+        : (res.exportParts?.length ? (res.exportParts.length === 1 ? res.exportParts[0] : forge.Solid.merge(res.exportParts)).toBinarySTL({ zUp: res.domain === '3d_print' }) : null);
+      if (stl && stl.byteLength > 0) {
+        const p = resolve(outDir, `${slug}.stl`);
+        stageFile(p, stl);
         filesWritten.push(p);
       }
     }
-    if (res.domain === '3d_print') {
-      const ovOpts = { ...renderOpts, view: 'all', colorBy: 'overhang' };
-      const ovPng = forge.renderBlueprintPNG(res, ovOpts);
-      if (ovPng && ovPng.byteLength > 0) {
-        const p = resolve(outDir, `${slug}-overhang.blueprint.png`);
-        writeFileSync(p, ovPng);
+    if (do3mf) {
+      const mergedMfOpts = { ...mfOpts };
+      if (Number.isFinite(bedOpts.bedW) && bedOpts.bedW > 0) mergedMfOpts.bedW = bedOpts.bedW;
+      if (Number.isFinite(bedOpts.bedD) && bedOpts.bedD > 0) mergedMfOpts.bedD = bedOpts.bedD;
+      const hasMf = Object.keys(mergedMfOpts).length > 0;
+      const mfArg = hasMf ? { title: res.title || slug, ...mergedMfOpts } : (res.title || slug);
+      const mf = typeof res.to3MF === 'function'
+        ? res.to3MF(hasMf ? mergedMfOpts : undefined)
+        : (res.exportParts?.length ? export3MF(res.exportParts, mfArg) : null);
+      if (mf) {
+        const p = resolve(outDir, `${slug}.3mf`);
+        stageFile(p, mf);
         filesWritten.push(p);
       }
     }
-    const isoOpts = { ...renderOpts, view: 'iso', colorBy: 'material' };
-    delete isoOpts.explodePct;
-    delete isoOpts.explode;
-    delete isoOpts.sectionPct;
-    delete isoOpts.sectionY;
-    delete isoOpts.yawDeg;
-    delete isoOpts.pitchDeg;
-    delete isoOpts.callouts;
-    delete isoOpts.pose;
-    const isoPng = forge.renderBlueprintPNG(res, isoOpts);
-    if (isoPng && isoPng.byteLength > 0) {
-      const p = resolve(outDir, `${slug}-iso.png`);
-      writeFileSync(p, isoPng);
+    let glbBytesForManifest = null;
+    if (doGlb) {
+      const glbOpts = {
+        title: res.title || slug,
+        ...(includeProxies ? { includeProxies: true } : {}),
+        ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
+      };
+      const glb = typeof res.toGLB === 'function' ? res.toGLB(glbOpts) : exportGLB(res, glbOpts);
+      if (glb && glb.byteLength > 0) {
+        glbBytesForManifest = glb;
+        const p = resolve(outDir, `${slug}.glb`);
+        stageFile(p, glb);
+        filesWritten.push(p);
+      }
+    }
+    if (doSvg) {
+      const svgOpts = { ...renderOpts };
+      delete svgOpts.view;
+      const svg = typeof res.toBlueprintSVG === 'function' ? res.toBlueprintSVG(svgOpts) : renderBlueprintSVG(res, svgOpts);
+      const p = resolve(outDir, `${slug}.blueprint.svg`);
+      stageFile(p, svg, 'utf8');
       filesWritten.push(p);
     }
-    const exportableRealParts = Array.isArray(res.partsSummary) && res.partsSummary.length > 0
-      ? res.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
-      : (Array.isArray(res.exportParts)
-        ? res.exportParts.filter((s) => s?.role !== 'keepout')
-        : (Array.isArray(res.parts) ? res.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
-    if (exportableRealParts.length >= 3) {
-      const expOpts = { ...renderOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
-      delete expOpts.sectionPct;
-      delete expOpts.sectionY;
-      delete expOpts.pose;
-      delete expOpts.explode;
-      const expPng = forge.renderBlueprintPNG(res, expOpts);
-      if (expPng && expPng.byteLength > 0) {
-        const p = resolve(outDir, `${slug}-exploded.png`);
-        writeFileSync(p, expPng);
-        filesWritten.push(p);
-      }
+    if (doPng) {
+      const png = forge.renderBlueprintPNG(res, renderOpts);
+      const p = resolve(outDir, `${slug}.blueprint.png`);
+      stageFile(p, png);
+      filesWritten.push(p);
     }
-    if (res.poses && typeof res.poses === 'object' && Object.keys(res.poses).length > 0) {
-      try {
-        const pcOpts = {
-          units: renderOpts.units,
-          fractionDenom: renderOpts.fractionDenom,
-          detail: renderOpts.detail,
-          colorBy: renderOpts.colorBy || 'material',
-        };
-        const poseA = flagVal('--pose-a');
-        const poseB = flagVal('--pose-b');
-        if (poseA !== null) pcOpts.poseA = poseA;
-        if (poseB !== null) pcOpts.poseB = poseB;
-        const pcPng = forge.renderPoseComparePNG(res, pcOpts);
-        if (pcPng && pcPng.byteLength > 0) {
-          const p = resolve(outDir, `${slug}-poses-compare.png`);
-          writeFileSync(p, pcPng);
+    if (wantPacket) {
+      if (res.fea?.ok) {
+        const feaOpts = { ...renderOpts, view: 'all', colorBy: 'fea' };
+        const feaPng = forge.renderBlueprintPNG(res, feaOpts);
+        if (feaPng && feaPng.byteLength > 0) {
+          const p = resolve(outDir, `${slug}-fea.blueprint.png`);
+          stageFile(p, feaPng);
           filesWritten.push(p);
         }
-      } catch (err) {
-        artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
       }
-      for (const poseName of Object.keys(res.poses).slice(0, 4)) {
+      if (res.domain === '3d_print') {
+        const ovOpts = { ...renderOpts, view: 'all', colorBy: 'overhang' };
+        const ovPng = forge.renderBlueprintPNG(res, ovOpts);
+        if (ovPng && ovPng.byteLength > 0) {
+          const p = resolve(outDir, `${slug}-overhang.blueprint.png`);
+          stageFile(p, ovPng);
+          filesWritten.push(p);
+        }
+      }
+      const isoOpts = { ...renderOpts, view: 'iso', colorBy: 'material' };
+      delete isoOpts.explodePct;
+      delete isoOpts.explode;
+      delete isoOpts.sectionPct;
+      delete isoOpts.sectionY;
+      delete isoOpts.yawDeg;
+      delete isoOpts.pitchDeg;
+      delete isoOpts.callouts;
+      delete isoOpts.pose;
+      const isoPng = forge.renderBlueprintPNG(res, isoOpts);
+      if (isoPng && isoPng.byteLength > 0) {
+        const p = resolve(outDir, `${slug}-iso.png`);
+        stageFile(p, isoPng);
+        filesWritten.push(p);
+      }
+      const exportableRealParts = Array.isArray(res.partsSummary) && res.partsSummary.length > 0
+        ? res.partsSummary.filter((p) => p?.exportable !== false && p?.role !== 'keepout')
+        : (Array.isArray(res.exportParts)
+          ? res.exportParts.filter((s) => s?.role !== 'keepout')
+          : (Array.isArray(res.parts) ? res.parts.filter((p) => p?.exportable !== false && (p?.role || p?.solid?.role) !== 'keepout') : []));
+      if (exportableRealParts.length >= 3) {
+        const expOpts = { ...renderOpts, view: 'iso', explodePct: 35, callouts: true, colorBy: 'material' };
+        delete expOpts.sectionPct;
+        delete expOpts.sectionY;
+        delete expOpts.pose;
+        delete expOpts.explode;
+        const expPng = forge.renderBlueprintPNG(res, expOpts);
+        if (expPng && expPng.byteLength > 0) {
+          const p = resolve(outDir, `${slug}-exploded.png`);
+          stageFile(p, expPng);
+          filesWritten.push(p);
+        }
+      }
+      if (res.poses && typeof res.poses === 'object' && Object.keys(res.poses).length > 0) {
         try {
-          const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
-          const poseOpts = { ...renderOpts, view: 'iso', pose: poseName, colorBy: renderOpts.colorBy || 'material' };
-          delete poseOpts.explodePct;
-          delete poseOpts.explode;
-          const posePng = forge.renderBlueprintPNG(res, poseOpts);
-          if (posePng && posePng.byteLength > 0) {
-            const p = resolve(outDir, `${slug}-pose-${safePose}.png`);
-            writeFileSync(p, posePng);
+          const pcOpts = {
+            units: renderOpts.units,
+            fractionDenom: renderOpts.fractionDenom,
+            detail: renderOpts.detail,
+            colorBy: renderOpts.colorBy || 'material',
+          };
+          const poseA = flagVal('--pose-a');
+          const poseB = flagVal('--pose-b');
+          if (poseA !== null) pcOpts.poseA = poseA;
+          if (poseB !== null) pcOpts.poseB = poseB;
+          const pcPng = forge.renderPoseComparePNG(res, pcOpts);
+          if (pcPng && pcPng.byteLength > 0) {
+            const p = resolve(outDir, `${slug}-poses-compare.png`);
+            stageFile(p, pcPng);
             filesWritten.push(p);
           }
         } catch (err) {
-          artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+          artifactNotes.push(`Pose compare PNG skipped: ${err?.message || String(err)}`);
+        }
+        for (const poseName of Object.keys(res.poses).slice(0, 4)) {
+          try {
+            const safePose = String(poseName).replace(/[^a-z0-9_-]/gi, '_') || 'pose';
+            const poseOpts = { ...renderOpts, view: 'iso', pose: poseName, colorBy: renderOpts.colorBy || 'material' };
+            delete poseOpts.explodePct;
+            delete poseOpts.explode;
+            const posePng = forge.renderBlueprintPNG(res, poseOpts);
+            if (posePng && posePng.byteLength > 0) {
+              const p = resolve(outDir, `${slug}-pose-${safePose}.png`);
+              stageFile(p, posePng);
+              filesWritten.push(p);
+            }
+          } catch (err) {
+            artifactNotes.push(`Pose PNG skipped for "${poseName}": ${err?.message || String(err)}`);
+          }
         }
       }
     }
-  }
-  const svgTheme = flagVal('--theme');
-  const svgThemeOpts = { ...unitOpts, ...(svgTheme ? { theme: svgTheme } : {}) };
-  if (wantPacket || wantSheetNestSvg) {
-    if (res.sheetNest) {
-      const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(res.sheetNest, svgThemeOpts);
-      if (snSvg) {
-        const p = resolve(outDir, `${slug}.sheet-nest.svg`);
-        writeFileSync(p, snSvg, 'utf8');
-        filesWritten.push(p);
-      }
-    } else if (wantSheetNestSvg) {
-      artifactNotes.push('Sheet-nest SVG skipped: this design has no 2D sheetNest (only 2D sheet/panel designs emit sheet-nest SVGs).');
-    }
-  }
-  if (wantPacket || wantCutListSvg) {
-    if (res.cutList?.sticks?.length > 0) {
-      const clSvg = typeof res.toCutListSVG === 'function' ? res.toCutListSVG(svgThemeOpts) : renderCutListSVG(res, svgThemeOpts);
-      if (clSvg) {
-        const p = resolve(outDir, `${slug}.cut-list.svg`);
-        writeFileSync(p, clSvg, 'utf8');
-        filesWritten.push(p);
-      }
-    } else if (wantCutListSvg) {
-      artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList (only lumber/tube designs emit cut-list SVGs).');
-    }
-  }
-  if (doDxf) {
-    const dxf = typeof res.toDXF === 'function' ? res.toDXF(dxfOpts) : (res.sheetNest ? exportDXF(res.sheetNest, dxfOpts, forge.poly) : '');
-    if (dxf && dxf.length > 0) {
-      const p = resolve(outDir, `${slug}.dxf`);
-      writeFileSync(p, dxf, 'utf8');
-      filesWritten.push(p);
-      if (res.sheetNest && Number(dxfOpts.toolRadius) > 0) {
-        const clr = checkDxfClearance(res.sheetNest, dxfOpts);
-        if (!clr.ok && clr.warning) {
-          artifactNotes.push(clr.warning);
+    const svgTheme = flagVal('--theme');
+    const svgThemeOpts = { ...unitOpts, ...(svgTheme ? { theme: svgTheme } : {}) };
+    if (wantPacket || wantSheetNestSvg) {
+      if (res.sheetNest) {
+        const snSvg = typeof res.toSheetNestSVG === 'function' ? res.toSheetNestSVG(svgThemeOpts) : forge.renderSheetNestSVG(res.sheetNest, svgThemeOpts);
+        if (snSvg) {
+          const p = resolve(outDir, `${slug}.sheet-nest.svg`);
+          stageFile(p, snSvg, 'utf8');
+          filesWritten.push(p);
         }
+      } else if (wantSheetNestSvg) {
+        artifactNotes.push('Sheet-nest SVG skipped: this design has no 2D sheetNest (only 2D sheet/panel designs emit sheet-nest SVGs).');
       }
-    } else if (wantDxf) {
-      artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
     }
-  }
-  if (doCodemode && typeof res.toCodemode === 'function') {
-    let p = resolve(outDir, `${slug}.codemode.mjs`);
-    if (sourceScriptPath && p === resolve(sourceScriptPath)) {
-      p = resolve(outDir, `${slug}.generated.codemode.mjs`);
-      artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}"; wrote generated codemode to "${p}".`);
+    if (wantPacket || wantCutListSvg) {
+      if (res.cutList?.sticks?.length > 0) {
+        const clSvg = typeof res.toCutListSVG === 'function' ? res.toCutListSVG(svgThemeOpts) : renderCutListSVG(res, svgThemeOpts);
+        if (clSvg) {
+          const p = resolve(outDir, `${slug}.cut-list.svg`);
+          stageFile(p, clSvg, 'utf8');
+          filesWritten.push(p);
+        }
+      } else if (wantCutListSvg) {
+        artifactNotes.push('Cut-list SVG skipped: this design has no 1D cutList (only lumber/tube designs emit cut-list SVGs).');
+      }
     }
-    writeFileSync(p, res.toCodemode(), 'utf8');
-    filesWritten.push(p);
-  } else if (doCodemode && sourceScriptPath && existsSync(sourceScriptPath)) {
-    const p = resolve(outDir, `${slug}.codemode.mjs`);
-    if (p === resolve(sourceScriptPath)) {
-      artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}".`);
-    } else {
-      writeFileSync(p, readFileSync(sourceScriptPath, 'utf8'), 'utf8');
+    if (doDxf) {
+      const dxf = typeof res.toDXF === 'function' ? res.toDXF(dxfOpts) : (res.sheetNest ? exportDXF(res.sheetNest, dxfOpts, forge.poly) : '');
+      if (dxf && dxf.length > 0) {
+        const p = resolve(outDir, `${slug}.dxf`);
+        stageFile(p, dxf, 'utf8');
+        filesWritten.push(p);
+        if (res.sheetNest && Number(dxfOpts.toolRadius) > 0) {
+          const clr = checkDxfClearance(res.sheetNest, dxfOpts);
+          if (!clr.ok && clr.warning) {
+            artifactNotes.push(clr.warning);
+          }
+        }
+      } else if (wantDxf) {
+        artifactNotes.push('DXF skipped: this design has no 2D sheetNest or polyNest (only 2D sheet/panel designs emit cut DXFs).');
+      }
+    }
+    if (doCodemode && typeof res.toCodemode === 'function') {
+      let p = resolve(outDir, `${slug}.codemode.mjs`);
+      if (sourceScriptPath && p === resolve(sourceScriptPath)) {
+        p = resolve(outDir, `${slug}.generated.codemode.mjs`);
+        artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}"; wrote generated codemode to "${p}".`);
+      }
+      stageFile(p, res.toCodemode(), 'utf8');
+      filesWritten.push(p);
+    } else if (doCodemode && sourceScriptPath && existsSync(sourceScriptPath)) {
+      const p = resolve(outDir, `${slug}.codemode.mjs`);
+      if (p === resolve(sourceScriptPath)) {
+        artifactNotes.push(`Avoided overwriting input script "${sourceScriptPath}".`);
+      } else {
+        stageFile(p, readFileSync(sourceScriptPath, 'utf8'), 'utf8');
+        filesWritten.push(p);
+      }
+    } else if (doCodemode && typeof opts.sourceCode === 'string' && opts.sourceCode.length > 0) {
+      const p = resolve(outDir, `${slug}.codemode.mjs`);
+      stageFile(p, opts.sourceCode, 'utf8');
       filesWritten.push(p);
     }
-  } else if (doCodemode && typeof opts.sourceCode === 'string' && opts.sourceCode.length > 0) {
-    const p = resolve(outDir, `${slug}.codemode.mjs`);
-    writeFileSync(p, opts.sourceCode, 'utf8');
-    filesWritten.push(p);
-  }
 
-  const bedParts = res.printParts?.length ? res.printParts : (res.exportParts?.length ? res.exportParts : (res.parts?.map((p) => p.solid || p) || []));
-  const explicitPrintBed = Boolean(wantPrintBed);
-  let printBedFailed = false;
-  let packedBed;
-  let doBed = explicitPrintBed;
-  if (wantPacket && !doBed && bedParts.length > 0) {
-    doBed = res.domain === '3d_print';
-  }
-  if (doBed && bedParts.length > 0) {
-    try {
-      const bed = forge.packForPrintBed(bedParts, { title: res.title || slug, ...bedOpts });
+    if (bed) {
       const b3mf = bed.to3MF(Object.keys(mfOpts).length > 0 ? mfOpts : undefined);
       if (b3mf && b3mf.byteLength > 0) {
         const p = resolve(outDir, `${slug}_bed.3mf`);
-        writeFileSync(p, b3mf);
+        stageFile(p, b3mf);
         filesWritten.push(p);
       }
       const bStl = bed.toSTL();
       if (bStl && bStl.byteLength > 0) {
         const p = resolve(outDir, `${slug}_bed.stl`);
-        writeFileSync(p, bStl);
+        stageFile(p, bStl);
         filesWritten.push(p);
       }
-      summary.printBed = { bedW: bed.bedW, bedD: bed.bedD, packingMode: bed.packingMode, platesUsed: bed.platesUsed, fitsSinglePlate: bed.fitsSinglePlate, placements: bed.placements };
-      res.printBed = summary.printBed;
-      packedBed = bed;
-    } catch (err) {
-      const msg = String(err?.message || err);
-      if (!wantPacket) throw err;
-      summary.printBed = { ok: false, skipped: true, error: msg };
-      res.printBed = summary.printBed;
-      summary.warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
-      const warnMsg = `Print bed packing skipped: ${msg}`;
-      if (!summary.warnings.includes(warnMsg)) summary.warnings.push(warnMsg);
-      artifactNotes.push(warnMsg);
-      if (explicitPrintBed) {
-        printBedFailed = true;
-        summary.ok = false;
-      }
     }
-  }
-  const slice = writeSliceArtifacts(forge, res, packedBed, {
-    outDir, slug, filesWritten, sliceOpts, shop: wantPacket,
-    sliceJson: wantSlice, writeJson: opts.hasOutDir || wantPacket,
-    layerSvg: wantLayerSvg, layerPng: wantLayerPng,
+    writeSliceArtifacts(prepared, stageFile, {
+      outDir, slug, title: res.title, filesWritten,
+      sliceJson: wantSlice, writeJson: opts.hasOutDir || wantPacket,
+      layerSvg: wantLayerSvg, layerPng: wantLayerPng,
+    });
+    if (wantPacket) {
+      const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown(unitOpts) : renderShopMarkdown(res, res.spec || null, unitOpts);
+      const p = resolve(outDir, 'README_SHOP.md');
+      stageFile(p, md, 'utf8');
+      filesWritten.push(p);
+    }
+    if (doJson && (wantPacket || opts.hasOutDir)) {
+      const p = resolve(outDir, `${slug}.report.json`);
+      stageFile(p, JSON.stringify(summary, null, 2), 'utf8');
+      filesWritten.push(p);
+    }
+    if (doSceneManifest) {
+      const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
+      const manifestOpts = {
+        title: res.title || slug,
+        ...(glbBytesForManifest ? { glbBytes: glbBytesForManifest } : {}),
+        glbPath: `${slug}.glb`,
+        reportPath: `${slug}.report.json`,
+        ...(includeProxies ? { includeProxies: true } : {}),
+        ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
+        ...(unitOpts.units ? { units: unitOpts.units } : {}),
+        ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
+        artifacts: {
+          cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
+          sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
+          shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
+          threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
+          dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
+        },
+      };
+      const manifest = typeof res.toSceneManifest === 'function'
+        ? res.toSceneManifest(manifestOpts)
+        : buildSceneManifest(res, manifestOpts);
+      const p = resolve(outDir, `${slug}.scene-manifest.json`);
+      stageFile(p, JSON.stringify(manifest, null, 2), 'utf8');
+      filesWritten.push(p);
+    }
   });
-  if (slice) res.sliceSummary = slice;
-  if (wantSlice) summary.slice = slice;
-  if (wantPacket) {
-    const md = typeof res.toShopMarkdown === 'function' ? res.toShopMarkdown(unitOpts) : renderShopMarkdown(res, res.spec || null, unitOpts);
-    const p = resolve(outDir, 'README_SHOP.md');
-    writeFileSync(p, md, 'utf8');
-    filesWritten.push(p);
-  }
-  if (doJson && (wantPacket || opts.hasOutDir)) {
-    const p = resolve(outDir, `${slug}.report.json`);
-    writeFileSync(p, JSON.stringify(summary, null, 2), 'utf8');
-    filesWritten.push(p);
-  }
-  if (doSceneManifest) {
-    const hasFile = (suffix) => filesWritten.some((fp) => fp.endsWith(suffix));
-    const manifestOpts = {
-      title: res.title || slug,
-      ...(glbBytesForManifest ? { glbBytes: glbBytesForManifest } : {}),
-      glbPath: `${slug}.glb`,
-      reportPath: `${slug}.report.json`,
-      ...(includeProxies ? { includeProxies: true } : {}),
-      ...(renderOpts.pose ? { pose: renderOpts.pose } : {}),
-      ...(unitOpts.units ? { units: unitOpts.units } : {}),
-      ...(unitOpts.fractionDenom !== undefined ? { fractionDenom: unitOpts.fractionDenom } : {}),
-      artifacts: {
-        cut_list_svg: hasFile(`${slug}.cut-list.svg`) ? `${slug}.cut-list.svg` : null,
-        sheet_nest_svg: hasFile(`${slug}.sheet-nest.svg`) ? `${slug}.sheet-nest.svg` : null,
-        shop_md: hasFile('README_SHOP.md') ? 'README_SHOP.md' : null,
-        threemf: hasFile(`${slug}.3mf`) ? `${slug}.3mf` : null,
-        dxf: hasFile(`${slug}.dxf`) ? `${slug}.dxf` : null,
-      },
-    };
-    const manifest = typeof res.toSceneManifest === 'function'
-      ? res.toSceneManifest(manifestOpts)
-      : buildSceneManifest(res, manifestOpts);
-    const p = resolve(outDir, `${slug}.scene-manifest.json`);
-    writeFileSync(p, JSON.stringify(manifest, null, 2), 'utf8');
-    filesWritten.push(p);
-  }
   return { filesWritten, artifactNotes, printBedFailed };
 }
 
@@ -867,7 +860,7 @@ if (cmd === 'design') {
       }
     }
     const goalsRaw = flagVal('--goals');
-    let goalsObj = goalsRaw ? parseJsonArg(goalsRaw, '--goals') : null;
+    let goalsObj = goalsRaw ? validateGoals(parseJsonArg(goalsRaw, '--goals')) : null;
     const diffPath = flagVal('--diff');
     const prevReport = diffPath ? parseJsonArg(diffPath, '--diff') : null;
     const dxfOpts = parseDxfOpts();
@@ -929,6 +922,7 @@ if (cmd === 'design') {
       }
     } else {
       ({ filesWritten, artifactNotes, printBedFailed } = writeRequestedArtifacts(forge, res, summary, {
+        prevReport,
         outDir: outDirFlag || process.cwd(),
         hasOutDir: Boolean(outDirFlag),
         slug,
@@ -965,7 +959,7 @@ if (cmd === 'design') {
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
-    process.exit(!printBedFailed && res.ok && (!optMeta || optMeta.metAllConstraints) && (!res.review || res.review.readyToShip) ? 0 : 1);
+    process.exit(!printBedFailed && res.ok && (!optMeta || optMeta.metAllConstraints) && (!res.review || res.review.readyToShip || (!goalsObj && !args.includes('--require-ready'))) ? 0 : 1);
   } catch (err) {
     console.log(JSON.stringify(formatCliError(err, 'design'), null, 2));
     process.exit(1);
@@ -983,7 +977,7 @@ if (cmd === 'run') {
     const paramsRaw = flagVal('--params');
     const params = paramsRaw ? JSON.parse(paramsRaw) : {};
     const goalsRaw = flagVal('--goals');
-    const goalsObj = goalsRaw ? parseJsonArg(goalsRaw) : null;
+    const goalsObj = goalsRaw ? validateGoals(parseJsonArg(goalsRaw)) : null;
     const diffPath = flagVal('--diff');
     const prevReport = diffPath ? JSON.parse(readFileSync(resolve(diffPath), 'utf8')) : null;
     const dxfOpts = parseDxfOpts();
@@ -1024,6 +1018,7 @@ if (cmd === 'run') {
       summary.diff = diffReports(prevReport, diffAfter);
     }
     const { filesWritten, artifactNotes, printBedFailed } = writeRequestedArtifacts(forge, res, summary, {
+      prevReport,
       outDir: outDirFlag || process.cwd(),
       hasOutDir: Boolean(outDirFlag),
       slug,
@@ -1055,7 +1050,7 @@ if (cmd === 'run') {
     if (filesWritten.length) summary.filesWritten = filesWritten;
     if (artifactNotes.length) summary.artifactNotes = artifactNotes;
     console.log(JSON.stringify(summary, null, 2));
-    process.exit(!printBedFailed && res.ok && (!res.review || res.review.readyToShip) ? 0 : 1);
+    process.exit(!printBedFailed && res.ok && (!res.review || res.review.readyToShip || (!goalsObj && !args.includes('--require-ready'))) ? 0 : 1);
   } catch (err) {
     console.log(JSON.stringify(formatCliError(err, 'run'), null, 2));
     process.exit(1);
@@ -1238,7 +1233,7 @@ if (cmd === 'lib') {
       const flagParams = parseLibBuildParamFlags(args);
       const mergedParams = { ...jsonParams, ...flagParams };
       const goalsRaw = flagVal('--goals');
-      const goalsObj = goalsRaw ? parseJsonArg(goalsRaw, '--goals') : null;
+      const goalsObj = goalsRaw ? validateGoals(parseJsonArg(goalsRaw, '--goals')) : null;
       const diffPath = flagVal('--diff');
       const prevReport = diffPath ? parseJsonArg(diffPath, '--diff') : null;
       const dxfOpts = parseDxfOpts();
@@ -1276,6 +1271,7 @@ if (cmd === 'lib') {
         summary.diff = diffReports(prevReport, diffAfter);
       }
       const { filesWritten, artifactNotes, printBedFailed } = writeRequestedArtifacts(forge, res, summary, {
+        prevReport,
         outDir: outDirFlag || process.cwd(),
         hasOutDir: Boolean(outDirFlag),
         slug,
@@ -1305,7 +1301,7 @@ if (cmd === 'lib') {
       if (filesWritten.length) summary.filesWritten = filesWritten;
       if (artifactNotes.length) summary.artifactNotes = artifactNotes;
       console.log(JSON.stringify(summary, null, 2));
-      process.exit(!printBedFailed && res.ok && (!res.review || res.review.readyToShip) ? 0 : 1);
+      process.exit(!printBedFailed && res.ok && (!res.review || res.review.readyToShip || (!goalsObj && !args.includes('--require-ready'))) ? 0 : 1);
     }
 
     usageFail(

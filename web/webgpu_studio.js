@@ -590,6 +590,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     activeTab: 'analysis',
     params: {},
     lastMetaDefaults: null,
+    reviewGoals: null,
     lastMetaSlidersJson: '',
     clipPct: 68,
     feaExag: 18,
@@ -745,9 +746,10 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
 
   function serializeStudioReport(r) {
     if (!r) return null;
-    if (typeof r.toJSON === 'function') return r.toJSON();
+    if (typeof r.toJSON === 'function') return { ...r.toJSON(), review: r.review };
     return {
       ok: r.ok,
+      review: r.review,
       domain: r.domain,
       title: r.title,
       metrics: r.metrics,
@@ -832,9 +834,11 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const warnHtml = (r.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join('');
       const hintHtml = (r.hints || []).map((h) => `<div class="hint-box"><b>Hint:</b> ${esc(h)}</div>`).join('');
       const nInter = Array.isArray(r.interferences) ? r.interferences.length : 0;
-      const pillCls = !r.ok ? 'bad' : (nInter > 0 ? 'warn' : 'ok');
+      const needsChanges = r.review?.readyToShip === false;
+      const pillCls = !r.ok ? 'bad' : (needsChanges || nInter > 0 ? 'warn' : 'ok');
       const pillLabel = !r.ok
         ? (r.fea && !r.fea.ok ? `✕ FEA ${r.fea.status}` : '⚠ CHECK WARNINGS')
+        : needsChanges ? '⚠ NEEDS CHANGES'
         : (nInter > 0 ? `⚠ PASS · ${nInter} OVERLAP${nInter === 1 ? '' : 'S'}` : '✓ PASS · WATERTIGHT');
       body.innerHTML = `<div class="pill-status ${pillCls}">${esc(pillLabel)}</div>${mRows}${balHtml}${envHtml}${jointHtml}${dfmHtml}${interHtml}${diagHtml}${warnHtml}${hintHtml}`;
     } else if (state.activeTab === 'cutlist') {
@@ -947,6 +951,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
         throw new Error('Codemode script did not return a build report object.');
       }
 
+      if (state.reviewGoals || !res.review) res.review = forge.buildReview(res, state.reviewGoals);
       if (!parsedMeta?.title && res.title) {
         document.getElementById('hudTitle').textContent = res.title;
       }
@@ -985,6 +990,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     if (!rec) return { ok: false, error: `Unknown recipe "${id}"` };
     state.activeRecipe = id;
     state.params = { ...rec.meta.defaults };
+    state.reviewGoals = null;
     state.lastMetaDefaults = { ...rec.meta.defaults };
     state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
     state.activeMode = overrideMode || rec.meta.defaultMode || 'pbr';
@@ -1077,6 +1083,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
     if (!rec) return;
     document.getElementById('codeBox').value = rec.source;
     state.params = { ...rec.meta.defaults };
+    state.reviewGoals = null;
     state.lastMetaDefaults = { ...rec.meta.defaults };
     state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
     renderSliders(rec.meta);
@@ -1106,6 +1113,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
   const api = {
     selectRecipe,
     async setCode(source, opts = {}) {
+      state.reviewGoals = opts.goals ?? null;
       document.getElementById('codeBox').value = String(source ?? '');
       if (opts.resetMeta !== false) {
         state.lastMetaDefaults = null;
@@ -1160,14 +1168,14 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       const curSpec = state.res?.spec;
       if (!curSpec) return { ok: false, error: 'Active build was not created from a declarative spec.' };
       const next = forge.patchSpec(curSpec, patch || {});
-      return await api.design(next, opts);
+      return await api.design(next, { goals: state.reviewGoals, ...opts });
     },
     async optimizeDesign(specOrNull, goalSpec = {}, opts = {}) {
       const target = specOrNull || state.res?.spec;
       if (!target) return { ok: false, error: 'Provide a declarative spec or run design() first.' };
       const opt = await forge.optimize(target, goalSpec);
       if (opt.bestSpec) {
-        const res = await api.design(opt.bestSpec, opts);
+        const res = await api.design(opt.bestSpec, { goals: goalSpec.goals ?? goalSpec.constraints, ...opts });
         return { ...res, optimization: { ok: opt.ok, metAllConstraints: opt.metAllConstraints, iterations: opt.iterations, elapsedMs: opt.elapsedMs, score: opt.score, explanation: opt.explanation, constraintChecks: opt.constraintChecks, bestSpec: opt.bestSpec, diffFromStart: opt.diffFromStart } };
       }
       return { ok: opt.ok, error: null, optimization: opt };
@@ -1214,6 +1222,7 @@ export async function mountStudio({ forge, recipes, wasmInfo }) {
       if (!rec) return { ok: false, error: `No preset source for "${state.activeRecipe}"` };
       document.getElementById('codeBox').value = rec.source;
       state.params = { ...rec.meta.defaults };
+      state.reviewGoals = null;
       state.lastMetaDefaults = { ...rec.meta.defaults };
       state.lastMetaSlidersJson = JSON.stringify(rec.meta.sliders || []);
       renderSliders(rec.meta);

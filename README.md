@@ -151,6 +151,19 @@ Packed single-file All-in-WebGPU Studio (`docs/index.html`, embedding all three 
 
 ## Agent-Native Platform (v0.17.0)
 
+### Reviewing a candidate and its export
+
+Agents can invent parts, run quick previews and save diagnostic packets throughout the loop. Use `review.readyToShip` for acceptance. A successful build or file write can still have unmet goals.
+
+- Inspect `review.goalChecks[].outcome`. A missing measurement includes a repair hint. A single part satisfies pairwise clearance by construction. Live assemblies check `zeroInterference` on demand even when the preview skipped checks.
+- Pass `checkDraft: true` on an assembly to request mold analysis alongside print overhangs. Omit draft goals when they are irrelevant.
+- Call `check_interference({ buildId, tolMm: 0.01 })` to check the base, endpoints and all configured sweep samples at the same tolerance. Discrete samples cannot establish continuous clearance.
+- Check the review returned by `export_artifacts`. Packing or changing infill can change the result. To suppress writes on a failed review, use `requireReady: true` or CLI `--require-ready`.
+
+```sh
+node bin/blood-forge.mjs design --spec part.json --goals '{"maxFilamentG":100}' --infill 100 --packet --require-ready --out-dir ./out
+```
+
 ### Iterating on a design
 
 - A native Node module can use the same component template as the MCP library. Import `{ defineComponent, Frame3D, Port }` from `'blood-forge/component'` or `'blood-forge'`.
@@ -330,7 +343,7 @@ blood lint crates/blood_render
 npm run blueprints
 npm run pack
 
-# Run all 35 Node suites, including the WASM budget and local MCP diagnostics checks
+# Run all 36 Node suites, including the WASM budget and local MCP diagnostics checks
 npm test
 
 # Real Dawn WebGPU headless verification (Playwright + Pillow)

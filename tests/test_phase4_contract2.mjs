@@ -586,7 +586,14 @@ export async function build(forge) {
         assert.equal(check.strokeViolations[0].kind, span < 166 ? 'bottom_out' : 'over_stroke');
         assert.equal(check.strokeViolationCount, 1 + (check.poses?.hold.strokeViolations?.length ?? 0));
       }
-      if (spec.poses) assert.ok(check.poses.hold);
+      if (spec.poses) {
+        const replay = await client.request('tools/call', { name: 'check_interference', arguments: { buildId, tolMm: 0.01 } });
+        const tight = JSON.parse(replay.content[0].text);
+        assert.equal(tight.ok, false);
+        assert.equal(tight.interferenceCount, 0);
+        assert.equal(tight.strokeViolationCount, check.strokeViolationCount);
+        assert.deepEqual(tight.poses.hold.strokeViolations, check.poses.hold.strokeViolations);
+      }
     }
 
     // 5c. build_component -> export_artifacts({ glb: true, sceneManifest: true })

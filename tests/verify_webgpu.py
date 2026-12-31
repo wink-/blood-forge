@@ -297,6 +297,19 @@ export async function build(forge, params = {}) {
     assert all(v05_res.values()), f"Studio v0.5 declarative API failed: {v05_res}"
     print("  v0.5 design / patchDesign / optimizeDesign / ejectCodemode / Shop Markdown / RPC verified!")
 
+    review_res = await page.evaluate("""async () => {
+        const api = window.__BLOOD_FORGE_API__;
+        const spec = { kind: 'assembly', domain: '3d_print',
+            parts: [{ name: 'cube', shape: 'box', sx: 60, sy: 60, sz: 60 }] };
+        const draft = await api.design(spec, { goals: { zeroUndercuts: true } });
+        const patched = await api.patchDesign({ title: 'Still a print' });
+        const failed = api.getShopMarkdown().includes('NEEDS CHANGES');
+        const clear = await api.design(spec, { goals: { zeroInterference: true } });
+        return [draft.report.review.status, patched.report.review.status, failed, clear.report.review.status];
+    }""")
+    assert review_res == ["NEEDS_CHANGES", "NEEDS_CHANGES", True, "READY"], review_res
+    print("  Studio verification evidence and patch inheritance verified!")
+
     # Test v0.6.1 blood_render.wasm: version === 101, dropped WASM views after GPU upload, fast section/part PNG, and DEFLATE .3MF
     v06_res = await page.evaluate("""async () => {
         const versions = window.__BLOOD_FORGE_API__.getVersions();
