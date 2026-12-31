@@ -1,5 +1,5 @@
 {
-  "version": "0.17.2",
+  "version": "0.17.3",
   "unitsNote": "Lengths: mm or \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses: kg or \"3000 lb\". Forces: N or \"400 lbf\". Angles: deg or \"0.2 rad\".",
   "conventions": {
     "axes": "Right-handed Y-up (+Y) in specs/reports/GLB/poses; STL/3MF auto-convert to Z-up.",
