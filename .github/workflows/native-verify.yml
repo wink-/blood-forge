@@ -1,0 +1,37 @@
+name: Native Blood verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Blood toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl --fail --silent --show-error --location --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $RUNNER_TEMP/blood.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Check and test native packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          clang --version
+          export BLOOD_CC="$(command -v clang)"
+          blood check forge_units forge_wood forge_native
+          blood test forge_units forge_wood --engine native
+      - name: Build and exercise native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLOOD_CC="$(command -v clang)"
+          blood build forge_native.main --release -o "$RUNNER_TEMP/blood-forge-native"
+          python3 tests/test_native_cli.py "$RUNNER_TEMP/blood-forge-native"

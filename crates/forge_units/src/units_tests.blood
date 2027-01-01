@@ -1,0 +1,72 @@
+namespace forge_units
+
+priv fn expect_mm(text: str, default_unit: LengthUnit, expected: f64) {
+    let .Some(mm) = parse_length(text, default_unit) else {
+        assert false
+        return
+    }
+    assert std.f64.abs(mm - expected) < 1e-10
+}
+
+priv fn expect_display(mm: f64, expected: str) {
+    let .Some(display) = format_inches_64(mm) else {
+        assert false
+        return
+    }
+    assert display == expected
+}
+
+test "shop fractions preserve exact geometry" {
+    expect_mm("10 17/64 in", .Millimeters, 10.265625 * 25.4)
+    expect_mm("10-17/64", .Inches, 10.265625 * 25.4)
+    expect_mm("23/32\"", .Millimeters, 0.71875 * 25.4)
+    expect_mm("22 9/16", .Inches, 22.5625 * 25.4)
+    expect_mm("1/64 in", .Millimeters, 0.015625 * 25.4)
+    expect_mm("3 / 32 inches", .Millimeters, 0.09375 * 25.4)
+    expect_mm("10.27 in", .Millimeters, 10.27 * 25.4)
+    expect_mm("0.001 mm", .Inches, 0.001)
+}
+
+test "metric defaults and compound feet" {
+    expect_mm("1524", .Millimeters, 1524.0)
+    expect_mm(" 2.5 CM ", .Inches, 25.0)
+    expect_mm("1.524 m", .Inches, 1524.0)
+    expect_mm("18 mm", .Inches, 18.0)
+    expect_mm("1", .Inches, 25.4)
+    expect_mm(".5 in", .Millimeters, 12.7)
+    expect_mm("5' 6-3/8\"", .Millimeters, 66.375 * 25.4)
+    expect_mm("5 ft 6 1/2 in", .Millimeters, 66.5 * 25.4)
+    expect_mm("5ft", .Inches, 1524.0)
+    expect_mm("2.5 feet", .Millimeters, 762.0)
+    expect_mm("5'6.5\"", .Millimeters, 66.5 * 25.4)
+    expect_mm("5 ft - 6 in", .Inches, 66.0 * 25.4)
+}
+
+test "signed dimensions and common unicode shop marks" {
+    expect_mm("-0 1/2 in", .Millimeters, -12.7)
+    expect_mm("-0' 6\"", .Inches, -152.4)
+    expect_mm("-3/8", .Inches, -9.525)
+    expect_mm("+3.5 in", .Millimeters, 88.9)
+    expect_mm("1¼″", .Millimeters, 31.75)
+    expect_mm("⅜ in", .Millimeters, 9.525)
+    expect_mm("5′ 6½″", .Millimeters, 66.5 * 25.4)
+    expect_mm("10–17/64 in", .Millimeters, 10.265625 * 25.4)
+}
+
+test "reject malformed or unknown lengths" {
+    let bad: [str; 20] = ["", "  ", "1/0", "10 17/0 in", "1/0.5 in", "1/2/3", "1 2", "3 4/5/6", "abc", "2 yards", "NaN", "Infinity", "--2", "1 in 2 mm", "6 ft 2 cm", "1.2.3", "1.2/3", "3/", "1e9 mm", "\""]
+    for input in bad { assert parse_length(input, .Millimeters) is .None }
+}
+
+test "fraction display reduces and rounds without modifying physical length" {
+    expect_display(inches_to_mm(10.265625), "10-17/64\"")
+    expect_display(inches_to_mm(0.71875), "23/32\"")
+    expect_display(inches_to_mm(22.5625), "22-9/16\"")
+    expect_display(inches_to_mm(0.25), "1/4\"")
+    expect_display(inches_to_mm(1.999), "2\"")
+    expect_display(inches_to_mm(-1.125), "-1-1/8\"")
+    expect_display(inches_to_mm(0.001), "0\"")
+    expect_display(inches_to_mm(10.27), "10-17/64\"")
+    assert std.f64.abs(mm_to_inches(inches_to_mm(10.27)) - 10.27) < 1e-12
+    assert format_inches_64(1e200) is .None
+}

@@ -8,6 +8,10 @@
 
 `blood-forge` packs physical-world 3D CAD, structural FEA, DFM, 2.5D slicing, CNC nesting/DXF, constraint optimization, and 2× SSAA blueprint/3MF rendering into three zero-import Blood `v0.0.30` `wasm32` kernels (**`217.2 KB`** gzip-9 combined, `0` imports, `69` exports = `66` functions + `3` linear memories). Paired with a zero-dependency TypeScript/ESM SDK, it runs identically in Node 20+, browsers (WebGPU), Cloud Run, and Cloudflare Workers.
 
+### Native Blood migration (experimental)
+
+The first [headless native slice](docs/native.md) provides exact-fraction length parsing and expanded woodworking layout checks as a compiled Blood CLI, without Node, WASM, GPU or browser at runtime. The existing full-featured WASM/SDK/MCP workflow remains available while native coverage grows.
+
 ### Choose How You Want to Start
 
 | Who / Goal | Where to Go | What You Get |

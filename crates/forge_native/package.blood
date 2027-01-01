@@ -1,0 +1,10 @@
+Package {
+    name: "forge_native"
+    src: "src"
+    entry: "forge_native.main"
+    deps: [
+        Dep { name: "forge_units", source: .Path { path: "../forge_units" } },
+        Dep { name: "forge_wood", source: .Path { path: "../forge_wood" } },
+    ]
+    caps: [.Env, .Stdio, .Process]
+}

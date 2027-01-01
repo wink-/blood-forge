@@ -1,0 +1,184 @@
+// Reference fixture: wink-/cad-workshop@ea6e246b examples/wood/slatted-panel.json.
+// Expanded here by hand into the mm-only API, with stable repeated IDs.
+namespace forge_wood
+
+priv fn board(id: str, at: [f64; 3], size: [f64; 3]) -> Board {
+    Board { id: id.clone(), at_mm: at, size_mm: size }
+}
+
+priv fn slatted_panel(rail_y: f64) -> Vec<Board> {
+    [
+        board("face-01", [0.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("face-02", [144.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("face-03", [288.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("face-04", [432.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("face-05", [576.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("face-06", [720.0, 0.0, 0.0], [80.0, 20.0, 500.0]),
+        board("back-01", [0.0, rail_y, 30.0], [800.0, 35.0, 55.0]),
+        board("back-02", [0.0, rail_y, 415.0], [800.0, 35.0, 55.0]),
+    ].to_vec()
+}
+
+test "slatted panel has 12 shared faces, 8 pieces and one group" {
+    let boards = slatted_panel(20.0)
+    let r = review(boards)
+    assert r.ok && r.input_ok
+    assert r.bounds_size_mm[0] == 800.0
+    assert r.bounds_size_mm[1] == 55.0
+    assert r.bounds_size_mm[2] == 500.0
+    assert r.contacts.len() == 12
+    assert r.overlaps.len() == 0
+    assert r.groups.len() == 1
+    assert r.groups[0].len() == 8
+    assert r.diagnostics.len() == 0
+    assert r.nearest_gap is .None
+    for c in r.contacts { assert c.area_mm2 == 4400.0 }
+}
+
+test "offset both rails five mm yields eight disconnected groups" {
+    let boards = slatted_panel(25.0)
+    let r = review(boards)
+    assert !r.ok && r.input_ok
+    assert r.bounds_size_mm[1] == 60.0
+    assert r.contacts.len() == 0
+    assert r.overlaps.len() == 0
+    assert r.groups.len() == 8
+    assert r.diagnostics.len() == 7
+    let .Some(gap) = r.nearest_gap else {
+        assert false
+        return
+    }
+    assert gap.first == "face-01" && gap.second == "back-01"
+    assert gap.axis == 1 && gap.width_mm == 5.0
+    assert r.diagnostics[0].code == "disconnected_group"
+    assert r.diagnostics[0].target == "face-02"
+    assert r.diagnostics[0].related == "face-01"
+    assert r.groups[7][0] == "back-02"
+}
+
+test "edge and point touches are not face connections" {
+    let a = board("a", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0])
+    let b = board("edge", [10.0, 10.0, 0.0], [10.0, 10.0, 10.0])
+    let c = board("point", [-10.0, -10.0, 10.0], [10.0, 10.0, 10.0])
+    let r = review([a, b, c])
+    assert !r.ok && r.input_ok
+    assert r.contacts.len() == 0
+    assert r.overlaps.len() == 0
+    assert r.groups.len() == 3
+    assert r.bounds_min_mm[0] == -10.0
+}
+
+test "board overlap yields named diagnostic rather than contact" {
+    let boards = [
+        board("a", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        board("overlap", [9.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+    ]
+    let r = review(boards)
+    assert !r.ok && r.input_ok
+    assert r.contacts.len() == 0
+    assert r.overlaps.len() == 1
+    assert r.overlaps[0].first == "a"
+    assert r.overlaps[0].second == "overlap"
+    assert r.diagnostics[0].code == "board_overlap"
+    assert r.diagnostics[0].target == "a"
+    assert r.diagnostics[0].related == "overlap"
+}
+
+test "24 inch shelf with measured 23/32 inch sides has 573.0875 mm opening" {
+    let side_mm = 23.0 / 32.0 * 25.4
+    let external_mm = 24.0 * 25.4
+    let opening_mm = external_mm - 2.0 * side_mm
+    let boards = [
+        board("left", [0.0, 0.0, 0.0], [side_mm, 304.8, 304.8]),
+        board("right", [external_mm - side_mm, 0.0, 0.0], [side_mm, 304.8, 304.8]),
+        board("shelf", [side_mm, 0.0, 101.6], [opening_mm, 304.8, side_mm]),
+    ]
+    let r = review(boards)
+    assert r.ok
+    assert r.contacts.len() == 2
+    assert r.groups.len() == 1
+    assert std.f64.abs(r.bounds_size_mm[0] - 609.6) < 1e-9
+    let width = clear_width(boards, "left", "right", 0, 573.0875)
+    assert width.valid && width.ok
+    assert std.f64.abs(width.width_mm - 573.0875) < 1e-9
+    let too_wide = clear_width(boards, "left", "right", 0, 574.0)
+    assert too_wide.valid && !too_wide.ok
+}
+
+test "touching versus overlap versus two millimetre clearance" {
+    let fixed = board("fixed", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0])
+    let touch = [fixed.clone(), board("mate", [10.0, 0.0, 0.0], [10.0, 10.0, 10.0])]
+    let collide = [fixed.clone(), board("mate", [9.0, 0.0, 0.0], [10.0, 10.0, 10.0])]
+    let gap = [fixed.clone(), board("mate", [12.0, 0.0, 0.0], [10.0, 10.0, 10.0])]
+    let touching = clear_width(touch, "fixed", "mate", 0, 2.0)
+    let overlapping = clear_width(collide, "fixed", "mate", 0, 2.0)
+    let clearance = clear_width(gap, "fixed", "mate", 0, 2.0)
+    assert touching.valid && !touching.ok && touching.width_mm == 0.0
+    assert overlapping.valid && !overlapping.ok && overlapping.width_mm == -1.0
+    assert clearance.valid && clearance.ok && clearance.width_mm == 2.0
+    assert review(touch).contacts.len() == 1
+    assert review(collide).overlaps.len() == 1
+    assert review(gap).contacts.len() == 0
+}
+
+test "validation fails closed for invalid geometry and stable IDs" {
+    let duplicate = [
+        board("same", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        board("same", [10.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+    ]
+    let r = review(duplicate)
+    assert !r.ok && !r.input_ok
+    assert r.diagnostics[0].code == "duplicate_board_id"
+    assert r.contacts.len() == 0 && r.groups.len() == 0
+    let zero = review([board("zero", [0.0, 0.0, 0.0], [10.0, 0.0, 10.0])])
+    assert !zero.input_ok && zero.diagnostics[0].target == "zero"
+    let negative = review([board("negative", [0.0, 0.0, 0.0], [10.0, -1.0, 10.0])])
+    assert !negative.input_ok
+    let nonfinite = review([board("nonfinite", [std.f64.INFINITY, 0.0, 0.0], [10.0, 10.0, 10.0])])
+    assert !nonfinite.input_ok
+    let empty_id = review([board("", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0])])
+    assert !empty_id.input_ok
+    let none: [Board; 0] = []
+    assert !review(none).input_ok
+}
+
+test "clearance rejects invalid request and missing IDs" {
+    let boards = [
+        board("a", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        board("b", [12.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+    ]
+    assert !clear_width(boards, "a", "b", 3, 2.0).valid
+    assert !clear_width(boards, "a", "b", 0, 0.0).valid
+    assert !clear_width(boards, "a", "b", 0, std.f64.INFINITY).valid
+    assert !clear_width(boards, "a", "a", 0, 2.0).valid
+    let missing = clear_width(boards, "a", "missing", 0, 2.0)
+    assert !missing.valid && !missing.ok
+    assert missing.diagnostic == "unknown_board_id"
+}
+
+test "loss of representability is rejected before reporting" {
+    let r = review([board("large-origin", [1e300, 0.0, 0.0], [10.0, 10.0, 10.0])])
+    assert !r.input_ok
+}
+
+test "40 mm cubes parity: face, overlap, 2 mm gap, edge and point" {
+    let a = board("a", [0.0, 0.0, 0.0], [40.0, 40.0, 40.0])
+    let face = [a.clone(), board("b", [0.0, 40.0, 0.0], [40.0, 40.0, 40.0])]
+    let overlap = [a.clone(), board("b", [0.0, 39.0, 0.0], [40.0, 40.0, 40.0])]
+    let gap = [a.clone(), board("b", [0.0, 42.0, 0.0], [40.0, 40.0, 40.0])]
+    let edge = [a.clone(), board("b", [40.0, 40.0, 0.0], [40.0, 40.0, 40.0])]
+    let point = [a.clone(), board("b", [40.0, 40.0, 40.0], [40.0, 40.0, 40.0])]
+    let contact_r = review(face)
+    assert contact_r.ok && contact_r.contacts.len() == 1
+    assert contact_r.contacts[0].area_mm2 == 1600.0
+    let overlap_r = review(overlap)
+    assert !overlap_r.ok && overlap_r.overlaps.len() == 1 && overlap_r.contacts.len() == 0
+    let gap_r = review(gap)
+    assert !gap_r.ok && gap_r.groups.len() == 2 && gap_r.contacts.len() == 0
+    let edge_r = review(edge)
+    assert !edge_r.ok && edge_r.groups.len() == 2 && edge_r.contacts.len() == 0
+    let point_r = review(point)
+    assert !point_r.ok && point_r.groups.len() == 2 && point_r.contacts.len() == 0
+    assert clear_width(gap, "a", "b", 1, 2.0).ok
+    assert !clear_width(face, "a", "b", 1, 2.0).ok
+}
