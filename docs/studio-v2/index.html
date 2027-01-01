@@ -23276,7 +23276,7 @@ function _bdBuildAssembly(forge, raw) {
   if (resolvedStability && typeof asm.withStability === 'function') {
     const st = resolvedStability;
     const stSpec = {};
-    if (_bdIsPlainObj(st.partMassKg)) stSpec.partMassKg = st.partMassKg;
+    if (st.partMassKg !== undefined) stSpec.partMassKg = st.partMassKg;
     if (Array.isArray(st.loads)) {
       stSpec.loads = st.loads.map((ld, idx) => ({
         name: ld.name || ld.label || `load_${idx + 1}`,
@@ -27043,6 +27043,15 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         });
       }
 
+      let stabPartMassMap = null;
+      const stabMatchedParts = new Set();
+      if (stabSpec && stabSpec.partMassKg !== undefined) {
+        if (!stabSpec.partMassKg || typeof stabSpec.partMassKg !== 'object' || Array.isArray(stabSpec.partMassKg)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'stability.partMassKg must be an object mapping part names to non-negative masses.', { target: 'stability.partMassKg' });
+        }
+        stabPartMassMap = stabSpec.partMassKg;
+      }
+
       for (const e of activeEntries) {
         const s = e.solid;
         const rep = s.validate();
@@ -27219,10 +27228,11 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
             // A measured or sliced mass replaces the solid-volume estimate for stability only.
             let cgPartMass = partMassKg;
-            if (stabSpec?.partMassKg && Object.hasOwn(stabSpec.partMassKg, s.name)) {
-              cgPartMass = parseMassKg(stabSpec.partMassKg[s.name], NaN);
+            if (stabPartMassMap && Object.hasOwn(stabPartMassMap, s.name)) {
+              stabMatchedParts.add(s.name);
+              cgPartMass = parseMassKg(stabPartMassMap[s.name], NaN);
               if (!Number.isFinite(cgPartMass) || cgPartMass < 0) {
-                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`);
+                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`, { target: s.name });
               }
             }
             if (cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
@@ -27231,6 +27241,22 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
               cgSumMy += cgPartMass * rep.centerOfMass[1];
               cgSumMz += cgPartMass * rep.centerOfMass[2];
             }
+          }
+        }
+      }
+
+      if (stabPartMassMap) {
+        const availStabilityParts = activeEntries
+          .filter((e) => e.exportable && e.role !== 'keepout')
+          .map((e) => e.solid?.name)
+          .filter(Boolean);
+        for (const key of Object.keys(stabPartMassMap)) {
+          if (!stabMatchedParts.has(key)) {
+            throw new ForgeError(
+              'INPUT_UNKNOWN_PART',
+              `stability.partMassKg references unknown or non-exportable part "${key}". Available parts: ${availStabilityParts.length ? availStabilityParts.join(', ') : '(none)'}.`,
+              { target: key, validOptions: availStabilityParts },
+            );
           }
         }
       }
@@ -37507,7 +37533,7 @@ async function build(forge, rawParams = {}) {
   // Top horizontal guide bridge linking upright to side sleeves (rear face Z = -26..-10)
   const bridge = Solid.box(frameW * 0.62, 16.0, 16.0, true)
     .translate(0, 108.0, uprightZ);
-  // Two guide-rod sleeves connected to bridge via short rear webs (clean of collars at Y=15.875..23.0)
+  // Two guide-rod sleeves connected to bridge via short rear webs (collars sit atop the sleeves at Y=116..123.14 and travel with the rods)
   const sleeveH = 82.0;
   const sleeveY0 = 34.0;
   const sleeveOD = 16.0;
@@ -40124,6 +40150,7 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
       const curVals = currentActionValues(actions);
       const scenes = r.tryIt?.scenes || [];
       const readouts = typeof r.tryIt?.getReadouts === 'function' ? r.tryIt.getReadouts(curVals) : [];
+      const renderReadoutItems = (list) => list.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b data-try-readout>${_sv2_esc(ro.value)}</b></div>`).join('');
       const notes = Array.isArray(r.tryIt?.notes) ? r.tryIt.notes : [];
       const inputChecks = Array.isArray(bp?.inputChecks) ? bp.inputChecks : [];
       sideEl.innerHTML = `
@@ -40155,8 +40182,8 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
         ${readouts.length ? `
           <div class="sv2-card" style="padding:10px">
             <h3 style="margin:0 0 6px;font-size:12px">Live Readouts</h3>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
-              ${readouts.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b data-try-readout>${_sv2_esc(ro.value)}</b></div>`).join('')}
+            <div data-try-readouts style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
+              ${renderReadoutItems(readouts)}
             </div>
           </div>
         ` : ''}
@@ -40192,9 +40219,8 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
           if (lbl && act) lbl.textContent = typeof act.formatValue === 'function' ? act.formatValue(val) : `${Math.round(val * 100)}%`;
           // Keep the active range input mounted for keyboard focus and continuous dragging.
           const updated = r.tryIt?.getReadouts?.(currentActionValues(actions)) || [];
-          sideEl.querySelectorAll('[data-try-readout]').forEach((el, i) => {
-            el.textContent = updated[i]?.value ?? '';
-          });
+          const readoutGrid = sideEl.querySelector('[data-try-readouts]');
+          if (readoutGrid) readoutGrid.innerHTML = renderReadoutItems(updated);
           renderActionButtons();
           renderFrameNow(performance.now());
         };
@@ -41464,7 +41490,7 @@ async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, wasmInfo
       _sv2_toast(`Downloaded ${slug}.stl`);
     } else if (kind === '3mf') {
       const opts = { title: activeRecipe.meta.title };
-      const bytes = r.printBed?.to3MF?.(opts) ?? forge.export3MF(r.exportParts, opts);
+      const bytes = r.printBed?.to3MF?.(opts) ?? r.to3MF?.(opts) ?? forge.export3MF(r.exportParts, opts);
       _sv2_download(bytes, `${slug}.3mf`, 'model/3mf');
       _sv2_toast(`Downloaded ${slug}.3mf`);
     } else if (kind === 'glb') {

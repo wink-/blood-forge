@@ -5469,7 +5469,7 @@ function _bdBuildAssembly(forge, raw) {
   if (resolvedStability && typeof asm.withStability === 'function') {
     const st = resolvedStability;
     const stSpec = {};
-    if (_bdIsPlainObj(st.partMassKg)) stSpec.partMassKg = st.partMassKg;
+    if (st.partMassKg !== undefined) stSpec.partMassKg = st.partMassKg;
     if (Array.isArray(st.loads)) {
       stSpec.loads = st.loads.map((ld, idx) => ({
         name: ld.name || ld.label || `load_${idx + 1}`,

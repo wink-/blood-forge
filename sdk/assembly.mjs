@@ -1280,6 +1280,15 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         });
       }
 
+      let stabPartMassMap = null;
+      const stabMatchedParts = new Set();
+      if (stabSpec && stabSpec.partMassKg !== undefined) {
+        if (!stabSpec.partMassKg || typeof stabSpec.partMassKg !== 'object' || Array.isArray(stabSpec.partMassKg)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', 'stability.partMassKg must be an object mapping part names to non-negative masses.', { target: 'stability.partMassKg' });
+        }
+        stabPartMassMap = stabSpec.partMassKg;
+      }
+
       for (const e of activeEntries) {
         const s = e.solid;
         const rep = s.validate();
@@ -1456,10 +1465,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             }
             // A measured or sliced mass replaces the solid-volume estimate for stability only.
             let cgPartMass = partMassKg;
-            if (stabSpec?.partMassKg && Object.hasOwn(stabSpec.partMassKg, s.name)) {
-              cgPartMass = parseMassKg(stabSpec.partMassKg[s.name], NaN);
+            if (stabPartMassMap && Object.hasOwn(stabPartMassMap, s.name)) {
+              stabMatchedParts.add(s.name);
+              cgPartMass = parseMassKg(stabPartMassMap[s.name], NaN);
               if (!Number.isFinite(cgPartMass) || cgPartMass < 0) {
-                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`);
+                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`, { target: s.name });
               }
             }
             if (cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
@@ -1468,6 +1478,22 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               cgSumMy += cgPartMass * rep.centerOfMass[1];
               cgSumMz += cgPartMass * rep.centerOfMass[2];
             }
+          }
+        }
+      }
+
+      if (stabPartMassMap) {
+        const availStabilityParts = activeEntries
+          .filter((e) => e.exportable && e.role !== 'keepout')
+          .map((e) => e.solid?.name)
+          .filter(Boolean);
+        for (const key of Object.keys(stabPartMassMap)) {
+          if (!stabMatchedParts.has(key)) {
+            throw new ForgeError(
+              'INPUT_UNKNOWN_PART',
+              `stability.partMassKg references unknown or non-exportable part "${key}". Available parts: ${availStabilityParts.length ? availStabilityParts.join(', ') : '(none)'}.`,
+              { target: key, validOptions: availStabilityParts },
+            );
           }
         }
       }

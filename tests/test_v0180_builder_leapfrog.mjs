@@ -215,6 +215,18 @@ try {
     stability: { ...coupledSpec.stability, partMassKg: { base: '600 g', pinion: 0.02, rack: 0.01 } },
   });
   assert.equal(weighed.stability.totalMassKg, 1.03, 'Measured masses replace estimates and external loads add once');
+  assert.throws(
+    () => forge.design({ ...coupledSpec, stability: { ...coupledSpec.stability, partMassKg: { bogus_part: 0.5 } } }),
+    { code: 'INPUT_UNKNOWN_PART' },
+    'Unknown partMassKg key must fail closed',
+  );
+  for (const badMassMap of [{ base: -0.1 }, [0.5], null]) {
+    assert.throws(
+      () => forge.design({ ...coupledSpec, stability: { ...coupledSpec.stability, partMassKg: badMassMap } }),
+      { code: 'INPUT_INVALID_PARAM' },
+      `Invalid partMassKg ${JSON.stringify(badMassMap)} must fail closed`,
+    );
+  }
   assert.ok(rc.diagnostics.some((d) => d.code === 'BALANCE_LOW_SLIDING_SF'), 'High sliding force must trigger BALANCE_LOW_SLIDING_SF');
   assert.ok(rc.diagnostics.some((d) => d.code === 'POSE_LOW_HOLD_MARGIN'), 'Low hold torque must trigger POSE_LOW_HOLD_MARGIN');
   assert.ok(rc.diagnostics.some((d) => d.code === 'DFM_PINCH_HAZARD'), 'Gear+rack must emit DFM_PINCH_HAZARD');

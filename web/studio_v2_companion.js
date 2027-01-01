@@ -2182,6 +2182,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       const curVals = currentActionValues(actions);
       const scenes = r.tryIt?.scenes || [];
       const readouts = typeof r.tryIt?.getReadouts === 'function' ? r.tryIt.getReadouts(curVals) : [];
+      const renderReadoutItems = (list) => list.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b data-try-readout>${_sv2_esc(ro.value)}</b></div>`).join('');
       const notes = Array.isArray(r.tryIt?.notes) ? r.tryIt.notes : [];
       const inputChecks = Array.isArray(bp?.inputChecks) ? bp.inputChecks : [];
       sideEl.innerHTML = `
@@ -2213,8 +2214,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         ${readouts.length ? `
           <div class="sv2-card" style="padding:10px">
             <h3 style="margin:0 0 6px;font-size:12px">Live Readouts</h3>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
-              ${readouts.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b data-try-readout>${_sv2_esc(ro.value)}</b></div>`).join('')}
+            <div data-try-readouts style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
+              ${renderReadoutItems(readouts)}
             </div>
           </div>
         ` : ''}
@@ -2250,9 +2251,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           if (lbl && act) lbl.textContent = typeof act.formatValue === 'function' ? act.formatValue(val) : `${Math.round(val * 100)}%`;
           // Keep the active range input mounted for keyboard focus and continuous dragging.
           const updated = r.tryIt?.getReadouts?.(currentActionValues(actions)) || [];
-          sideEl.querySelectorAll('[data-try-readout]').forEach((el, i) => {
-            el.textContent = updated[i]?.value ?? '';
-          });
+          const readoutGrid = sideEl.querySelector('[data-try-readouts]');
+          if (readoutGrid) readoutGrid.innerHTML = renderReadoutItems(updated);
           renderActionButtons();
           renderFrameNow(performance.now());
         };
@@ -3522,7 +3522,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       _sv2_toast(`Downloaded ${slug}.stl`);
     } else if (kind === '3mf') {
       const opts = { title: activeRecipe.meta.title };
-      const bytes = r.printBed?.to3MF?.(opts) ?? forge.export3MF(r.exportParts, opts);
+      const bytes = r.printBed?.to3MF?.(opts) ?? r.to3MF?.(opts) ?? forge.export3MF(r.exportParts, opts);
       _sv2_download(bytes, `${slug}.3mf`, 'model/3mf');
       _sv2_toast(`Downloaded ${slug}.3mf`);
     } else if (kind === 'glb') {

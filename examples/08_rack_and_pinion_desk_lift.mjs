@@ -129,7 +129,7 @@ export async function build(forge, rawParams = {}) {
   // Top horizontal guide bridge linking upright to side sleeves (rear face Z = -26..-10)
   const bridge = Solid.box(frameW * 0.62, 16.0, 16.0, true)
     .translate(0, 108.0, uprightZ);
-  // Two guide-rod sleeves connected to bridge via short rear webs (clean of collars at Y=15.875..23.0)
+  // Two guide-rod sleeves connected to bridge via short rear webs (collars sit atop the sleeves at Y=116..123.14 and travel with the rods)
   const sleeveH = 82.0;
   const sleeveY0 = 34.0;
   const sleeveOD = 16.0;
