@@ -60,8 +60,10 @@ const sdkCode = [
   stripModule(read('sdk/cut_list.mjs')),
   stripModule(read('sdk/print_bed.mjs')),
   stripModule(read('sdk/blueprint.mjs')),
+  stripModule(read('sdk/build_plan.mjs')),
   stripModule(read('sdk/packet.mjs')),
   stripModule(read('sdk/codemode.mjs')),
+  stripModule(read('sdk/mechanisms.mjs')),
   stripModule(read('sdk/frame3d.mjs')),
   stripModule(read('sdk/component.mjs')),
   stripModule(read('sdk/components/gas_strut.mjs')),
@@ -70,6 +72,7 @@ const sdkCode = [
   stripModule(read('sdk/components/clevis_bracket.mjs')),
   stripModule(read('sdk/components/caster_wheel.mjs')),
   stripModule(read('sdk/components/nema_stepper.mjs')),
+  stripModule(read('sdk/components/standard_hardware.mjs')),
   stripModule(read('sdk/components/index.mjs')),
   stripModule(read('sdk/builders.mjs')),
   stripModule(read('sdk/optimize.mjs')),
@@ -77,12 +80,12 @@ const sdkCode = [
   stripModule(read('sdk/poly.mjs')),
   stripModule(read('sdk/stiff.mjs')),
   stripModule(read('sdk/forge.mjs')),
-  stripModule(read('sdk/build_plan.mjs')),
 ].join('\n\n');
 
 const dogRecipeCode = `(() => {\n${stripModule(read('examples/06_dog_feeding_station.mjs'), true)}\nreturn { meta, build, SPECIES_PRESETS };\n})()`;
 const benchRecipeCode = `(() => {\n${stripModule(read('examples/07_workshop_workbench.mjs'), true)}\nreturn { meta, build };\n})()`;
-const recipeCode = `const __BF_SV2_RECIPES__ = [\n${dogRecipeCode},\n${benchRecipeCode},\n];`;
+const liftRecipeCode = `(() => {\n${stripModule(read('examples/08_rack_and_pinion_desk_lift.mjs'), true)}\nreturn { meta, build };\n})()`;
+const recipeCode = `const __BF_SV2_RECIPES__ = [\n${dogRecipeCode},\n${benchRecipeCode},\n${liftRecipeCode},\n];`;
 const studioV2Code = stripModule(read('web/studio_v2_companion.js'));
 
 const html = `<!doctype html>
@@ -157,5 +160,5 @@ writeFileSync(OUT_PATH, html, 'utf8');
 if (ART_PATH && existsSync(dirname(ART_PATH))) {
   writeFileSync(ART_PATH, html, 'utf8');
 }
-console.log(`Packed Studio v2 (2 projects: Dog Feeder + Workbench): ${(html.length / 1024).toFixed(1)} KB total (WASM: ${totalGzKb} KB gz9, 0 imports, 0 node:)`);
+console.log(`Packed Studio v2 (3 projects: Dog Feeder + Workbench + Rack-and-Pinion Desk Lift): ${(html.length / 1024).toFixed(1)} KB total (WASM: ${totalGzKb} KB gz9, 0 imports, 0 node:)`);
 if (ART_PATH) console.log(`Artifact written: ${ART_PATH}`);

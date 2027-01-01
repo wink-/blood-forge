@@ -13,6 +13,7 @@ import { parseLengthMm, parseAngleDeg } from './units.mjs';
 import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
 import { defaultComponentRegistry, computeHardwareBomRollup, normalizeSourcing } from './component.mjs';
 import { ForgeError, createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
+import { computeShoppingList, normalizeAssemblyBuildPlan, renderPrintableShopPacketHtml } from './build_plan.mjs';
 
 const _asIdentityMat4 = Object.freeze([
   1, 0, 0, 0,
@@ -519,7 +520,12 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
   let posesSpec = null;
   let posesOpts = {};
   let stabSpec = null;
+  let holdSpec = null;
   let bomItems = opts.bom || [];
+  let consumablesSpec = Array.isArray(opts.consumables) ? opts.consumables.slice() : null;
+  let toolsSpec = opts.tools ?? null;
+  let inputsSpec = Array.isArray(opts.inputs) ? opts.inputs.slice() : null;
+  let buildPlanSpec = opts.buildPlan && typeof opts.buildPlan === 'object' ? opts.buildPlan : null;
   const assemblyPorts = new Map(); // name -> { port: Port, partName: string|null, localFrame: Frame3D|null }
   const mountedComponents = [];
   const unverifiedComponentWarnings = [];
@@ -538,11 +544,20 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const rawRole = entryOpts.role !== undefined ? entryOpts.role : solid.role;
       const role = (rawRole ? String(rawRole).trim().toLowerCase() : '') || 'part';
       const isKeepout = role === 'keepout';
+      const isBought = entryOpts.bought !== undefined
+        ? Boolean(entryOpts.bought)
+        : Boolean(solid.meta?.bought || solid.bought);
+      const designation = entryOpts.designation !== undefined
+        ? String(entryOpts.designation || '').trim()
+        : String(solid.meta?.designation || solid.designation || '').trim();
+      const colorName = entryOpts.colorName !== undefined
+        ? String(entryOpts.colorName || '').trim()
+        : String(solid.meta?.colorName || solid.colorName || '').trim();
       const exportable = entryOpts.exportable !== undefined ? entryOpts.exportable !== false : !isKeepout;
       const printable = entryOpts.printable !== undefined
         ? entryOpts.printable !== false
-        : (solid.slicerMeta?.printable !== false);
-      const dfm = entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (isKeepout ? false : exportable);
+        : (isBought ? false : (solid.slicerMeta?.printable !== false));
+      const dfm = entryOpts.dfm !== undefined ? entryOpts.dfm !== false : (isKeepout || isBought ? false : exportable);
       const metaPatch = {};
       if (entryOpts.name) metaPatch.name = entryOpts.name;
       if (entryOpts.material !== undefined) metaPatch.material = entryOpts.material;
@@ -554,10 +569,29 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       if (entryOpts.pullAxis !== undefined) metaPatch.pullAxis = entryOpts.pullAxis === null ? null : _asCloneVecOrStr(entryOpts.pullAxis);
       if (entryOpts.printOrient !== undefined) metaPatch.printOrient = entryOpts.printOrient === null ? null : _asCloneVecOrStr(entryOpts.printOrient);
       if (entryOpts.explodeDir !== undefined) metaPatch.explodeDir = entryOpts.explodeDir === null ? null : _asCloneVecOrStr(entryOpts.explodeDir);
+      if (entryOpts.bought !== undefined) metaPatch.bought = isBought;
+      if (designation) metaPatch.designation = designation;
+      if (colorName) metaPatch.colorName = colorName;
       if (isKeepout && solid.role !== 'keepout') metaPatch.role = 'keepout';
       else if (role !== 'part' && solid.role !== role) metaPatch.role = role;
       else if (entryOpts.role !== undefined && role === 'part' && solid.role) metaPatch.role = null;
       const storedSolid = Object.keys(metaPatch).length > 0 ? solid.withMeta(metaPatch) : solid;
+      if (isBought) {
+        const buyQty = (Number.isFinite(Number(entryOpts.qty)) && Number(entryOpts.qty) > 0) ? Math.round(Number(entryOpts.qty)) : 1;
+        const buyId = entryOpts.buyGroup || designation || storedSolid.name;
+        const buyLabel = entryOpts.buyLabel || entryOpts.buyGroup || storedSolid.name;
+        const buySourcing = entryOpts.sourcing
+          ? normalizeSourcing({ ...(designation ? { designation } : {}), ...entryOpts.sourcing })
+          : normalizeSourcing({ kind: 'cots', ...(designation ? { designation } : {}) });
+        hardwareEntries.push({
+          id: buyId,
+          title: buyLabel,
+          ...(designation ? { designation } : {}),
+          qty: buyQty,
+          sourcing: buySourcing,
+          ...(entryOpts.note ? { note: String(entryOpts.note) } : {}),
+        });
+      }
       const pullAxis = _asCloneVecOrStr(storedSolid.pullAxis);
       const printOrient = _asCloneVecOrStr(storedSolid.printOrient);
       const explodeDir = _asCloneVecOrStr(storedSolid.explodeDir);
@@ -567,6 +601,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         exportable,
         printable,
         dfm,
+        ...(isBought ? { bought: true } : {}),
+        ...(designation ? { designation } : {}),
+        ...(colorName ? { colorName } : {}),
         ...(entryOpts.componentAs ? { componentAs: String(entryOpts.componentAs) } : {}),
         allowFloating: entryOpts.allowFloating === true,
         allowOverlap: Boolean(entryOpts.allowOverlap),
@@ -1015,6 +1052,26 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       stabSpec = spec && typeof spec === 'object' ? { ...spec } : {};
       return api;
     },
+    withMechanismHold(spec = {}) {
+      holdSpec = spec && typeof spec === 'object' ? { ...spec } : {};
+      return api;
+    },
+    withConsumables(list) {
+      consumablesSpec = Array.isArray(list) ? list.slice() : null;
+      return api;
+    },
+    withTools(tools) {
+      toolsSpec = tools ?? null;
+      return api;
+    },
+    withInputs(inputs) {
+      inputsSpec = Array.isArray(inputs) ? inputs.slice() : null;
+      return api;
+    },
+    withBuildPlan(planSpec) {
+      buildPlanSpec = planSpec && typeof planSpec === 'object' ? planSpec : null;
+      return api;
+    },
     withBom(items) {
       bomItems = items;
       return api;
@@ -1246,6 +1303,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           ...(e.role && e.role !== 'part' ? { role: e.role } : {}),
           ...(e.exportable ? {} : { exportable: false }),
           ...(isPrintable ? {} : { printable: false }),
+          ...(e.bought ? { bought: true } : {}),
+          ...(e.designation ? { designation: e.designation } : {}),
+          ...(e.colorName ? { colorName: e.colorName } : {}),
           ...(s.modifierInfo ? { modifierInfo: s.modifierInfo } : {}),
           ...(Array.isArray(s.modifierHistory) && s.modifierHistory.length > 1 ? { modifierHistory: s.modifierHistory } : {}),
           ...(s.slicerMeta ? { slicerMeta: s.slicerMeta } : {}),
@@ -2207,7 +2267,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           if (hasTr) ps = ps.translate(tx, ty, tz);
           return ps;
         };
-        return { xformPt, applyToSolid, moved };
+        return { xformPt, applyToSolid, moved, rx, ry, rz };
       };
       const baseCenterByPart = new Map();
       const baseBboxByPart = new Map();
@@ -2324,19 +2384,24 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const name = activeEntries[idx].solid.name;
           visitState[idx] = 1;
           const ov = partOverrides[name];
-          if (ov && typeof ov === 'object' && typeof ov.parent === 'string' && ov.parent) {
-            const pName = ov.parent;
+          const depNames = [];
+          if (ov && typeof ov === 'object' && typeof ov.parent === 'string' && ov.parent) depNames.push({ field: 'parent', name: ov.parent });
+          if (ov && typeof ov === 'object' && ov.coupledTo && typeof ov.coupledTo === 'object' && typeof ov.coupledTo.part === 'string' && ov.coupledTo.part) {
+            depNames.push({ field: 'coupledTo', name: ov.coupledTo.part });
+          }
+          for (const dep of depNames) {
+            const pName = dep.name;
             if (!entryIndexByName.has(pName)) {
               const avail = [...entryIndexByName.keys()];
-              throw new Error(`Pose part "${name}" references missing parent "${pName}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
+              throw new Error(`Pose part "${name}" references missing ${dep.field} "${pName}". Available parts: ${avail.length ? avail.join(', ') : '(none)'}.`);
             }
             const pIdx = entryIndexByName.get(pName);
             if (pass2Names.has(pName) || rodPartNames.has(pName) || compLinkPartNames.has(pName)) {
-              throw new Error(`Pose part "${name}" cannot parent to kinematic linkage or rodPart "${pName}".`);
+              throw new Error(`Pose part "${name}" cannot reference kinematic linkage or rodPart "${pName}" via ${dep.field}.`);
             }
             if (pass1Set.has(pIdx)) {
               if (visitState[pIdx] === 1) {
-                throw new Error(`Cycle detected in pose parent hierarchy involving "${name}" -> "${pName}".`);
+                throw new Error(`Cycle detected in pose ${dep.field} hierarchy involving "${name}" -> "${pName}".`);
               }
               if (visitState[pIdx] === 0) visit(pIdx);
             }
@@ -2357,7 +2422,38 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           let localXf = null;
           if (ov && typeof ov === 'object') {
             const tLocal = resolvePartT(ov, t, poseStages);
-            localXf = makeRigidXform(ov, bc, tLocal);
+            if (ov.coupledTo && typeof ov.coupledTo === 'object' && typeof ov.coupledTo.part === 'string') {
+              const ct = ov.coupledTo;
+              const drvRec = rigidXfByPart.get(ct.part);
+              const drvAxis = (ct.rotAxis || ct.axis || 'z').toLowerCase();
+              const drvAngleDeg = drvRec
+                ? (drvAxis === 'x' ? drvRec.rx : (drvAxis === 'y' ? drvRec.ry : drvRec.rz))
+                : 0;
+              const baseRot = Array.isArray(ov.rotate) ? ov.rotate.slice() : [0, 0, 0];
+              const baseTr = Array.isArray(ov.translate) ? ov.translate.slice() : [0, 0, 0];
+              let effOv = { ...ov, rotate: baseRot, translate: baseTr };
+              if (ct.kind === 'rack') {
+                const pr = Number(ct.pitchRadiusMm ?? 0);
+                const sign = ct.sign === -1 ? -1 : 1;
+                const ds = sign * pr * (drvAngleDeg * Math.PI / 180);
+                const mvAxis = (ct.moveAxis || 'y').toLowerCase();
+                if (mvAxis === 'x') effOv.translate = [ds, 0, 0];
+                else if (mvAxis === 'z') effOv.translate = [0, 0, ds];
+                else effOv.translate = [0, ds, 0];
+                localXf = makeRigidXform(effOv, bc, 1);
+              } else {
+                const ratio = Number(ct.ratio ?? 1);
+                const tgtAxis = (ct.axis || drvAxis).toLowerCase();
+                const rotDeg = drvAngleDeg * ratio;
+                if (tgtAxis === 'x') effOv.rotate = [rotDeg, 0, 0];
+                else if (tgtAxis === 'y') effOv.rotate = [0, rotDeg, 0];
+                else effOv.rotate = [0, 0, rotDeg];
+                if (ct.pivot !== undefined) effOv.pivot = ct.pivot;
+                localXf = makeRigidXform(effOv, bc, 1);
+              }
+            } else {
+              localXf = makeRigidXform(ov, bc, tLocal);
+            }
           }
           const xformPt = parentRec
             ? (localXf ? (pt) => parentRec.xformPt(localXf.xformPt(pt)) : parentRec.xformPt)
@@ -2366,7 +2462,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             ? (localXf ? (solid) => parentRec.applyToSolid(localXf.applyToSolid(solid)) : parentRec.applyToSolid)
             : (localXf ? localXf.applyToSolid : (solid) => solid);
           const moved = Boolean(localXf?.moved || parentRec?.moved);
-          const xfRec = { xformPt, applyToSolid, moved };
+          const rx = (localXf?.rx || 0) + (parentRec?.rx || 0);
+          const ry = (localXf?.ry || 0) + (parentRec?.ry || 0);
+          const rz = (localXf?.rz || 0) + (parentRec?.rz || 0);
+          const xfRec = { xformPt, applyToSolid, moved, rx, ry, rz };
           rigidXfByPart.set(name, xfRec);
           xformPtByPart.set(name, xformPt);
           slots[i] = { solid: applyToSolid(e.solid), role: e.role, allowOverlap: e.allowOverlap, moved };
@@ -2984,7 +3083,45 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         if (!Number.isFinite(minTippingSF)) minTippingSF = 0;
         const cgInsideSupport = cases.length > 0 && cases.every((c) => c.edgeDistMm >= 0);
         const hasHorizontalDemand = tippingForceN > 0;
-        const stabOk = minTippingSF >= minTippingSFTarget;
+        const tippingOk = minTippingSF >= minTippingSFTarget;
+
+        // Optional sliding resistance check (foot friction vs horizontal operating force)
+        const footFrictionMuRaw = Number(stabSpec.footFrictionMu);
+        const hasSlidingCheck = Number.isFinite(footFrictionMuRaw) && footFrictionMuRaw > 0;
+        let slidingFields = {};
+        let slidingOk = true;
+        if (hasSlidingCheck) {
+          const explicitSlideF = Number(stabSpec.slidingForceN ?? stabSpec.operatingForceN);
+          const crankTq = Number(stabSpec.crankTorqueNm);
+          const crankR = Number(stabSpec.crankRadiusMm);
+          const derivedSlideF = (Number.isFinite(crankTq) && crankTq > 0 && Number.isFinite(crankR) && crankR > 0)
+            ? crankTq / (crankR / 1000)
+            : tippingForceN;
+          const slidingForceN = Math.max(0, Number.isFinite(explicitSlideF) && explicitSlideF >= 0 ? explicitSlideF : derivedSlideF);
+          const maxStaticFrictionN = footFrictionMuRaw * totalMassKg * 9.81;
+          const minSlidingSF = slidingForceN > 1e-9 ? maxStaticFrictionN / slidingForceN : 999;
+          const minSlidingSFTarget = Number.isFinite(Number(stabSpec.minSlidingSF)) ? Number(stabSpec.minSlidingSF) : 1.5;
+          slidingOk = minSlidingSF >= minSlidingSFTarget;
+          slidingFields = {
+            footFrictionMu: Number(footFrictionMuRaw.toFixed(3)),
+            slidingForceN: Number(slidingForceN.toFixed(2)),
+            maxStaticFrictionN: Number(maxStaticFrictionN.toFixed(2)),
+            minSlidingSF: Number(minSlidingSF.toFixed(2)),
+            minSlidingSFTarget,
+            slidingOk,
+          };
+          if (!slidingOk) {
+            addDiag('BALANCE_LOW_SLIDING_SF', {
+              severity: 'blocker',
+              actual: Number(minSlidingSF.toFixed(2)),
+              expected: `>= ${minSlidingSFTarget}`,
+              message: `Base sliding SF ${minSlidingSF.toFixed(2)} below target ${minSlidingSFTarget} (friction=${maxStaticFrictionN.toFixed(2)} N vs force=${slidingForceN.toFixed(2)} N, mu=${footFrictionMuRaw}).`,
+              fix: 'Add base ballast weight, increase foot friction (e.g. adhesive rubber bumpers), or reduce horizontal operating/crank force.',
+            });
+          }
+        }
+
+        const stabOk = tippingOk && slidingOk;
         stability = {
           ok: stabOk,
           totalMassKg: Number(totalMassKg.toFixed(3)),
@@ -2999,8 +3136,9 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           ...(!hasHorizontalDemand && cgInsideSupport ? { note: 'No horizontal tipping force supplied (tippingForceN = 0); tipping SF 999 is a no-demand sentinel.' } : {}),
           heightYMm: r1(heightYMm),
           cases,
+          ...slidingFields,
         };
-        if (!stabOk) {
+        if (!tippingOk) {
           addDiag('BALANCE_LOW_TIPPING_SF', {
             severity: 'blocker',
             actual: Number(minTippingSF.toFixed(2)),
@@ -3010,6 +3148,88 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             meta: { governingDirection },
           });
         }
+      }
+
+      // Optional mechanism friction-hold / backdrive check
+      let mechanismHold = null;
+      if (holdSpec) {
+        const loadMassKg = Math.max(0, Number(holdSpec.loadMassKg ?? 0) || 0);
+        const pitchRadiusMm = Math.max(1e-6, Number(holdSpec.pitchRadiusMm ?? 1) || 1);
+        const backdriveTorqueNm = loadMassKg * 9.81 * (pitchRadiusMm / 1000);
+        const explicitHoldTq = Number(holdSpec.frictionTorqueNm);
+        const springF = Number(holdSpec.springForceN ?? 0) || 0;
+        const fricMu = Number(holdSpec.frictionMu ?? 0) || 0;
+        const fricR = Number(holdSpec.frictionRadiusMm ?? 0) || 0;
+        const holdTorqueNm = (Number.isFinite(explicitHoldTq) && holdSpec.frictionTorqueNm !== undefined)
+          ? Math.max(0, explicitHoldTq)
+          : Math.max(0, springF * fricMu * (fricR / 1000));
+        const slickFactor = (Number.isFinite(Number(holdSpec.slickFactor)) && Number(holdSpec.slickFactor) > 0)
+          ? Number(holdSpec.slickFactor)
+          : 0.7;
+        const minHoldSF = Number.isFinite(Number(holdSpec.minHoldSF)) ? Number(holdSpec.minHoldSF) : 1.3;
+        const holdSF = backdriveTorqueNm > 1e-9 ? holdTorqueNm / backdriveTorqueNm : 999;
+        const holdSfSlick = holdSF * slickFactor;
+        const holdOk = holdSF >= minHoldSF;
+        const holdBlocker = holdSF < 1.0 || Boolean(holdSpec.strict && !holdOk);
+        mechanismHold = {
+          ok: holdOk,
+          strictFail: holdBlocker,
+          loadMassKg: Number(loadMassKg.toFixed(4)),
+          pitchRadiusMm: Number(pitchRadiusMm.toFixed(3)),
+          backdriveTorqueNm: Number(backdriveTorqueNm.toFixed(5)),
+          holdTorqueNm: Number(holdTorqueNm.toFixed(5)),
+          slickFactor,
+          holdSF: Number(holdSF.toFixed(2)),
+          holdSfSlick: Number(holdSfSlick.toFixed(2)),
+          minHoldSF,
+        };
+        if (!holdOk || holdBlocker) {
+          addDiag('POSE_LOW_HOLD_MARGIN', {
+            severity: holdBlocker ? 'blocker' : 'warning',
+            actual: Number(holdSF.toFixed(2)),
+            expected: `>= ${minHoldSF}`,
+            message: `Mechanism hold SF ${holdSF.toFixed(2)}× (${holdSfSlick.toFixed(2)}× if slick @ ${slickFactor}×) below target ${minHoldSF}× (hold=${holdTorqueNm.toFixed(4)} N·m vs backdrive=${backdriveTorqueNm.toFixed(4)} N·m).`,
+          });
+        }
+      }
+
+      // Automatic gear undercut, gear-rack pinch hazard, and spring coil-bind checks
+      let hasGearPart = false;
+      let hasRackPart = false;
+      let springCoilBindFailed = false;
+      for (const e of activeEntries) {
+        const gm = e.solid.meta?.gearMeta || e.solid.gearMeta;
+        if (gm && gm.kind === 'spur_gear') {
+          hasGearPart = true;
+          if (gm.undercutRisk) {
+            addDiag('DFM_GEAR_UNDERCUT', {
+              target: e.solid.name,
+              severity: 'warning',
+              actual: gm.teeth,
+              expected: `>= ${gm.minTeethNoUndercut} teeth`,
+              message: `Spur gear "${e.solid.name}" has ${gm.teeth} teeth (< ${gm.minTeethNoUndercut} undercut limit at ${gm.pressureAngleDeg}° pressure angle). Roots may be undercut.`,
+            });
+          }
+        }
+        const rm = e.solid.meta?.rackMeta || e.solid.rackMeta;
+        if (rm && rm.kind === 'gear_rack') hasRackPart = true;
+        const sm = e.solid.meta?.springMeta || e.solid.springMeta;
+        if (sm && sm.coilBind) {
+          springCoilBindFailed = true;
+          addDiag('DFM_SPRING_COIL_BIND', {
+            target: e.solid.name,
+            severity: 'blocker',
+            actual: sm.compressedLenMm,
+            expected: `> ${sm.solidHeightMm} mm (solid height)`,
+            message: `Spring "${e.solid.name}" binds at compressed length ${sm.compressedLenMm} mm (solid height ${sm.solidHeightMm} mm).`,
+          });
+        }
+      }
+      if (hasGearPart && hasRackPart && thresholds.pinchGuarded !== true) {
+        addDiag('DFM_PINCH_HAZARD', {
+          severity: 'info',
+          message: 'Exposed rack-and-pinion gear mesh detected (pinch hazard). Keep fingers clear during operation or add a guard shroud.',
+        });
       }
 
       const draft = (domain === 'cast_cement' || thresholds.checkDraft) ? {
@@ -3070,6 +3290,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       }
       if (stability) {
         metrics.minTippingSF = stability.minTippingSF;
+        if (Number.isFinite(stability.minSlidingSF)) {
+          metrics.minSlidingSF = stability.minSlidingSF;
+        }
+      }
+      if (mechanismHold) {
+        metrics.holdSF = mechanismHold.holdSF;
+        metrics.holdSfSlick = mechanismHold.holdSfSlick;
       }
       if (cutList) {
         metrics.sticksNeeded = cutList.sticksUsed;
@@ -3105,11 +3332,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         && detachedParts.length === 0
         && !anyStaticLink
         && !feaTopologyFailed
+        && !springCoilBindFailed
         && (!thresholds.strictInterference || (interferences.length === 0 && poseInterferences === 0 && !anyStrokeViolation))
         && (!fea || (fea.ok && !feaZeroLoadError && fea.summary.minSafetyFactor >= minSF && (!Number.isFinite(fea.summary.minBucklingSF) || fea.summary.minBucklingSF >= minBucklingSF)))
         && (!feaJoints || (feaJoints.ok !== false && feaJoints.summary.minJointSF >= minJointSF))
         && (!balance || balance.inSafeBand)
-        && (!stability || stability.ok);
+        && (!stability || stability.ok)
+        && (!mechanismHold || !mechanismHold.strictFail);
 
       // Track user-selected exceptions independently of built-in mating pairs.
       const exemptions = {};
@@ -3160,6 +3389,10 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         feaConfig,
         balance,
         ...(stability ? { stability } : {}),
+        ...(mechanismHold ? { mechanismHold } : {}),
+        ...(consumablesSpec ? { consumables: consumablesSpec } : {}),
+        ...(toolsSpec ? { tools: toolsSpec } : {}),
+        ...(inputsSpec ? { inputs: inputsSpec } : {}),
         cutList,
         sheetNest,
         bom: bomItems,
@@ -3199,6 +3432,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             feaConfig: report.feaConfig,
             balance: report.balance,
             ...(report.stability ? { stability: report.stability } : {}),
+            ...(report.mechanismHold ? { mechanismHold: report.mechanismHold } : {}),
             cutListSummary: report.cutList
               ? {
                   stockLen: report.cutList.stockLen,
@@ -3359,6 +3593,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         toShopMarkdown(mdOpts = {}) {
           return renderShopMarkdown(report, report.spec || null, mdOpts);
         },
+        toBuildPacketHtml(htmlOpts = {}) {
+          if (!report.buildPlan) {
+            report.buildPlan = normalizeAssemblyBuildPlan(report, {
+              title,
+              consumables: consumablesSpec || [],
+              tools: toolsSpec || [],
+              inputs: inputsSpec || [],
+              steps: [{ title: 'Assemble parts', phase: 'final_assembly', summary: `Assemble all ${activeEntries.length} parts.`, activeSolids: activeEntries.filter((e) => e.role !== 'keepout').map((e) => e.solid.name) }],
+            }, { shoppingList: report.shoppingList });
+          }
+          return renderPrintableShopPacketHtml(report, htmlOpts);
+        },
         slice(sliceOpts = {}) {
           const optsObj = sliceOpts && typeof sliceOpts === 'object' ? sliceOpts : {};
           const partsToSlice = (hasNonPrintable && !optsObj.includeNonPrintable)
@@ -3367,6 +3613,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           const sr = forge.slice(partsToSlice, { title, ...optsObj });
           report.sliceSummary = sr;
           report._sliceOptsKey = JSON.stringify(sliceOpts);
+          report.shoppingList = computeShoppingList(report, {
+            consumables: consumablesSpec || buildPlanSpec?.consumables || buildPlanSpec?.buy,
+            tools: toolsSpec ?? buildPlanSpec?.tools,
+            sliceSummary: sr,
+          });
+          if (report.buildPlan) {
+            report.buildPlan.unifiedShopping = report.shoppingList;
+          }
           if (sr && sr.ok === false && sr.thinWallLayerCount > 0 && !report.diagnostics.some((d) => d.code === 'SLICE_THIN_WALLS')) {
             pushDiagnostic(report.diagnostics, createDiagnostic('SLICE_THIN_WALLS', {
               severity: 'blocker',
@@ -3387,6 +3641,18 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           return sr.toLayerPNG({ title, ...layerOpts });
         },
       };
+      report.shoppingList = computeShoppingList(report, {
+        consumables: consumablesSpec || buildPlanSpec?.consumables || buildPlanSpec?.buy,
+        tools: toolsSpec ?? buildPlanSpec?.tools,
+      });
+      if (buildPlanSpec) {
+        report.buildPlan = normalizeAssemblyBuildPlan(report, {
+          ...buildPlanSpec,
+          consumables: buildPlanSpec.consumables || buildPlanSpec.buy || consumablesSpec,
+          tools: buildPlanSpec.tools ?? toolsSpec,
+          inputs: buildPlanSpec.inputs || inputsSpec,
+        }, { shoppingList: report.shoppingList, params: report.params });
+      }
       return report;
     },
   };

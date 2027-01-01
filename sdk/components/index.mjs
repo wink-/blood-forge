@@ -8,6 +8,14 @@ import { hydraulicCylinderComponent } from './hydraulic_cylinder.mjs';
 import { clevisBracketComponent } from './clevis_bracket.mjs';
 import { casterWheelComponent } from './caster_wheel.mjs';
 import { nemaStepperComponent } from './nema_stepper.mjs';
+import {
+  hexBoltComponent,
+  hexNutComponent,
+  flatWasherComponent,
+  shaftCollarComponent,
+  guideRodComponent,
+  rubberFootComponent,
+} from './standard_hardware.mjs';
 
 const _ciMahiong100nGasStrutSpec = {
   id: 'mahiong-100n-10in-gas-strut',
@@ -52,6 +60,12 @@ defaultComponentRegistry.registerComponent(hydraulicCylinderComponent);
 defaultComponentRegistry.registerComponent(clevisBracketComponent);
 defaultComponentRegistry.registerComponent(casterWheelComponent);
 defaultComponentRegistry.registerComponent(nemaStepperComponent);
+defaultComponentRegistry.registerComponent(hexBoltComponent);
+defaultComponentRegistry.registerComponent(hexNutComponent);
+defaultComponentRegistry.registerComponent(flatWasherComponent);
+defaultComponentRegistry.registerComponent(shaftCollarComponent);
+defaultComponentRegistry.registerComponent(guideRodComponent);
+defaultComponentRegistry.registerComponent(rubberFootComponent);
 defaultComponentRegistry.registerPreset(mahiong100nGasStrutPreset);
 
 export {
@@ -60,4 +74,10 @@ export {
   clevisBracketComponent,
   casterWheelComponent,
   nemaStepperComponent,
+  hexBoltComponent,
+  hexNutComponent,
+  flatWasherComponent,
+  shaftCollarComponent,
+  guideRodComponent,
+  rubberFootComponent,
 };

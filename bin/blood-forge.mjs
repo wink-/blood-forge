@@ -49,7 +49,7 @@ const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
 
 const CLI_BOOL_FLAGS = new Set([
-  '--packet', '--require-ready', '--stl', '--3mf', '--glb', '--scene-manifest', '--include-proxies', '--svg', '--png', '--show-ports', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
+  '--packet', '--build-packet-html', '--require-ready', '--stl', '--3mf', '--glb', '--scene-manifest', '--include-proxies', '--svg', '--png', '--show-ports', '--sheet-nest-svg', '--cut-list-svg', '--dxf', '--print-bed',
   '--slice', '--layer-svg', '--layer-png', '--codemode', '--json',
   '--no-edges', '--callouts', '--auto-orient', '--no-auto-orient', '--include-source', '--verified-only', '--global', '--draft', '--help', '-h',
 ]);
@@ -590,10 +590,10 @@ function resolveBedParts(res) {
 }
 
 function writeRequestedArtifacts(forge, res, summary, opts) {
-  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, bedOpts = {}, wantPacket, wantStl, want3mf, wantGlb, wantSceneManifest, includeProxies, wantSvg, wantPng, wantSheetNestSvg, wantCutListSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
+  const { outDir, slug, sourceScriptPath = null, renderOpts = {}, sliceOpts = {}, dxfOpts = {}, mfOpts = {}, bedOpts = {}, wantPacket, wantBuildPacketHtml, wantStl, want3mf, wantGlb, wantSceneManifest, includeProxies, wantSvg, wantPng, wantSheetNestSvg, wantCutListSvg, wantDxf, wantPrintBed, wantSlice, wantLayerSvg, wantLayerPng, wantCodemode, wantJson } = opts;
   const filesWritten = [];
   const artifactNotes = [];
-  const needDir = wantPacket || wantStl || want3mf || wantGlb || wantSceneManifest || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
+  const needDir = wantPacket || wantBuildPacketHtml || wantStl || want3mf || wantGlb || wantSceneManifest || wantSvg || wantPng || wantSheetNestSvg || wantCutListSvg || wantDxf || wantPrintBed || wantSlice || wantLayerSvg || wantLayerPng || wantCodemode || wantJson;
   if (!needDir) return { filesWritten, artifactNotes };
   const bedParts = resolveBedParts(res);
   const prepared = preparePrintExport(forge, res, {
@@ -864,6 +864,12 @@ function writeRequestedArtifacts(forge, res, summary, opts) {
       stageFile(p, md, 'utf8');
       filesWritten.push(p);
     }
+    if ((wantBuildPacketHtml || (wantPacket && res.buildPlan)) && typeof res.toBuildPacketHtml === 'function') {
+      const html = res.toBuildPacketHtml({ units: unitOpts.units, fractionDenom: unitOpts.fractionDenom });
+      const p = resolve(outDir, `${slug}-build-packet.html`);
+      stageFile(p, html, 'utf8');
+      filesWritten.push(p);
+    }
     if (doJson && (wantPacket || opts.hasOutDir)) {
       const p = resolve(outDir, `${slug}.report.json`);
       stageFile(p, JSON.stringify(summary, null, 2), 'utf8');
@@ -1052,6 +1058,7 @@ if (cmd === 'design') {
           mfOpts: parseMfOpts(),
           bedOpts,
           wantPacket: args.includes('--packet'),
+          wantBuildPacketHtml: args.includes('--build-packet-html'),
           wantStl: args.includes('--stl'),
           want3mf: args.includes('--3mf'),
           wantGlb: args.includes('--glb'),
@@ -1158,6 +1165,7 @@ if (cmd === 'run') {
         mfOpts: parseMfOpts(),
         bedOpts,
         wantPacket: args.includes('--packet'),
+        wantBuildPacketHtml: args.includes('--build-packet-html'),
         wantStl: args.includes('--stl'),
         want3mf: args.includes('--3mf'),
         wantGlb: args.includes('--glb'),
@@ -1421,6 +1429,7 @@ if (cmd === 'lib') {
           mfOpts: parseMfOpts(),
           bedOpts,
           wantPacket: args.includes('--packet'),
+          wantBuildPacketHtml: args.includes('--build-packet-html'),
           wantStl: args.includes('--stl'),
           want3mf: args.includes('--3mf'),
           wantGlb: args.includes('--glb'),

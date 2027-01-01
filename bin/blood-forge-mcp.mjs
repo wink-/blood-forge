@@ -224,7 +224,7 @@ const TOOLS = [
         buildId: { type: 'string', default: 'latest' },
         section: {
           type: 'string',
-          enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
+          enum: ['summary', 'review', 'part', 'fea', 'cutlist', 'sheetnest', 'bom', 'shoppingList', 'buildPlan', 'codemode', 'shopMarkdown', 'view', 'slice', 'layer'],
           default: 'summary',
         },
         goals: { type: 'object', additionalProperties: true },
@@ -360,6 +360,7 @@ const TOOLS = [
         json: { type: 'boolean' },
         codemode: { type: 'boolean' },
         shopMarkdown: { type: 'boolean' },
+        buildPacketHtml: { type: 'boolean' },
         requireReady: { type: 'boolean', description: 'Skip writes unless export review passes.' },
         printBed: { type: 'boolean', description: 'Pack printable parts; slices/layers use packed layout (+ _bed_pN).' },
         sliceJson: { type: 'boolean' },
@@ -1014,7 +1015,9 @@ async function callTool(name, rawArgs) {
       }
       return jsonResult({ summary: entry.json.sheetNestSummary, sheets: entry.json.sheetNestSheets });
     }
-    if (sec === 'bom') return jsonResult({ bom: entry.json.bom });
+    if (sec === 'bom') return jsonResult({ bom: entry.json.bom, hardwareBom: entry.report.hardwareBom });
+    if (sec === 'shoppingList') return jsonResult({ shoppingList: entry.report.shoppingList || null });
+    if (sec === 'buildPlan') return jsonResult({ buildPlan: entry.report.buildPlan || null });
     if (sec === 'codemode') return textResult(entry.code || (entry.spec ? specToCodemode(entry.spec) : '// No codemode source available'));
     if (sec === 'shopMarkdown') {
       const md = typeof entry.report.toShopMarkdown === 'function' ? entry.report.toShopMarkdown(unitOpts) : renderShopMarkdown(entry.report, entry.spec, unitOpts);
@@ -1234,6 +1237,7 @@ async function callTool(name, rawArgs) {
     const wantJson = wantPacket || Boolean(args.json);
     const wantCodemode = wantPacket || Boolean(args.codemode);
     const wantShopMd = wantPacket || Boolean(args.shopMarkdown);
+    const wantBuildPacketHtml = Boolean(args.buildPacketHtml) || (wantPacket && Boolean(report.buildPlan));
     const wantPrintBed = Boolean(args.printBed);
     const unitOpts = buildUnitOpts(args);
     const expPngOpts = buildPngOpts(args);
@@ -1492,6 +1496,12 @@ async function callTool(name, rawArgs) {
         const md = renderShopMarkdown(report, entry.spec, shopOpts);
         const p = resolve(absOutDir, 'README_SHOP.md');
         stageFile(p, md, 'utf8');
+        filesWritten.push(p);
+      }
+      if (wantBuildPacketHtml && typeof report.toBuildPacketHtml === 'function') {
+        const html = report.toBuildPacketHtml({ units: unitOpts.units, fractionDenom: unitOpts.fractionDenom });
+        const p = resolve(absOutDir, `${slug}-build-packet.html`);
+        stageFile(p, html, 'utf8');
         filesWritten.push(p);
       }
       if (wantGlb || wantSceneManifest) {

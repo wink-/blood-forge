@@ -453,6 +453,39 @@ export async function build(forge, params = {}) {
     print(f"  0 console errors, 0 page errors, 0 GPU validation errors!")
 
 
+async def run_studio_v2_check(page, url: str):
+    console_errors = []
+    page_errors = []
+    page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: page_errors.append(str(e)))
+
+    await page.goto(url, wait_until="load")
+    await page.wait_for_function("() => window.__STUDIO_V2_API__ && window.__STUDIO_V2_API__.getState().backend !== 'init'", timeout=20000)
+    await wait_frames(page, 5)
+
+    projects = await page.evaluate("() => window.__STUDIO_V2_API__.getProjects().map(p => p.id)")
+    assert "rack_pinion_desk_lift" in projects, f"Expected rack_pinion_desk_lift in Studio v2 projects, got {projects}"
+
+    st = await page.evaluate("""async () => {
+        const api = window.__STUDIO_V2_API__;
+        await api.setProject('rack_pinion_desk_lift');
+        api.setTab('try');
+        api.setActionValue('crank_lift', 0.85);
+        api.setTryScene('see_gear');
+        return api.getState();
+    }""")
+    await wait_frames(page, 6)
+    assert st["projectId"] == "rack_pinion_desk_lift"
+    assert st["tab"] == "try"
+    assert st["interferences"] == 0, f"Expected 0 interferences on desk lift, got {st}"
+    shot = await page.screenshot()
+    var = canvas_variance(shot)
+    assert var > 50.0, f"Blank Studio v2 Try-It frame: variance={var}"
+    assert len(page_errors) == 0, f"Studio v2 page errors: {page_errors}"
+    assert len(console_errors) == 0, f"Studio v2 console errors: {console_errors}"
+    print(f"  Studio v2 Try-It (rack_pinion_desk_lift, 3 projects, variance={var:.1f}, 0 errors) verified!")
+
+
 async def main():
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     httpd, port = start_server(DOCS_DIR)
@@ -473,10 +506,11 @@ async def main():
             page = await browser.new_page(viewport={"width": 1280, "height": 760})
             await run_suite(page, f"http://127.0.0.1:{port}/index.html", capture_heroes=True)
             await run_suite(page, ARTIFACT_HTML.resolve().as_uri(), capture_heroes=False)
+            await run_studio_v2_check(page, f"http://127.0.0.1:{port}/studio-v2/index.html")
             await browser.close()
     finally:
         httpd.shutdown()
-    print("\nREAL DAWN WEBGPU E2E PASSED (docs/index.html + standalone artifact)!")
+    print("\nREAL DAWN WEBGPU E2E PASSED (docs/index.html + standalone artifact + studio-v2 Try-It)!")
 
 
 if __name__ == "__main__":

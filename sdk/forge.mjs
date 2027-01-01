@@ -14,6 +14,21 @@ import { exportDXF, exportCutSVG, checkDxfClearance } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { units } from './units.mjs';
 import { renderShopMarkdown } from './packet.mjs';
+import {
+  createBuildPlan,
+  buildTimeline,
+  sampleTimeline,
+  computeShoppingList,
+  normalizeAssemblyBuildPlan,
+  renderPrintableShopPacketHtml,
+} from './build_plan.mjs';
+import {
+  buildInvoluteGearProfile,
+  buildGearRackProfile,
+  createSpurGearSolid,
+  createGearRackSolid,
+  createHelicalSpringSolid,
+} from './mechanisms.mjs';
 import { BUILDER_SCHEMAS, buildDesign, patchSpec, specToCodemode } from './builders.mjs';
 import { optimizeDesign, validateGoals, evaluateGoals, recommendViews, buildReview } from './optimize.mjs';
 import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.mjs';
@@ -33,6 +48,12 @@ import {
   clevisBracketComponent,
   casterWheelComponent,
   nemaStepperComponent,
+  hexBoltComponent,
+  hexNutComponent,
+  flatWasherComponent,
+  shaftCollarComponent,
+  guideRodComponent,
+  rubberFootComponent,
   mahiong100nGasStrutPreset,
 } from './components/index.mjs';
 import { VERSION } from './version.mjs';
@@ -102,6 +123,14 @@ export async function createForge(opts = {}) {
     renderBlueprintPNG: (input, bpOpts) => renderBlueprintPNG(input, bpOpts, render, poly),
     renderPoseComparePNG: (input, bpOpts) => renderPoseComparePNG(input, bpOpts, render, poly),
     renderShopMarkdown,
+    createBuildPlan,
+    buildTimeline,
+    sampleTimeline,
+    computeShoppingList,
+    normalizeAssemblyBuildPlan,
+    renderPrintableShopPacketHtml,
+    buildInvoluteGearProfile,
+    buildGearRackProfile,
     slice: (target, sOpts) => sliceSolid(forge, target, sOpts),
     renderSliceLayerSVG,
     renderSliceLayerPNG: (layerData, lOpts) => renderSliceLayerPNG(layerData, lOpts, render),
@@ -151,6 +180,12 @@ export {
   clevisBracketComponent,
   casterWheelComponent,
   nemaStepperComponent,
+  hexBoltComponent,
+  hexNutComponent,
+  flatWasherComponent,
+  shaftCollarComponent,
+  guideRodComponent,
+  rubberFootComponent,
   mahiong100nGasStrutPreset,
   BUILDER_SCHEMAS,
   buildDesign,
@@ -162,6 +197,17 @@ export {
   recommendViews,
   buildReview,
   renderShopMarkdown,
+  createBuildPlan,
+  buildTimeline,
+  sampleTimeline,
+  computeShoppingList,
+  normalizeAssemblyBuildPlan,
+  renderPrintableShopPacketHtml,
+  buildInvoluteGearProfile,
+  buildGearRackProfile,
+  createSpurGearSolid,
+  createGearRackSolid,
+  createHelicalSpringSolid,
   sliceSolid,
   renderSliceLayerSVG,
   renderSliceLayerPNG,

@@ -248,7 +248,7 @@ export const BUILDER_SCHEMAS = {
       },
     },
     assembly: {
-      description: 'Multi-part CAD: $vars, 13 shapes, topo-sort, ports/components, FEA, poses, cut/nest, balance/stability.',
+      description: 'Multi-part CAD: $vars, 16 shapes, topo-sort, ports/components, mechanisms, FEA, poses, cut/nest, balance/stability, buildPlan.',
       params: {
         title: { type: 'string', default: 'Custom Assembly' },
         domain: { type: 'DomainKind', default: 'generic' },
@@ -256,15 +256,20 @@ export const BUILDER_SCHEMAS = {
         sectionGroups: { type: 'Record<string,SectionId|{b,h,t?}>', default: null },
         ports: { type: 'Array<{name,origin,axis?,normal?,xHint?,part?,kind?,dia?,thread?,clearLen?,meta?}>', default: [] },
         components: { type: 'Array<{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>', default: [] },
-        parts: { type: 'Array<{name,shape,sectionGroup?,printable?,role?,...}|{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>', default: [], note: 'Topo-sorted on placeOnTopOf/booleans. See assembly.shapes.' },
+        parts: { type: 'Array<{name,shape,sectionGroup?,printable?,bought?,designation?,colorName?,buyGroup?,buyLabel?,qty?,sourcing?,note?,role?,...}|{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>', default: [], note: 'Topo-sorted on placeOnTopOf/booleans. See assembly.shapes.' },
         fea: { type: '{nodes,supports,material?,section?,sections?,members,loads?,addSelfWeight?,combo?,combos?,joints?,minSafetyFactor?,minBucklingSF?,minJointSF?,maxDeflectionMm?,maxDeflectionRatio?}', default: null, note: 'Unit loads OK; coincident nodes emit FEA_COINCIDENT_NODES.' },
         poseSweepSteps: { type: 'number', default: 0 },
-        poses: { type: 'Record<string,PoseCfg>', default: null, note: 'Part map or {sweepSteps?,stages?,transforms:{p:{pivot?,rotate?,translate?,tRange?,stage?,parent?,visible?,hidden?,trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}.' },
+        poses: { type: 'Record<string,PoseCfg>', default: null, note: 'Part map or {sweepSteps?,stages?,transforms:{p:{pivot?,rotate?,translate?,tRange?,stage?,parent?,coupledTo?,visible?,hidden?,trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}.' },
         cutList: { type: '{items?,fromBeams?,stockLen,stockLenBySection?,kerf?,endTrim?,endTrimBySection?}', default: null },
         sheetNest: { type: '{items,sheetW,sheetH,kerf?,sheetGap?,margin?,allowRotate?}', default: null },
         polyNest: { type: '{items?,fromParts?,qty?,qtyByPart?,sheetW,sheetH,kerf?,sheetGap?,margin?,rotationSteps?,allowHoles?}', default: null },
         trailerBalance: { type: '{components?|masses?,hitchX,axleX}', default: null },
-        stability: { type: '{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?}', default: null, note: 'Needs tippingForceN>0 for minTippingSF.' },
+        stability: { type: '{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}', default: null, note: 'Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF.' },
+        mechanismHold: { type: '{loadMassKg,pitchRadiusMm,frictionTorqueNm?,springForceN?,frictionMu?,frictionRadiusMm?,slickFactor?,minHoldSF?,strict?}', default: null },
+        consumables: { type: 'Array<string|{name,qty?,note?,estUsd?}>', default: null },
+        tools: { type: 'Array<string>|{hand?,power?,bitsAndConsumables?}', default: null },
+        inputs: { type: 'Array<string|{param,min?,max?,label?,unit?}>', default: null },
+        buildPlan: { type: '{title?,about?,consumables?,buy?,tools?,inputs?,scenes?,steps:[{title,note|summary?,phase?,show?,add?,parts?,approachVectors?,toolAction?,testActionId?,camera?}]}', default: null },
         bom: { type: 'Array<{item,qty,note?}>', default: [] },
         checkInterference: { type: 'boolean', default: true },
         interferenceTolMm: { type: 'number', default: 0.15, min: 0 },
@@ -285,6 +290,9 @@ export const BUILDER_SCHEMAS = {
         pocketHole: { params: 'fastener,stockThickMm|thickness|t|depth,pilotDia?,boreDia?,pilotLen?,boreLen?,angleDeg?,extraBot?,tilt?,segs?', anchor: 'entry @ origin, 15°', axis: '15° tilt (tool)', example: { name: 'ph_1', shape: 'pocketHole', fastener: 'pocket_screw_coarse', stockThickMm: '3/4 in', toolOnly: true } },
         beam: { params: 'p0,p1,section?|b|w|width?,h|height?,t|thickness?(0 solid),rotationDeg?', anchor: 'centerline p0->p1', axis: '+X along p1-p0', example: { name: 'rail', shape: 'beam', p0: [0, 0, 0], p1: [500, 0, 0], section: 'shs_1_5x1_5x0120' } },
         boolean: { params: 'op(union|subtract|intersect),base|a,tools|b', anchor: 'base world coords', axis: 'Y-up (topo-sorted)', example: { name: 'drilled', shape: 'boolean', op: 'subtract', base: 'plate', tools: ['hole_1'] } },
+        spurGear: { params: 'teeth,moduleMm|dp,pressureAngleDeg?(20),width|h,boreD?,keyway?,backlashMm?,profileShift?,axis?(y),centered?(false)', anchor: 'center y=0', axis: '+Y (or x/z)', example: { name: 'pinion', shape: 'spurGear', teeth: 18, dp: 12, width: 12, boreD: 6.8 } },
+        gearRack: { params: 'teeth|length,moduleMm|dp,pressureAngleDeg?(20),width|h,backingH?,backlashMm?,plainStartMm?,plainEndMm?,centered?(true)', anchor: 'pitch line z=0', axis: 'len +X, width +Y, teeth -Z', example: { name: 'rack', shape: 'gearRack', teeth: 16, dp: 12, width: 10 } },
+        helicalSpring: { params: 'od,wireD,freeLen,activeCoils?,totalCoils?,compressedLen?,shearModulusGpa?,centered?(false)', anchor: 'bottom center y=0', axis: '+Y', example: { name: 'spring', shape: 'helicalSpring', od: 12.7, wireD: 1.15, freeLen: 19.05, activeCoils: 5 } },
       },
       example: {
         kind: 'assembly',
@@ -4198,6 +4206,9 @@ const _bdAssemblyPartKeys = new Set([
   'subtract', 'unionWith', 'intersectWith', 'chamfer', 'fillet', 'shell',
   'pullAxis', 'printOrient', 'explodeDir',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta', 'printable',
+  'bought', 'designation', 'colorName', 'buyGroup', 'buyLabel', 'qty', 'sourcing', 'note',
+  'teeth', 'moduleMm', 'dp', 'pressureAngleDeg', 'backlashMm', 'profileShift', 'keyway', 'axis',
+  'length', 'backingH', 'plainStartMm', 'plainEndMm', 'wireD', 'freeLen', 'activeCoils', 'totalCoils', 'compressedLen', 'shearModulusGpa', 'segsPerCoil', 'profileSegs',
   'feaMember', 'feaMembers',
   'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'rotate', 'translate',
   'color', 'material', 'roughness', 'metalness', 'role', 'allowFloating', 'allowOverlap', 'exportable', 'dfm',
@@ -4209,6 +4220,7 @@ const _bdAssemblyCommonPartKeys = new Set([
   'rotate', 'chamfer', 'fillet', 'shell', 'restOnFloor', 'placeOnTopOf', 'gap', 'align', 'translate',
   'subtract', 'unionWith', 'intersectWith',
   'extruder', 'plate', 'wallLoops', 'infillPct', 'support', 'filamentType', 'slicerMeta',
+  'bought', 'designation', 'colorName', 'buyGroup', 'buyLabel', 'qty', 'sourcing', 'note',
 ]);
 const _bdAssemblyShapeKeys = {
   box: new Set(['sx', 'sy', 'sz', 'w', 'h', 'd', 'centered']),
@@ -4224,6 +4236,9 @@ const _bdAssemblyShapeKeys = {
   pocketHole: new Set(['fastener', 'stockThickMm', 'thickness', 't', 'depth', 'pilotDia', 'boreDia', 'pilotLen', 'boreLen', 'angleDeg', 'extraBot', 'tilt', 'segs']),
   beam: new Set(['section', 'p0', 'p1', 'b', 'w', 'width', 'h', 'height', 't', 'thickness', 'rotationDeg', 'rotDeg']),
   boolean: new Set(['op', 'base', 'a', 'tools', 'b']),
+  spurGear: new Set(['teeth', 'moduleMm', 'dp', 'pressureAngleDeg', 'width', 'faceWidth', 'h', 'boreD', 'keyway', 'backlashMm', 'profileShift', 'involuteSteps', 'boreSegs', 'clearanceFactor', 'axis', 'centered']),
+  gearRack: new Set(['teeth', 'length', 'moduleMm', 'dp', 'pressureAngleDeg', 'width', 'faceWidth', 'h', 'backingH', 'backlashMm', 'plainStartMm', 'plainEndMm', 'clearanceFactor', 'centered']),
+  helicalSpring: new Set(['od', 'wireD', 'freeLen', 'activeCoils', 'totalCoils', 'compressedLen', 'shearModulusGpa', 'segsPerCoil', 'profileSegs', 'centered']),
 };
 const _bdAssemblyPartAliases = {
   size: 'sx/sy/sz',
@@ -4380,8 +4395,20 @@ function _bdBuildAssembly(forge, raw) {
   const resolvedTrailerBalance = _bdIsPlainObj(raw.trailerBalance)
     ? (varsObj ? _bdResolveVars(raw.trailerBalance, varsObj) : _bdClone(raw.trailerBalance))
     : null;
+  const resolvedMechanismHold = _bdIsPlainObj(raw.mechanismHold)
+    ? (varsObj ? _bdResolveVars(raw.mechanismHold, varsObj) : _bdClone(raw.mechanismHold))
+    : null;
+  const resolvedBuildPlan = _bdIsPlainObj(raw.buildPlan)
+    ? (varsObj ? _bdResolveVars(raw.buildPlan, varsObj) : _bdClone(raw.buildPlan))
+    : null;
 
-  const asm = forge.assembly(title, { bom: Array.isArray(raw.bom) ? raw.bom : [] });
+  const asm = forge.assembly(title, {
+    bom: Array.isArray(raw.bom) ? raw.bom : [],
+    ...(Array.isArray(raw.consumables) ? { consumables: raw.consumables } : {}),
+    ...(raw.tools !== undefined ? { tools: raw.tools } : {}),
+    ...(Array.isArray(raw.inputs) ? { inputs: raw.inputs } : {}),
+    ...(resolvedBuildPlan ? { buildPlan: resolvedBuildPlan } : {}),
+  });
   const solidMap = new Map();
   const partMetaMap = new Map();
   const beamCuts = [];
@@ -4682,6 +4709,59 @@ function _bdBuildAssembly(forge, raw) {
         ...(p.blind !== undefined ? { blind: Boolean(p.blind) } : {}),
       }, meta);
       ['fastener', 'depth', 'height', 'h', 'af', 'rotDeg', 'rotationDeg', 'ceilingConeDeg', 'clearanceDia', 'blind'].forEach(markUsed);
+    } else if (sh === 'spurGear') {
+      s = Solid.spurGear({
+        teeth: p.teeth,
+        ...(p.moduleMm !== undefined ? { moduleMm: _bdNumLen(p.moduleMm, 2.0) } : {}),
+        ...(p.dp !== undefined ? { dp: p.dp } : {}),
+        ...(p.pressureAngleDeg !== undefined ? { pressureAngleDeg: parseAngleDeg(p.pressureAngleDeg, 20) } : {}),
+        width: _bdPosLen(p.width ?? p.faceWidth ?? p.h, `${name}.width`, 10),
+        ...(p.boreD !== undefined ? { boreD: _bdNumLen(p.boreD, 0) } : {}),
+        ...(p.keyway !== undefined ? { keyway: p.keyway } : {}),
+        ...(p.backlashMm !== undefined ? { backlashMm: _bdNumLen(p.backlashMm, 0.15) } : {}),
+        ...(p.profileShift !== undefined ? { profileShift: Number(p.profileShift) } : {}),
+        ...(p.involuteSteps !== undefined ? { involuteSteps: p.involuteSteps } : {}),
+        ...(p.boreSegs !== undefined ? { boreSegs: p.boreSegs } : {}),
+        ...(p.clearanceFactor !== undefined ? { clearanceFactor: Number(p.clearanceFactor) } : {}),
+        ...(p.axis !== undefined ? { axis: p.axis } : {}),
+        ...(p.centered !== undefined ? { centered: Boolean(p.centered) } : {}),
+        meta,
+      });
+      ['teeth', 'moduleMm', 'dp', 'pressureAngleDeg', 'width', 'faceWidth', 'h', 'boreD', 'keyway', 'backlashMm', 'profileShift', 'involuteSteps', 'boreSegs', 'clearanceFactor', 'axis', 'centered'].forEach(markUsed);
+    } else if (sh === 'gearRack') {
+      s = Solid.gearRack({
+        ...(p.teeth !== undefined ? { teeth: p.teeth } : {}),
+        ...(p.length !== undefined ? { length: _bdNumLen(p.length, 60) } : {}),
+        ...(p.moduleMm !== undefined ? { moduleMm: _bdNumLen(p.moduleMm, 2.0) } : {}),
+        ...(p.dp !== undefined ? { dp: p.dp } : {}),
+        ...(p.pressureAngleDeg !== undefined ? { pressureAngleDeg: parseAngleDeg(p.pressureAngleDeg, 20) } : {}),
+        width: _bdPosLen(p.width ?? p.faceWidth ?? p.h, `${name}.width`, 10),
+        ...(p.backingH !== undefined ? { backingH: _bdNumLen(p.backingH, 5) } : {}),
+        ...(p.backlashMm !== undefined ? { backlashMm: _bdNumLen(p.backlashMm, 0.15) } : {}),
+        ...(p.plainStartMm !== undefined ? { plainStartMm: _bdNumLen(p.plainStartMm, 0) } : {}),
+        ...(p.plainEndMm !== undefined ? { plainEndMm: _bdNumLen(p.plainEndMm, 0) } : {}),
+        ...(p.clearanceFactor !== undefined ? { clearanceFactor: Number(p.clearanceFactor) } : {}),
+        ...(p.centered !== undefined ? { centered: Boolean(p.centered) } : {}),
+        meta,
+      });
+      ['teeth', 'length', 'moduleMm', 'dp', 'pressureAngleDeg', 'width', 'faceWidth', 'h', 'backingH', 'backlashMm', 'plainStartMm', 'plainEndMm', 'clearanceFactor', 'centered'].forEach(markUsed);
+    } else if (sh === 'helicalSpring') {
+      s = Solid.helicalSpring({
+        od: _bdPosLen(p.od, `${name}.od`, 12.7),
+        wireD: _bdPosLen(p.wireD, `${name}.wireD`, 1.15),
+        freeLen: _bdPosLen(p.freeLen, `${name}.freeLen`, 19.05),
+        ...(p.activeCoils !== undefined ? { activeCoils: p.activeCoils } : {}),
+        ...(p.totalCoils !== undefined ? { totalCoils: p.totalCoils } : {}),
+        ...(p.compressedLen !== undefined ? { compressedLen: _bdNumLen(p.compressedLen, 0) } : {}),
+        ...(p.shearModulusGpa !== undefined ? { shearModulusGpa: Number(p.shearModulusGpa) } : {}),
+        ...(p.segsPerCoil !== undefined ? { segsPerCoil: p.segsPerCoil } : {}),
+        ...(p.profileSegs !== undefined ? { profileSegs: p.profileSegs } : {}),
+        ...(p.centered !== undefined ? { centered: Boolean(p.centered) } : {}),
+        ...(p.bought !== undefined ? { bought: Boolean(p.bought) } : {}),
+        ...(p.designation !== undefined ? { designation: p.designation } : {}),
+        meta,
+      });
+      ['od', 'wireD', 'freeLen', 'activeCoils', 'totalCoils', 'compressedLen', 'shearModulusGpa', 'segsPerCoil', 'profileSegs', 'centered'].forEach(markUsed);
     } else if (sh === 'pocketHole') {
       s = Solid.pocketHole(p.fastener || 'pocket_screw_coarse', _bdPosLen(p.stockThickMm ?? p.thickness ?? p.t ?? p.depth, `${name}.stockThickMm`, 19.05), {
         ...(p.pilotDia !== undefined ? { pilotDia: _bdNumLen(p.pilotDia, 4.37) } : {}),
@@ -4968,7 +5048,9 @@ function _bdBuildAssembly(forge, raw) {
       }
     }
     solidMap.set(name, s);
-    const isPrintable = p.printable !== false && smObj.printable !== false;
+    const isPrintable = p.printable !== undefined
+      ? (p.printable !== false && smObj.printable !== false)
+      : (p.bought === true ? false : (s.bought === true ? false : smObj.printable !== false));
     partMetaMap.set(name, {
       toolOnly: p.toolOnly === true,
       role: p.role,
@@ -4983,6 +5065,14 @@ function _bdBuildAssembly(forge, raw) {
       allowOverlap: p.allowOverlap === true,
       ...(p.exportable !== undefined ? { exportable: p.exportable !== false } : {}),
       printable: isPrintable,
+      ...(p.bought !== undefined ? { bought: Boolean(p.bought) } : {}),
+      ...(p.designation !== undefined ? { designation: String(p.designation) } : {}),
+      ...(p.colorName !== undefined ? { colorName: String(p.colorName) } : {}),
+      ...(p.buyGroup !== undefined ? { buyGroup: String(p.buyGroup) } : {}),
+      ...(p.buyLabel !== undefined ? { buyLabel: String(p.buyLabel) } : {}),
+      ...(p.qty !== undefined ? { qty: Number(p.qty) } : {}),
+      ...(p.sourcing !== undefined ? { sourcing: p.sourcing } : {}),
+      ...(p.note !== undefined ? { note: String(p.note) } : {}),
       ...(p.dfm !== undefined ? { dfm: p.dfm !== false } : {}),
       ...(p.pullAxis !== undefined ? { pullAxis: p.pullAxis } : {}),
       ...(p.printOrient !== undefined ? { printOrient: p.printOrient } : {}),
@@ -5371,7 +5461,33 @@ function _bdBuildAssembly(forge, raw) {
     if (st.minTippingSF !== undefined && st.minTippingSF !== null) {
       stSpec.minTippingSF = Number(st.minTippingSF);
     }
+    if (st.footFrictionMu !== undefined && st.footFrictionMu !== null) {
+      stSpec.footFrictionMu = Number(st.footFrictionMu);
+    }
+    if (st.slidingForceN !== undefined || st.operatingForceN !== undefined) {
+      stSpec.slidingForceN = parseForceN(st.slidingForceN ?? st.operatingForceN, 0);
+    }
+    if (st.crankTorqueNm !== undefined && st.crankTorqueNm !== null) {
+      stSpec.crankTorqueNm = Number(st.crankTorqueNm);
+    }
+    if (st.crankRadiusMm !== undefined && st.crankRadiusMm !== null) {
+      stSpec.crankRadiusMm = _bdNumLen(st.crankRadiusMm, 0);
+    }
+    if (st.minSlidingSF !== undefined && st.minSlidingSF !== null) {
+      stSpec.minSlidingSF = Number(st.minSlidingSF);
+    }
     asm.withStability(stSpec);
+  }
+
+  if (resolvedMechanismHold && typeof asm.withMechanismHold === 'function') {
+    const mh = resolvedMechanismHold;
+    asm.withMechanismHold({
+      ...mh,
+      ...(mh.loadMassKg !== undefined ? { loadMassKg: parseMassKg(mh.loadMassKg, 0) } : {}),
+      ...(mh.pitchRadiusMm !== undefined ? { pitchRadiusMm: _bdNumLen(mh.pitchRadiusMm, 1) } : {}),
+      ...(mh.frictionRadiusMm !== undefined ? { frictionRadiusMm: _bdNumLen(mh.frictionRadiusMm, 0) } : {}),
+      ...(mh.springForceN !== undefined ? { springForceN: parseForceN(mh.springForceN, 0) } : {}),
+    });
   }
 
   if (resolvedPoses && Object.keys(resolvedPoses).length > 0) {
@@ -5428,6 +5544,20 @@ function _bdBuildAssembly(forge, raw) {
       if (cfg.stage !== undefined && cfg.stage !== null) entry.stage = Number(cfg.stage);
       if (cfg.stages !== undefined && cfg.stages !== null) entry.stages = Number(cfg.stages);
       if (cfg.parent !== undefined && cfg.parent !== null && cfg.parent !== '') entry.parent = String(cfg.parent);
+      if (_bdIsPlainObj(cfg.coupledTo)) {
+        const ct = cfg.coupledTo;
+        entry.coupledTo = {
+          part: String(ct.part || ''),
+          kind: String(ct.kind || 'gear'),
+          ...(ct.pitchRadiusMm !== undefined ? { pitchRadiusMm: _bdNumLen(ct.pitchRadiusMm, 0) } : {}),
+          ...(ct.ratio !== undefined ? { ratio: Number(ct.ratio) } : {}),
+          ...(ct.rotAxis !== undefined ? { rotAxis: String(ct.rotAxis) } : {}),
+          ...(ct.moveAxis !== undefined ? { moveAxis: String(ct.moveAxis) } : {}),
+          ...(ct.axis !== undefined ? { axis: String(ct.axis) } : {}),
+          ...(ct.sign !== undefined ? { sign: Number(ct.sign) } : {}),
+          ...(ct.pivot !== undefined ? { pivot: ct.pivot } : {}),
+        };
+      }
       if (cfg.visible !== undefined) entry.visible = Boolean(cfg.visible);
       if (cfg.hidden !== undefined) entry.hidden = Boolean(cfg.hidden);
       if (_bdIsPlainObj(cfg.trackBetween)) {

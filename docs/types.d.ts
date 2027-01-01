@@ -3216,3 +3216,32 @@ export function appendReportDiagnostic(
   },
 ): Diagnostic;
 export function serializeForgeError(err: unknown, opts?: { fallbackHint?: string }): ForgeErrorPayload;
+
+// v0.18.0: Unified Build-It Shopping List, BuildPlan, Mechanical Primitives & Standard Hardware
+export interface ShoppingListResult {
+  hardware: Array<{ key: string; label: string; qty: number; designation: string | null; buySummary: string; vendor: string | null; sku: string | null; url: string | null; estUsd: number | null; line: string }>;
+  filament: Array<{ material: string; color: string; massG: number; massOz: number; filamentM?: number; massSource: 'sliced' | 'mixed' | 'solid_est'; parts: string[]; line: string }>;
+  consumables: Array<{ name: string; qty: number; note: string; estUsd?: number; line: string }>;
+  tools: { hand: string[]; power: string[]; bitsAndConsumables: string[]; all: string[] };
+  lines: string[];
+  totalUsd: number;
+  totalFilamentG: number;
+  totalFilamentOz: number;
+}
+export function computeShoppingList(report: unknown, opts?: Record<string, unknown>): ShoppingListResult;
+export function normalizeAssemblyBuildPlan(report: unknown, rawPlan: Record<string, unknown>, opts?: Record<string, unknown>): Record<string, unknown> | null;
+export function createBuildPlan(spec: Record<string, unknown>): Record<string, unknown>;
+export function buildTimeline(buildPlan: Record<string, unknown>, opts?: Record<string, unknown>): Record<string, unknown>;
+export function sampleTimeline(timeline: Record<string, unknown>, tSec: number): Record<string, unknown>;
+export function renderPrintableShopPacketHtml(res: unknown, opts?: Record<string, unknown>): string;
+export function buildInvoluteGearProfile(opts?: Record<string, unknown>): { rings: number[][][]; gearMeta: Record<string, unknown> };
+export function buildGearRackProfile(opts?: Record<string, unknown>): { rings: number[][][]; rackMeta: Record<string, unknown> };
+export function createSpurGearSolid(polyApi: unknown, opts?: Record<string, unknown>): Solid;
+export function createGearRackSolid(polyApi: unknown, opts?: Record<string, unknown>): Solid;
+export function createHelicalSpringSolid(polyApi: unknown, opts?: Record<string, unknown>): Solid;
+export const hexBoltComponent: ComponentDef;
+export const hexNutComponent: ComponentDef;
+export const flatWasherComponent: ComponentDef;
+export const shaftCollarComponent: ComponentDef;
+export const guideRodComponent: ComponentDef;
+export const rubberFootComponent: ComponentDef;

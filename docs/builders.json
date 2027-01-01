@@ -1,5 +1,5 @@
 {
-  "version": "0.17.3",
+  "version": "0.18.0",
   "unitsNote": "Lengths: mm or \"60 in\", \"5' 6\\\"\", \"3/4 in\". Masses: kg or \"3000 lb\". Forces: N or \"400 lbf\". Angles: deg or \"0.2 rad\".",
   "conventions": {
     "axes": "Right-handed Y-up (+Y) in specs/reports/GLB/poses; STL/3MF auto-convert to Z-up.",
@@ -832,7 +832,7 @@
       }
     },
     "assembly": {
-      "description": "Multi-part CAD: $vars, 13 shapes, topo-sort, ports/components, FEA, poses, cut/nest, balance/stability.",
+      "description": "Multi-part CAD: $vars, 16 shapes, topo-sort, ports/components, mechanisms, FEA, poses, cut/nest, balance/stability, buildPlan.",
       "params": {
         "title": {
           "type": "string",
@@ -859,7 +859,7 @@
           "default": []
         },
         "parts": {
-          "type": "Array<{name,shape,sectionGroup?,printable?,role?,...}|{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>",
+          "type": "Array<{name,shape,sectionGroup?,printable?,bought?,designation?,colorName?,buyGroup?,buyLabel?,qty?,sourcing?,note?,role?,...}|{use,as?,params?,at?,mount?,flip?,spinDeg?,offset?,upHint?,allowFloating?}>",
           "default": [],
           "note": "Topo-sorted on placeOnTopOf/booleans. See assembly.shapes."
         },
@@ -875,7 +875,7 @@
         "poses": {
           "type": "Record<string,PoseCfg>",
           "default": null,
-          "note": "Part map or {sweepSteps?,stages?,transforms:{p:{pivot?,rotate?,translate?,tRange?,stage?,parent?,visible?,hidden?,trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}."
+          "note": "Part map or {sweepSteps?,stages?,transforms:{p:{pivot?,rotate?,translate?,tRange?,stage?,parent?,coupledTo?,visible?,hidden?,trackBetween?:{a,b,anchorEnd?,mode?,rodPart?,minLen?,maxLen?,offsetA?,offsetB?,applyToBase?}}}}."
         },
         "cutList": {
           "type": "{items?,fromBeams?,stockLen,stockLenBySection?,kerf?,endTrim?,endTrimBySection?}",
@@ -894,9 +894,29 @@
           "default": null
         },
         "stability": {
-          "type": "{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?}",
+          "type": "{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}",
           "default": null,
-          "note": "Needs tippingForceN>0 for minTippingSF."
+          "note": "Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF."
+        },
+        "mechanismHold": {
+          "type": "{loadMassKg,pitchRadiusMm,frictionTorqueNm?,springForceN?,frictionMu?,frictionRadiusMm?,slickFactor?,minHoldSF?,strict?}",
+          "default": null
+        },
+        "consumables": {
+          "type": "Array<string|{name,qty?,note?,estUsd?}>",
+          "default": null
+        },
+        "tools": {
+          "type": "Array<string>|{hand?,power?,bitsAndConsumables?}",
+          "default": null
+        },
+        "inputs": {
+          "type": "Array<string|{param,min?,max?,label?,unit?}>",
+          "default": null
+        },
+        "buildPlan": {
+          "type": "{title?,about?,consumables?,buy?,tools?,inputs?,scenes?,steps:[{title,note|summary?,phase?,show?,add?,parts?,approachVectors?,toolAction?,testActionId?,camera?}]}",
+          "default": null
         },
         "bom": {
           "type": "Array<{item,qty,note?}>",
@@ -1127,6 +1147,44 @@
             "tools": [
               "hole_1"
             ]
+          }
+        },
+        "spurGear": {
+          "params": "teeth,moduleMm|dp,pressureAngleDeg?(20),width|h,boreD?,keyway?,backlashMm?,profileShift?,axis?(y),centered?(false)",
+          "anchor": "center y=0",
+          "axis": "+Y (or x/z)",
+          "example": {
+            "name": "pinion",
+            "shape": "spurGear",
+            "teeth": 18,
+            "dp": 12,
+            "width": 12,
+            "boreD": 6.8
+          }
+        },
+        "gearRack": {
+          "params": "teeth|length,moduleMm|dp,pressureAngleDeg?(20),width|h,backingH?,backlashMm?,plainStartMm?,plainEndMm?,centered?(true)",
+          "anchor": "pitch line z=0",
+          "axis": "len +X, width +Y, teeth -Z",
+          "example": {
+            "name": "rack",
+            "shape": "gearRack",
+            "teeth": 16,
+            "dp": 12,
+            "width": 10
+          }
+        },
+        "helicalSpring": {
+          "params": "od,wireD,freeLen,activeCoils?,totalCoils?,compressedLen?,shearModulusGpa?,centered?(false)",
+          "anchor": "bottom center y=0",
+          "axis": "+Y",
+          "example": {
+            "name": "spring",
+            "shape": "helicalSpring",
+            "od": 12.7,
+            "wireD": 1.15,
+            "freeLen": 19.05,
+            "activeCoils": 5
           }
         }
       },

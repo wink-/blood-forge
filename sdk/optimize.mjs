@@ -60,7 +60,7 @@ const _opValidGoalTopKeys = new Set([
   'constraints', 'goals', 'objective', 'direction', 'search', 'lock', 'title', 'maxEvaluations', 'useWasmSweep',
 ]);
 const _opValidConstraintKeys = new Set([
-  'ok', 'minSafetyFactor', 'minBucklingSF', 'minJointSF', 'minTippingSF', 'maxDeflectionMm', 'tongueWeightRange',
+  'ok', 'minSafetyFactor', 'minBucklingSF', 'minJointSF', 'minTippingSF', 'minSlidingSF', 'minHoldSF', 'maxDeflectionMm', 'tongueWeightRange',
   'maxSheets', 'maxSticks', 'maxWeightKg', 'maxMassG', 'maxFilamentG', 'zeroInterference', 'zeroUndercuts',
   'zeroShallowDraft', 'minDraftDeg', 'fitsSinglePrintPlate', 'bedW', 'bedD',
   'zeroWarnings', 'zeroThinWalls', 'maxPrintTimeMin', 'maxCutWastePct', 'maxSheetWastePct',
@@ -479,6 +479,52 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
         Number.isFinite(tsf) ? Number(tsf.toFixed(2)) : null,
         `>= ${tgt}`,
         `Widen the support base, lower the center of gravity, add ballast, or reduce tipping force to achieve tipping SF >= ${tgt}.`,
+      );
+    }
+  }
+  if (constraints.minSlidingSF !== undefined) {
+    const tgt = _opFmtTarget(constraints.minSlidingSF);
+    const st = report?.stability;
+    const ssf = st?.minSlidingSF ?? report?.metrics?.minSlidingSF;
+    if (!Number.isFinite(ssf)) {
+      add(
+        'minSlidingSF',
+        false,
+        null,
+        `>= ${tgt}`,
+        'Add stability.footFrictionMu and slidingForceN/crankTorqueNm on the assembly spec to evaluate sliding SF.',
+        'missing',
+      );
+    } else {
+      add(
+        'minSlidingSF',
+        ssf >= constraints.minSlidingSF,
+        Number(ssf.toFixed(2)),
+        `>= ${tgt}`,
+        `Add base ballast weight, increase footFrictionMu (e.g. rubber feet), or reduce slidingForceN to achieve sliding SF >= ${tgt}.`,
+      );
+    }
+  }
+  if (constraints.minHoldSF !== undefined) {
+    const tgt = _opFmtTarget(constraints.minHoldSF);
+    const mh = report?.mechanismHold;
+    const hsf = mh?.holdSF ?? report?.metrics?.holdSF;
+    if (!Number.isFinite(hsf)) {
+      add(
+        'minHoldSF',
+        false,
+        null,
+        `>= ${tgt}`,
+        'Add mechanismHold config on the assembly spec to evaluate friction-hold/backdrive margin.',
+        'missing',
+      );
+    } else {
+      add(
+        'minHoldSF',
+        hsf >= constraints.minHoldSF,
+        Number(hsf.toFixed(2)),
+        `>= ${tgt}`,
+        `Increase friction drag torque (spring preload/radius/mu) or reduce load/pitch radius to achieve hold SF >= ${tgt}.`,
       );
     }
   }

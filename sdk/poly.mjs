@@ -6,6 +6,13 @@ import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.m
 import { parseLengthMm } from './units.mjs';
 import { ForgeError } from './diagnostics.mjs';
 import {
+  buildInvoluteGearProfile,
+  buildGearRackProfile,
+  createSpurGearSolid,
+  createGearRackSolid,
+  createHelicalSpringSolid,
+} from './mechanisms.mjs';
+import {
   Frame3D,
   Workplane,
   Port,
@@ -345,6 +352,14 @@ export function createPolyApi(ex, Catalog = null) {
       }
       xy.push(0, rr / Math.sin(phi));
       return new CrossSection(xy, [0]);
+    }
+    static involuteGear(opts = {}) {
+      const { rings } = buildInvoluteGearProfile(opts);
+      return CrossSection.from(rings);
+    }
+    static gearRack(opts = {}) {
+      const { rings } = buildGearRackProfile(opts);
+      return CrossSection.from(rings);
     }
     translate(tx, ty) {
       const xy = this.xy.slice();
@@ -721,6 +736,12 @@ export function createPolyApi(ex, Catalog = null) {
       if (printOrient !== undefined) this.printOrient = printOrient;
       const explodeDir = _poCloneMetaVal(meta.explodeDir);
       if (explodeDir !== undefined) this.explodeDir = explodeDir;
+      if (meta.bought !== undefined) this.bought = Boolean(meta.bought);
+      if (meta.designation !== undefined && meta.designation !== '') this.designation = String(meta.designation);
+      if (meta.colorName !== undefined && meta.colorName !== '') this.colorName = String(meta.colorName);
+      if (meta.gearMeta && typeof meta.gearMeta === 'object') this.gearMeta = { ...meta.gearMeta };
+      if (meta.rackMeta && typeof meta.rackMeta === 'object') this.rackMeta = { ...meta.rackMeta };
+      if (meta.springMeta && typeof meta.springMeta === 'object') this.springMeta = { ...meta.springMeta };
     }
     withMeta(meta = {}) {
       const m = meta || {};
@@ -739,6 +760,12 @@ export function createPolyApi(ex, Catalog = null) {
       const mergedPullAxis = m.pullAxis !== undefined ? _poCloneMetaVal(m.pullAxis) : _poCloneMetaVal(this.pullAxis);
       const mergedPrintOrient = m.printOrient !== undefined ? _poCloneMetaVal(m.printOrient) : _poCloneMetaVal(this.printOrient);
       const mergedExplodeDir = m.explodeDir !== undefined ? _poCloneMetaVal(m.explodeDir) : _poCloneMetaVal(this.explodeDir);
+      const mergedBought = m.bought !== undefined ? Boolean(m.bought) : this.bought;
+      const mergedDesignation = m.designation !== undefined ? m.designation : this.designation;
+      const mergedColorName = m.colorName !== undefined ? m.colorName : this.colorName;
+      const mergedGearMeta = m.gearMeta !== undefined ? m.gearMeta : this.gearMeta;
+      const mergedRackMeta = m.rackMeta !== undefined ? m.rackMeta : this.rackMeta;
+      const mergedSpringMeta = m.springMeta !== undefined ? m.springMeta : this.springMeta;
       const out = new Solid(this.verts, this.tris, {
         name: m.name ?? this.name,
         color: m.color ?? this.color,
@@ -753,6 +780,12 @@ export function createPolyApi(ex, Catalog = null) {
         ...(mergedPullAxis !== undefined ? { pullAxis: mergedPullAxis } : {}),
         ...(mergedPrintOrient !== undefined ? { printOrient: mergedPrintOrient } : {}),
         ...(mergedExplodeDir !== undefined ? { explodeDir: mergedExplodeDir } : {}),
+        ...(mergedBought !== undefined ? { bought: mergedBought } : {}),
+        ...(mergedDesignation !== undefined ? { designation: mergedDesignation } : {}),
+        ...(mergedColorName !== undefined ? { colorName: mergedColorName } : {}),
+        ...(mergedGearMeta ? { gearMeta: mergedGearMeta } : {}),
+        ...(mergedRackMeta ? { rackMeta: mergedRackMeta } : {}),
+        ...(mergedSpringMeta ? { springMeta: mergedSpringMeta } : {}),
       });
       if (this._profile2D && m._profile2D !== null) {
         out._profile2D = _poCloneProfile2D(this._profile2D);
@@ -766,6 +799,15 @@ export function createPolyApi(ex, Catalog = null) {
       const s = CrossSection.rect(sx, sz, centered).extrude(sy);
       const out = centered ? s.translate(0, -sy * 0.5, 0) : s;
       return out.withMeta(meta);
+    }
+    static spurGear(opts = {}) {
+      return createSpurGearSolid({ CrossSection, Solid }, opts);
+    }
+    static gearRack(opts = {}) {
+      return createGearRackSolid({ CrossSection, Solid }, opts);
+    }
+    static helicalSpring(opts = {}) {
+      return createHelicalSpringSolid({ CrossSection, Solid }, opts);
     }
     static cylinder(height, rBot, rTop = rBot, segs = 32, centered = false, meta = {}) {
       const y0 = centered ? -height * 0.5 : 0;

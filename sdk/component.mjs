@@ -492,6 +492,7 @@ export function normalizeSourcing(raw) {
 
   return Object.freeze({
     kind: kindRaw,
+    designation: _cmOptStr(raw.designation),
     vendor: _cmOptStr(raw.vendor),
     brand: _cmOptStr(raw.brand),
     sku: _cmOptStr(raw.sku),
@@ -524,9 +525,10 @@ export function computeHardwareBomRollup(entries = []) {
       throw new Error(`computeHardwareBomRollup entry[${i}] must be an object.`);
     }
     const sourcing = entry.sourcing ? normalizeSourcing(entry.sourcing) : null;
-    const key = (sourcing && sourcing.sku) || entry.presetId || entry.id || entry.title;
+    const designation = _cmOptStr(entry.designation) || (sourcing ? sourcing.designation : null);
+    const key = (sourcing && sourcing.sku) || entry.presetId || entry.id || designation || entry.title;
     if (!key) {
-      throw new Error(`computeHardwareBomRollup entry[${i}] is missing sku, presetId, id, and title.`);
+      throw new Error(`computeHardwareBomRollup entry[${i}] is missing sku, presetId, id, designation, and title.`);
     }
     const qty = entry.qty !== undefined && entry.qty !== null ? entry.qty : 1;
     if (typeof qty !== 'number' || !Number.isFinite(qty) || qty < 0) {
@@ -537,7 +539,8 @@ export function computeHardwareBomRollup(entries = []) {
         key: String(key),
         id: _cmOptStr(entry.id),
         presetId: _cmOptStr(entry.presetId),
-        title: _cmOptStr(entry.title) || String(key),
+        title: _cmOptStr(entry.title) || designation || String(key),
+        designation,
         neededQty: 0,
         sourcing,
         notes: [],
@@ -546,6 +549,7 @@ export function computeHardwareBomRollup(entries = []) {
     const grp = groups.get(key);
     grp.neededQty += qty;
     if (!grp.sourcing && sourcing) grp.sourcing = sourcing;
+    if (!grp.designation && designation) grp.designation = designation;
     if (!grp.presetId && entry.presetId) grp.presetId = _cmOptStr(entry.presetId);
     if (!grp.id && entry.id) grp.id = _cmOptStr(entry.id);
     const note = _cmOptStr(entry.note) || (sourcing && sourcing.notes);
@@ -572,6 +576,7 @@ export function computeHardwareBomRollup(entries = []) {
       id: grp.id,
       presetId: grp.presetId,
       title: grp.title,
+      ...(grp.designation ? { designation: grp.designation } : {}),
       neededQty: _cmZero(grp.neededQty),
       packQty,
       pricePer,

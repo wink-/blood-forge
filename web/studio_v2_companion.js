@@ -169,12 +169,30 @@ function _sv2_mat4Trans(x, y, z) {
   return m;
 }
 
+function _sv2_mat4RotX(rad) {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = _sv2_mat4Id();
+  m[5] = c; m[6] = s;
+  m[9] = -s; m[10] = c;
+  return m;
+}
+
 function _sv2_mat4RotY(rad) {
   const c = Math.cos(rad);
   const s = Math.sin(rad);
   const m = _sv2_mat4Id();
   m[0] = c; m[2] = -s;
   m[8] = s; m[10] = c;
+  return m;
+}
+
+function _sv2_mat4RotZ(rad) {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = _sv2_mat4Id();
+  m[0] = c; m[1] = s;
+  m[4] = -s; m[5] = c;
   return m;
 }
 
@@ -1008,7 +1026,9 @@ function _sv2_computePartModelMat(pp, { explodePct = 0, extent = 600, centerY = 
   if (rotInfo && Math.abs(rotInfo.angleDeg) > 0.05) {
     const ang = (rotInfo.angleDeg * Math.PI) / 180;
     const toPivot = _sv2_mat4Trans(-rotInfo.pivot[0], -rotInfo.pivot[1], -rotInfo.pivot[2]);
-    const rot = _sv2_mat4RotY(ang);
+    const rot = rotInfo.axis === 'x'
+      ? _sv2_mat4RotX(ang)
+      : (rotInfo.axis === 'z' ? _sv2_mat4RotZ(ang) : _sv2_mat4RotY(ang));
     const back = _sv2_mat4Trans(rotInfo.pivot[0] + tx, rotInfo.pivot[1] + ty, rotInfo.pivot[2] + tz);
     return _sv2_mat4Mul(back, _sv2_mat4Mul(rot, toPivot));
   }
@@ -1164,6 +1184,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     preExplodeCam: null,
     camAnim: null,
     actionStates: {},
+    actionValues: {},
+    activeTryScene: null,
     cutawayOn: false,
     finishTab: 'recommended',
     customizeOpen: false,
@@ -1511,6 +1533,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         <span class="sv2-pill ok" id="sv2Ver">Verifying…</span>
         <nav class="sv2-tabs" aria-label="Studio views">
           <button type="button" class="sv2-tab active" data-tab="guide">Build Guide</button>
+          <button type="button" class="sv2-tab" data-tab="try">Try It</button>
           <button type="button" class="sv2-tab" data-tab="preflight">Pre-Flight &amp; BOM</button>
           <button type="button" class="sv2-tab" data-tab="cuts">Cuts &amp; Templates</button>
           <button type="button" class="sv2-tab" data-tab="video">Video &amp; Export</button>
@@ -1744,13 +1767,28 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
   function renderActionButtons() {
     const actions = state.res?.actions || [];
     actionBtnsEl.innerHTML = actions.map((a) => {
+      if (a.kind === 'slider') {
+        const v = Number.isFinite(Number(state.actionValues[a.id])) ? Number(state.actionValues[a.id]) : (Number(a.defaultValue) || 0);
+        const pct = Math.round(Math.max(0, Math.min(1, v)) * 100);
+        return `<label class="sv2-btn" style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px"><span>${_sv2_esc(a.label)}</span><input type="range" min="0" max="100" value="${pct}" data-act-slider="${_sv2_esc(a.id)}" style="width:74px" ${a.enabled === false ? 'disabled' : ''}></label>`;
+      }
       const on = Boolean(state.actionStates[a.id]);
       return `<button class="sv2-btn ${on ? 'on' : ''}" data-act="${_sv2_esc(a.id)}" ${a.enabled === false ? 'disabled' : ''}>${_sv2_esc(a.label)}</button>`;
     }).join('');
+    actionBtnsEl.querySelectorAll('input[data-act-slider]').forEach((inp) => {
+      inp.oninput = () => {
+        const id = inp.dataset.actSlider;
+        const val = Math.max(0, Math.min(1, Number(inp.value) / 100));
+        state.actionValues[id] = val;
+        if (state.tab === 'try') renderSide();
+        renderFrameNow(performance.now());
+      };
+    });
     actionBtnsEl.querySelectorAll('button[data-act]').forEach((b) => {
       b.onclick = () => {
         const id = b.dataset.act;
         state.actionStates[id] = !state.actionStates[id];
+        state.actionValues[id] = state.actionStates[id] ? 1 : 0;
         updateHeader();
       };
     });
@@ -2029,6 +2067,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     state.camAnim = null;
     state.resRecipeId = null;
     state.actionStates = {};
+    state.actionValues = {};
+    state.activeTryScene = null;
     state.colorMode = 'pbr';
     state.cutawayOn = false;
     state.videoPlaying = false;
@@ -2094,9 +2134,127 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     if (cb) cb.onclick = () => { state.selectedCutLabel = p.cutLabels[0]; setTab('cuts'); };
   }
 
+  function _sv2_applyTryScene(sceneId) {
+    const scenes = state.res?.tryIt?.scenes || [];
+    const sc = scenes.find((s) => s.id === sceneId);
+    if (!sc) return false;
+    state.activeTryScene = sc.id;
+    if (sc.actionValues && typeof sc.actionValues === 'object') {
+      for (const [k, v] of Object.entries(sc.actionValues)) {
+        state.actionValues[k] = Math.max(0, Math.min(1, Number(v) || 0));
+      }
+    }
+    if (sc.camera && typeof sc.camera === 'object') {
+      const c = sc.camera;
+      animateCameraTo({
+        yawDeg: Number.isFinite(c.yawDeg) ? c.yawDeg : state.cam.yawDeg,
+        pitchDeg: Number.isFinite(c.pitchDeg) ? c.pitchDeg : state.cam.pitchDeg,
+        dist: Number.isFinite(c.dist) ? c.dist : state.cam.dist,
+        target: Array.isArray(c.target) && c.target.length === 3 ? c.target.map(Number) : [...state.cam.target],
+      }, 280);
+    }
+    renderActionButtons();
+    if (state.tab === 'try') renderSide();
+    renderFrameNow(performance.now());
+    return true;
+  }
+
   function renderSide() {
     const r = state.res;
     if (!r) return;
+    if (state.tab === 'try') {
+      const bp = r.buildPlan;
+      const actions = r.actions || [];
+      const curVals = {};
+      for (const a of actions) {
+        if (a.kind === 'slider') {
+          curVals[a.id] = Number.isFinite(Number(state.actionValues[a.id])) ? Number(state.actionValues[a.id]) : (Number(a.defaultValue) || 0);
+        } else {
+          curVals[a.id] = state.actionStates[a.id] ? 1 : (Number(state.actionValues[a.id]) || 0);
+        }
+      }
+      const scenes = r.tryIt?.scenes || [];
+      const readouts = typeof r.tryIt?.getReadouts === 'function' ? r.tryIt.getReadouts(curVals) : [];
+      const notes = Array.isArray(r.tryIt?.notes) ? r.tryIt.notes : [];
+      const inputChecks = Array.isArray(bp?.inputChecks) ? bp.inputChecks : [];
+      sideEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b style="font-size:14px">Try It — Live Mechanism</b>
+          <span class="sv2-pill ${verifiedBuild(r) ? 'ok' : 'warn'}">${verifiedBuild(r) ? 'PASS' : 'CHECK'}</span>
+        </div>
+        ${scenes.length ? `
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0">
+            ${scenes.map((sc) => `<button type="button" class="sv2-btn ${state.activeTryScene === sc.id ? 'on' : ''}" data-try-scene="${_sv2_esc(sc.id)}">${_sv2_esc(sc.label)}</button>`).join('')}
+          </div>
+        ` : ''}
+        <div class="sv2-card" style="padding:10px">
+          <h3 style="margin:0 0 8px;font-size:12px">Controls</h3>
+          ${actions.length ? actions.map((a) => {
+            if (a.kind === 'slider') {
+              const v = curVals[a.id] ?? 0;
+              const pct = Math.round(v * 100);
+              const valLabel = typeof a.formatValue === 'function' ? a.formatValue(v) : `${pct}%`;
+              return `<div style="margin-bottom:8px">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px"><span>${_sv2_esc(a.label)}</span><b id="tryVal_${_sv2_esc(a.id)}">${_sv2_esc(valLabel)}</b></div>
+                <input type="range" min="0" max="100" value="${pct}" data-try-slider="${_sv2_esc(a.id)}" style="width:100%" ${a.enabled === false ? 'disabled' : ''}>
+              </div>`;
+            }
+            const on = Boolean(state.actionStates[a.id]);
+            return `<button type="button" class="sv2-btn ${on ? 'on' : ''}" data-try-toggle="${_sv2_esc(a.id)}" style="margin:0 6px 6px 0" ${a.enabled === false ? 'disabled' : ''}>${_sv2_esc(a.label)}</button>`;
+          }).join('') : '<div style="font-size:12px;color:var(--muted)">No interactive mechanism controls defined for this project.</div>'}
+        </div>
+        ${readouts.length ? `
+          <div class="sv2-card" style="padding:10px">
+            <h3 style="margin:0 0 6px;font-size:12px">Live Readouts</h3>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
+              ${readouts.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b>${_sv2_esc(ro.value)}</b></div>`).join('')}
+            </div>
+          </div>
+        ` : ''}
+        ${inputChecks.length ? `
+          <div class="sv2-card" style="padding:10px">
+            <h3 style="margin:0 0 6px;font-size:12px">Parameter Validity Guardrails</h3>
+            <div style="display:flex;flex-direction:column;gap:4px;font-size:11px">
+              ${inputChecks.map((ic) => `<div style="display:flex;justify-content:space-between;gap:6px"><span style="color:var(--muted)">${_sv2_esc(ic.expr)}</span><b style="color:${ic.ok === true ? 'var(--ok)' : (ic.ok === false ? 'var(--accent)' : 'var(--muted)')}">${ic.ok === true ? 'OK' : (ic.ok === false ? 'OUT' : 'INFO')}</b></div>`).join('')}
+            </div>
+          </div>
+        ` : ''}
+        ${notes.length ? `
+          <div class="sv2-card" style="padding:10px">
+            <h3 style="margin:0 0 6px;font-size:12px">Engineering &amp; Safety Notes</h3>
+            <ul style="margin:0;padding-left:16px;font-size:11.5px;color:var(--muted);line-height:1.45">
+              ${notes.map((n) => `<li>${_sv2_esc(n)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : ''}
+      `;
+      sideEl.querySelectorAll('button[data-try-scene]').forEach((btn) => {
+        btn.onclick = () => _sv2_applyTryScene(btn.dataset.tryScene);
+      });
+      sideEl.querySelectorAll('input[data-try-slider]').forEach((inp) => {
+        inp.oninput = () => {
+          const id = inp.dataset.trySlider;
+          const val = Math.max(0, Math.min(1, Number(inp.value) / 100));
+          state.actionValues[id] = val;
+          const act = actions.find((a) => a.id === id);
+          const lbl = document.getElementById(`tryVal_${id}`);
+          if (lbl && act) lbl.textContent = typeof act.formatValue === 'function' ? act.formatValue(val) : `${Math.round(val * 100)}%`;
+          renderActionButtons();
+          renderFrameNow(performance.now());
+        };
+      });
+      sideEl.querySelectorAll('button[data-try-toggle]').forEach((btn) => {
+        btn.onclick = () => {
+          const id = btn.dataset.tryToggle;
+          state.actionStates[id] = !state.actionStates[id];
+          state.actionValues[id] = state.actionStates[id] ? 1 : 0;
+          updateHeader();
+          renderSide();
+          renderFrameNow(performance.now());
+        };
+      });
+      return;
+    }
     if (state.tab === 'video') {
       const sample = sampleTimeline(state.timeline, state.videoTimeSec);
       const verOk = verifiedBuild(r);
@@ -2247,6 +2405,21 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       return `<label class="sv2-chk ${on ? 'checked' : ''}"><input type="checkbox" data-cid="${_sv2_esc(id)}" ${on ? 'checked' : ''}><span>${_sv2_esc(label)}${sub ? ` <small style="color:var(--muted)">(${_sv2_esc(sub)})</small>` : ''}${isUpd ? '<span class="sv2-badge-upd">Updated</span>' : ''}</span></label>`;
     };
     const totalShop = bp.shoppingList.reduce((a, b) => a + (b.estUsd || 0), 0);
+    const unifiedShop = r.shoppingList || bp.unifiedShopping || null;
+    const hasUnifiedShop = Boolean(unifiedShop && ((unifiedShop.hardware?.length || 0) + (unifiedShop.filament?.length || 0) + (unifiedShop.consumables?.length || 0) > 0));
+    const shopCardHtml = hasUnifiedShop
+      ? `
+        <div class="sv2-card">
+          <h3>Shopping List${totalShop ? ` <span style="color:var(--accent)">~$${totalShop}</span>` : ''}</h3>
+          ${unifiedShop.hardware?.length ? `<div style="font-size:11px;font-weight:700;color:var(--muted);margin:4px 0">Purchased Hardware</div>${unifiedShop.hardware.map((h, i) => chk(`hw_${i}_${h.key}`, h.line)).join('')}` : ''}
+          ${unifiedShop.filament?.length ? `<div style="font-size:11px;font-weight:700;color:var(--muted);margin:8px 0 4px">Filament (${unifiedShop.totalFilamentOz} oz / ${unifiedShop.totalFilamentG} g)</div>${unifiedShop.filament.map((f, i) => chk(`fil_${i}_${f.material}_${f.color}`, f.line, f.massSource === 'sliced' ? 'sliced' : 'est.')).join('')}` : ''}
+          ${unifiedShop.consumables?.length ? `<div style="font-size:11px;font-weight:700;color:var(--muted);margin:8px 0 4px">Consumables &amp; Extras</div>${unifiedShop.consumables.map((c, i) => chk(`con_${i}_${c.name}`, c.line)).join('')}` : ''}
+        </div>`
+      : `
+        <div class="sv2-card">
+          <h3>Shopping List (Store Units) <span style="color:var(--accent)">~$${totalShop}</span></h3>
+          ${bp.shoppingList.map((s) => chk(`shop_${s.id}`, `${s.qty} — ${s.item}`, `Parts ${s.partKeys}${s.estUsd ? ` · ~$${s.estUsd}` : ''}`)).join('')}
+        </div>`;
     preflightEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div>
@@ -2260,10 +2433,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       </div>
       ${renderVerificationBanner(bp)}
       <div class="sv2-grid">
-        <div class="sv2-card">
-          <h3>Shopping List (Store Units) <span style="color:var(--accent)">~$${totalShop}</span></h3>
-          ${bp.shoppingList.map((s) => chk(`shop_${s.id}`, `${s.qty} — ${s.item}`, `Parts ${s.partKeys}${s.estUsd ? ` · ~$${s.estUsd}` : ''}`)).join('')}
-        </div>
+        ${shopCardHtml}
         <div class="sv2-card">
           <h3>Fasteners Mapped to Joints</h3>
           <table class="sv2-tbl">
@@ -2638,7 +2808,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     state.tab = tab;
     if (tab !== 'video') state.videoPlaying = false;
     vPlayBtn.textContent = state.videoPlaying ? '⏸ Pause' : '▶ Play';
-    const is3d = tab === 'guide' || tab === 'video';
+    const is3d = tab === 'guide' || tab === 'try' || tab === 'video';
     viewWrap.classList.toggle('sv2-hidden', !is3d);
     sideEl.classList.toggle('sv2-hidden', !is3d);
     filmEl.classList.toggle('sv2-hidden', tab !== 'guide');
@@ -2790,6 +2960,24 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       camPitch = videoSample.camera.pitchDeg;
       camDist = r.camera.dist * videoSample.camera.distScale;
       camTarget = [...videoSample.camera.focus];
+    } else if (state.tab === 'try') {
+      activeStepObj = bp.steps[state.stepIdx];
+      visibleSet = new Set(bp.allSolids);
+      activeSet = new Set();
+      partOffsets = new Map();
+      trajProgress = 0;
+      showSpacers = false;
+      explodePct = state.explodePct;
+      for (const a of (r.actions || [])) {
+        if (a.kind === 'slider') {
+          actionVals[a.id] = Number.isFinite(Number(state.actionValues[a.id])) ? Number(state.actionValues[a.id]) : (Number(a.defaultValue) || 0);
+        } else if (state.actionStates[a.id]) {
+          actionVals[a.id] = 1;
+        } else if (Number.isFinite(Number(state.actionValues[a.id]))) {
+          actionVals[a.id] = Number(state.actionValues[a.id]);
+        }
+      }
+      cutawayFront = state.cutawayOn;
     } else {
       activeStepObj = bp.steps[state.stepIdx];
       visibleSet = new Set(activeStepObj.builtSolids);
@@ -2808,7 +2996,11 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       showSpacers = activeStepObj.spacerGuides.length > 0;
       explodePct = state.explodePct;
       for (const a of (r.actions || [])) {
-        if (state.actionStates[a.id]) actionVals[a.id] = 1;
+        if (a.kind === 'slider') {
+          actionVals[a.id] = Number.isFinite(Number(state.actionValues[a.id])) ? Number(state.actionValues[a.id]) : (Number(a.defaultValue) || 0);
+        } else if (state.actionStates[a.id]) {
+          actionVals[a.id] = 1;
+        }
       }
       if (activeStepObj.testActionId && !actionVals[activeStepObj.testActionId] && elapsed > 0.7 && elapsed < 2.2) {
         actionVals[activeStepObj.testActionId] = Math.sin(((elapsed - 0.7) / 1.5) * Math.PI) * 0.72;
@@ -2838,9 +3030,10 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
             const cur = solidTransMap.get(sn) || [0, 0, 0];
             solidTransMap.set(sn, [cur[0] + tr.delta[0] * val, cur[1] + tr.delta[1] * val, cur[2] + tr.delta[2] * val]);
           }
-        } else if (tr.kind === 'rotateY' && Array.isArray(tr.pivot)) {
+        } else if ((tr.kind === 'rotateX' || tr.kind === 'rotateY' || tr.kind === 'rotateZ') && Array.isArray(tr.pivot)) {
+          const axis = tr.kind === 'rotateX' ? 'x' : (tr.kind === 'rotateZ' ? 'z' : 'y');
           for (const sn of (tr.solids || [])) {
-            solidRotMap.set(sn, { pivot: tr.pivot, angleDeg: (Number(tr.angleDeg) || 0) * val });
+            solidRotMap.set(sn, { axis, pivot: tr.pivot, angleDeg: (Number(tr.angleDeg) || 0) * val });
           }
         }
       }
@@ -3451,6 +3644,8 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         colorMode: state.colorMode,
         feaOk: r?.fea?.ok ?? null,
         actionStates: { ...state.actionStates },
+        actionValues: { ...state.actionValues },
+        activeTryScene: state.activeTryScene,
         tab: state.tab,
         stepNumber: state.stepIdx + 1,
         totalSteps: r?.buildPlan?.steps?.length || 0,
@@ -3483,8 +3678,22 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     },
     toggleAction(id, val) {
       state.actionStates[id] = val === undefined ? !state.actionStates[id] : Boolean(val);
+      state.actionValues[id] = state.actionStates[id] ? 1 : 0;
       updateHeader();
       renderFrameNow(performance.now());
+      return this.getState();
+    },
+    setActionValue(id, val) {
+      const clamped = Math.max(0, Math.min(1, Number(val) || 0));
+      state.actionValues[id] = clamped;
+      state.actionStates[id] = clamped > 0.5;
+      renderActionButtons();
+      if (state.tab === 'try') renderSide();
+      renderFrameNow(performance.now());
+      return this.getState();
+    },
+    setTryScene(sceneId) {
+      _sv2_applyTryScene(sceneId);
       return this.getState();
     },
     setExplode(pct, { animate = false } = {}) {

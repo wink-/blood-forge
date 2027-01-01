@@ -33,29 +33,481 @@ function _bpNormFastener(f) {
 
 export const STEP_PHASES = Object.freeze([
   'buy_cots',
+  'print_parts',
   'mill_cut',
+  'prep',
   'machine_joinery',
   'dry_fit',
   'subassembly',
   'pre_finish',
   'carcase',
   'hardware',
+  'mechanism',
+  'calibrate',
   'finish',
   'final_assembly',
 ]);
 
 export const PHASE_META = Object.freeze({
   buy_cots: { label: 'Buy & Verify', color: '#38bdf8', short: 'BUY' },
+  print_parts: { label: 'Print Parts', color: '#38bdf8', short: 'PRT' },
   mill_cut: { label: 'Mill & Cut', color: '#f59e0b', short: 'CUT' },
+  prep: { label: 'Prep & Deburr', color: '#fb923c', short: 'PRP' },
   machine_joinery: { label: 'Joinery & Prep', color: '#fb923c', short: 'PREP' },
   dry_fit: { label: 'Dry Fit', color: '#a78bfa', short: 'FIT' },
   subassembly: { label: 'Sub-Assembly', color: '#34d399', short: 'SUB' },
   pre_finish: { label: 'Pre-Finish', color: '#f472b6', short: 'SND' },
   carcase: { label: 'Carcase', color: '#10b981', short: 'BOX' },
   hardware: { label: 'Hardware', color: '#facc15', short: 'HDW' },
+  mechanism: { label: 'Mechanism', color: '#f97316', short: 'MCH' },
+  calibrate: { label: 'Calibrate & Test', color: '#22d3ee', short: 'CAL' },
   finish: { label: 'Finish & Cure', color: '#e879f9', short: 'FIN' },
   final_assembly: { label: 'Final Assembly', color: '#22d3ee', short: 'END' },
 });
+
+const _BP_COLOR_PALETTE = Object.freeze([
+  ['ivory', [0.85, 0.80, 0.69]],
+  ['white', [0.95, 0.95, 0.95]],
+  ['black', [0.06, 0.06, 0.07]],
+  ['silver', [0.62, 0.65, 0.70]],
+  ['gray', [0.35, 0.37, 0.40]],
+  ['orange', [0.89, 0.14, 0.01]],
+  ['amber', [0.92, 0.44, 0.03]],
+  ['teal', [0.02, 0.48, 0.41]],
+  ['blue', [0.06, 0.24, 0.72]],
+  ['red', [0.72, 0.05, 0.05]],
+  ['green', [0.06, 0.48, 0.14]],
+  ['yellow', [0.92, 0.76, 0.04]],
+  ['brown', [0.28, 0.14, 0.06]],
+]);
+
+const _BP_FILAMENT_DENSITY_G_CM3 = Object.freeze({
+  pla: 1.24,
+  petg: 1.27,
+  abs: 1.04,
+  asa: 1.07,
+  tpu: 1.21,
+  nylon: 1.14,
+  pa: 1.14,
+  pa12: 1.01,
+  pc: 1.20,
+});
+
+function _bpNearestColorName(rgb) {
+  if (!Array.isArray(rgb) || rgb.length < 3) return 'default';
+  const r = Number(rgb[0]);
+  const g = Number(rgb[1]);
+  const b = Number(rgb[2]);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return 'default';
+  let best = 'custom';
+  let bestDist = Infinity;
+  for (const [name, pr] of _BP_COLOR_PALETTE) {
+    const dr = r - pr[0];
+    const dg = g - pr[1];
+    const db = b - pr[2];
+    const d = dr * dr + dg * dg + db * db;
+    if (d < bestDist) {
+      bestDist = d;
+      best = name;
+    }
+  }
+  return best;
+}
+
+function _bpCanonicalFilament(mat) {
+  const s = String(mat || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s.includes('pla')) return 'PLA';
+  if (s.includes('petg')) return 'PETG';
+  if (s.includes('abs')) return 'ABS';
+  if (s.includes('asa')) return 'ASA';
+  if (s.includes('tpu')) return 'TPU';
+  if (s.includes('nylon') || /\bpa(?:6|12)?\b/.test(s)) return 'Nylon';
+  if (s === 'pc' || s.includes('polycarb')) return 'PC';
+  return null;
+}
+
+function _bpNormalizeTools(rawTools) {
+  const out = { hand: [], power: [], bitsAndConsumables: [], all: [] };
+  if (!rawTools) return out;
+  const pushUnique = (arr, v) => {
+    const s = String(v || '').trim();
+    if (s && !arr.includes(s)) arr.push(s);
+  };
+  if (Array.isArray(rawTools)) {
+    for (const t of rawTools) {
+      pushUnique(out.hand, t);
+      pushUnique(out.all, t);
+    }
+    return out;
+  }
+  if (typeof rawTools === 'object') {
+    for (const t of (Array.isArray(rawTools.hand) ? rawTools.hand : [])) {
+      pushUnique(out.hand, t);
+      pushUnique(out.all, t);
+    }
+    for (const t of (Array.isArray(rawTools.power) ? rawTools.power : [])) {
+      pushUnique(out.power, t);
+      pushUnique(out.all, t);
+    }
+    for (const t of (Array.isArray(rawTools.bitsAndConsumables) ? rawTools.bitsAndConsumables : [])) {
+      pushUnique(out.bitsAndConsumables, t);
+      pushUnique(out.all, t);
+    }
+    for (const t of (Array.isArray(rawTools.all) ? rawTools.all : [])) {
+      pushUnique(out.all, t);
+    }
+  }
+  return out;
+}
+
+function _bpEvalInputCheck(entry, params) {
+  const p = params && typeof params === 'object' ? params : {};
+  if (entry && typeof entry === 'object' && typeof entry.param === 'string') {
+    const actual = Number(p[entry.param]);
+    const min = entry.min !== undefined && entry.min !== null ? Number(entry.min) : null;
+    const max = entry.max !== undefined && entry.max !== null ? Number(entry.max) : null;
+    const unit = entry.unit ? String(entry.unit) : '';
+    const hasActual = Number.isFinite(actual);
+    const ok = !hasActual ? null : ((min === null || actual >= min - 1e-6) && (max === null || actual <= max + 1e-6));
+    const rangeStr = (min !== null && max !== null)
+      ? `${min} <= ${entry.param} <= ${max}${unit ? ` ${unit}` : ''}`
+      : (min !== null ? `${entry.param} >= ${min}${unit ? ` ${unit}` : ''}` : (max !== null ? `${entry.param} <= ${max}${unit ? ` ${unit}` : ''}` : entry.param));
+    return {
+      expr: String(entry.label || rangeStr),
+      param: entry.param,
+      ok,
+      actual: hasActual ? actual : null,
+      min,
+      max,
+      ...(unit ? { unit } : {}),
+    };
+  }
+  const expr = String(entry ?? '').trim();
+  if (!expr) return null;
+  // Support compact forms: "1.25 inch <= crankRadiusIn <= 1.6 inch" or "knobLongIn = 1 inch"
+  const mRange = expr.match(/^(-?\d+(?:\.\d+)?)\s*(?:in|inch|inches|mm|cm|m|deg)?\s*<=\s*([a-zA-Z0-9_.]+)\s*<=\s*(-?\d+(?:\.\d+)?)\s*(in|inch|inches|mm|cm|m|deg)?$/i);
+  if (mRange) {
+    const min = Number(mRange[1]);
+    const param = mRange[2];
+    const max = Number(mRange[3]);
+    const rawVal = p[param];
+    const actual = rawVal !== undefined && rawVal !== null && Number.isFinite(Number(rawVal)) ? Number(rawVal) : null;
+    const ok = actual === null ? null : (actual >= min - 1e-6 && actual <= max + 1e-6);
+    return { expr, param, ok, actual, min, max, ...(mRange[4] ? { unit: mRange[4] } : {}) };
+  }
+  const mEq = expr.match(/^([a-zA-Z0-9_.]+)\s*=\s*(-?\d+(?:\.\d+)?)\s*(in|inch|inches|mm|cm|m|deg)?$/i);
+  if (mEq) {
+    const param = mEq[1];
+    const target = Number(mEq[2]);
+    const rawVal = p[param];
+    const actual = rawVal !== undefined && rawVal !== null && Number.isFinite(Number(rawVal)) ? Number(rawVal) : null;
+    const ok = actual === null ? null : Math.abs(actual - target) <= 1e-4;
+    return { expr, param, ok, actual, min: target, max: target, ...(mEq[3] ? { unit: mEq[3] } : {}) };
+  }
+  return { expr, param: null, ok: null, actual: null, min: null, max: null };
+}
+
+function _bpFormatPartLabel(name) {
+  const s = String(name || 'Part').replace(/[._-]+/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Part';
+}
+
+/**
+ * Computes a unified, hardware-store-ready Shopping List combining:
+ *  - Purchased hardware (from report.hardwareBom — COTS components & bought:true parts)
+ *  - Color-grouped filament rollups (from real 2.5D sliceSummary when available, else solid est.)
+ *  - Non-modeled consumables (epoxy, lube, tape, test blocks, etc.)
+ *  - Required tools
+ */
+export function computeShoppingList(report, opts = {}) {
+  const r = report || {};
+  const hwItems = Array.isArray(r.hardwareBom?.items) ? r.hardwareBom.items : [];
+  const hardware = [];
+  for (const item of hwItems) {
+    if (!item || typeof item !== 'object') continue;
+    const qty = Number(item.neededQty ?? 1);
+    const label = String(item.title || item.presetId || item.id || item.key || 'Part');
+    const designation = item.designation ? String(item.designation) : '';
+    const qtySuffix = qty > 1 ? ` (${qty})` : '';
+    const body = designation || item.buySummary || `${qty} ea`;
+    const priceSuffix = (item.lineTotalUsd !== null && item.lineTotalUsd !== undefined && Number.isFinite(Number(item.lineTotalUsd)))
+      ? ` (~$${Number(item.lineTotalUsd).toFixed(2)})`
+      : '';
+    const line = `${label}${qtySuffix}: ${body}${priceSuffix}`;
+    hardware.push({
+      key: item.key || label,
+      label,
+      qty,
+      designation: designation || null,
+      buySummary: item.buySummary || `${qty} ea`,
+      vendor: item.vendor || null,
+      sku: item.sku || null,
+      url: item.url || null,
+      estUsd: (item.lineTotalUsd !== null && item.lineTotalUsd !== undefined && Number.isFinite(Number(item.lineTotalUsd)))
+        ? Number(item.lineTotalUsd)
+        : null,
+      line,
+    });
+  }
+
+  // Build sliced per-part mass map when real 2.5D sliceSummary is available
+  const sliceSummary = opts.sliceSummary || r.sliceSummary || null;
+  const slicedByName = new Map();
+  if (sliceSummary && Array.isArray(sliceSummary.parts)) {
+    for (const sp of sliceSummary.parts) {
+      if (sp && sp.name) slicedByName.set(String(sp.name), sp);
+    }
+  }
+
+  const filamentGroups = new Map();
+  const solidByName = new Map();
+  for (const p of (Array.isArray(r.parts) ? r.parts : [])) {
+    const s = p && (p.solid || p);
+    if (s && s.name) solidByName.set(String(s.name), s);
+  }
+
+  const summaries = Array.isArray(r.partsSummary) ? r.partsSummary : [];
+  for (const ps of summaries) {
+    if (!ps || ps.role === 'keepout' || ps.role === 'cots' || ps.role === 'hardware') continue;
+    if (ps.printable === false || ps.bought === true || ps.exportable === false) continue;
+    const solid = solidByName.get(String(ps.name)) || null;
+    const rawMat = ps.slicerMeta?.filamentType || solid?.slicerMeta?.filamentType || ps.material || solid?.material || '';
+    const canonMat = _bpCanonicalFilament(rawMat) || (r.domain === '3d_print' ? 'PLA' : null);
+    if (!canonMat) continue;
+    const colorName = ps.colorName || solid?.meta?.colorName || solid?.colorName || _bpNearestColorName(solid?.color || ps.color);
+    const key = `${canonMat}\0${colorName}`;
+    if (!filamentGroups.has(key)) {
+      filamentGroups.set(key, {
+        material: canonMat,
+        color: colorName,
+        massG: 0,
+        filamentM: 0,
+        hasSliced: false,
+        hasEst: false,
+        parts: [],
+      });
+    }
+    const grp = filamentGroups.get(key);
+    const sp = slicedByName.get(String(ps.name));
+    if (sp && Number.isFinite(Number(sp.massG?.total ?? sp.massG))) {
+      grp.massG += Number(sp.massG?.total ?? sp.massG);
+      if (Number.isFinite(Number(sp.filamentLengthM))) grp.filamentM += Number(sp.filamentLengthM);
+      grp.hasSliced = true;
+    } else if (Number.isFinite(Number(ps.volumeCm3))) {
+      const rho = _BP_FILAMENT_DENSITY_G_CM3[canonMat.toLowerCase()] ?? 1.24;
+      grp.massG += Number(ps.volumeCm3) * rho;
+      grp.hasEst = true;
+    }
+    const niceName = _bpFormatPartLabel(ps.name);
+    if (!grp.parts.includes(niceName)) grp.parts.push(niceName);
+  }
+
+  const filament = [];
+  for (const grp of filamentGroups.values()) {
+    const massG = Number(grp.massG.toFixed(1));
+    const massOz = Number((grp.massG / 28.349523125).toFixed(1));
+    const massSource = grp.hasSliced && !grp.hasEst ? 'sliced' : (grp.hasSliced ? 'mixed' : 'solid_est');
+    const filamentM = grp.filamentM > 0 ? Number(grp.filamentM.toFixed(2)) : null;
+    const line = `${grp.material} filament, ${grp.color}: About ${massOz.toFixed(1)} oz (${massG.toFixed(0)} g), for: ${grp.parts.join(', ')}`;
+    filament.push({
+      material: grp.material,
+      color: grp.color,
+      massG,
+      massOz,
+      ...(filamentM !== null ? { filamentM } : {}),
+      massSource,
+      parts: grp.parts,
+      line,
+    });
+  }
+
+  const rawConsumables = Array.isArray(opts.consumables)
+    ? opts.consumables
+    : (Array.isArray(r.consumables) ? r.consumables : (Array.isArray(r.buildPlan?.consumables) ? r.buildPlan.consumables : []));
+  const consumables = [];
+  for (const c of rawConsumables) {
+    if (typeof c === 'string') {
+      const name = c.trim();
+      if (name) consumables.push({ name, qty: 1, note: '', line: name });
+      continue;
+    }
+    if (!c || typeof c !== 'object') continue;
+    const name = String(c.name || c.item || '').trim();
+    if (!name) continue;
+    const qty = c.qty !== undefined && c.qty !== null ? Number(c.qty) : (c.count !== undefined ? Number(c.count) : 1);
+    const note = String(c.note || '').trim();
+    const qtySuffix = Number.isFinite(qty) && qty > 1 ? ` (${qty})` : '';
+    const line = note ? `${name}${qtySuffix}: ${note}` : `${name}${qtySuffix}`;
+    consumables.push({
+      name,
+      qty: Number.isFinite(qty) ? qty : 1,
+      note,
+      ...(c.estUsd !== undefined && Number.isFinite(Number(c.estUsd)) ? { estUsd: Number(c.estUsd) } : {}),
+      line,
+    });
+  }
+
+  const rawTools = opts.tools !== undefined ? opts.tools : (r.tools !== undefined ? r.tools : r.buildPlan?.tools);
+  const tools = _bpNormalizeTools(rawTools);
+
+  const lines = [
+    ...hardware.map((h) => h.line),
+    ...filament.map((f) => f.line),
+    ...consumables.map((c) => c.line),
+  ];
+
+  const totalUsdRaw = hardware.reduce((s, h) => s + (h.estUsd || 0), 0)
+    + consumables.reduce((s, c) => s + (c.estUsd || 0), 0);
+
+  return {
+    hardware,
+    filament,
+    consumables,
+    tools,
+    lines,
+    totalUsd: Number(totalUsdRaw.toFixed(2)),
+    totalFilamentG: Number(filament.reduce((s, f) => s + f.massG, 0).toFixed(1)),
+    totalFilamentOz: Number((filament.reduce((s, f) => s + f.massG, 0) / 28.349523125).toFixed(1)),
+  };
+}
+
+/**
+ * Normalizes a compact declarative buildPlan on an Assembly or spec into a full
+ * createBuildPlan()-compatible BuildPlan object.
+ */
+export function normalizeAssemblyBuildPlan(report, rawPlan, opts = {}) {
+  if (!rawPlan || typeof rawPlan !== 'object') return null;
+  const r = report || {};
+  const summaries = Array.isArray(r.partsSummary) ? r.partsSummary : [];
+
+  // Auto-build partDirectory when not explicitly provided
+  const partDirectory = {};
+  if (rawPlan.partDirectory && typeof rawPlan.partDirectory === 'object' && Object.keys(rawPlan.partDirectory).length > 0) {
+    for (const [k, v] of Object.entries(rawPlan.partDirectory)) {
+      partDirectory[k] = { ...v };
+    }
+  } else {
+    summaries.forEach((ps, idx) => {
+      if (ps.role === 'keepout') return;
+      const key = String(ps.name);
+      const sz = Array.isArray(ps.size) ? ps.size : [0, 0, 0];
+      partDirectory[key] = {
+        key,
+        name: _bpFormatPartLabel(ps.name),
+        group: ps.bought ? 'Hardware (Bought)' : (ps.printable === false ? 'Reference / Non-Printable' : 'Printed / Fabricated Parts'),
+        qty: 1,
+        dimsMm: { w: sz[0], h: sz[1], l: sz[2] },
+        dimsLabel: `${sz[0].toFixed(1)} × ${sz[1].toFixed(1)} × ${sz[2].toFixed(1)} mm`,
+        material: String(ps.material || 'generic'),
+        solidNames: [String(ps.name)],
+        notes: ps.designation || '',
+      };
+    });
+  }
+
+  const allSolids = summaries.filter((ps) => ps.role !== 'keepout').map((ps) => String(ps.name));
+  const rawSteps = Array.isArray(rawPlan.steps) ? rawPlan.steps : [];
+  if (rawSteps.length === 0) return null;
+
+  const built = new Set();
+  const steps = rawSteps.map((s, idx) => {
+    const rawPhase = s.phase || 'final_assembly';
+    const phase = PHASE_SET.has(rawPhase) ? rawPhase : 'final_assembly';
+    const activeSolids = Array.isArray(s.activeSolids)
+      ? [...s.activeSolids]
+      : (Array.isArray(s.add) ? [...s.add] : (Array.isArray(s.parts) ? [...s.parts] : []));
+    const showSolids = Array.isArray(s.show) ? [...s.show] : [];
+    for (const sn of showSolids) built.add(sn);
+    for (const sn of activeSolids) built.add(sn);
+    const builtSolids = Array.isArray(s.builtSolids) ? [...s.builtSolids] : [...built];
+    const activePartKeys = Array.isArray(s.activePartKeys)
+      ? s.activePartKeys.filter((k) => Boolean(partDirectory[k]))
+      : activeSolids.filter((sn) => Boolean(partDirectory[sn]));
+    const summaryText = String(s.summary || s.note || '');
+    const instructions = Array.isArray(s.instructions)
+      ? s.instructions.map(String)
+      : (summaryText ? summaryText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : []);
+    return {
+      id: s.id || `step_${idx + 1}`,
+      title: String(s.title || `Step ${idx + 1}`),
+      phase,
+      summary: instructions[0] || summaryText,
+      instructions,
+      activePartKeys,
+      activeSolids,
+      builtSolids,
+      ...(Array.isArray(s.hiddenSolids) ? { hiddenSolids: s.hiddenSolids } : {}),
+      ...(s.approachVectors ? { approachVectors: s.approachVectors } : {}),
+      ...(Array.isArray(s.trajectories) ? { trajectories: s.trajectories } : {}),
+      ...(Array.isArray(s.spacerGuides) ? { spacerGuides: s.spacerGuides } : {}),
+      ...(Array.isArray(s.toolsUsed) ? { toolsUsed: s.toolsUsed } : {}),
+      ...(Array.isArray(s.fastenersUsed) ? { fastenersUsed: s.fastenersUsed } : {}),
+      ...(s.toolAction ? { toolAction: { ...s.toolAction } } : {}),
+      ...(s.tip ? { tip: String(s.tip) } : {}),
+      ...(s.safety ? { safety: String(s.safety) } : {}),
+      ...(s.fastenerLine ? { fastenerLine: String(s.fastenerLine) } : {}),
+      ...(s.testActionId ? { testActionId: String(s.testActionId) } : {}),
+      ...(s.flipUpsideDown ? { flipUpsideDown: true } : {}),
+      ...(s.cutawayFront ? { cutawayFront: true } : {}),
+      ...(Number.isFinite(s.showExplodePct) ? { showExplodePct: s.showExplodePct } : {}),
+      ...(Number.isFinite(s.videoDurationSec) ? { videoDurationSec: s.videoDurationSec } : {}),
+      ...(s.camera ? { camera: s.camera } : {}),
+    };
+  });
+
+  const shop = opts.shoppingList || computeShoppingList(r, {
+    consumables: rawPlan.consumables || rawPlan.buy || r.consumables,
+    tools: rawPlan.tools || r.tools,
+    sliceSummary: opts.sliceSummary || r.sliceSummary,
+  });
+
+  const unifiedShoppingItems = shop.lines.map((line, i) => ({
+    id: `shop_${i + 1}`,
+    qty: '1',
+    item: line,
+    partKeys: '',
+    estUsd: 0,
+  }));
+
+  const rawInputs = Array.isArray(rawPlan.inputs)
+    ? rawPlan.inputs
+    : (Array.isArray(r.inputs) ? r.inputs : []);
+  const inputChecks = rawInputs
+    .map((inp) => _bpEvalInputCheck(inp, opts.params || r.params))
+    .filter(Boolean);
+
+  const dims = Array.isArray(r.envelopeMm) && r.envelopeMm.length === 3
+    ? { width: r.envelopeMm[0], depth: r.envelopeMm[2], height: r.envelopeMm[1] }
+    : { width: 100, depth: 100, height: 100 };
+
+  const verOk = r.ok !== false && (!Array.isArray(r.interferences) || r.interferences.length === 0);
+  const bp = createBuildPlan({
+    project: {
+      title: rawPlan.title || r.title || 'Blood Forge Build',
+      about: rawPlan.about || '',
+      dimsSummary: rawPlan.dimsSummary || `${dims.width.toFixed(1)} × ${dims.depth.toFixed(1)} × ${dims.height.toFixed(1)} mm`,
+      overallDimsMm: dims,
+      ...(rawPlan.project && typeof rawPlan.project === 'object' ? rawPlan.project : {}),
+    },
+    tools: shop.tools,
+    shoppingList: unifiedShoppingItems,
+    partDirectory,
+    allSolids,
+    steps,
+    verification: {
+      ok: verOk,
+      severity: verOk ? 'pass' : 'warn',
+      warnings: Array.isArray(r.warnings) ? r.warnings : [],
+    },
+  });
+  bp.about = String(rawPlan.about || '');
+  bp.inputChecks = inputChecks;
+  bp.unifiedShopping = shop;
+  bp.scenes = Array.isArray(rawPlan.scenes) ? rawPlan.scenes.map((sc) => ({ ...sc })) : [];
+  bp.consumables = shop.consumables;
+  return bp;
+}
 
 const PHASE_SET = new Set(STEP_PHASES);
 
@@ -766,6 +1218,12 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
     ? `<figure class="preview"><img src="${_bpEsc(opts.previewDataUrl)}" alt="3D preview of ${_bpEsc(title)}" /><figcaption>Live 3D configuration snapshot</figcaption></figure>`
     : '';
 
+  const domainStr = String(res.domain || bp.project?.domain || '');
+  const isWoodDomain = /wood|planter|bench|furniture|cabinet/i.test(domainStr);
+  const tipLabel = isWoodDomain ? 'Woodworker’s Tip:' : 'Tip:';
+  const hasCutsOrSheets = Boolean(cutSvg || sheetSvg);
+  const shopData = res.shoppingList || bp.unifiedShopping || null;
+
   const stepsHtml = bp.steps.map((st) => `
     <article class="step">
       <div class="step-hdr">
@@ -780,10 +1238,26 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
       <ol>${st.instructions.map((ln) => `<li>${_bpEsc(ln)}</li>`).join('')}</ol>
       ${st.fastenersUsed.length ? `<div class="meta-line"><b>Fasteners:</b> ${st.fastenersUsed.map((f) => `${_bpEsc(f.qty)}× ${_bpEsc(f.spec)}${f.joint ? ` (${_bpEsc(f.joint)})` : ''}`).join(' · ')}</div>` : ''}
       ${st.toolsUsed.length ? `<div class="meta-line"><b>Tools:</b> ${st.toolsUsed.map(_bpEsc).join(' · ')}</div>` : ''}
-      ${st.tip ? `<div class="note tip"><b>Woodworker’s Tip:</b> ${_bpEsc(st.tip)}</div>` : ''}
+      ${st.tip ? `<div class="note tip"><b>${tipLabel}</b> ${_bpEsc(st.tip)}</div>` : ''}
       ${st.safety ? `<div class="note saf"><b>Safety:</b> ${_bpEsc(st.safety)}</div>` : ''}
     </article>
   `).join('');
+
+  const shoppingHtml = shopData && (shopData.hardware?.length || shopData.filament?.length || shopData.consumables?.length)
+    ? `
+        <div class="card">
+          <h3>Shopping List${totalShop ? ` (Est. $${totalShop})` : ''}</h3>
+          ${shopData.hardware?.length ? `<div class="meta-line"><b>Purchased Hardware</b></div><ul class="chk">${shopData.hardware.map((h) => `<li>☐ ${_bpEsc(h.line)}</li>`).join('')}</ul>` : ''}
+          ${shopData.filament?.length ? `<div class="meta-line" style="margin-top:5px"><b>Filament (${shopData.totalFilamentOz} oz / ${shopData.totalFilamentG} g)</b></div><ul class="chk">${shopData.filament.map((f) => `<li>☐ ${_bpEsc(f.line)}</li>`).join('')}</ul>` : ''}
+          ${shopData.consumables?.length ? `<div class="meta-line" style="margin-top:5px"><b>Consumables &amp; Extras</b></div><ul class="chk">${shopData.consumables.map((c) => `<li>☐ ${_bpEsc(c.line)}</li>`).join('')}</ul>` : ''}
+        </div>`
+    : `
+        <div class="card">
+          <h3>Shopping List${totalShop ? ` (Est. $${totalShop})` : ''}</h3>
+          <ul class="chk">
+            ${bp.shoppingList.map((s) => `<li>☐ <b>${_bpEsc(s.qty)}</b> — ${_bpEsc(s.item)}${s.partKeys || s.estUsd ? ` <span style="color:#475569">(${s.partKeys ? `Parts ${_bpEsc(s.partKeys)}` : ''}${s.partKeys && s.estUsd ? ' · ' : ''}${s.estUsd ? `~$${s.estUsd}` : ''})</span>` : ''}</li>`).join('')}
+          </ul>
+        </div>`;
 
   const generatedAt = opts.generatedAt || new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   const tplSection = res.templateSvg ? `
@@ -905,12 +1379,7 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
     <section class="page-break">
       <h2>Pre-Flight BOM, Tools & Finishing</h2>
       <div class="two-col">
-        <div class="card">
-          <h3>Shopping List (Est. $${totalShop})</h3>
-          <ul class="chk">
-            ${bp.shoppingList.map((s) => `<li>☐ <b>${_bpEsc(s.qty)}</b> — ${_bpEsc(s.item)} <span style="color:#475569">(Parts ${_bpEsc(s.partKeys)}${s.estUsd ? ` · ~$${s.estUsd}` : ''})</span></li>`).join('')}
-          </ul>
-        </div>
+        ${shoppingHtml}
         <div class="card">
           <h3>Fasteners Mapped to Joints</h3>
           <table>
@@ -942,16 +1411,16 @@ export function renderPrintableShopPacketHtml(res, opts = {}) {
       </div>
     </section>
 
-    <section class="page-break">
-      <h2>Master Cutting List & Board Maps</h2>
-      <p class="sub">${_bpEsc(cm.subtitle || '1/8" kerf · 1" factory end trim · Exact reconciliation with cut diagrams')}</p>
+    ${hasCutsOrSheets || Object.keys(bp.partDirectory).length > 0 ? `<section class="page-break">
+      <h2>${hasCutsOrSheets ? 'Master Cutting List & Board Maps' : 'Master Parts Directory'}</h2>
+      ${hasCutsOrSheets ? `<p class="sub">${_bpEsc(cm.subtitle || '1/8" kerf · 1" factory end trim · Exact reconciliation with cut diagrams')}</p>` : ''}
       <table>
-        <thead><tr><th>Key</th><th>Part</th><th>Qty</th><th>T × W × L</th><th>Stock · Grain</th><th>Joinery / Note</th></tr></thead>
+        <thead><tr><th>Key</th><th>Part</th><th>Qty</th><th>${hasCutsOrSheets ? 'T × W × L' : 'Dimensions'}</th><th>${hasCutsOrSheets ? 'Stock · Grain' : 'Material'}</th><th>${hasCutsOrSheets ? 'Joinery / Note' : 'Designation / Note'}</th></tr></thead>
         <tbody>${partRows}</tbody>
       </table>
       ${cutSvg ? `<div class="svg-fit">${cutSvg}</div>` : ''}
       ${sheetSvg ? `<div class="svg-fit">${sheetSvg}</div>` : ''}
-    </section>
+    </section>` : ''}
 
     <section class="page-break">
       <h2>Step-by-Step Build Guide (${bp.steps.length} Steps)</h2>

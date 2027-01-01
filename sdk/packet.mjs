@@ -634,6 +634,21 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
         : String(st.governingDirection);
       lines.push(`- **Governing Direction:** \`${_pkEsc(dirStr)}\``);
     }
+    if (_pkIsNum(st.minSlidingSF)) {
+      lines.push(`- **Foot Friction (μ):** ${st.footFrictionMu ?? '—'} · **Sliding Force:** ${Number(st.slidingForceN ?? 0).toFixed(2)} N · **Max Static Friction:** ${Number(st.maxStaticFrictionN ?? 0).toFixed(2)} N`);
+      lines.push(`- **Min Sliding SF:** ${Number(st.minSlidingSF) >= 998.5 ? '>999' : Number(st.minSlidingSF).toFixed(2)} (target ≥ ${Number(st.minSlidingSFTarget ?? 1.5).toFixed(2)}) — ${st.slidingOk === false ? 'FAIL' : 'PASS'}`);
+    }
+    lines.push('');
+  }
+
+  // Mechanism Hold & Backdrive Margin
+  if (r.mechanismHold && typeof r.mechanismHold === 'object') {
+    const mh = r.mechanismHold;
+    lines.push('## Mechanism Hold & Backdrive Margin');
+    lines.push('');
+    lines.push(`- **Load Mass:** ${Number(mh.loadMassKg ?? 0).toFixed(3)} kg · **Pitch Radius:** ${fmtLen(mh.pitchRadiusMm, 2)}`);
+    lines.push(`- **Backdrive Torque:** ${Number(mh.backdriveTorqueNm ?? 0).toFixed(4)} N·m · **Hold Torque:** ${Number(mh.holdTorqueNm ?? 0).toFixed(4)} N·m`);
+    lines.push(`- **Hold Margin (SF):** ${Number(mh.holdSF ?? 0).toFixed(2)}× nominal${_pkIsNum(mh.holdSfSlick) ? ` (${Number(mh.holdSfSlick).toFixed(2)}× if slick @ ${mh.slickFactor ?? 0.7}×)` : ''} (target ≥ ${Number(mh.minHoldSF ?? 1.3).toFixed(2)}×) — ${mh.ok === false ? 'WARN/FAIL' : 'PASS'}`);
     lines.push('');
   }
 
@@ -966,6 +981,52 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       lines.push(`**Estimated Purchased Hardware Subtotal:** $${Number(r.hardwareBom.totalUsd).toFixed(2)}`);
     } else {
       lines.push('**Estimated Purchased Hardware Subtotal:** —');
+    }
+    lines.push('');
+  }
+
+  // Unified Shopping List (Hardware designations + color-grouped filament + consumables)
+  const slBuy = r.shoppingList;
+  if (slBuy && typeof slBuy === 'object' && ((slBuy.hardware?.length || 0) + (slBuy.filament?.length || 0) + (slBuy.consumables?.length || 0)) > 0) {
+    lines.push('## Shopping List (Buy)');
+    lines.push('');
+    for (const h of (slBuy.hardware || [])) {
+      lines.push(`- [ ] ${_pkEsc(h.line)}`);
+    }
+    for (const f of (slBuy.filament || [])) {
+      lines.push(`- [ ] ${_pkEsc(f.line)}${f.massSource === 'sliced' ? ' *(sliced)*' : ''}`);
+    }
+    for (const c of (slBuy.consumables || [])) {
+      lines.push(`- [ ] ${_pkEsc(c.line)}`);
+    }
+    lines.push('');
+    if (slBuy.tools?.all?.length) {
+      lines.push('## Tools Required');
+      lines.push('');
+      for (const t of slBuy.tools.all) lines.push(`- [ ] ${_pkEsc(t)}`);
+      lines.push('');
+    }
+  }
+
+  // Parameter Validity Bounds
+  if (Array.isArray(r.buildPlan?.inputChecks) && r.buildPlan.inputChecks.length > 0) {
+    lines.push('## Parameter Validity Bounds');
+    lines.push('');
+    lines.push('| Guardrail | Actual | Status |');
+    lines.push('| --- | ---: | :---: |');
+    for (const ic of r.buildPlan.inputChecks) {
+      const stStr = ic.ok === true ? 'PASS' : (ic.ok === false ? 'OUT OF RANGE' : 'INFO');
+      lines.push(`| \`${_pkEsc(ic.expr)}\` | ${_pkEsc(ic.actual ?? '—')} | ${stStr} |`);
+    }
+    lines.push('');
+  }
+
+  // Step-by-Step Assembly Guide
+  if (Array.isArray(r.buildPlan?.steps) && r.buildPlan.steps.length > 0) {
+    lines.push(`## Step-by-Step Assembly Guide (${r.buildPlan.steps.length} Steps)`);
+    lines.push('');
+    for (const st of r.buildPlan.steps) {
+      lines.push(`${st.number}. **${_pkEsc(st.title)}** — ${_pkEsc(st.summary || '')}`);
     }
     lines.push('');
   }

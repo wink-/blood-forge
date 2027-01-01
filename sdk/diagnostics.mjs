@@ -38,6 +38,7 @@ export const DIAGNOSTIC_CATALOG = Object.freeze({
   POSE_SWEEP_COLLISION: _dgEntry('POSE_SWEEP_COLLISION', 'pose', 'warning', 'Clear mid-travel interference by adjusting pivot, path, clearance, or staging motion.'),
   POSE_STROKE_LIMIT: _dgEntry('POSE_STROKE_LIMIT', 'pose', 'warning', 'Adjust anchor positions, travel angle, or minLen/maxLen stroke limits (or choose a matching component preset).'),
   POSE_STATIC_LINK: _dgEntry('POSE_STATIC_LINK', 'pose', 'blocker', 'Bind at least one anchor of the 2-port kinematic mount to a posed part ({ part: "<movingPart>", ... } or a part-bound port) instead of static world coordinates.'),
+  POSE_LOW_HOLD_MARGIN: _dgEntry('POSE_LOW_HOLD_MARGIN', 'pose', 'warning', 'Increase friction drag torque (spring preload, friction ring radius, or coefficient) or reduce backdrive load/pitch radius so holdSF >= minHoldSF.'),
 
   // fea
   FEA_SOLVE_FAILED: _dgEntry('FEA_SOLVE_FAILED', 'fea', 'blocker', 'Check supports, member connectivity, and section stiffness properties.'),
@@ -73,10 +74,14 @@ export const DIAGNOSTIC_CATALOG = Object.freeze({
   DFM_SHALLOW_DRAFT: _dgEntry('DFM_SHALLOW_DRAFT', 'dfm', 'warning', 'Increase draftDeg (typically 5-8 deg for sand/concrete casting) to prevent demolding tear-out.'),
   DFM_DXF_CLEARANCE: _dgEntry('DFM_DXF_CLEARANCE', 'dfm', 'warning', 'Increase sheetGap/kerf or reduce toolDiameterMm so nested parts have >= toolDiameter clearance.'),
   SLICE_THIN_WALLS: _dgEntry('SLICE_THIN_WALLS', 'dfm', 'blocker', 'Thicken thin walls to at least 2 × nozzleWidthMm (typically >= 0.8–1.2 mm) or reduce nozzleWidthMm.'),
+  DFM_GEAR_UNDERCUT: _dgEntry('DFM_GEAR_UNDERCUT', 'dfm', 'warning', 'Increase pinion tooth count (e.g. >= 17T at 20 deg pressure angle) or apply positive profile shift to eliminate undercut roots.'),
+  DFM_PINCH_HAZARD: _dgEntry('DFM_PINCH_HAZARD', 'dfm', 'info', 'Add a protective shroud/guard around the exposed gear-rack mesh or note the pinch hazard in the assembly guide.'),
+  DFM_SPRING_COIL_BIND: _dgEntry('DFM_SPRING_COIL_BIND', 'dfm', 'blocker', 'Increase spring free length, reduce active coils/wire diameter, or shorten travel so compressedLenMm > solidHeightMm.'),
 
   // balance
   BALANCE_TONGUE_WEIGHT: _dgEntry('BALANCE_TONGUE_WEIGHT', 'balance', 'blocker', 'Shift axle position rearward to raise tongue weight, or forward to lower tongue weight.'),
   BALANCE_LOW_TIPPING_SF: _dgEntry('BALANCE_LOW_TIPPING_SF', 'balance', 'blocker', 'Widen the floor footprint, lower the center of gravity, add ballast, or reduce lateral tipping force height.'),
+  BALANCE_LOW_SLIDING_SF: _dgEntry('BALANCE_LOW_SLIDING_SF', 'balance', 'blocker', 'Add base ballast weight, increase foot friction (e.g. adhesive rubber bumpers), or reduce horizontal operating/crank force.'),
 
   // runtime
   WASM_KERNEL_TRAP: _dgEntry('WASM_KERNEL_TRAP', 'runtime', 'input_error', 'A Blood WASM kernel trapped on degenerate or extreme geometry. Check modifier parameters and watertight inputs.'),
