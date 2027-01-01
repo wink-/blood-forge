@@ -458,7 +458,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
           row.push(fmtStress(jt.demandMpa), fmtStress(jt.capacityMpa));
           if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? fmtStress(jt.shearStressMpa) : '—');
-          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : jt.safetyFactor.toFixed(2));
+          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : formatCompared(jt.safetyFactor, joints.minJointSFTarget));
           lines.push(`| ${row.join(' | ')} |`);
         }
         const notes = [];

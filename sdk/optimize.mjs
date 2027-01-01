@@ -2,7 +2,7 @@
 // All private helpers use the `_op` prefix for pack_studio.mjs concatenation safety.
 import { buildDesign, patchSpec } from './builders.mjs';
 import { briefAffectsCheck, compareBriefs, compileCodemodeScript, diffReports, noteSourceChanges } from './codemode.mjs';
-import { parseLengthMm, parseMassKg, parseForceN, parseDistributedLoadNPerMm, parseMomentNmm } from './units.mjs';
+import { parseLengthMm, parseMassKg, parseForceN, parseDistributedLoadNPerMm, parseMomentNmm, formatCompared } from './units.mjs';
 import { Catalog } from './stiff.mjs';
 import { checkDxfClearance } from './export_dxf.mjs';
 import { ForgeError, appendReportDiagnostic, serializeForgeError, verificationEvidence } from './diagnostics.mjs';
@@ -442,12 +442,12 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.minJointSF !== undefined) {
-    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary?.minJointSF : report?.metrics?.minJointSF;
+    const jsf = report?.feaJoints?.summary?.minJointSF ?? report?.fea?.joints?.summary?.minJointSF ?? report?.metrics?.minJointSF;
     const tgt = _opFmtTarget(constraints.minJointSF);
     add(
       'minJointSF',
       prohibitedJoints.length === 0 && jsf >= constraints.minJointSF,
-      Number.isFinite(jsf) ? Number(jsf.toFixed(2)) : null,
+      Number.isFinite(jsf) ? Number(formatCompared(jsf, constraints.minJointSF)) : null,
       `>= ${tgt}`,
       prohibitedHint || (Number.isFinite(jsf)
         ? `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${tgt}.`

@@ -9,7 +9,7 @@ import { renderCutListSVG } from './cut_list.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { renderShopMarkdown } from './packet.mjs';
-import { parseLengthMm, parseAngleDeg } from './units.mjs';
+import { parseLengthMm, parseAngleDeg, formatCompared } from './units.mjs';
 import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
 import { defaultComponentRegistry, computeHardwareBomRollup, normalizeSourcing } from './component.mjs';
 import { ForgeError, createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
@@ -2038,12 +2038,13 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                   : (jRec.type === 'wood_screw' || jRec.type === 'lag_bolt')
                     ? `Increase fastener diaMm, count, embedMm, or spacingMm on wood joint "${gj}", or upgrade to through-bolts.`
                     : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`;
+            const actualSF = formatCompared(jRec.safetyFactor, minJointSF);
             addDiag('JOINT_LOW_SF', {
               severity: 'blocker',
               target: gj,
-              actual: Number(jRec.safetyFactor.toFixed(2)),
+              actual: Number(actualSF),
               expected: `>= ${minJointSF}`,
-              message: `Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`,
+              message: `Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${actualSF} below target ${minJointSF}.`,
               fix: jFix,
               meta: {
                 mode: jRec.mode,
@@ -3281,7 +3282,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
       if (feaJoints && Number.isFinite(feaJoints.summary.minJointSF)) {
-        metrics.minJointSF = Number(feaJoints.summary.minJointSF.toFixed(2));
+        metrics.minJointSF = Number(formatCompared(feaJoints.summary.minJointSF, minJointSF));
       }
       if (balance) {
         metrics.tongueWeightPct = Number(balance.tongueWeightPct.toFixed(1));
