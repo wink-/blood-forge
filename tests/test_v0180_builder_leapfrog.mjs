@@ -210,6 +210,23 @@ try {
     },
   };
   const rc = forge.design(coupledSpec);
+  const weighed = forge.design({
+    ...coupledSpec,
+    stability: { ...coupledSpec.stability, partMassKg: { base: '600 g', pinion: 0.02, rack: 0.01 } },
+  });
+  assert.equal(weighed.stability.totalMassKg, 1.03, 'Measured masses replace estimates and external loads add once');
+  assert.throws(
+    () => forge.design({ ...coupledSpec, stability: { ...coupledSpec.stability, partMassKg: { bogus_part: 0.5 } } }),
+    { code: 'INPUT_UNKNOWN_PART' },
+    'Unknown partMassKg key must fail closed',
+  );
+  for (const badMassMap of [{ base: -0.1 }, [0.5], null]) {
+    assert.throws(
+      () => forge.design({ ...coupledSpec, stability: { ...coupledSpec.stability, partMassKg: badMassMap } }),
+      { code: 'INPUT_INVALID_PARAM' },
+      `Invalid partMassKg ${JSON.stringify(badMassMap)} must fail closed`,
+    );
+  }
   assert.ok(rc.diagnostics.some((d) => d.code === 'BALANCE_LOW_SLIDING_SF'), 'High sliding force must trigger BALANCE_LOW_SLIDING_SF');
   assert.ok(rc.diagnostics.some((d) => d.code === 'POSE_LOW_HOLD_MARGIN'), 'Low hold torque must trigger POSE_LOW_HOLD_MARGIN');
   assert.ok(rc.diagnostics.some((d) => d.code === 'DFM_PINCH_HAZARD'), 'Gear+rack must emit DFM_PINCH_HAZARD');
@@ -228,6 +245,24 @@ try {
   assert.equal(dl.ok, true, 'Desk lift default ok');
   assert.equal(dl.interferences.length, 0, 'Desk lift default 0 interferences');
   assert.equal(dl.detachedParts.length, 0, 'Desk lift default 0 detached parts');
+  const liftParts = Object.fromEntries(dl.exportParts.map(part => [part.name, part]));
+  // Inspect meshes independently so an allowOverlap exemption cannot hide missing cuts.
+  for (const [host, hardware] of [
+    ['frame', 'axle_bolt'], ['knob', 'knob_screw'], ['crank', 'knob_screw'],
+    ['platform', 'rod_L'], ['platform', 'rod_R'], ['platform', 'rack_screw'],
+    ['rack', 'rack_screw'], ['rack', 'rack_nut'], ['gear', 'rack'],
+  ]) {
+    const a = liftParts[host];
+    const b = liftParts[hardware];
+    assert.ok(a.bbox().min.every((min, i) => min < b.bbox().max[i] && a.bbox().max[i] > b.bbox().min[i]),
+      `${hardware} must reach ${host}`);
+    assert.equal(a.intersects(b, 0.001).collides, false, `${hardware} penetrates ${host}`);
+  }
+  assert.equal(dl.poses.lifted.sweepInterferenceCount, 0);
+  for (const name of ['rack', 'platform', 'rod_L', 'collar_L', 'test_block']) {
+    const raised = dl.poses.lifted.parts.find(part => part.name === name);
+    assert.ok(Math.abs(raised.bbox().min[1] - liftParts[name].bbox().min[1] - 76.2) < 0.001, name);
+  }
   assert.equal(dl.partReports.filter((p) => !p.isManifold).length, 0, 'All desk lift parts watertight');
   assert.equal(dl.buildPlan.steps.length, 13, 'Desk lift has 13 build steps');
   assert.equal(dl.shoppingList.hardware.length, 13, 'Desk lift has all 13 bought hardware groups');
@@ -236,22 +271,39 @@ try {
   assert.ok(dl.shoppingList.filament.every((f) => f.massSource === 'sliced'), 'Desk lift filament uses real 2.5D slice');
   assert.equal(dl.stability.slidingOk, true, 'Ballasted desk lift passes sliding SF');
   assert.ok(dl.mechanismHold.holdSF >= 1.3, 'Desk lift passes hold SF');
+  const spring = liftParts.spring.springMeta;
+  const installedLength = liftParts.washer_outer.bbox().min[2] - liftParts.washer_inner.bbox().max[2];
+  assert.ok(Math.abs(installedLength - spring.compressedLenMm) < 0.001);
+  assert.ok(installedLength > spring.solidHeightMm);
+  const preload = spring.rateNPerMm * (spring.freeLenMm - installedLength);
+  assert.ok(Math.abs(dl.mechanismHold.holdTorqueNm - preload * 0.18 * 0.012) < 1e-5);
+  assert.ok(dl.tryIt.notes.some(note => note.includes(`μ = ${dl.stability.footFrictionMu}`)));
   assert.ok(dl.diagnostics.some((d) => d.code === 'DFM_GEAR_UNDERCUT'), '16T pinion flags undercut warning');
   assert.ok(dl.actions.some((a) => a.kind === 'slider' && a.id === 'crank_lift'), 'Continuous Try-It slider present');
   assert.equal(dl.tryIt.scenes.length, 2, 'Two named Try-It scenes present');
   const tl = buildTimeline(dl.buildPlan, { focus: dl.camera.target });
   assert.ok(sampleTimeline(tl, tl.totalSec * 0.5).visibleSolids.size > 0, 'Timeline sampling clean');
+  const dlMarkdown = dl.toShopMarkdown();
+  assert.ok(dlMarkdown.includes('## Print Bed Layout'));
+  assert.ok(dlMarkdown.includes('## Step-by-Step Assembly Guide (13 Steps)'));
   const dlHtml = renderPrintableShopPacketHtml(dl);
-  assert.ok(dlHtml.includes('1/4 x 2 x 6 in steel flat bar'), 'HTML packet includes ballast designation');
+  assert.ok(dlHtml.includes('3/8 x 2 x 6 in steel flat bar'), 'HTML packet includes ballast designation');
+  assert.ok(dlHtml.includes(`about ${Math.round(spring.rateLbPerIn)} lb/in`));
   const mfBytes = dl.to3MF({ slicer: 'bambu' });
   assert.ok(mfBytes && mfBytes.byteLength > 1000, 'Desk lift .3MF export valid');
 
   const dlNoBallast = await buildDeskLift(forge, { ...deskLiftMeta.defaults, includeBallast: false });
   assert.equal(dlNoBallast.ok, false, 'Unballasted desk lift must fail sliding stability');
+  const barKg = liftParts.ballast.validate().volumeMm3 * 7.85e-6;
+  assert.ok(Math.abs(dl.stability.totalMassKg - dlNoBallast.stability.totalMassKg - barKg) < 0.001);
+  assert.ok(dlNoBallast.stability.totalMassKg < 0.55, 'Count sliced PLA, hardware and test block once');
   assert.ok(dlNoBallast.diagnostics.some((d) => d.code === 'BALANCE_LOW_SLIDING_SF'), 'Unballasted emits BALANCE_LOW_SLIDING_SF');
 
   const dl18 = await buildDeskLift(forge, { ...deskLiftMeta.defaults, gearTeeth: 18 });
   assert.equal(dl18.diagnostics.filter((d) => d.code === 'DFM_GEAR_UNDERCUT').length, 0, '18T pinion clears undercut warning');
+  const largestLift = await buildDeskLift(forge, Object.fromEntries(deskLiftMeta.sliders.map(s => [s.key, s.max])));
+  assert.equal(largestLift.ok, true, 'Maximum slider settings must fit the bed and meet the margins');
+  assert.ok(largestLift.mechanismHold.loadMassKg > dl.mechanismHold.loadMassKg);
   console.log('  PASS  4. Phase 4 Rack-and-Pinion Desk Lift (0 clashes, 13 steps, 13 hw + 3 sliced filaments + 4 extras, ballast & 18T checks)');
 
   console.log('\nALL v0.18.0 builder leapfrog tests PASSED');

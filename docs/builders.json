@@ -894,9 +894,9 @@
           "default": null
         },
         "stability": {
-          "type": "{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}",
+          "type": "{partMassKg?,loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}",
           "default": null,
-          "note": "Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF."
+          "note": "partMassKg replaces solid mass by part name. Loads add external mass. Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF."
         },
         "mechanismHold": {
           "type": "{loadMassKg,pitchRadiusMm,frictionTorqueNm?,springForceN?,frictionMu?,frictionRadiusMm?,slickFactor?,minHoldSF?,strict?}",

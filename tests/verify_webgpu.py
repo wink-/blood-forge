@@ -5,6 +5,8 @@ import os
 import socketserver
 import threading
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from PIL import Image
@@ -341,7 +343,7 @@ export async function build(forge, params = {}) {
     assert v06_res["versions"]["render"] == 102, f"Unexpected render kernel version: {v06_res['versions']}"
     assert v06_res["zeroCopy"] is True, "Expected zeroCopy=true from blood_render.wasm packStudioScene"
     assert v06_res["retainedVertsView"] is False, "state.meshData must drop raw WASM verts view after GPU upload"
-    import io, zipfile, xml.etree.ElementTree as ET
+    import io
     fast_png_raw = bytes(v06_res["fastPng"])
     fast_img = Image.open(io.BytesIO(fast_png_raw))
     assert fast_img.size == (960, 640), f"Expected 960x640 fast PNG, got {fast_img.size}"
@@ -478,6 +480,34 @@ async def run_studio_v2_check(page, url: str):
     assert st["projectId"] == "rack_pinion_desk_lift"
     assert st["tab"] == "try"
     assert st["interferences"] == 0, f"Expected 0 interferences on desk lift, got {st}"
+    slider = page.locator('[data-try-slider="crank_lift"]')
+    toolbar = page.locator('[data-act-slider="crank_lift"]')
+    readouts = page.locator("[data-try-readout]")
+    assert await slider.input_value() == "25"
+    await slider.press("End")
+    assert await slider.evaluate("el => el === document.activeElement")
+    assert await toolbar.input_value() == "100"
+    assert (await readouts.nth(0).inner_text()).startswith("3.00 in")
+    assert (await readouts.nth(1).inner_text()).startswith("258°")
+    assert not await page.locator("[data-try-scene].on").count()
+    await toolbar.press("Home")
+    assert await slider.input_value() == "0"
+    assert (await readouts.nth(0).inner_text()).startswith("0.00 in")
+    assert (await readouts.nth(1).inner_text()).startswith("0°")
+
+    await page.locator("#sv2QuickExpBtn").click()
+    async with page.expect_download() as download:
+        await page.locator('[data-qexp="3mf"]').click()
+    slicer_file = await download.value
+    with zipfile.ZipFile(await slicer_file.path()) as archive:
+        model = ET.fromstring(archive.read("3D/3dmodel.model"))
+        config = ET.fromstring(archive.read("Metadata/model_settings.config"))
+        objects = model.findall(".//{*}object")
+        assert sorted(obj.get("name") for obj in objects) == ["crank", "frame", "gear", "knob", "platform", "rack"]
+        assert len(model.findall(".//{*}item")) == 6
+        assert len(config.findall("plate")) == 2
+        for obj in objects:
+            assert abs(min(float(v.get("z")) for v in obj.findall(".//{*}vertex"))) < 0.001
     shot = await page.screenshot()
     var = canvas_variance(shot)
     assert var > 50.0, f"Blank Studio v2 Try-It frame: variance={var}"

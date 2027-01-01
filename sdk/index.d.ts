@@ -2118,6 +2118,8 @@ export interface StabilityLoadSpec {
 }
 
 export interface StabilitySpec {
+  /** Measured or sliced masses by solid name in kg, replacing volume estimates for stability. */
+  partMassKg?: Record<string, MassInput>;
   loads?: StabilityLoadSpec[];
   tippingForceN?: ForceInput;
   tippingForce?: ForceInput;
