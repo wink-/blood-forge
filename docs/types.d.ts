@@ -7,8 +7,9 @@
  * - `CrossSection.extrude(h)`: maps 2D `(x, y)` to 3D `(x, yHeight, -y2d)` spanning `Y ∈ [0, h]`.
  * - `CrossSection.revolve(segs, deg)`: lathes profile `(x = radius >= 0, y = height)` around `+Y`.
  * - Both 2D `CrossSection` and watertight coplanar-safe 3D `Solid` booleans (`union`/`subtract`/`intersect`) run in zero-import `blood_poly.wasm`.
- * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), R12 DXF emission (`writeDXF2D`), 3D path sweeping (`sweep`), and multi-station lofting (`loft`) also run in `blood_poly.wasm` v105.
- * - Euler buckling (`checkBuckling`), weld throat & bolt shear/tension/bearing checks (`checkJoints`), multi-combo LU load envelopes (`solveEnvelopes`), and batch parametric sweep (`sweep`) run in `blood_stiff.wasm` v101.
+ * - Quickhull 3D auto-orientation (`solid.autoOrient()` / `packForPrintBed`), 2.5D mesh slicing (`solid.slice()`, `solid.sliceLayer()`, `report.slice()`), kerf/dogbone relief (`kerfCompensate`, `addDogbones`), 3D footprint projection (`footprint2D`), irregular polygon-with-holes nesting (`nestPolygons`), R12 DXF emission (`writeDXF2D`), 3D path sweeping (`sweep`), multi-station lofting (`loft`), gear, rack and helix generation, and batched collision detection also run in `blood_poly.wasm` v106.
+ * - Euler buckling (`checkBuckling`), weld throat & bolt shear/tension/bearing checks (`checkJoints`), multi-combo LU load envelopes (`solveEnvelopes`), batch parametric sweep (`sweep`), wood joint capacities, stability, spring loads and holding torque run in `blood_stiff.wasm` v102.
+ * - GLB mesh preparation, blueprint callout visibility and keepout wire geometry run in `blood_render.wasm` v103.
  * - Prefer `solid.restOnFloor()`, `.centerXZ()`, `.placeOnTopOf()`, `.align()` instead of manual offsets.
  */
 
@@ -262,7 +263,7 @@ export interface CrossSection {
   extrude(height: number, opts?: { divisions?: number; twistDeg?: number; scaleX?: number; scaleY?: number }): Solid;
   /** Revolves 2D profile (x = radius >= 0, y = height) around +Y. */
   revolve(segs?: number, deg?: number): Solid;
-  /** Sweeps this 2D profile along a 3D polyline path using Bishop parallel transport frames in blood_poly.wasm v105. */
+  /** Sweeps this 2D profile along a 3D polyline path using Bishop parallel transport frames in blood_poly.wasm v106. */
   sweep(pathPoints: Array<[LengthInput, LengthInput, LengthInput]>, opts?: SweepOptions): Solid;
   /** Creates `count` copies translated by `i * [dx, dy]` (unions overlapping copies, preserves disjoint rings). */
   linearPattern(count: number, dx: LengthInput, dy?: LengthInput): CrossSection;
@@ -2882,9 +2883,9 @@ export interface Forge {
     unionAll(solids: Solid[], meta?: SolidMeta): Solid;
     /** Sequentially subtracts cutter solids from base, skipping AABB-disjoint cutters. */
     subtractAll(base: Solid, cutters: Solid[], meta?: SolidMeta | null): Solid;
-    /** Sweeps a 2D CrossSection or raw ring array along a 3D polyline path in blood_poly.wasm v105. */
+    /** Sweeps a 2D CrossSection or raw ring array along a 3D polyline path in blood_poly.wasm v106. */
     sweep(cs: CrossSection | number[][] | number[][][] | { xy: ArrayLike<number>; offsets: ArrayLike<number> }, pathPoints: Array<[LengthInput, LengthInput, LengthInput]>, opts?: SweepOptions): Solid;
-    /** Lofts across K >= 2 (K >= 3 if closed) positioned 2D stations in blood_poly.wasm v105. */
+    /** Lofts across K >= 2 (K >= 3 if closed) positioned 2D stations in blood_poly.wasm v106. */
     loft(stations: LoftStation[], opts?: LoftOptions): Solid;
   };
   Frame3D: typeof Frame3D;
@@ -2919,6 +2920,13 @@ export interface Forge {
     Workplane: typeof Frame3D;
     Port: typeof Port;
     pathFillet3D: typeof pathFillet3D;
+    buildInvoluteGearProfile: typeof buildInvoluteGearProfile;
+    buildGearRackProfile: typeof buildGearRackProfile;
+    /** All frames before the endpoint test moving pairs only. Pair keys use a NUL separator. */
+    interferenceBatch(frames: Array<{
+      entries: Array<{ solid: Solid; name?: string; role?: string; moved?: boolean; allowOverlap?: boolean }>;
+      sleevePairs?: Set<string>;
+    }>, excludedPairs?: Set<string> | null, tolMm?: number): AssemblyInterference[][];
     /** Emits AutoCAD R12 DXF. Each sheetRect tuple is `[x, y, width, height]` in mm. */
     writeDXF2D(polylines: Array<{ layer?: string; pts: Array<[number, number]> }>, sheetRects?: Array<[number, number, number, number]>): string;
     nestPolygons(items: PolygonNestItem[], sheetW: LengthInput, sheetH: LengthInput, opts?: PolyNestOptions): PolygonNestResult;
@@ -2931,6 +2939,8 @@ export interface Forge {
     nestSheets: Forge['nestSheets'];
     analyzeTrailerBalance: Forge['analyzeTrailerBalance'];
   };
+  buildInvoluteGearProfile: typeof buildInvoluteGearProfile;
+  buildGearRackProfile: typeof buildGearRackProfile;
   render: RenderApi;
   packStudioScene: RenderApi['packStudioScene'];
   /** Factory function returning an `AssemblyBuilder` (call `forge.assembly(title)`, NOT `new forge.Assembly()`). */

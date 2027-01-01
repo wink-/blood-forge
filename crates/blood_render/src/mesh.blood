@@ -1,0 +1,23 @@
+// Double precision mesh operations shared by GLB and blueprint geometry.
+namespace blood_render
+
+@derive(Copy)
+pub struct RVec { x: f64, y: f64, z: f64 }
+
+pub fn rv_at(v: [f64], i: u64) -> RVec {
+    RVec { x: v[i], y: v[i+1], z: v[i+2] }
+}
+
+pub fn rv_sub(a: RVec, b: RVec) -> RVec {
+    RVec { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z }
+}
+
+pub fn rv_dot(a: RVec, b: RVec) -> f64 { a.x*b.x + a.y*b.y + a.z*b.z }
+
+pub fn rv_cross(a: RVec, b: RVec) -> RVec {
+    RVec { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+
+pub fn rv_div(v: RVec, d: f64) -> RVec {
+    RVec { x: v.x/d, y: v.y/d, z: v.z/d }
+}

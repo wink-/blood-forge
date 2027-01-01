@@ -6,8 +6,9 @@ import { sliceSolid, renderSliceLayerSVG, renderSliceLayerPNG } from './slicer.m
 import { parseLengthMm } from './units.mjs';
 import { ForgeError } from './diagnostics.mjs';
 import {
-  buildInvoluteGearProfile,
-  buildGearRackProfile,
+  bindMechanisms,
+  gearProfileData,
+  rackProfileData,
   createSpurGearSolid,
   createGearRackSolid,
   createHelicalSpringSolid,
@@ -218,7 +219,7 @@ function _polyResolveFastener(catalog, spec) {
   return { name: 'M3', nominalMm: 3.0, clearanceMm: 3.4, closeClearanceMm: 3.2, tapDrillMm: 2.5, headDiaMm: 5.8, headHeightMm: 3.2, cskDiaMm: 6.4, cskAngleDeg: 90, hexNutAfMm: 5.7, hexNutThickMm: 2.6, insertOdMm: 4.6, insertDepthMm: 5.7 };
 }
 
-export function createPolyApi(ex, Catalog = null) {
+export function createPolyApi(ex, Catalog = null, stiff = null) {
   const earcut = (coords, holes = null, dim = 2) => withArena(ex, (a) => {
     const cArr = coords instanceof Float64Array ? coords : Float64Array.from(coords);
     const hArr = holes && holes.length ? (holes instanceof Uint32Array ? holes : Uint32Array.from(holes)) : new Uint32Array(0);
@@ -354,12 +355,10 @@ export function createPolyApi(ex, Catalog = null) {
       return new CrossSection(xy, [0]);
     }
     static involuteGear(opts = {}) {
-      const { rings } = buildInvoluteGearProfile(opts);
-      return CrossSection.from(rings);
+      return CrossSection.from(gearProfileData(ex, opts).profile);
     }
     static gearRack(opts = {}) {
-      const { rings } = buildGearRackProfile(opts);
-      return CrossSection.from(rings);
+      return CrossSection.from(rackProfileData(ex, opts).profile);
     }
     translate(tx, ty) {
       const xy = this.xy.slice();
@@ -2554,6 +2553,71 @@ export function createPolyApi(ex, Catalog = null) {
     });
   };
 
+  // The last frame is always the endpoint. Blood checks moved pairs only in
+  // intermediate frames. Mesh identity is cached for this invocation only.
+  function interferenceBatch(frames, excludedPairs = null, tolMm = 0.15) {
+    const meshes = new Map(), verts = [], tris = [], offsets = [0, 0];
+    const slots = [], names = [], starts = [0], skip = [];
+    const results = frames.map(() => []);
+    for (const { entries, sleevePairs } of frames) {
+      const byName = new Map();
+      for (const { solid, name = solid.name, role, moved, allowOverlap } of entries) {
+        if (allowOverlap) continue;
+        let id = meshes.get(solid);
+        if (id === undefined) {
+          id = meshes.size;
+          meshes.set(solid, id);
+          verts.push(solid.verts);
+          tris.push(solid.tris);
+          offsets.push(offsets[2 * id] + solid.verts.length, offsets[2 * id + 1] + solid.tris.length);
+        }
+        slots.push(id, (role === 'keepout' ? 1 : 0) | (moved ? 2 : 0));
+        if (excludedPairs?.size || sleevePairs?.size) {
+          if (!byName.has(name)) byName.set(name, []);
+          byName.get(name).push(names.length);
+        }
+        names.push(name);
+      }
+      starts.push(names.length);
+      for (const pairs of [excludedPairs, sleevePairs]) {
+        if (!pairs) continue;
+        for (const key of pairs) {
+          const [left, right] = key.split('\0');
+          const a = byName.get(left), b = byName.get(right);
+          if (a && b) for (const i of a) for (const j of b) skip.push(Math.min(i, j), Math.max(i, j));
+        }
+      }
+    }
+    if (names.length < 2) return results;
+    return withArena(ex, a => {
+      const v = a.f64Chunks(verts), t = a.u32Chunks(tris);
+      const off = a.u32In(offsets), ids = a.u32In(slots), framesIn = a.u32In(starts), omit = a.u32In(skip);
+      let out = a.f64Out(Math.max(8, 8 * names.length));
+      const run = () => (ex.poly_interference_batch(
+        v.ptr, v.len, t.ptr, t.len, off.ptr, off.len, ids.ptr, ids.len,
+        framesIn.ptr, framesIn.len, omit.ptr, omit.len, tolMm, out.ptr, out.len,
+      ) >>> 0) - 1;
+      const count = run();
+      if (count < 0 || count > 0x7fffffff / 64) throw new Error('Invalid interference batch');
+      if (count * 8 > out.len) {
+        out = a.f64Out(count * 8);
+        if (run() !== count) throw new Error('Inconsistent interference batch');
+      }
+      const hits = out.read(count * 8);
+      let frame = 0;
+      for (let k = 0; k < hits.length; k += 8) {
+        while (hits[k] >= starts[frame + 1]) frame++;
+        results[frame].push({
+          partA: names[hits[k]], partB: names[hits[k + 1]],
+          intersectingTris: hits[k + 2], contained: hits[k + 3] > 0.5,
+          samplePoint: [hits[k + 4], hits[k + 5], hits[k + 6]], maxPenetration: hits[k + 7],
+        });
+      }
+      return results;
+    });
+  }
+
+  const profiles = bindMechanisms(CrossSection, ex, stiff, callMeshOut);
   Solid._earcut = earcut;
   const _polyApiRef = {
     version: ex.poly_version() >>> 0,
@@ -2567,6 +2631,8 @@ export function createPolyApi(ex, Catalog = null) {
     Port,
     pathFillet3D,
     writeDXF2D,
+    interferenceBatch,
+    ...profiles,
     nestPolygons,
   };
   return _polyApiRef;

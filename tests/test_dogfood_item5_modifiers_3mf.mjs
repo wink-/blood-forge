@@ -160,8 +160,8 @@ const { Solid, CrossSection } = forge;
 const rn = forge.render;
 
 assert.ok(forge.versions.poly >= 104, `Expected poly >= 104, got ${forge.versions.poly}`);
-assert.equal(forge.versions.render, 102);
-console.log(`Running 5 Item #5 (blood_poly v${forge.versions.poly} + blood_render v102) dogfood tests...`);
+assert.equal(forge.versions.render, 103);
+console.log(`Running 5 Item #5 (blood_poly v${forge.versions.poly} + blood_render v103) dogfood tests...`);
 
 // Dogfood Test 1: MCP v0.10.0 repair loop + sectionPct=50 amber wall PNG + packet/bed .3MF export
 {

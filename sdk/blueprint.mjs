@@ -220,178 +220,6 @@ function _bpApplyExplode(entries, opts = {}) {
   return { entries: outEntries, exploded: true, factor };
 }
 
-function _bpRayHitsAabb(ox, oy, oz, dx, dy, dz, bb, tMin = 0.05) {
-  let lo = tMin;
-  let hi = Infinity;
-  if (Math.abs(dx) < 1e-12) {
-    if (ox < bb[0] || ox > bb[3]) return false;
-  } else {
-    const inv = 1 / dx;
-    let t1 = (bb[0] - ox) * inv;
-    let t2 = (bb[3] - ox) * inv;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    if (t1 > lo) lo = t1;
-    if (t2 < hi) hi = t2;
-    if (lo > hi) return false;
-  }
-  if (Math.abs(dy) < 1e-12) {
-    if (oy < bb[1] || oy > bb[4]) return false;
-  } else {
-    const inv = 1 / dy;
-    let t1 = (bb[1] - oy) * inv;
-    let t2 = (bb[4] - oy) * inv;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    if (t1 > lo) lo = t1;
-    if (t2 < hi) hi = t2;
-    if (lo > hi) return false;
-  }
-  if (Math.abs(dz) < 1e-12) {
-    if (oz < bb[2] || oz > bb[5]) return false;
-  } else {
-    const inv = 1 / dz;
-    let t1 = (bb[2] - oz) * inv;
-    let t2 = (bb[5] - oz) * inv;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    if (t1 > lo) lo = t1;
-    if (t2 < hi) hi = t2;
-    if (lo > hi) return false;
-  }
-  return hi >= lo;
-}
-
-function _bpRayHitsSolid(ox, oy, oz, dx, dy, dz, solid, bb, tMin = 0.05) {
-  if (!bb || !_bpRayHitsAabb(ox, oy, oz, dx, dy, dz, bb, tMin)) return false;
-  const v = solid?.verts;
-  const t = solid?.tris;
-  if (!v || !t || t.length < 3) return false;
-  const nTris = Math.floor(t.length / 3);
-  const idxStep = (nTris > 600 ? Math.max(1, Math.floor(nTris / 600)) : 1) * 3;
-  for (let i = 0; i + 2 < t.length; i += idxStep) {
-    const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
-    const v0x = v[i0], v0y = v[i0 + 1], v0z = v[i0 + 2];
-    const e1x = v[i1] - v0x, e1y = v[i1 + 1] - v0y, e1z = v[i1 + 2] - v0z;
-    const e2x = v[i2] - v0x, e2y = v[i2 + 1] - v0y, e2z = v[i2 + 2] - v0z;
-    const px = dy * e2z - dz * e2y;
-    const py = dz * e2x - dx * e2z;
-    const pz = dx * e2y - dy * e2x;
-    const det = e1x * px + e1y * py + e1z * pz;
-    if (det > -1e-8 && det < 1e-8) continue;
-    const invDet = 1 / det;
-    const tx = ox - v0x, ty = oy - v0y, tz = oz - v0z;
-    const u = (tx * px + ty * py + tz * pz) * invDet;
-    if (u < -1e-6 || u > 1 + 1e-6) continue;
-    const qx = ty * e1z - tz * e1y;
-    const qy = tz * e1x - tx * e1z;
-    const qz = tx * e1y - ty * e1x;
-    const w = (dx * qx + dy * qy + dz * qz) * invDet;
-    if (w < -1e-6 || u + w > 1 + 1e-6) continue;
-    const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-    if (dist > tMin) return true;
-  }
-  return false;
-}
-
-function _bpPickVisibleSurfaceAnchor(s, bb, dir, otherParts = null) {
-  const cx = (bb[0] + bb[3]) * 0.5;
-  const cy = (bb[1] + bb[4]) * 0.5;
-  const cz = (bb[2] + bb[5]) * 0.5;
-  const v = s?.verts;
-  const t = s?.tris;
-  if (!v || !t || t.length < 3 || !dir) return [cx, cy, cz];
-  const dLen = Math.hypot(dir[0], dir[1], dir[2]);
-  if (dLen < 1e-9) return [cx, cy, cz];
-  const dx = dir[0] / dLen, dy = dir[1] / dLen, dz = dir[2] / dLen;
-  const diag2 = Math.max(1e-3, (bb[3] - bb[0]) ** 2 + (bb[4] - bb[1]) ** 2 + (bb[5] - bb[2]) ** 2);
-  const diag = Math.sqrt(diag2);
-  let fallbackScore = Infinity;
-  let fallbackPt = null;
-  const facingCands = [];
-  const nTris = t.length / 3;
-  const isLowPoly = nTris <= 64;
-  const stride = Math.max(1, Math.floor(nTris / 180)) * 3;
-  for (let i = 0; i + 2 < t.length; i += stride) {
-    const i0 = t[i] * 3, i1 = t[i + 1] * 3, i2 = t[i + 2] * 3;
-    const x0 = v[i0], y0 = v[i0 + 1], z0 = v[i0 + 2];
-    const x1 = v[i1], y1 = v[i1 + 1], z1 = v[i1 + 2];
-    const x2 = v[i2], y2 = v[i2 + 1], z2 = v[i2 + 2];
-    const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
-    const wx = x2 - x0, wy = y2 - y0, wz = z2 - z0;
-    const nx = uy * wz - uz * wy;
-    const ny = uz * wx - ux * wz;
-    const nz = ux * wy - uy * wx;
-    const nLen = Math.hypot(nx, ny, nz);
-    if (nLen < 1e-8) continue;
-    const mx = (x0 + x1 + x2) / 3;
-    const my = (y0 + y1 + y2) / 3;
-    const mz = (z0 + z1 + z2) / 3;
-    const dist2 = ((mx - cx) ** 2 + (my - cy) ** 2 + (mz - cz) ** 2) / diag2;
-    const depthBias = -((mx - cx) * dx + (my - cy) * dy + (mz - cz) * dz) / diag;
-    const sc = dist2 + 0.35 * depthBias;
-    if (sc < fallbackScore) {
-      fallbackScore = sc;
-      fallbackPt = [mx, my, mz];
-    }
-    const facing = (nx * dx + ny * dy + nz * dz) / nLen;
-    if (facing > 0.08) {
-      facingCands.push({ pt: [mx, my, mz], sc });
-      if (isLowPoly) {
-        const vs = [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2]];
-        for (let k = 0; k < 3; k++) {
-          const vk = vs[k];
-          for (const wv of [0.2, 0.65]) {
-            const wc = 1 - wv;
-            const px = wv * vk[0] + wc * mx;
-            const py = wv * vk[1] + wc * my;
-            const pz = wv * vk[2] + wc * mz;
-            const pd2 = ((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2) / diag2;
-            const pdb = -((px - cx) * dx + (py - cy) * dy + (pz - cz) * dz) / diag;
-            facingCands.push({ pt: [px, py, pz], sc: pd2 + 0.35 * pdb });
-          }
-        }
-      }
-    }
-  }
-  if (facingCands.length === 0) return fallbackPt || [cx, cy, cz];
-  facingCands.sort((a, b) => a.sc - b.sc);
-  if (!Array.isArray(otherParts) || otherParts.length === 0) {
-    return facingCands[0].pt;
-  }
-  const occluders = [];
-  for (const op of otherParts) {
-    const oSolid = op && op.solid ? op.solid : op;
-    if (!oSolid || oSolid === s) continue;
-    const oBb = op && op.bb ? op.bb : _bpSolidAabb(oSolid);
-    if (oBb) occluders.push({ solid: oSolid, bb: oBb });
-  }
-  if (occluders.length === 0) return facingCands[0].pt;
-
-  // Test best-first with last-occluder coherence so unoccluded parts finish in 1 ray.
-  let lastHitIdx = 0;
-  for (let ci = 0; ci < facingCands.length; ci++) {
-    const pt = facingCands[ci].pt;
-    const ox = pt[0] + dx * 0.05;
-    const oy = pt[1] + dy * 0.05;
-    const oz = pt[2] + dz * 0.05;
-    let occluded = false;
-    const first = occluders[lastHitIdx];
-    if (first && _bpRayHitsSolid(ox, oy, oz, dx, dy, dz, first.solid, first.bb, 0.05)) {
-      occluded = true;
-    } else {
-      for (let oi = 0; oi < occluders.length; oi++) {
-        if (oi === lastHitIdx) continue;
-        const o = occluders[oi];
-        if (_bpRayHitsSolid(ox, oy, oz, dx, dy, dz, o.solid, o.bb, 0.05)) {
-          lastHitIdx = oi;
-          occluded = true;
-          break;
-        }
-      }
-    }
-    if (!occluded) return pt;
-  }
-  return facingCands[0].pt;
-}
-
 function _bpCalloutLegendRows(callouts, maxCharsPerRow) {
   if (!callouts || callouts.length === 0) return [];
   const rows = [];
@@ -421,49 +249,12 @@ function _bpSegCross2D(ax1, ay1, bx1, by1, ax2, ay2, bx2, by2) {
     ((d3 > 1e-4 && d4 < -1e-4) || (d3 < -1e-4 && d4 > 1e-4));
 }
 
-function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCallouts = 48) {
+function _bpComputeCalloutLayout(render, parts, box, pad = 42, showNames = false, maxCallouts = 48) {
   const realParts = parts.filter((s) => s && s.role !== 'keepout' && !String(s.name || '').endsWith('__cutcap') && s.verts?.length >= 3);
   const limited = realParts.slice(0, Math.max(1, Math.round(maxCallouts || 48)));
   if (limited.length === 0) return [];
-  const [m00, m01, m02, m10, m11, m12] = box.mat;
-  let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
-  for (const s of parts) {
-    const v = s?.verts;
-    if (!v) continue;
-    for (let i = 0; i < v.length; i += 3) {
-      const x = v[i], y = v[i + 1], z = v[i + 2];
-      const px = m00 * x + m01 * y + m02 * z;
-      const py = m10 * x + m11 * y + m12 * z;
-      if (px < pMinX) pMinX = px; if (px > pMaxX) pMaxX = px;
-      if (py < pMinY) pMinY = py; if (py > pMaxY) pMaxY = py;
-    }
-  }
-  if (!Number.isFinite(pMinX)) return [];
-  const pw = Math.max(20, Math.round(box.w - 2));
-  const ph = Math.max(20, Math.round(box.h - 2));
-  const boxW = pw + 2;
-  const boxH = ph + 2;
-  const iw = Math.max(20, boxW - pad * 2);
-  const ih = Math.max(20, boxH - pad * 2);
-  const spanX = Math.max(1e-3, pMaxX - pMinX);
-  const spanY = Math.max(1e-3, pMaxY - pMinY);
-  const scale = Math.min(iw / spanX, ih / spanY);
-  const lx = boxW * 0.5 - ((pMinX + pMaxX) * 0.5) * scale;
-  const ly = boxH * 0.5 + ((pMinY + pMaxY) * 0.5) * scale;
-
-  const projectPt = (x, y, z) => {
-    const px = m00 * x + m01 * y + m02 * z;
-    const py = m10 * x + m11 * y + m12 * z;
-    return [box.x + lx + px * scale, box.y + ly - py * scale];
-  };
-
-  // Precompute AABBs across all real parts once for occlusion ray-casting.
-  const allEntries = [];
-  for (const s of realParts) {
-    const bb = _bpSolidAabb(s);
-    if (bb) allEntries.push({ solid: s, bb });
-  }
-  const bbBySolid = new Map(allEntries.map((e) => [e.solid, e.bb]));
+  const { projectPt } = _bpPanelProjector(parts, box, pad);
+  const anchors = render.blueprintAnchors(realParts, box.dir, limited.length);
 
   const midX = box.x + box.w * 0.5;
   const left = [];
@@ -471,9 +262,8 @@ function _bpComputeCalloutLayout(parts, box, pad = 42, showNames = false, maxCal
   const maxNameChars = showNames ? Math.max(8, Math.min(20, Math.floor(box.w * 0.22 / 6))) : 0;
 
   limited.forEach((s, idx) => {
-    const bb = bbBySolid.get(s);
-    if (!bb) return;
-    const [ax, ay, az] = _bpPickVisibleSurfaceAnchor(s, bb, box.dir, allEntries);
+    const [ax, ay, az] = anchors.get(s);
+    if (!Number.isFinite(ax)) return;
     const [sx, sy] = projectPt(ax, ay, az);
     const num = idx + 1;
     const rawName = String(s.name || `part_${num}`);
@@ -1048,91 +838,6 @@ function _bpBuildSectionCaps(parts, section, polyApi = null) {
   return caps;
 }
 
-function _bpAabbEdges(v) {
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < v.length; i += 3) {
-    const x = v[i], y = v[i + 1], z = v[i + 2];
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  }
-  if (!Number.isFinite(minX)) return [];
-  const c = [
-    [minX, minY, minZ], [maxX, minY, minZ], [maxX, maxY, minZ], [minX, maxY, minZ],
-    [minX, minY, maxZ], [maxX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ],
-  ];
-  const pairs = [
-    [0, 1], [1, 2], [2, 3], [3, 0],
-    [4, 5], [5, 6], [6, 7], [7, 4],
-    [0, 4], [1, 5], [2, 6], [3, 7],
-  ];
-  return pairs.map(([a, b]) => [c[a][0], c[a][1], c[a][2], c[b][0], c[b][1], c[b][2]]);
-}
-
-function _bpExtractWireEdges(solid, creaseDeg = 20) {
-  const v = solid?.verts;
-  const t = solid?.tris;
-  if (!v || v.length < 3) return [];
-  if (!t || t.length < 3) return _bpAabbEdges(v);
-  const cosThresh = Math.cos((creaseDeg * Math.PI) / 180);
-  const edgeMap = new Map();
-  const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
-  const nVerts = Math.floor(v.length / 3);
-  for (let i = 0; i + 2 < t.length; i += 3) {
-    const ia = t[i], ib = t[i + 1], ic = t[i + 2];
-    if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
-    const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
-    const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
-    const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
-    const ux = bx - ax, uy = by - ay, uz = bz - az;
-    const wx = cx - ax, wy = cy - ay, wz = cz - az;
-    const nx = uy * wz - uz * wy;
-    const ny = uz * wx - ux * wz;
-    const nz = ux * wy - uy * wx;
-    const nLen = Math.hypot(nx, ny, nz);
-    if (nLen < 1e-10) continue;
-    const unx = nx / nLen, uny = ny / nLen, unz = nz / nLen;
-    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
-    const keys = [keyOf(ax, ay, az), keyOf(bx, by, bz), keyOf(cx, cy, cz)];
-    for (let e = 0; e < 3; e++) {
-      const p0 = pts[e];
-      const p1 = pts[(e + 1) % 3];
-      const k0 = keys[e];
-      const k1 = keys[(e + 1) % 3];
-      if (k0 === k1) continue;
-      const eKey = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
-      let rec = edgeMap.get(eKey);
-      if (!rec) {
-        rec = { ax: p0[0], ay: p0[1], az: p0[2], bx: p1[0], by: p1[1], bz: p1[2], n0x: unx, n0y: uny, n0z: unz, count: 1, sharp: false };
-        edgeMap.set(eKey, rec);
-      } else {
-        rec.count++;
-        if (!rec.sharp) {
-          const dot = rec.n0x * unx + rec.n0y * uny + rec.n0z * unz;
-          if (dot < cosThresh || rec.count >= 3) rec.sharp = true;
-        }
-      }
-    }
-  }
-  const out = [];
-  for (const rec of edgeMap.values()) {
-    if (rec.count === 1 || rec.sharp) {
-      out.push([rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]);
-    }
-  }
-  if (out.length === 0) return _bpAabbEdges(v);
-  if (out.length > 600) {
-    out.sort((e1, e2) => {
-      const d1 = (e1[3] - e1[0]) ** 2 + (e1[4] - e1[1]) ** 2 + (e1[5] - e1[2]) ** 2;
-      const d2 = (e2[3] - e2[0]) ** 2 + (e2[4] - e2[1]) ** 2 + (e2[5] - e2[2]) ** 2;
-      return d2 - d1;
-    });
-    return out.slice(0, 600);
-  }
-  return out;
-}
-
 function _bpPanelProjector(allParts, box, pad = 42) {
   const [m00, m01, m02, m10, m11, m12] = box.mat;
   let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
@@ -1233,188 +938,40 @@ function _bpDrawDashedLine(drawLine, x0, y0, x1, y1, clip, rgb, dashLen = 6, gap
   }
 }
 
-function _bpEdgeKey(x0, y0, z0, x1, y1, z1) {
-  const k0 = `${Math.round(x0 * 1000)},${Math.round(y0 * 1000)},${Math.round(z0 * 1000)}`;
-  const k1 = `${Math.round(x1 * 1000)},${Math.round(y1 * 1000)},${Math.round(z1 * 1000)}`;
-  return k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+// Build adjacency once per keepout and reuse it across all panel directions.
+function _bpKeepoutPanels(render, keepouts, parts, boxes, fill = false) {
+  const configs = boxes.map(box => {
+    const { scale, lx, ly } = _bpPanelProjector(parts, box);
+    return [...(box.dir || [0, 0, 1]), ...box.mat.slice(0, 6), scale, box.x + lx, box.y + ly];
+  });
+  const panels = boxes.map(() => []);
+  for (const solid of keepouts) {
+    const views = render.blueprintEdges(solid, configs, fill);
+    for (let i = 0; i < views.length; i++) panels[i].push(views[i]);
+  }
+  return panels;
 }
 
-function _bpExtractSilhouetteEdges(solid, viewDir, skipKeys = null) {
-  const v = solid?.verts;
-  const t = solid?.tris;
-  if (!v || v.length < 3 || !t || t.length < 3) return [];
-  let dvx = 0, dvy = 0, dvz = 1;
-  if (Array.isArray(viewDir) && viewDir.length === 3) {
-    const dLen = Math.hypot(viewDir[0], viewDir[1], viewDir[2]);
-    if (dLen > 1e-10) {
-      dvx = viewDir[0] / dLen;
-      dvy = viewDir[1] / dLen;
-      dvz = viewDir[2] / dLen;
-    }
-  }
-  const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
-  const edgeMap = new Map();
-  const nVerts = Math.floor(v.length / 3);
-  for (let i = 0; i + 2 < t.length; i += 3) {
-    const ia = t[i], ib = t[i + 1], ic = t[i + 2];
-    if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
-    const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
-    const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
-    const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
-    const ux = bx - ax, uy = by - ay, uz = bz - az;
-    const wx = cx - ax, wy = cy - ay, wz = cz - az;
-    const nx = uy * wz - uz * wy;
-    const ny = uz * wx - ux * wz;
-    const nz = ux * wy - uy * wx;
-    const nLen = Math.hypot(nx, ny, nz);
-    if (nLen < 1e-10) continue;
-    const dot = (nx * dvx + ny * dvy + nz * dvz) / nLen;
-    const sign = dot > 1e-6 ? 1 : (dot < -1e-6 ? -1 : 0);
-    if (sign === 0) continue;
-    const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
-    const keys = [keyOf(ax, ay, az), keyOf(bx, by, bz), keyOf(cx, cy, cz)];
-    for (let e = 0; e < 3; e++) {
-      const p0 = pts[e];
-      const p1 = pts[(e + 1) % 3];
-      const k0 = keys[e];
-      const k1 = keys[(e + 1) % 3];
-      if (k0 === k1) continue;
-      const eKey = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
-      if (skipKeys && skipKeys.has(eKey)) continue;
-      let rec = edgeMap.get(eKey);
-      if (!rec) {
-        rec = { ax: p0[0], ay: p0[1], az: p0[2], bx: p1[0], by: p1[1], bz: p1[2], hasFront: sign > 0, hasBack: sign < 0 };
-        edgeMap.set(eKey, rec);
-      } else {
-        if (sign > 0) rec.hasFront = true;
-        if (sign < 0) rec.hasBack = true;
-      }
-    }
-  }
-  const out = [];
-  for (const rec of edgeMap.values()) {
-    if (rec.hasFront && rec.hasBack) {
-      out.push([rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]);
-    }
-  }
-  if (out.length > 600) {
-    out.sort((e1, e2) => {
-      const d1 = (e1[3] - e1[0]) ** 2 + (e1[4] - e1[1]) ** 2 + (e1[5] - e1[2]) ** 2;
-      const d2 = (e2[3] - e2[0]) ** 2 + (e2[4] - e2[1]) ** 2 + (e2[5] - e2[2]) ** 2;
-      return d2 - d1;
-    });
-    return out.slice(0, 600);
-  }
-  return out;
-}
-
-function _bpRenderKeepoutWireOps(keepoutParts, allParts, box, drawLine, pad = 42, rgb = [56, 189, 248], edgeCache = null) {
-  if (!keepoutParts || keepoutParts.length === 0) return;
-  const proj = _bpPanelProjector(allParts, box, pad);
-  const viewDir = box.dir || [0, 0, 1];
+function _bpRenderKeepoutWireOps(panel, box, drawLine) {
   const clip = [box.x + 2, box.y + 2, box.x + box.w - 2, box.y + box.h - 2];
-  for (const s of keepoutParts) {
-    let edges = edgeCache ? edgeCache.get(s) : null;
-    if (!edges) {
-      edges = _bpExtractWireEdges(s, 20);
-      if (edgeCache) edgeCache.set(s, edges);
-    }
-    const skipKeys = new Set();
-    for (let i = 0; i < edges.length; i++) {
-      const e = edges[i];
-      skipKeys.add(_bpEdgeKey(e[0], e[1], e[2], e[3], e[4], e[5]));
-    }
-    const silEdges = _bpExtractSilhouetteEdges(s, viewDir, skipKeys);
-    const allEdges = silEdges.length > 0 ? edges.concat(silEdges) : edges;
-    for (let i = 0; i < allEdges.length; i++) {
-      const e = allEdges[i];
-      const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
-      const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
-      _bpDrawDashedLine(drawLine, px0, py0, px1, py1, clip, rgb, 6, 4);
+  const rgb = [56, 189, 248];
+  for (const { lines } of panel) {
+    for (let i = 0; i < lines.length; i += 4) {
+      _bpDrawDashedLine(drawLine, lines[i], lines[i + 1], lines[i + 2], lines[i + 3], clip, rgb, 6, 4);
     }
   }
 }
 
-function _bpConvexHull2D(pts) {
-  if (pts.length <= 3) return pts;
-  const sorted = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lo = [];
-  for (const p of sorted) {
-    while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop();
-    lo.push(p);
-  }
-  const hi = [];
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    const p = sorted[i];
-    while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop();
-    hi.push(p);
-  }
-  lo.pop();
-  hi.pop();
-  return lo.concat(hi);
-}
-
-function _bpRenderKeepoutSvg(keepoutParts, allParts, box, pad = 42, edgeCache = null) {
-  if (!keepoutParts || keepoutParts.length === 0) return '';
-  const proj = _bpPanelProjector(allParts, box, pad);
-  const viewDir = box.dir || [0, 0, 1];
-  const [vx, vy, vz] = viewDir;
+function _bpRenderKeepoutSvg(panel) {
   const chunks = [];
-  for (const s of keepoutParts) {
-    const v = s?.verts;
-    const t = s?.tris;
-    if (v && t && t.length >= 3) {
-      const nTris = Math.floor(t.length / 3);
-      if (nTris <= 300) {
-        const nVerts = Math.floor(v.length / 3);
-        for (let i = 0; i + 2 < t.length; i += 3) {
-          const ia = t[i], ib = t[i + 1], ic = t[i + 2];
-          if (ia >= nVerts || ib >= nVerts || ic >= nVerts) continue;
-          const ax = v[ia * 3], ay = v[ia * 3 + 1], az = v[ia * 3 + 2];
-          const bx = v[ib * 3], by = v[ib * 3 + 1], bz = v[ib * 3 + 2];
-          const cx = v[ic * 3], cy = v[ic * 3 + 1], cz = v[ic * 3 + 2];
-          const ux = bx - ax, uy = by - ay, uz = bz - az;
-          const wx = cx - ax, wy = cy - ay, wz = cz - az;
-          const nx = uy * wz - uz * wy;
-          const ny = uz * wx - ux * wz;
-          const nz = ux * wy - uy * wx;
-          if (nx * vx + ny * vy + nz * vz <= 0) continue;
-          const [p0x, p0y] = proj.projectPt(ax, ay, az);
-          const [p1x, p1y] = proj.projectPt(bx, by, bz);
-          const [p2x, p2y] = proj.projectPt(cx, cy, cz);
-          chunks.push(`<polygon points="${_bpFmt(p0x)},${_bpFmt(p0y)} ${_bpFmt(p1x)},${_bpFmt(p1y)} ${_bpFmt(p2x)},${_bpFmt(p2y)}" fill="#38bdf8" fill-opacity="0.06"/>`);
-        }
-      } else {
-        const pts = [];
-        const step = Math.max(1, Math.floor(v.length / 3 / 400)) * 3;
-        for (let i = 0; i + 2 < v.length; i += step) {
-          pts.push(proj.projectPt(v[i], v[i + 1], v[i + 2]));
-        }
-        const hull = _bpConvexHull2D(pts);
-        if (hull.length >= 3) {
-          const ptsAttr = hull.map(([hx, hy]) => `${_bpFmt(hx)},${_bpFmt(hy)}`).join(' ');
-          chunks.push(`<polygon points="${ptsAttr}" fill="#38bdf8" fill-opacity="0.06"/>`);
-        }
-      }
+  for (const { lines, fill, polygonSize } of panel) {
+    for (let i = 0; i < fill.length; i += polygonSize * 2) {
+      const pts = [];
+      for (let j = i; j < i + polygonSize * 2; j += 2) pts.push(`${_bpFmt(fill[j])},${_bpFmt(fill[j + 1])}`);
+      chunks.push(`<polygon points="${pts.join(' ')}" fill="#38bdf8" fill-opacity="0.06"/>`);
     }
-    let edges = edgeCache ? edgeCache.get(s) : null;
-    if (!edges) {
-      edges = _bpExtractWireEdges(s, 20);
-      if (edgeCache) edgeCache.set(s, edges);
-    }
-    const skipKeys = new Set();
-    for (let i = 0; i < edges.length; i++) {
-      const e = edges[i];
-      skipKeys.add(_bpEdgeKey(e[0], e[1], e[2], e[3], e[4], e[5]));
-    }
-    const silEdges = _bpExtractSilhouetteEdges(s, viewDir, skipKeys);
-    const allEdges = silEdges.length > 0 ? edges.concat(silEdges) : edges;
-    for (let i = 0; i < allEdges.length; i++) {
-      const e = allEdges[i];
-      const [px0, py0] = proj.projectPt(e[0], e[1], e[2]);
-      const [px1, py1] = proj.projectPt(e[3], e[4], e[5]);
-      chunks.push(`<line x1="${_bpFmt(px0)}" y1="${_bpFmt(py0)}" x2="${_bpFmt(px1)}" y2="${_bpFmt(py1)}" stroke="#38bdf8" stroke-dasharray="5,3" stroke-width="1" stroke-opacity="0.82"/>`);
+    for (let i = 0; i < lines.length; i += 4) {
+      chunks.push(`<line x1="${_bpFmt(lines[i])}" y1="${_bpFmt(lines[i + 1])}" x2="${_bpFmt(lines[i + 2])}" y2="${_bpFmt(lines[i + 3])}" stroke="#38bdf8" stroke-dasharray="5,3" stroke-width="1" stroke-opacity="0.82"/>`);
     }
   }
   return chunks.join('');
@@ -1949,12 +1506,12 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     ? r.rasterPanelsPng(renderParts, boxes, { feaByName, pad: 42, edges, section, colorMode, partColoring, riskArrays: renderRisks, theme: opts.theme })
     : boxes.map((box) => r.rasterPanelPng(renderParts, box, feaByName, box.fea, 42, edges, { section, colorMode, partColoring, riskArrays: renderRisks, theme: opts.theme }));
 
-  const edgeCache = hasKeepouts ? new Map() : null;
+  const keepoutPanels = hasKeepouts ? _bpKeepoutPanels(r, keepoutParts, renderParts, boxes, true) : null;
   const realRenderParts = hasKeepouts ? renderParts.filter((s) => s?.role !== 'keepout') : renderParts;
   const panels = panelRes.map((p, idx) => {
     const box = boxes[idx];
     const b64 = _bpBytesToBase64(p.png);
-    const keepoutSvg = hasKeepouts ? _bpRenderKeepoutSvg(keepoutParts, renderParts, box, 42, edgeCache) : '';
+    const keepoutSvg = hasKeepouts ? _bpRenderKeepoutSvg(keepoutPanels[idx]) : '';
     const dimRect = (hasKeepouts && realRenderParts.length > 0)
       ? (_bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || p.rect)
       : p.rect;
@@ -1986,7 +1543,7 @@ export function renderBlueprintSVG(input, opts = {}, renderApi = null, polyApi =
     + _bpDimV(Math.min(boxes[2].x + boxes[2].w - 16, panels[2].rect.x1 + 18), panels[2].rect.y0, panels[2].rect.y1, _bpFmtDim(b.sy, units, denom, false)));
   const dimsRight = exp.exploded ? '' : (_bpDimH(panels[3].rect.x0, panels[3].rect.x1, Math.max(boxes[3].y + 28, panels[3].rect.y0 - 16), _bpFmtDim(b.sz, units, denom, false))
     + _bpDimV(Math.min(boxes[3].x + boxes[3].w - 16, panels[3].rect.x1 + 18), panels[3].rect.y0, panels[3].rect.y1, _bpFmtDim(b.sy, units, denom, false)));
-  const isoCallouts = opts.callouts ? _bpComputeCalloutLayout(renderParts, boxes[1], 42, false) : [];
+  const isoCallouts = opts.callouts ? _bpComputeCalloutLayout(r, renderParts, boxes[1], 42, false) : [];
   let isoCalloutsSvg = opts.callouts ? _bpRenderCalloutsSvg(isoCallouts) : '';
   let isoBottomLift = 0;
   if (opts.callouts && isoCallouts.length > 0) {
@@ -2271,7 +1828,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
     drawText(W - 16, 17, rightHdr, okCol, 1, 2);
 
     const calloutPanelIdx = opts.callouts ? (layout.length === 1 ? 0 : 1) : -1;
-    const edgeCache = hasKeepouts ? new Map() : null;
+    const keepoutPanels = hasKeepouts ? _bpKeepoutPanels(r, keepoutParts, renderParts, layout) : null;
     const realRenderParts = hasKeepouts ? renderParts.filter((s) => s?.role !== 'keepout') : renderParts;
     let multiCallouts = null;
     for (let i = 0; i < layout.length; i++) {
@@ -2279,7 +1836,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
       const rect = panelRects[i];
       let dimRect = rect;
       if (hasKeepouts) {
-        _bpRenderKeepoutWireOps(keepoutParts, renderParts, box, drawLine, 42, [56, 189, 248], edgeCache);
+        _bpRenderKeepoutWireOps(keepoutPanels[i], box, drawLine);
         if (realRenderParts.length > 0) {
           dimRect = _bpProjectPartsRect(realRenderParts, _bpPanelProjector(renderParts, box, 42)) || rect;
         }
@@ -2307,7 +1864,7 @@ export function renderBlueprintPNG(input, opts = {}, renderApi = null, polyApi =
         ops.push(8, Math.round(dimRect.x1 + 24), Math.round(dimRect.y0), Math.round(dimRect.y1), box.x, box.y, box.w, box.h, offV, lenV);
       }
       if (i === calloutPanelIdx) {
-        const items = _bpComputeCalloutLayout(renderParts, box, 42, layout.length === 1);
+        const items = _bpComputeCalloutLayout(r, renderParts, box, 42, layout.length === 1);
         if (layout.length > 1 && items.length > 0) multiCallouts = items;
         for (const c of items) {
           drawLine(c.ax, c.ay, c.tx, c.ty, [56, 189, 248]);
@@ -2689,12 +2246,12 @@ export function renderPoseComparePNG(input, opts = {}, renderApi = null, polyApi
     drawText(14, titleScale === 2 ? 14 : 17, _bpFitText(title, titleScale, availTitleW), pal.titleRgb, titleScale, 0);
     drawText(W - 16, 17, rightHdr, topCol, 1, 2);
 
-    const edgeCache = new Map();
     for (let i = 0; i < 2; i++) {
       const side = sides[i];
       const box = boxes[i];
       if (side.keepoutParts.length > 0) {
-        _bpRenderKeepoutWireOps(side.keepoutParts, side.parts, box, drawLine, 42, [56, 189, 248], edgeCache);
+        const [panel] = _bpKeepoutPanels(r, side.keepoutParts, side.parts, [box]);
+        _bpRenderKeepoutWireOps(panel, box, drawLine);
       }
       strokeRect(box.x, box.y, box.w, box.h, borderCol);
 

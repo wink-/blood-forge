@@ -6,6 +6,7 @@
 //   - Zero-copy Blood -> WebGPU vertex/normal/FEA-beam/ground-grid buffer packer
 // All private helpers use the `_rn`/`_RN_` prefix for pack_studio.mjs concatenation safety.
 import { withArena } from './wasm_loader.mjs';
+import { loadLocalKernelSync } from './standalone.mjs';
 
 let _rnDefaultRender = null;
 
@@ -36,7 +37,10 @@ export function setDefaultRenderApi(api) {
   _rnDefaultRender = api;
 }
 
-export function getDefaultRenderApi() {
+export function getDefaultRenderApi(loadLocal = false) {
+  if (loadLocal && !_rnDefaultRender && typeof loadLocalKernelSync === 'function') {
+    return createRenderApi(loadLocalKernelSync('render'));
+  }
   if (!_rnDefaultRender) {
     throw new Error('blood_render.wasm is not initialized yet. Call await createForge() first.');
   }
@@ -901,8 +905,78 @@ export function createRenderApi(ex) {
     throw new Error('render_pack_3mf buffer expansion exceeded retries');
   };
 
+  const blueprintAnchors = (parts, direction, limit) => withArena(ex, a => {
+    const meshes = Array.from(new Set(parts));
+    const count = Math.min(limit, meshes.length);
+    const offsets = new Uint32Array((meshes.length + 1) * 2);
+    for (let i = 0; i < meshes.length; i++) {
+      offsets[2*i + 2] = offsets[2*i] + meshes[i].verts.length;
+      offsets[2*i + 3] = offsets[2*i + 1] + (meshes[i].tris?.length ?? 0);
+    }
+    const verts = a.f64Chunks(meshes.map(s => s.verts));
+    const tris = a.u32Chunks(meshes.map(s => s.tris ?? []));
+    const off = a.u32In(offsets), dir = a.f64In(direction), out = a.f64Out(count * 3);
+    if (!ex.render_blueprint_anchors(verts.ptr, verts.len, tris.ptr, tris.len, off.ptr, off.len,
+      dir.ptr, dir.len, out.ptr, out.len)) throw new Error('render_blueprint_anchors failed');
+    const points = out.read();
+    const result = new Map();
+    for (let i = 0; i < count; i++) result.set(meshes[i], points.subarray(i * 3, i * 3 + 3));
+    return result;
+  });
+
+  const blueprintEdges = (solid, panels, fill) => withArena(ex, a => {
+    const v = a.f64In(solid.verts ?? []), t = a.u32In(solid.tris ?? []), cfg = a.f64Chunks(panels);
+    // At most 600 crease + 600 silhouette lines and 300 triangles per panel.
+    const out = a.f64Out(panels.length * (4 * 1200 + (fill ? 6 * 300 : 0)));
+    const counts = a.u32Out(panels.length * 3);
+    if (!ex.render_blueprint_edges(v.ptr, v.len, t.ptr, t.len, cfg.ptr, cfg.len, 20, fill ? 1 : 0,
+      out.ptr, out.len, counts.ptr, counts.len)) throw new Error('render_blueprint_edges failed');
+    const offsets = counts.read();
+    const xy = out.read(offsets[offsets.length - 2]);
+    return panels.map((_, i) => {
+      const start = i ? offsets[i * 3 - 2] : 0;
+      const mid = offsets[i * 3], end = offsets[i * 3 + 1];
+      return { lines: xy.subarray(start, mid), fill: xy.subarray(mid, end), polygonSize: offsets[i * 3 + 2] };
+    });
+  });
+
+  // A skipped encode only needs validated bounds. Full GLB geometry can split
+  // every corner at a crease or a planar UV seam, so reserve at most one per index.
+  const glbMesh = (solid, creaseAngleDeg = null) => withArena(ex, a => {
+    const v = a.f64In(solid.verts);
+    const indices = solid.tris;
+    const t = a.u32In(indices instanceof Uint32Array || indices instanceof Uint16Array ? indices :
+      Uint32Array.from(indices, i => Number.isInteger(i) && i >= 0 && i <= 0xffffffff ? i : 0xffffffff));
+    const stats = a.f64Out(17);
+    const size = creaseAngleDeg === null ? 0 : t.len;
+    const pos = a.f32Out(3 * size), norm = a.f32Out(3 * size), uv = a.f32Out(2 * size);
+    const idx = a.u32Out(size);
+    if (!ex.render_glb_mesh(v.ptr, v.len, t.ptr, t.len, creaseAngleDeg ?? 0, stats.ptr, stats.len,
+      pos.ptr, pos.len, norm.ptr, norm.len, uv.ptr, uv.len, idx.ptr, idx.len)) {
+      throw new Error('render_glb_mesh failed');
+    }
+    const values = stats.read();
+    const [indexCount, vertexCount] = values;
+    if (!indexCount) return null;
+    const vec = offset => [values[offset], values[offset + 1], values[offset + 2]];
+    const small = vertexCount <= 65535;
+    return {
+      aabbMm: { min: vec(2), max: vec(5) },
+      centroidMm: vec(8),
+      geometry: size ? {
+        positions: pos.read(3 * vertexCount), normals: norm.read(3 * vertexCount),
+        uvs: uv.read(2 * vertexCount), vertexCount, indexCount,
+        indices: small ? new Uint16Array(new Uint32Array(ex.memory.buffer, idx.ptr, indexCount)) : idx.read(indexCount),
+        indexComponentType: small ? 5123 : 5125, posMin: vec(11), posMax: vec(14),
+      } : null,
+    };
+  });
+
   const api = {
     version,
+    glbMesh,
+    blueprintAnchors,
+    blueprintEdges,
     get memory() { return ex.memory; },
     crc32,
     adler32,

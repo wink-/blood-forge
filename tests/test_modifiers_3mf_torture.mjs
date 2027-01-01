@@ -48,9 +48,9 @@ function makePrism(sides, radius, height) {
 const forge = await createForge();
 const { Solid, CrossSection } = forge;
 assert.ok(forge.versions.poly >= 104, `Expected poly >= 104, got ${forge.versions.poly}`);
-assert.equal(forge.versions.render, 102);
+assert.equal(forge.versions.render, 103);
 
-console.log(`Running Item #5 (blood_poly v${forge.versions.poly} + blood_render v102) 5-part torture suite...`);
+console.log(`Running Item #5 (blood_poly v${forge.versions.poly} + blood_render v103) 5-part torture suite...`);
 
 // Part 1: Topological Chamfer/Fillet Matrix
 {

@@ -8,11 +8,14 @@ export interface WasmExports {
   readonly __wasm_call_ctors: () => void;
   readonly blood_alloc: (arg0: number, arg1: number) => number;
   readonly blood_free: (arg0: number, arg1: number) => void;
+  readonly render_blueprint_edges: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number) => number;
   readonly render_adler32: (arg0: number, arg1: number) => number;
+  readonly render_blueprint_anchors: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number) => number;
   readonly render_canvas_draw: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number) => number;
   readonly render_crc32: (arg0: number, arg1: number) => number;
   readonly render_deflate_raw: (arg0: number, arg1: number, arg2: number, arg3: number) => number;
   readonly render_encode_png_rgb: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number) => number;
+  readonly render_glb_mesh: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number, arg12: number, arg13: number, arg14: number) => number;
   readonly render_pack_3mf: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number, arg12: number, arg13: number, arg14: number, arg15: number, arg16: number, arg17: number, arg18: number, arg19: number, arg20: number, arg21: number, arg22: number, arg23: number, arg24: number, arg25: number) => number;
   readonly render_pack_fea_and_grid: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number, arg12: number, arg13: number, arg14: number) => number;
   readonly render_pack_scene_solids: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number, arg7: number, arg8: number, arg9: number, arg10: number, arg11: number) => number;

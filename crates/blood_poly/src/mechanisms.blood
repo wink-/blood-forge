@@ -1,0 +1,203 @@
+// Mechanical profiles use the same flat XY coordinates as CrossSection.
+// A profile returns 1 on success, 0 on invalid input or insufficient capacity
+// (meta[0] holds required XY capacity), and 2 for an oversized gear bore.
+namespace blood_poly
+
+priv fn mech_zero(v: f64) -> f64 {
+    if std.f64.abs(v) < 1e-12 { 0.0 } else { v }
+}
+
+// Suppress adjacent and closing duplicates before triangulation.
+priv fn mech_xy(mut xy: [f64], n: u64, x: f64, y: f64) -> u64 {
+    let px = mech_zero(x)
+    let py = mech_zero(y)
+    if n > 0 && std.f64.hypot(px-xy[n-2], py-xy[n-1]) <= 1e-6 { return n }
+    xy[n] = px
+    xy[n+1] = py
+    n+2
+}
+
+priv fn mech_close(xy: [f64], n: u64) -> u64 {
+    if n > 4 && std.f64.hypot(xy[0]-xy[n-2], xy[1]-xy[n-1]) <= 1e-6 { return n-2 }
+    n
+}
+
+priv fn mech_polar(mut xy: [f64], n: u64, r: f64, a: f64) -> u64 {
+    mech_xy(mut xy, n, r * std.f64.cos(a), r * std.f64.sin(a))
+}
+
+priv fn involute_angle(r: f64, base: f64) -> f64 {
+    if r <= base { return 0.0 }
+    let q = r / base
+    let t = std.f64.sqrt(q*q - 1.0)
+    t - std.f64.atan(t)
+}
+
+// Clockwise bore, optionally opening into a rectangular keyway along +Y.
+priv fn gear_bore(mut xy: [f64], start: u64, r: f64, segs: u64, width: f64, depth: f64) -> u64 {
+    let keyed = width > 0.0 && depth > 0.0
+    let half = std.f64.min(width * 0.5, r * 0.85)
+    let y = std.f64.sqrt(std.f64.max(0.0, r*r - half*half))
+    let a0 = if keyed { std.f64.atan2(y, half) } else { 0.0 }
+    let span = if keyed { std.f64.TAU - (std.f64.atan2(y, -half)-a0) } else { std.f64.TAU }
+    let count = if keyed { segs+1 } else { segs }
+    let n = start
+    for i in 0..count {
+        let a = a0 - i.to_f64()/segs.to_f64() * span
+        xy[n] = mech_zero(r * std.f64.cos(a))
+        xy[n+1] = mech_zero(r * std.f64.sin(a))
+        n += 2
+    }
+    if keyed {
+        xy[n] = mech_zero(-half)
+        xy[n+1] = mech_zero(r+depth)
+        xy[n+2] = mech_zero(half)
+        xy[n+3] = xy[n+1]
+        n += 4
+    }
+    n
+}
+
+// teeth, module, pressure angle (deg), backlash, profile shift, flank steps,
+// clearance factor, bore diameter, bore segments, keyway width and depth.
+// meta: XY count, outer XY count, pitch/base/outer/root radii, addendum,
+// dedendum, tooth clearance, minimum tooth count without undercut.
+@export("poly_gear_profile")
+pub fn poly_gear_profile(p: [f64], mut xy: [f64], mut meta: [f64]) -> u32 {
+    if p.len() < 11 || meta.len() < 10 { return 0u32 }
+    meta[0] = 0.0
+    if !(p[0] >= 6.0 && p[0] <= 4294967295.0 && p[1] > 0.0 && p[2] > 5.0 && p[2] < 40.0 &&
+         p[5] >= 3.0 && p[5] <= 16.0 && p[8] >= 16.0 && p[8] <= 48.0) { return 0u32 }
+    let teeth = p[0].to_u64()
+    let m = p[1]
+    let alpha = p[2] * std.f64.PI / 180.0
+    let shift = p[4]
+    let steps = p[5].to_u64()
+    let rp = m * p[0] * 0.5
+    let rb = rp * std.f64.cos(alpha)
+    let add = m * (1.0+shift)
+    let ded = m * (1.0+p[6]-shift)
+    let ro = rp + add
+    let rr = std.f64.max(m*0.2, rp-ded)
+    let sin_a = std.f64.sin(alpha)
+    meta[2] = rp
+    meta[3] = rb
+    meta[4] = ro
+    meta[5] = rr
+    meta[6] = add
+    meta[7] = ded
+    meta[8] = m * p[6]
+    meta[9] = std.f64.ceil(2.0 / (sin_a*sin_a) * (1.0-shift) - 1e-9)
+    let bore = p[7] * 0.5
+    let segs = p[8].to_u64()
+    if bore > 0.0 && bore >= rr - 0.1 { return 2u32 }
+    let cap = 2 * (teeth * (2*steps + 4) + (if bore > 0.0 { segs+3 } else { 0 }))
+    if xy.len() < cap {
+        meta[0] = cap.to_f64()
+        return 0u32
+    }
+
+    let pitch = std.f64.TAU / p[0]
+    let thickness = std.f64.PI * m * 0.5 + 2.0 * shift * m * std.f64.tan(alpha) - p[3]
+    let half = std.f64.max(0.02*pitch, thickness / (2.0*rp)) + involute_angle(rp, rb)
+    let start = std.f64.max(rr, rb)
+    // Reuse the sampled involute on both flanks and every tooth.
+    let radii: [f64; 17] = [0.0; 17]
+    let angles: [f64; 17] = [0.0; 17]
+    for j in 0..(steps+1) {
+        radii[j] = start + (ro-start) * j.to_f64() / p[5]
+        angles[j] = involute_angle(radii[j], rb)
+    }
+    let n: u64 = 0
+    for i in 0..teeth {
+        let center = i.to_f64() * pitch
+        let rising = center-half
+        let falling = center+half
+        if rr < rb {
+            let gap = std.f64.max(center - pitch*0.5, rising - 0.015*pitch)
+            let lo = center - pitch + pitch*0.5 + 1e-4
+            n = mech_polar(mut xy, n, rr, std.f64.max(lo, std.f64.min(rising, gap)))
+        }
+        n = mech_polar(mut xy, n, start, rising)
+        for j in 1..(steps+1) { n = mech_polar(mut xy, n, radii[j], rising + angles[j]) }
+        for k in 0..(steps+1) {
+            let j = steps-k
+            n = mech_polar(mut xy, n, radii[j], falling - angles[j])
+        }
+        if rr < rb {
+            let hi = center + pitch*0.5 - 1e-4
+            n = mech_polar(mut xy, n, rr, std.f64.min(hi, falling + 0.015*pitch))
+        }
+    }
+    n = mech_close(xy, n)
+    meta[1] = n.to_f64()
+    if bore > 0.0 { n = gear_bore(mut xy, n, bore, segs, p[9], p[10]) }
+    meta[0] = n.to_f64()
+    1u32
+}
+
+// teeth (0 derives from length), module, pressure angle (deg), backlash,
+// clearance factor, length, backing height, plain start and end lengths.
+// meta: XY count, teeth, pitch, toothed and total lengths, pitch line offset,
+// addendum, dedendum, backing height.
+@export("poly_rack_profile")
+pub fn poly_rack_profile(p: [f64], mut xy: [f64], mut meta: [f64]) -> u32 {
+    if p.len() < 9 || meta.len() < 9 { return 0u32 }
+    meta[0] = 0.0
+    let m = p[1]
+    if !(m > 0.0) { return 0u32 }
+    let pitch = std.f64.PI * m
+    let len = if p[5] > 0.0 { p[5] } else { pitch*10.0 }
+    let count = if p[0] > 0.0 { p[0] } else { std.f64.max(2.0, std.f64.floor(len / pitch)) }
+    if !(count >= 2.0 && count <= 4294967295.0) { return 0u32 }
+    let teeth = count.to_u64()
+    if xy.len() < 8 + 8*teeth {
+        meta[0] = (8 + 8*teeth).to_f64()
+        return 0u32
+    }
+    let backing = std.f64.max(m * 0.5, p[6])
+    let tan_a = std.f64.tan(p[2]*std.f64.PI/180.0)
+    let ded = m * (1.0+p[4])
+    let half = std.f64.max(m*0.25, pitch*0.5 - p[3]) * 0.5
+    let tip = std.f64.max(m*0.08, half - m*tan_a)
+    let root = std.f64.min(pitch*0.495, half + ded*tan_a)
+    let toothed = count * pitch
+    let right = toothed + p[8]
+    let n = mech_xy(mut xy, 0, -p[7], -ded-backing)
+    n = mech_xy(mut xy, n, right, -ded-backing)
+    n = mech_xy(mut xy, n, right, -ded)
+    for k in 0..teeth {
+        let x = ((teeth-1-k).to_f64()+0.5) * pitch
+        n = mech_xy(mut xy, n, std.f64.min(toothed, x+root), -ded)
+        n = mech_xy(mut xy, n, x+tip, m)
+        n = mech_xy(mut xy, n, x-tip, m)
+        n = mech_xy(mut xy, n, std.f64.max(0.0, x-root), -ded)
+    }
+    if p[7] > 1e-6 { n = mech_xy(mut xy, n, -p[7], -ded) }
+    meta[0] = mech_close(xy, n).to_f64()
+    meta[1] = count
+    meta[2] = pitch
+    meta[3] = toothed
+    meta[4] = right + p[7]
+    meta[5] = ded + backing
+    meta[6] = m
+    meta[7] = ded
+    meta[8] = backing
+    1u32
+}
+
+// Sweep the wire in this kernel so the centerline never crosses the ABI.
+pub fn solid_helix(mean_d: f64, wire: f64, free_len: f64, coils: f64, steps: u32, sides: u32) -> Mesh {
+    if steps < 2u32 || sides < 3u32 || !(mean_d > wire && wire > 0.0) { return mesh_empty() }
+    let radius = mean_d * 0.5
+    let span = std.f64.max(wire, free_len-wire)
+    let path: Vec<f64> = []
+    for i in 0..(steps.to_u64()+1) {
+        let u = i.to_f64() / steps.to_f64()
+        let a = u * coils * std.f64.TAU
+        path.push(mech_zero(radius*std.f64.cos(a)))
+        path.push(mech_zero(wire*0.5 + u*span))
+        path.push(mech_zero(radius*std.f64.sin(a)))
+    }
+    solid_sweep(cs_circle(wire*0.5, sides), path.view_of(), 0u32, 0.0, 1.0, 1.0, 2.5)
+}

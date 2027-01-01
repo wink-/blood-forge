@@ -22,7 +22,7 @@ const forge = await createForge();
 const { CrossSection, Solid, FrameModel } = forge;
 
 assert.ok(forge.versions.poly >= 103, `Expected poly >= 103, got ${forge.versions.poly}`);
-assert.equal(forge.versions.stiff, 101);
+assert.equal(forge.versions.stiff, 102);
 
 class McpClient {
   constructor() {
@@ -58,7 +58,7 @@ function relErr(a, b) {
   return Math.abs(a - b) / Math.max(Math.abs(b), 1e-12);
 }
 
-console.log('Running 5 Item #4 (blood_poly v103 + blood_stiff v101) dogfood tests...');
+console.log('Running 5 Item #4 (blood_poly v106 + blood_stiff v102) dogfood tests...');
 
 // Dogfood Test 1: MCP v0.9.0 buckling + weld joint failure -> patch_design repair loop + README_SHOP.md tables
 {

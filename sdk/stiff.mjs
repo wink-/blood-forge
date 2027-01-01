@@ -267,10 +267,6 @@ function _stInferWoodProps(sp, mr, solveRes, modelMembers, modelMaterials) {
   };
 }
 
-function _stInferWoodSg(sp, mr, solveRes, modelMembers, modelMaterials) {
-  return _stInferWoodProps(sp, mr, solveRes, modelMembers, modelMaterials).sg;
-}
-
 const NODAL_DIR = { FX: 0, FY: 1, FZ: 2, MX: 3, MY: 4, MZ: 5 };
 const PT_DIR = { Fx: 0, Fy: 1, Fz: 2, Mx: 3, My: 4, Mz: 5, FX: 6, FY: 7, FZ: 8, MX: 9, MY: 10, MZ: 11 };
 const DIST_DIR = { Fx: 0, Fy: 1, Fz: 2, FX: 3, FY: 4, FZ: 5 };
@@ -1068,7 +1064,8 @@ export function createStiffApi(ex) {
         }
         return false;
       };
-      const modeNames = ['weld_throat', 'bolt_shear', 'bolt_tension', 'bolt_combined', 'bolt_bearing'];
+      const modeNames = ['weld_throat', 'bolt_shear', 'bolt_tension', 'bolt_combined', 'bolt_bearing', 'wood_withdrawal', 'wood_bearing', 'wood_combined', 'prohibited_mdf', 'prohibited_non_wood'];
+      let woodRows;
       const arr = new Float64Array(specs.length * 16);
       const labels = [];
       const types = [];
@@ -1153,16 +1150,10 @@ export function createStiffApi(ex) {
         }
         const b = i * 16;
         arr[b] = jType;
-        if (axialInShear) {
-          const vTotal = Math.hypot(P, Vy, Vz);
-          arr[b + 1] = 0;
-          arr[b + 2] = vTotal;
-          arr[b + 3] = 0;
-        } else {
-          arr[b + 1] = P;
-          arr[b + 2] = Vy;
-          arr[b + 3] = Vz;
-        }
+        arr[b + 1] = P;
+        arr[b + 2] = Vy;
+        arr[b + 3] = Vz;
+        arr[b + 15] = Number(axialInShear);
         arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
         if (jType === 0) {
           const grade = (sp.weldGrade === undefined || sp.weldGrade === null) ? null
@@ -1298,8 +1289,6 @@ export function createStiffApi(ex) {
             throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" plateFu must be finite and > 0 (got ${JSON.stringify(sp.plateFu)}).`, { target: lbl });
           }
           let embedMm = 0;
-          let effEmbedMm = 0;
-          let blowThrough = false;
           let woodProps = null;
           let woodSg = 0;
           if (isWood) {
@@ -1311,14 +1300,18 @@ export function createStiffApi(ex) {
                 : Math.max(16, diaMm * 4);
             }
             embedMm = _stParseLen(sp.embedMm ?? defaultEmbed, `checkJoints "${lbl}" embedMm`, { allowZero: false });
-            blowThrough = matingThickMm > 0 && embedMm > matingThickMm + 0.5;
-            effEmbedMm = blowThrough ? matingThickMm : embedMm;
             woodProps = _stInferWoodProps(sp, mr, solveRes, this.members, this.materials);
             woodSg = woodProps.sg;
+            woodRows ??= new Float64Array(specs.length * 12);
+            woodRows.set([
+              isPocketScrew ? 3 : rawType === 'lag_bolt' ? 2 : isWoodType ? 1 : 4,
+              diaMm, embedMm, woodSg, matingThickMm, memberMinDim,
+              memberDims?.[0] || 0, memberDims?.[1] || 0, Number(woodProps.isMdf),
+              fPreset?.pocketAngleDeg ?? 15, Number(woodProps.hasNonWood),
+              Number(woodProps.allNonWood && !woodProps.explicitSg),
+            ], i * 12);
           }
-          // Pass threaded root diameter to WASM steel bolt shear/tension check for wood fasteners.
-          const wasmDiaMm = isWoodType ? (rawType === 'lag_bolt' ? diaMm * 0.72 : diaMm * 0.75) : diaMm;
-          arr[b + 7] = wasmDiaMm;
+          arr[b + 7] = diaMm;
           arr[b + 8] = count;
           arr[b + 9] = shearPlanes;
           arr[b + 10] = fUb;
@@ -1327,39 +1320,27 @@ export function createStiffApi(ex) {
           arr[b + 13] = plateFu;
           arr[b + 14] = spacingMm;
           jMeta.push({
-            rawType,
             isPin,
             isWood,
-            isWoodType,
             isPocketScrew,
             axialInShear,
             P,
             Vy,
             Vz,
             T,
-            My,
-            Mz,
             spacingMm,
             fastenerId,
-            fPreset,
-            pocketAngleDeg: fPreset?.pocketAngleDeg ?? 15,
-            diaMmRaw: diaMm,
             diaMm: Number(diaMm.toFixed(2)),
             count,
-            countRaw: count,
             shearPlanes,
             grade: sp.grade || null,
             plateThickMm,
-            stockThickMm,
             matingThickMm,
             thickInferredFromSection,
             embedMm,
-            effEmbedMm,
-            blowThrough,
             woodProps,
             woodSg,
             memberDims,
-            memberMinDim,
           });
         }
         labels.push(lbl);
@@ -1369,8 +1350,14 @@ export function createStiffApi(ex) {
         const jIn = a.f64In(arr);
         const outJ = a.f64Out(specs.length * 6);
         const outS = a.f64Out(3);
-        const ok = ex.stiff_check_joints(jIn.ptr, jIn.len, outJ.ptr, outJ.len, outS.ptr, outS.len) >>> 0;
+        const wood = woodRows && a.f64In(woodRows);
+        const caps = wood && a.f64Out(specs.length * 4);
+        const ok = wood
+          ? ex.stiff_check_wood(jIn.ptr, jIn.len, wood.ptr, wood.len, outJ.ptr, outJ.len,
+            caps.ptr, caps.len, outS.ptr, outS.len)
+          : ex.stiff_check_joints(jIn.ptr, jIn.len, outJ.ptr, outJ.len, outS.ptr, outS.len);
         if (!ok) throw new Error('checkJoints failed (check weld leg/Fexx or bolt dia/count/grade)');
+        const woodCaps = caps?.read();
         const rj = outJ.read();
         const rs = outS.read();
         const jointWarnings = [];
@@ -1433,29 +1420,13 @@ export function createStiffApi(ex) {
           }
           const jm = jMeta[i];
           const isBearing = base.mode === 'bolt_bearing';
-          let mode = jm.isPin ? (pinModeMap[base.mode] || base.mode) : base.mode;
-          let demandMpa = base.demandMpa;
-          let capacityMpa = base.capacityMpa;
-          let utilization = base.utilization;
-          let safetyFactor = base.safetyFactor;
-          let auxStressMpa = rj[b + 5];
+          const mode = jm.isPin ? (pinModeMap[base.mode] || base.mode) : base.mode;
+          const { demandMpa, capacityMpa, utilization, safetyFactor } = base;
+          const auxStressMpa = rj[b + 5];
           let woodFields = null;
           if (jm.isWood) {
-            const dMm = jm.diaMmRaw;
-            const dIn = dMm / 25.4;
-            const lm = jm.effEmbedMm;
-            const lmIn = lm / 25.4;
-            const G = jm.woodSg;
-            const wp = jm.woodProps || { sg: G, kind: 'softwood', isMdf: false, mdfMaterialRaw: '', isExterior: false, exteriorMaterialRaw: '', hasNonWood: false, allNonWood: false, nonWoodSummary: '', explicitSg: false, materialRaw: '' };
-            const isProhibitedMdfPocket = jm.isPocketScrew && wp.isMdf;
-            const isProhibitedNonWood = (jm.isPocketScrew && wp.hasNonWood) || (!jm.isPocketScrew && wp.allNonWood && !wp.explicitSg);
-            if (isProhibitedMdfPocket) {
-              mode = 'prohibited_mdf';
-              demandMpa = 0;
-              capacityMpa = 0;
-              utilization = 1;
-              safetyFactor = 0;
-              auxStressMpa = 0;
+            const wp = jm.woodProps;
+            if (mode === 'prohibited_mdf') {
               const mdfNote = wp.mdfMaterialRaw ? ` (${wp.mdfMaterialRaw})` : '';
               emitJointDiag('JOINT_PROHIBITED_MDF', {
                 severity: 'blocker',
@@ -1474,13 +1445,7 @@ export function createStiffApi(ex) {
                 prohibited: true,
                 prohibitedReason: `Pocket screws are prohibited in MDF${mdfNote}`,
               };
-            } else if (isProhibitedNonWood) {
-              mode = 'prohibited_non_wood';
-              demandMpa = 0;
-              capacityMpa = 0;
-              utilization = 1;
-              safetyFactor = 0;
-              auxStressMpa = 0;
+            } else if (mode === 'prohibited_non_wood') {
               const nwLbl = wp.nonWoodSummary || wp.materialRaw || 'non-wood';
               const kindTxt = jm.isPocketScrew ? 'Pocket-hole joint' : 'Wood fastener joint';
               emitJointDiag('JOINT_PROHIBITED_NON_WOOD', {
@@ -1508,42 +1473,11 @@ export function createStiffApi(ex) {
                   message: `Wood fastener joint "${labels[i]}" targets non-wood material (${wp.nonWoodSummary}) with explicit woodSg=${jm.woodSg} override — verify fastener compatibility.`,
                 });
               }
-              const isLag = jm.rawType === 'lag_bolt';
-              // NDS Table 12.2A (lag screws) vs Table 12.2B (wood screws / pocket screws).
-              let wN = isLag
-                ? jm.countRaw * (1800 * Math.pow(G, 1.5) * Math.pow(dIn, 0.75)) * lmIn * 4.44822
-                : jm.countRaw * (2850 * G * G * dIn) * lmIn * 4.44822;
-              // NDS Section 12.3.1 Yield Limit single-shear lateral capacity Z.
-              const drMm = isLag ? dMm * 0.72 : dMm * 0.75;
-              const fePsi = dIn < 0.25 ? 16600 * Math.pow(G, 1.84) : 11200 * G;
-              const feMpa = fePsi * 0.00689476;
-              const fybMpa = isLag ? 310 : 690;
-              const kD = dIn <= 0.17 ? 2.2 : (dIn < 0.25 ? 10 * dIn + 0.5 : 3.2);
-              const ls = jm.matingThickMm > 0
-                ? jm.matingThickMm
-                : Math.max(12.7, Math.min(lm, jm.memberMinDim > 0 ? jm.memberMinDim : lm));
-              const modeIm = (drMm * lm * feMpa) / kD;
-              const modeIs = (drMm * ls * feMpa) / kD;
-              const k3 = -1 + Math.sqrt(4 + (2 * fybMpa * drMm * drMm) / Math.max(1e-9, feMpa * lm * lm));
-              const modeIIIs = (k3 * drMm * lm * feMpa) / (3 * kD);
-              const k2 = -1 + Math.sqrt(4 + (2 * fybMpa * drMm * drMm) / Math.max(1e-9, feMpa * ls * ls));
-              const modeIIIm = (k2 * drMm * ls * feMpa) / (3 * kD);
-              const modeIV = ((drMm * drMm) / kD) * Math.sqrt((feMpa * fybMpa) / 3);
-              const zOneN = Math.min(modeIm, modeIs, modeIIIs, modeIIIm, modeIV);
-              let vCapN = jm.countRaw * zOneN;
-              if (wp.isMdf) {
-                wN *= 0.30;
-                vCapN *= 0.40;
-              }
-              if (jm.isPocketScrew) {
-                wN *= 0.55;
-                vCapN *= 0.65;
-              }
-              // Moment prying (My, Mz), torsion (T), and 15° pocket-screw shear-to-withdrawal coupling.
+              const wN = woodCaps[i * 4], vCapN = woodCaps[i * 4 + 1], pryRatio = woodCaps[i * 4 + 2];
+              const effectiveEmbedMm = woodCaps[i * 4 + 3];
+              const blowThrough = effectiveEmbedMm < jm.embedMm;
               const secB = jm.memberDims?.[0] || 0;
               const secH = jm.memberDims?.[1] || 0;
-              const maxArmZ = secH > 0 ? Math.max(8, 0.75 * secH) : 300;
-              const maxArmY = secB > 0 ? Math.max(8, 0.75 * secB) : 300;
               if (secH === 0 && secB === 0 && jm.spacingMm > 300) {
                 emitJointDiag('JOINT_SPACING_CAPPED', {
                   target: labels[i],
@@ -1552,75 +1486,18 @@ export function createStiffApi(ex) {
                   message: `Wood joint "${labels[i]}" spacingMm (${jm.spacingMm.toFixed(0)} mm) exceeds 300 mm without a member section — lever arm capped at 300 mm; pass member to derive section bounds.`,
                 });
               }
-              const armZ = jm.spacingMm > 0
-                ? Math.min(jm.spacingMm, maxArmZ)
-                : (secH > 0 ? Math.max(8, 0.60 * secH) : 38);
-              const armY = jm.spacingMm > 0
-                ? Math.min(jm.spacingMm, maxArmY)
-                : (secB > 0 ? Math.max(8, 0.60 * secB) : 38);
-              const nEff = Math.max(1, jm.countRaw * 0.5);
-              const tAxPerScrew = jm.axialInShear ? 0 : Math.max(0, -jm.P) / jm.countRaw;
-              const tBendPerScrew = Math.hypot(Math.abs(jm.Mz) / armZ, Math.abs(jm.My) / armY) / nEff;
-              const vDirPerScrew = (jm.axialInShear ? Math.hypot(jm.P, jm.Vy, jm.Vz) : Math.hypot(jm.Vy, jm.Vz)) / jm.countRaw;
-              let vTorsPerScrew = 0;
-              if (Math.abs(jm.T) > 1e-6) {
-                if (jm.countRaw >= 2) {
-                  vTorsPerScrew = Math.abs(jm.T) / (jm.countRaw * 0.5 * Math.max(armZ, armY));
-                } else {
-                  vTorsPerScrew = Math.abs(jm.T) / Math.max(2, dMm * 0.5);
-                  emitJointDiag('JOINT_SINGLE_SCREW_TORSION', {
-                    target: labels[i],
-                    actual: 1,
-                    expected: '>= 2 fasteners',
-                    message: `Single-fastener wood joint "${labels[i]}" (count=1) carries torsion (T=${Math.abs(jm.T).toFixed(0)} N·mm) — a single screw cannot resist twist; use count >= 2 spaced fasteners or a keyed joint.`,
-                  });
-                }
+              if (Math.abs(jm.T) > 1e-6 && jm.count < 2) {
+                emitJointDiag('JOINT_SINGLE_SCREW_TORSION', {
+                  target: labels[i],
+                  actual: 1,
+                  expected: '>= 2 fasteners',
+                  message: `Single-fastener wood joint "${labels[i]}" (count=1) carries torsion (T=${Math.abs(jm.T).toFixed(0)} N·mm) — a single screw cannot resist twist; use count >= 2 spaced fasteners or a keyed joint.`,
+                });
               }
-              const vPerScrew = vDirPerScrew + vTorsPerScrew;
-              const tAnglePerScrew = jm.isPocketScrew
-                ? vPerScrew * Math.sin((jm.pocketAngleDeg * Math.PI) / 180)
-                : 0;
-              const tPerScrew = tAxPerScrew + tBendPerScrew + tAnglePerScrew;
-              const w1 = wN / jm.countRaw;
-              const z1 = vCapN / jm.countRaw;
-              const uWithdraw = w1 > 1e-12 ? tPerScrew / w1 : 0;
-              const uWoodBear = z1 > 1e-12 ? vPerScrew / z1 : 0;
-              const uWoodComb = Math.hypot(uWithdraw, uWoodBear);
-              if (uWoodComb >= utilization) {
-                const areaW = Math.PI * dMm * lm;
-                const areaB = dMm * lm;
-                utilization = uWoodComb;
-                auxStressMpa = 0;
-                if (uWoodComb === 0) {
-                  demandMpa = 0;
-                  if (w1 <= z1) {
-                    mode = 'wood_withdrawal';
-                    capacityMpa = areaW > 1e-12 ? w1 / areaW : 0;
-                  } else {
-                    mode = 'wood_bearing';
-                    capacityMpa = areaB > 1e-12 ? z1 / areaB : 0;
-                  }
-                } else if (uWithdraw > 0.1 * uWoodComb && uWoodBear > 0.1 * uWoodComb) {
-                  mode = 'wood_combined';
-                  capacityMpa = uWithdraw >= uWoodBear
-                    ? (areaW > 1e-12 ? w1 / areaW : 0)
-                    : (areaB > 1e-12 ? z1 / areaB : 0);
-                  demandMpa = capacityMpa * uWoodComb;
-                } else if (uWithdraw >= uWoodBear) {
-                  mode = 'wood_withdrawal';
-                  demandMpa = areaW > 1e-12 ? tPerScrew / areaW : 0;
-                  capacityMpa = areaW > 1e-12 ? w1 / areaW : 0;
-                } else {
-                  mode = 'wood_bearing';
-                  demandMpa = areaB > 1e-12 ? vPerScrew / areaB : 0;
-                  capacityMpa = areaB > 1e-12 ? z1 / areaB : 0;
-                }
-              }
-              safetyFactor = utilization > 1e-12 ? Math.min(999, 1 / utilization) : 999;
               if (!Number.isFinite(demandMpa) || !Number.isFinite(capacityMpa) || !Number.isFinite(utilization) || !Number.isFinite(safetyFactor)) {
                 throw new ForgeError('RUNTIME_ERROR', `checkJoints "${labels[i]}" produced non-finite wood check output.`, { target: labels[i] });
               }
-              if (jm.blowThrough) {
+              if (blowThrough) {
                 const infNote = jm.thickInferredFromSection ? ' (inferred from member section — set stockThickMm if mating stock differs)' : '';
                 emitJointDiag('JOINT_BLOW_THROUGH', {
                   target: labels[i],
@@ -1652,7 +1529,7 @@ export function createStiffApi(ex) {
                   message: `Pocket-hole joint "${labels[i]}" in exterior/wet wood (${wp.exteriorMaterialRaw || wp.materialRaw || 'exterior'}) traps moisture in angled bores and degrades quickly; use coated deck_screw, lag_bolt, or through-bolts.`,
                 });
               }
-              if (jm.isPocketScrew && (safetyFactor < 3.0 || Math.hypot(jm.P, jm.Vy, jm.Vz) > 1000 || (tBendPerScrew > 0 && tBendPerScrew / Math.max(1e-9, w1) > 0.35))) {
+              if (jm.isPocketScrew && (safetyFactor < 3.0 || Math.hypot(jm.P, jm.Vy, jm.Vz) > 1000 || pryRatio > 0.35)) {
                 emitJointDiag('JOINT_NON_STRUCTURAL_POCKET', {
                   target: labels[i],
                   actual: Number(safetyFactor.toFixed(2)),
@@ -1665,7 +1542,7 @@ export function createStiffApi(ex) {
                 bearingCapN: Number(vCapN.toFixed(1)),
                 woodSg: jm.woodSg,
                 embedMm: Number(jm.embedMm.toFixed(2)),
-                ...(jm.blowThrough ? { effectiveEmbedMm: Number(jm.effEmbedMm.toFixed(2)) } : {}),
+                ...(blowThrough ? { effectiveEmbedMm: Number(effectiveEmbedMm.toFixed(2)) } : {}),
                 ...(jm.fastenerId ? { fastener: jm.fastenerId } : {}),
                 ...(wp.isMdf ? { compositeDerate: { material: 'mdf', withdrawal: 0.30, bearing: 0.40 } } : {}),
                 ...(jm.isPocketScrew ? { pocketDerate: { withdrawal: 0.55, bearing: 0.65 } } : {}),
@@ -1684,10 +1561,6 @@ export function createStiffApi(ex) {
           }
           return {
             ...base,
-            demandMpa,
-            capacityMpa,
-            utilization,
-            safetyFactor,
             mode,
             auxStressMpa,
             ...(isBearing && mode === 'bolt_bearing' ? {
@@ -1706,31 +1579,7 @@ export function createStiffApi(ex) {
           };
         });
         const prohibitedCount = joints.filter((j) => j.prohibited).length;
-        let minJointSF = rs[0];
-        let maxUtilization = rs[1];
-        let govIdx = Math.round(rs[2]);
-        if (jMeta.some((m) => m.isWood)) {
-          minJointSF = 999;
-          maxUtilization = 0;
-          govIdx = 0;
-          for (let i = 0; i < joints.length; i++) {
-            if (joints[i].prohibited) {
-              if (minJointSF > 0) {
-                minJointSF = 0;
-                govIdx = i;
-              }
-              if (joints[i].utilization > maxUtilization) maxUtilization = joints[i].utilization;
-              continue;
-            }
-            if (minJointSF > 0 && joints[i].utilization > maxUtilization) {
-              maxUtilization = joints[i].utilization;
-              govIdx = i;
-            }
-            if (joints[i].safetyFactor < minJointSF) {
-              minJointSF = joints[i].safetyFactor;
-            }
-          }
-        }
+        const [minJointSF, maxUtilization, govIdx] = rs;
         return {
           ok: prohibitedCount === 0,
           ...(prohibitedCount > 0 ? { prohibitedCount } : {}),
@@ -2441,7 +2290,43 @@ export function createStiffApi(ex) {
     return result;
   };
 
+  function stability(masses, vertices, directions, params) {
+    return withArena(ex, a => {
+      // Pack the small inputs and outputs together. The hull can be much shorter
+      // than the input mesh, so only copy the used prefix back to the SDK.
+      const input = a.f64Chunks([masses, directions, params]);
+      const v = a.f64Chunks(vertices);
+      const dPtr = input.ptr + 8 * masses.length;
+      const pPtr = dPtr + 8 * directions.length;
+      const caseSize = directions.length * 3;
+      const hullSize = Math.max(8, v.len / 3 * 2);
+      const out = a.f64Out(11 + caseSize + hullSize);
+      const casePtr = out.ptr + 11 * 8;
+      const hullPtr = casePtr + caseSize * 8;
+      if (!ex.stiff_stability(input.ptr, masses.length, v.ptr, v.len, dPtr, directions.length, pPtr, params.length,
+        out.ptr, 11, hullPtr, hullSize, casePtr, caseSize)) {
+        throw new ForgeError('RUNTIME_ERROR', 'Assembly stability calculation failed.');
+      }
+      const stats = new Float64Array(ex.memory.buffer, out.ptr, 11);
+      const rows = out.read(11 + caseSize + stats[9] * 2);
+      return { stats: rows.subarray(0, 11), cases: rows.subarray(11, 11 + rows[10] * 6), hull: rows.subarray(11 + caseSize) };
+    });
+  }
+
+  function mechanism(fn, params, size) {
+    return withArena(ex, a => {
+      const out = a.f64Out(size + params.length);
+      const p = out.ptr + 8 * size;
+      new Float64Array(ex.memory.buffer, p, params.length).set(params);
+      if (!fn(p, params.length, out.ptr, size)) throw new ForgeError('RUNTIME_ERROR', 'Mechanism calculation failed.');
+      return out.read(size);
+    });
+  }
+
   return {
+    stability,
+    hold: params => mechanism(ex.stiff_hold, params, 4),
+    spring: params => mechanism(ex.stiff_spring, params, 9),
     version: ex.stiff_version() >>> 0,
     memory: ex.memory,
     Catalog,

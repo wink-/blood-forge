@@ -644,22 +644,14 @@ function extractExemptPairs(report) {
   return exempt;
 }
 
-function findSolidInterferences(solids, tolMm, exemptPairs = null) {
-  const hits = [];
+function findSolidInterferences(forge, solids, tolMm, exemptPairs) {
+  const entries = [];
   for (let i = 0; i < solids.length; i++) {
-    if (solids[i]?.role === 'keepout') continue;
-    for (let j = i + 1; j < solids.length; j++) {
-      if (solids[j]?.role === 'keepout') continue;
-      const nameA = solids[i]?.name || `part_${i}`;
-      const nameB = solids[j]?.name || `part_${j}`;
-      if (exemptPairs && exemptPairs.has(solidPairKey(nameA, nameB))) continue;
-      const res = solids[i].intersects(solids[j], tolMm);
-      if (res && res.collides) {
-        hits.push({ partA: nameA, partB: nameB, ...res });
-      }
-    }
+    const solid = solids[i];
+    if (solid.role !== 'keepout') entries.push({ solid, name: solid.name || `part_${i}` });
   }
-  return hits;
+  const [hits] = forge.poly.interferenceBatch([{ entries }], exemptPairs, tolMm);
+  return hits.map(hit => ({ ...hit, collides: true }));
 }
 
 function extractSolids(report) {
@@ -1137,7 +1129,7 @@ async function callTool(name, rawArgs) {
   if (name === 'check_interference') {
     const hasCode = typeof args.code === 'string' && args.code.length > 0;
     const hasPath = typeof args.scriptPath === 'string' && args.scriptPath.length > 0;
-    const forge = (hasCode || hasPath) ? await getForge() : null;
+    const forge = await getForge();
     const entry = (hasCode || hasPath) ? await executeBuild(forge, args) : getCachedBuild(args.buildId);
     const report = entry.report;
     const tolMm = args.tolMm === undefined ? (report.interferenceTolMm ?? 0.15) : args.tolMm;
@@ -1161,7 +1153,7 @@ async function callTool(name, rawArgs) {
       const solids = Array.isArray(posed) ? posed : posed.parts;
       const reuse = (matches || posed !== cached) && Array.isArray(posed.interferences);
       if (!reuse && !solids?.length) throw new Error(`Missing solids to recheck pose "${poseName}". Rebuild with assembly.verify().`);
-      const interferences = reuse ? posed.interferences : findSolidInterferences(solids, tolMm, exemptPairs);
+      const interferences = reuse ? posed.interferences : findSolidInterferences(forge, solids, tolMm, exemptPairs);
       const sweepCount = posed.sweepInterferenceCount ?? posed.sweepInterferences?.length ?? 0;
       return {
         ok: interferences.length === 0 && sweepCount === 0 && !posed.strokeViolations?.length,
@@ -1185,7 +1177,7 @@ async function callTool(name, rawArgs) {
       && (report.interferenceChecked === true || report.interferences.length > 0);
     const interferences = reuseBase ? report.interferences
       : typeof report.measureBaseInterferences === 'function' ? report.measureBaseInterferences(tolMm)
-      : findSolidInterferences(extractSolids(report), tolMm, exemptPairs);
+      : findSolidInterferences(forge, extractSolids(report), tolMm, exemptPairs);
     // Base stroke limits are independent of mesh collisions and named poses.
     const baseStrokes = entry.report.strokeViolations || [];
     let totalStrokeViolations = baseStrokes.length;

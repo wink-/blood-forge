@@ -1,0 +1,128 @@
+// GLB mesh processing in world mm, emitting part-local float32 meters.
+// Per-source-vertex chains preserve first matching cluster and triangle order.
+// Cluster indices in heads/next are one-based, with zero denoting the end.
+namespace blood_render
+
+@derive(Copy)
+priv struct GlbCluster {
+    source: u32,
+    axis: u32,
+    next: u64,
+    normal: RVec,
+    sum: RVec,
+}
+
+priv fn glb_corner(
+    source: u64, axis: u32, normal: RVec, weight: f64, cosine: f64,
+    mut heads: Vec<u64>, mut clusters: Vec<GlbCluster>,
+) -> u32 {
+    let last: u64 = 0
+    let weighted = RVec { x: normal.x*weight, y: normal.y*weight, z: normal.z*weight }
+    if cosine <= 1.0 {
+        let id = heads[source]
+        while id != 0 {
+            let c = clusters[id-1]
+            if c.axis == axis && rv_dot(c.normal, normal) >= cosine {
+                c.sum.x += weighted.x
+                c.sum.y += weighted.y
+                c.sum.z += weighted.z
+                clusters[id-1] = c
+                return (id-1).to_u32()
+            }
+            last = id
+            id = c.next
+        }
+    }
+    let index = clusters.len()
+    clusters.push(GlbCluster { source: source.to_u32(), axis: axis, next: 0, normal: normal, sum: weighted })
+    if cosine <= 1.0 {
+        if last == 0 { heads[source] = index+1 }
+        else { clusters[last-1].next = index+1 }
+    }
+    index.to_u32()
+}
+
+// stats = index count, vertex count, world min/max and box center in mm,
+// then local min/max in meters. Empty output slices request only world bounds
+// for keepouts, poses, or a manifest built from already encoded GLB bytes.
+@export("render_glb_mesh")
+pub fn render_glb_mesh(
+    verts: [f64], tris: [u32], crease_deg: f64, mut stats: [f64],
+    mut positions: [f32], mut normals: [f32], mut uv: [f32], mut indices: [u32],
+) -> u32 {
+    let emit = indices.len() > 0 || positions.len() > 0 || normals.len() > 0 || uv.len() > 0
+    if stats.len() < 17 { return 0u32 }
+    let count = verts.len()/3
+    let cosine = if crease_deg > 0.0 { std.f64.cos(std.f64.min(180.0, crease_deg)*std.f64.PI/180.0) } else { 2.0 }
+    let heads = Vec.filled<u64>(if emit && cosine <= 1.0 { count } else { 0 }, 0)
+    let clusters: Vec<GlbCluster> = []
+    let n: u64 = 0
+    for j in 0..3 {
+        stats[2+j] = std.f64.INFINITY
+        stats[5+j] = std.f64.NEG_INFINITY
+    }
+    for t in 0..(tris.len()/3) {
+        let i0 = tris[t*3].to_u64()
+        let i1 = tris[t*3+1].to_u64()
+        let i2 = tris[t*3+2].to_u64()
+        if i0 >= count || i1 >= count || i2 >= count { continue }
+        let a = rv_at(verts, 3*i0)
+        let b = rv_at(verts, 3*i1)
+        let c = rv_at(verts, 3*i2)
+        let cross = rv_cross(rv_sub(b, a), rv_sub(c, a))
+        let weight = std.f64.sqrt(rv_dot(cross, cross))
+        // Non-finite coordinates also imply a non-finite cross product.
+        if !(weight >= 1e-18 && std.f64.is_finite(weight)) { continue }
+        for j in 0..3 {
+            let off = tris[t*3+j].to_u64()*3
+            for d in 0..3 {
+                let coord = verts[off+d]
+                if coord < stats[2+d] { stats[2+d] = coord }
+                if coord > stats[5+d] { stats[5+d] = coord }
+            }
+        }
+        if emit {
+            if indices.len() < n+3 { return 0u32 }
+            let unit = rv_div(cross, weight)
+            let x = std.f64.abs(unit.x)
+            let y = std.f64.abs(unit.y)
+            let z = std.f64.abs(unit.z)
+            let axis: u32 = if x >= y && x >= z { 0u32 } else if y >= z { 1u32 } else { 2u32 }
+            for j in 0..3 {
+                let source = tris[t*3+j].to_u64()
+                indices[n+j] = glb_corner(source, axis, unit, weight, cosine, mut heads, mut clusters)
+            }
+        }
+        n += 3
+    }
+    stats[0] = n.to_f64()
+    stats[1] = clusters.len().to_f64()
+    if n == 0 { return 1u32 }
+    for j in 0..3 {
+        stats[8+j] = (stats[2+j] + stats[5+j])*0.5
+        stats[11+j] = std.f64.INFINITY
+        stats[14+j] = std.f64.NEG_INFINITY
+    }
+    if positions.len() < clusters.len()*3 || normals.len() < clusters.len()*3 || uv.len() < clusters.len()*2 {
+        return 0u32
+    }
+    for i in 0..clusters.len() {
+        let c = clusters[i]
+        for j in 0..3 {
+            let v = (verts[c.source.to_u64()*3+j] - stats[8+j])*0.001
+            let f = if std.f64.is_finite(v) { v.to_f32() } else { 0.0f32 }
+            positions[i*3+j] = f
+            if f.to_f64() < stats[11+j] { stats[11+j] = f.to_f64() }
+            if f.to_f64() > stats[14+j] { stats[14+j] = f.to_f64() }
+        }
+        uv[i*2] = positions[i*3 + (if c.axis == 0u32 { 2 } else { 0 })]
+        uv[i*2+1] = positions[i*3 + (if c.axis == 1u32 { 2 } else { 1 })]
+        let len = std.f64.sqrt(rv_dot(c.sum, c.sum))
+        let unit = if len > 1e-12 && std.f64.is_finite(len) { rv_div(c.sum, len) }
+            else { RVec { x: 0.0, y: 1.0, z: 0.0 } }
+        normals[i*3] = unit.x.to_f32()
+        normals[i*3+1] = unit.y.to_f32()
+        normals[i*3+2] = unit.z.to_f32()
+    }
+    1u32
+}

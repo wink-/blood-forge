@@ -4,7 +4,7 @@ namespace blood_stiff
 const STIFF_ROOT_MAGIC: u32 = 0x5354_4946u32
 
 @export("stiff_version")
-pub fn stiff_version() -> u32 { 101u32 }
+pub fn stiff_version() -> u32 { 102u32 }
 
 @export("stiff_solve_frame")
 pub fn stiff_solve_frame(
@@ -422,10 +422,14 @@ pub fn root(flag: u32) -> u32 {
         let _ = stiff_version()
         let _ = stiff_solve_frame(nodes, mats, secs, mems, nls, pls, dls, fac, 2u32, mut out_d, mut out_r, mut out_f, mut out_s, mut out_sum)
         let _ = stiff_optimize_cutlist(fac, 10.0, 0.1, mut sticks, mut out_sum)
+        let _ = stiff_stability(mats, nodes, fac, secs, mut out_d, mut out_r, mut out_s)
+        let _ = stiff_hold(secs, mut out_sum)
+        let _ = stiff_spring(secs, mut out_d)
         let _ = stiff_trailer_balance(fac, fac, 0.0, 10.0, mut tsum)
         let _ = stiff_nest_sheets_2d(nwh, 100.0, 100.0, 1.0, 5.0, mut nplaced, mut nsum)
         let _ = stiff_check_buckling(nodes, mats, secs, mems, fac, fac, mut bk_m, mut bk_s)
         let _ = stiff_check_joints(j_in, mut j_out, mut j_sum)
+        let _ = stiff_check_wood(j_in, mats, mut j_out, mut out_d, mut j_sum)
         let _ = stiff_solve_envelopes(nodes, mats, secs, mems, nls, pls, dls, fac, fac, 1u32, 1u32, 2u32, mut env_cs, mut env_m, mut env_f, mut env_s)
         let _ = stiff_sweep_frame(nodes, mats, secs, mems, nls, pls, dls, fac, fac, 1u32, 1u32, 1u32, sw_sec, sw_xyz, sw_dw, sw_ls, sw_bal, mut sw_out)
     }

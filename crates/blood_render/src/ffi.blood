@@ -4,7 +4,7 @@ namespace blood_render
 const RENDER_ROOT_MAGIC: u32 = 0x5245_4E44u32
 
 @export("render_version")
-pub fn render_version() -> u32 { 102u32 }
+pub fn render_version() -> u32 { 103u32 }
 
 @export("render_crc32")
 pub fn render_crc32(data: [u8]) -> u32 {
@@ -144,6 +144,10 @@ pub fn root(flag: u32) -> u32 {
         let counts: [u32; 2] = [0u32; 2]
         let sts: [f64; 14] = [0.0; 14]
         let mmeta: [f64; 4] = [0.0; 4]
+        let _ = render_blueprint_edges(verts, tris, mf_xf, 20.0, 1u32, mut bounds, mut em)
+        let _ = render_blueprint_anchors(verts, tris, em, cfg, mut bounds)
+        let uvs: [f32; 6] = [0.0; 6]
+        let _ = render_glb_mesh(verts, tris, 35.0, mut mf_pmeta, mut vbuf, mut lbuf, mut uvs, mut em)
         let _ = render_version()
         let _ = render_crc32(bytes)
         let _ = render_adler32(bytes)

@@ -42,15 +42,36 @@ export async function instantiateKernel(source) {
 export function createArena(ex) {
   const allocs = [];
   const alloc = (byteLen, align = 16) => {
-    const safeBytes = Math.max(8, byteLen | 0);
+    if (!Number.isSafeInteger(byteLen) || byteLen < 0 || byteLen > 0x7fffffff) {
+      throw new RangeError(`Invalid WASM allocation size (${byteLen} bytes)`);
+    }
+    const safeBytes = Math.max(8, byteLen);
     const ptr = ex.blood_alloc(safeBytes, align) >>> 0;
     if (!ptr) throw new Error(`blood_alloc(${safeBytes}, ${align}) returned null`);
     allocs.push([ptr, safeBytes]);
     return ptr;
   };
+  // Concatenate meshes directly in linear memory. A subsequent alloc can grow memory
+  // and detach this view, so complete all writes before returning.
+  const pack = (Type, chunks) => {
+    let len = 0;
+    for (const values of chunks) len += values.length;
+    if (!len) return { ptr: 0, len };
+    if (len * Type.BYTES_PER_ELEMENT > 0x7fffffff) throw new RangeError('WASM batch input too large');
+    const ptr = alloc(len * Type.BYTES_PER_ELEMENT, 8);
+    const view = new Type(ex.memory.buffer, ptr, len);
+    let pos = 0;
+    for (const values of chunks) {
+      view.set(values, pos);
+      pos += values.length;
+    }
+    return { ptr, len };
+  };
   return {
+    f64Chunks: chunks => pack(Float64Array, chunks),
+    u32Chunks: chunks => pack(Uint32Array, chunks),
     f64In(arr) {
-      const src = arr instanceof Float64Array ? arr : Float64Array.from(arr);
+      const src = arr instanceof Float64Array || Array.isArray(arr) ? arr : Float64Array.from(arr);
       const len = src.length;
       if (len === 0) return { ptr: 0, len: 0 };
       const ptr = alloc(len * 8, 8);
@@ -92,7 +113,7 @@ export function createArena(ex) {
       return { ptr, len };
     },
     u32In(arr) {
-      const src = arr instanceof Uint32Array ? arr : Uint32Array.from(arr);
+      const src = arr instanceof Uint32Array || Array.isArray(arr) ? arr : Uint32Array.from(arr);
       const len = src.length;
       if (len === 0) return { ptr: 0, len: 0 };
       const ptr = alloc(len * 4, 8);

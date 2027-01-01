@@ -403,3 +403,49 @@ test "pack_3mf_vec produces deterministic multi-material multi-plate PKZIP archi
     }
 }
 
+test "GLB clusters coplanar faces, retains crease seams and excludes invalid bounds" {
+    let v: [f64; 15] = [0.0,0.0,0.0, 20.0,0.0,0.0, 20.0,10.0,0.0, 0.0,10.0,0.0, 200.0,0.0,0.0]
+    let t: [u32; 12] = [0u32,1u32,2u32, 0u32,2u32,3u32, 0u32,4u32,4u32, 1u32,8u32,4u32]
+    let stats: [f64; 17] = [0.0; 17]
+    let pos: [f32; 18] = [0.0; 18]
+    let nor: [f32; 18] = [0.0; 18]
+    let uv: [f32; 12] = [0.0; 12]
+    let idx: [u32; 6] = [0u32; 6]
+    assert render_glb_mesh(v,t,35.0,mut stats,mut pos,mut nor,mut uv,mut idx) == 1u32
+    assert stats[0] == 6.0 && stats[1] == 4.0 && stats[5] == 20.0 && stats[8] == 10.0
+    assert idx[3] == 0u32 && idx[4] == 2u32 && idx[5] == 3u32
+    assert pos[0] == -0.01f32 && uv[0] == pos[0] && nor[2] == 1.0f32
+    assert render_glb_mesh(v,t,0.0,mut stats,mut pos,mut nor,mut uv,mut idx) == 1u32
+    assert stats[1] == 6.0 && idx[3] == 3u32
+}
+
+test "blueprint callout escapes a partial occluder and rejects broken offsets" {
+    let verts: [f64; 18] = [-3.0,-3.0,0.0, 3.0,-3.0,0.0, 0.0,3.0,0.0,
+        -1.0,-1.0,2.0, 1.0,-1.0,2.0, 0.0,1.0,2.0]
+    let tris: [u32; 6] = [0u32,1u32,2u32,0u32,1u32,2u32]
+    let offsets: [u32; 6] = [0u32,0u32,9u32,3u32,18u32,6u32]
+    let dir: [f64; 3] = [0.0,0.0,1.0]
+    let out: [f64; 3] = [0.0; 3]
+    assert render_blueprint_anchors(verts,tris,offsets,dir,mut out) == 1u32
+    assert std.f64.abs(out[1]) > 1.0 && out[2] == 0.0
+    offsets[5] = 3u32
+    assert render_blueprint_anchors(verts,tris,offsets,dir,mut out) == 1u32
+    assert std.f64.abs(out[1]+0.2) < 1e-10
+    offsets[5] = 7u32
+    assert render_blueprint_anchors(verts,tris,offsets,dir,mut out) == 0u32
+}
+
+test "blueprint wire welds coincident seams and counts a view-dependent silhouette once" {
+    let verts: [f64; 18] = [-5.0,0.0,0.0, 5.0,0.0,0.0, 0.0,5.0,0.1,
+        5.0,0.0,0.0, -5.0,0.0,0.0, 0.0,-5.0,0.1]
+    let tris: [u32; 6] = [0u32,1u32,2u32,3u32,4u32,5u32]
+    let cfg: [f64; 24] = [0.0,0.0,1.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 1.0,0.0,0.0,
+        0.0,1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0, 1.0,0.0,0.0]
+    let xy: [f64; 80] = [0.0; 80]
+    let counts: [u32; 6] = [0u32; 6]
+    assert render_blueprint_edges(verts,tris,cfg,20.0,1u32,mut xy,mut counts) == 1u32
+    assert counts[0] == 16u32 && counts[1] == 28u32 && counts[2] == 3u32
+    assert counts[3] == 48u32 && counts[4] == 54u32
+    assert render_blueprint_edges(verts,tris,cfg,1.0,0u32,mut xy,mut counts) == 1u32
+    assert counts[0] == 20u32 && counts[3] == 40u32
+}

@@ -163,7 +163,7 @@ pub fn check_buckling_members(
 // joints_f64: flat stride-16 per joint:
 //   [type(0=weld,1=bolt), P, Vy, Vz, T, My, Mz, p7, p8, p9, p10, p11, p12, p13, p14, p15]
 //   weld: p7=leg_mm, p8=f_exx_mpa, p9=b_mm, p10=h_mm, p11=pattern(0=rect,1=two_par,2=single), p12=length_mm
-//   bolt: p7=dia_mm, p8=n_bolts, p9=n_planes, p10=f_ub_mpa, p11=threads_in_shear(1/0), p12=plate_t_mm, p13=plate_fu_mpa, p14=spacing_mm
+//   bolt: p7=dia_mm, p8=n_bolts, p9=n_planes, p10=f_ub_mpa, p11=threads_in_shear(1/0), p12=plate_t_mm, p13=plate_fu_mpa, p14=spacing_mm, p15=axial_in_shear
 // out_joints: flat >= 6*nj [demand_mpa, capacity_mpa, utilization, safety_factor, mode, aux_stress_mpa]
 //   mode: 0=weld_throat, 1=bolt_shear, 2=bolt_tension, 3=bolt_combined, 4=bolt_bearing
 // out_summary: >= 3 [min_joint_sf, max_utilization, governing_joint_idx]
@@ -171,6 +171,14 @@ pub fn check_joints(
     joints_f64: [f64],
     mut out_joints: [f64],
     mut out_summary: [f64],
+) -> u32 {
+    let empty: [f64; 0] = []
+    let caps: [f64; 0] = []
+    check_joint_rows(joints_f64, empty, mut out_joints, mut caps, mut out_summary)
+}
+
+pub fn check_joint_rows(
+    joints_f64: [f64], wood: [f64], mut out_joints: [f64], mut caps: [f64], mut out_summary: [f64],
 ) -> u32 {
     if joints_f64.len() % 16 != 0 { return 0u32 }
     let nj: u64 = joints_f64.len() / 16
@@ -189,6 +197,7 @@ pub fn check_joints(
     for j in 0..nj {
         let b: u64 = j * 16
         let jtype: f64 = joints_f64[b]
+        let kind = if wood.len() > 0 { wood[12*j] } else { 0.0 }
         let p_ax: f64 = joints_f64[b + 1]
         let vy: f64 = joints_f64[b + 2]
         let vz: f64 = joints_f64[b + 3]
@@ -203,6 +212,8 @@ pub fn check_joints(
         let mode: f64 = 0.0
         let aux_stress: f64 = 0.0
 
+        let axial: f64 = 0.0
+        let direct_shear: f64 = 0.0
         if jtype < 0.5 {
             // Fillet weld throat check (AISC J2.4 nominal Fnw = 0.60 * Fexx).
             let leg: f64 = joints_f64[b + 7]
@@ -273,7 +284,8 @@ pub fn check_joints(
             aux_stress = te
         } else {
             // Bolt shear / tension / combined interaction / plate bearing check.
-            let dia: f64 = joints_f64[b + 7]
+            // Steel shear/tension checks use the threaded root for wood fasteners.
+            let dia = joints_f64[b+7] * (if kind == 2.0 { 0.72 } else if kind == 1.0 || kind == 3.0 { 0.75 } else { 1.0 })
             let n_bolts: f64 = joints_f64[b + 8]
             let n_planes: f64 = joints_f64[b + 9]
             let f_ub: f64 = joints_f64[b + 10]
@@ -287,24 +299,26 @@ pub fn check_joints(
             let f_nv: f64 = (if threads_in { 0.45 } else { 0.563 }) * f_ub
             let f_nt: f64 = 0.75 * f_ub
 
-            let v_dir: f64 = std.f64.hypot(vy, vz) / n_bolts
+            let in_shear = joints_f64[b+15] > 0.5
+            let transverse = std.f64.hypot(vy, vz)
+            direct_shear = (if in_shear { std.f64.hypot(p_ax, transverse) } else { transverse }) / n_bolts
             let v_tors: f64 = 0.0
             if spacing > 1e-6 && n_bolts >= 2.0 {
                 let r_g: f64 = if n_bolts >= 4.0 { INV_SQRT2 * spacing } else { 0.5 * spacing }
                 v_tors = std.f64.abs(torq) / (n_bolts * r_g)
             }
-            let v_bolt: f64 = v_dir + v_tors
+            let v_bolt: f64 = direct_shear + v_tors
             let f_v: f64 = v_bolt / (n_planes * a_b)
             let u_v: f64 = f_v / f_nv
 
             // Compression (p_ax > 0) does NOT tension the bolt! Only p_ax < 0 produces bolt tension.
-            let t_ax: f64 = std.f64.max(0.0, -p_ax) / n_bolts
+            axial = if in_shear { 0.0 } else { std.f64.max(0.0, -p_ax) / n_bolts }
             let t_bend: f64 = 0.0
             if spacing > 1e-6 && n_bolts >= 2.0 {
                 let denom_b: f64 = spacing * std.f64.max(1.0, n_bolts * 0.5)
                 t_bend = std.f64.hypot(my, mz) / denom_b
             }
-            let f_t: f64 = (t_ax + t_bend) / a_b
+            let f_t: f64 = (axial + t_bend) / a_b
             let u_t: f64 = f_t / f_nt
             let u_st: f64 = std.f64.sqrt(u_v * u_v + u_t * u_t)
 
@@ -346,13 +360,6 @@ pub fn check_joints(
             sf = if util > 1e-12 { std.f64.min(999.0, 1.0 / util) } else { 999.0 }
         }
 
-        if util > max_util {
-            max_util = util
-            gov_idx = j
-        }
-        if sf < min_sf {
-            min_sf = sf
-        }
         let ob: u64 = j * 6
         out_joints[ob] = demand
         out_joints[ob + 1] = capacity
@@ -360,6 +367,20 @@ pub fn check_joints(
         out_joints[ob + 3] = sf
         out_joints[ob + 4] = mode
         out_joints[ob + 5] = aux_stress
+        if kind != 0.0 {
+            if !wood_check_row(joints_f64, wood, j, axial, direct_shear, mut out_joints, mut caps) { return 0u32 }
+            util = out_joints[ob+2]
+            sf = out_joints[ob+3]
+        }
+        // A prohibited connection takes precedence over any numerical margin.
+        if out_joints[ob+4] >= 8.0 {
+            if min_sf > 0.0 { gov_idx = j }
+            max_util = std.f64.max(max_util, util)
+        } else if min_sf > 0.0 && util > max_util {
+            max_util = util
+            gov_idx = j
+        }
+        min_sf = std.f64.min(min_sf, sf)
     }
 
     out_summary[0] = min_sf

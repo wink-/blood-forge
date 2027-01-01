@@ -1,4 +1,4 @@
-// Phase 1 geometry kernel & SDK accuracy gates (`blood_poly.wasm` v105):
+// Phase 1 geometry kernel & SDK accuracy gates (`blood_poly.wasm` v106):
 // 3D parallel-transport sweep, multi-station loft, Frame3D/Workplane, Port,
 // pathFillet3D, transforms/mirror/patterns, and real-world integration showcase.
 import assert from 'node:assert/strict';
@@ -78,18 +78,18 @@ function vecDiff(a, b) {
 const forge = await createForge();
 const { CrossSection, Solid } = forge;
 
-console.log('Testing Phase 1 Geometry (blood_poly.wasm v105: sweep, loft, Frame3D, Port, patterns)...');
+console.log('Testing Phase 1 Geometry (blood_poly.wasm v106: sweep, loft, Frame3D, Port, patterns)...');
 
 // 1. Kernel version, exports, 0 imports, and combined gzip-9 budget
 {
-  assert.equal(forge.versions.poly, 105, `Expected poly v105, got ${forge.versions.poly}`);
-  assert.equal(forge.versions.stiff, 101, `Expected stiff v101, got ${forge.versions.stiff}`);
-  assert.equal(forge.versions.render, 102, `Expected render v102, got ${forge.versions.render}`);
+  assert.equal(forge.versions.poly, 106, `Expected poly v106, got ${forge.versions.poly}`);
+  assert.equal(forge.versions.stiff, 102, `Expected stiff v102, got ${forge.versions.stiff}`);
+  assert.equal(forge.versions.render, 103, `Expected render v103, got ${forge.versions.render}`);
 
   const specs = [
-    ['dist/blood_poly.wasm', 29],
-    ['dist/blood_stiff.wasm', 13],
-    ['dist/blood_render.wasm', 16],
+    ['dist/blood_poly.wasm', 33],
+    ['dist/blood_stiff.wasm', 17],
+    ['dist/blood_render.wasm', 19],
   ];
   let totalExports = 0;
   let totalGz = 0;
@@ -103,14 +103,14 @@ console.log('Testing Phase 1 Geometry (blood_poly.wasm v105: sweep, loft, Frame3
     totalExports += exports.length;
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
-  assert.equal(totalExports, 58, `Expected 58 total exports, got ${totalExports}`);
+  assert.equal(totalExports, 69, `Expected 69 total exports, got ${totalExports}`);
   const gzKb = checkWasmBudget(totalGz);
   assert.equal(forge.Frame3D, Frame3D);
   assert.equal(forge.Workplane, Workplane);
   assert.equal(Workplane, Frame3D);
   assert.equal(forge.Port, Port);
   assert.equal(forge.pathFillet3D, pathFillet3D);
-  console.log(`  PASS  1. Kernels poly=v105(29), stiff=v101(13), render=v102(16), 58 total exports, 0 imports, ${gzKb.toFixed(1)} KB gz9`);
+  console.log(`  PASS  1. Kernels poly=v106(33), stiff=v102(17), render=v103(19), 69 total exports, 0 imports, ${gzKb.toFixed(1)} KB gz9`);
 }
 
 // 2. Bent hydraulic hard-line (hollow tube swept along 3D S-bend with bendRadius)

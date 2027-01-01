@@ -79,20 +79,6 @@ function _cvIsValidBbox(bb) {
   return bb.max[0] >= bb.min[0] && bb.max[1] >= bb.min[1] && bb.max[2] >= bb.min[2];
 }
 
-function _cvAabbOverlaps(a, b, tol) {
-  // Matches check_mesh_interference() in crates/blood_poly/src/collide.blood.
-  const effTol = (!Number.isFinite(tol) || tol <= 1e-9) ? 0.15 : tol;
-  return (
-    a.max[0] > b.min[0] + effTol && b.max[0] > a.min[0] + effTol
-    && a.max[1] > b.min[1] + effTol && b.max[1] > a.min[1] + effTol
-    && a.max[2] > b.min[2] + effTol && b.max[2] > a.min[2] + effTol
-  );
-}
-
-function _cvPairKey(a, b) {
-  return `${String(a)}\0${String(b)}`;
-}
-
 function _cvSnapDofValue(val, paramSchema) {
   if (paramSchema && paramSchema.type === 'int') return Math.round(val);
   return Math.abs(val) < 1e-12 ? 0 : val;
@@ -339,7 +325,7 @@ function _cvValidateSolid(solid, label, caseName, resolvedParams, overrides, kin
   return { errs, bbox: _cvIsValidBbox(bb) ? bb : null };
 }
 
-function _cvEvaluateInstance(inst, caseName, resolvedParams, overrides, tolMm) {
+function _cvEvaluateInstance(forge, inst, caseName, resolvedParams, overrides, tolMm) {
   const errs = [];
   if (!inst || typeof inst !== 'object' || !Array.isArray(inst.parts)) {
     errs.push({
@@ -354,13 +340,13 @@ function _cvEvaluateInstance(inst, caseName, resolvedParams, overrides, tolMm) {
   }
 
   const parts = inst.parts;
-  const partBboxes = new Array(parts.length);
+  const entries = [];
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
     const label = (p && p.name) ? String(p.name) : `part_${i}`;
     const res = _cvValidateSolid(p, label, caseName, resolvedParams, overrides, 'part_invalid');
     for (let k = 0; k < res.errs.length; k++) errs.push(res.errs[k]);
-    partBboxes[i] = res.bbox;
+    if (res.bbox && p.verts && p.tris) entries.push({ solid: p, name: p.name || String(i) });
   }
 
   const keepouts = Array.isArray(inst.keepouts) ? inst.keepouts : [];
@@ -371,57 +357,24 @@ function _cvEvaluateInstance(inst, caseName, resolvedParams, overrides, tolMm) {
     for (let k = 0; k < res.errs.length; k++) errs.push(res.errs[k]);
   }
 
-  // Bidirectional internal-pair exemption set.
-  const exemptSet = new Set();
-  const internalPairs = Array.isArray(inst.internalPairs) ? inst.internalPairs : [];
-  for (let i = 0; i < internalPairs.length; i++) {
-    const pair = internalPairs[i];
-    if (Array.isArray(pair) && pair.length >= 2) {
-      exemptSet.add(_cvPairKey(pair[0], pair[1]));
-      exemptSet.add(_cvPairKey(pair[1], pair[0]));
+  // The kernel rejects disjoint bounds and applies exemptions in either order.
+  if (entries.length > 1) {
+    const exemptSet = new Set();
+    for (const pair of Array.isArray(inst.internalPairs) ? inst.internalPairs : []) {
+      if (Array.isArray(pair) && pair.length >= 2) exemptSet.add(`${pair[0]}\0${pair[1]}`);
     }
-  }
-
-  for (let i = 0; i < parts.length; i++) {
-    const a = parts[i];
-    const bbA = partBboxes[i];
-    if (!a || !bbA || typeof a.intersects !== 'function') continue;
-    for (let j = i + 1; j < parts.length; j++) {
-      const b = parts[j];
-      const bbB = partBboxes[j];
-      if (!b || !bbB) continue;
-      if (a.name && b.name && exemptSet.has(_cvPairKey(a.name, b.name))) continue;
-      if (!_cvAabbOverlaps(bbA, bbB, tolMm)) continue;
-
-      let hit = null;
-      try {
-        hit = a.intersects(b, tolMm);
-      } catch (err) {
-        errs.push({
-          caseName,
-          kind: 'internal_interference',
-          part: `${a.name || i} vs ${b.name || j}`,
-          params: resolvedParams,
-          overrides,
-          message: `intersects() threw: ${String(err && err.message ? err.message : err)}`,
-        });
-        continue;
-      }
-
-      if (hit && hit.collides) {
+    try {
+      const [hits] = forge.poly.interferenceBatch([{ entries }], exemptSet, tolMm);
+      for (const hit of hits) {
         const details = [];
         if (hit.contained) details.push('contained');
-        if (Number.isFinite(hit.maxPenetration) && hit.maxPenetration > 0) {
-          details.push(`penetration=${_cvRound2(hit.maxPenetration)}mm`);
-        }
-        if (Number.isFinite(hit.intersectingTris) && hit.intersectingTris > 0) {
-          details.push(`tris=${hit.intersectingTris}`);
-        }
+        if (hit.maxPenetration > 0) details.push(`penetration=${_cvRound2(hit.maxPenetration)}mm`);
+        if (hit.intersectingTris > 0) details.push(`tris=${hit.intersectingTris}`);
         const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
         errs.push({
           caseName,
           kind: 'internal_interference',
-          part: `${a.name || i} vs ${b.name || j}`,
+          part: `${hit.partA} vs ${hit.partB}`,
           params: resolvedParams,
           overrides,
           message: `Unexempted internal solid interference beyond ${tolMm} mm tolerance${suffix}.`,
@@ -429,6 +382,11 @@ function _cvEvaluateInstance(inst, caseName, resolvedParams, overrides, tolMm) {
           ...(hit.contained ? { contained: true } : {}),
         });
       }
+    } catch (err) {
+      errs.push({
+        caseName, kind: 'internal_interference', part: null, params: resolvedParams, overrides,
+        message: `Component interference check failed: ${String(err?.message ?? err)}`,
+      });
     }
   }
 
@@ -635,7 +593,7 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
         if (!defaultParams && defaultInst && _cvIsPlainObj(defaultInst.params)) {
           defaultParams = _cvCloneParams(defaultInst.params);
         }
-        const defErrs = _cvEvaluateInstance(defaultInst, 'default', defaultParams || {}, {}, tolMm);
+        const defErrs = _cvEvaluateInstance(forge, defaultInst, 'default', defaultParams || {}, {}, tolMm);
         if (defErrs.length === 0) {
           passedCases++;
         } else {
@@ -694,7 +652,7 @@ export function verifyComponent(forge, compOrPreset, opts = {}) {
       continue;
     }
 
-    const caseErrs = _cvEvaluateInstance(inst, c.caseName, resolvedParams || _cvCloneParams(c.params), c.params, tolMm);
+    const caseErrs = _cvEvaluateInstance(forge, inst, c.caseName, resolvedParams || _cvCloneParams(c.params), c.params, tolMm);
     if (caseErrs.length === 0) {
       passedCases++;
     } else {

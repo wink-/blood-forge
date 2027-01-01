@@ -5,6 +5,7 @@
 import { reportReadyToShip } from './diagnostics.mjs';
 import { formatLength } from './units.mjs';
 import { VERSION } from './version.mjs';
+import { getDefaultRenderApi } from './render.mjs';
 
 const _gbMmToM = 0.001;
 const _gbGlbMagic = 0x46546C67; // "glTF"
@@ -251,212 +252,6 @@ function _gbCollectParts(input, opts = {}) {
   return rawList.filter((entry) => entry.solid.verts.length >= 9 && entry.solid.tris.length >= 3);
 }
 
-function _gbExtractValidTriangles(solid) {
-  const verts = solid.verts;
-  const tris = solid.tris;
-  const vCount = Math.floor(verts.length / 3);
-  const tCount = Math.floor(tris.length / 3);
-  const valid = [];
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-
-  for (let t = 0; t < tCount; t++) {
-    const a = tris[t * 3];
-    const b = tris[t * 3 + 1];
-    const c = tris[t * 3 + 2];
-    if (a >= vCount || b >= vCount || c >= vCount) continue;
-    const ax = verts[a * 3];
-    const ay = verts[a * 3 + 1];
-    const az = verts[a * 3 + 2];
-    const bx = verts[b * 3];
-    const by = verts[b * 3 + 1];
-    const bz = verts[b * 3 + 2];
-    const cx = verts[c * 3];
-    const cy = verts[c * 3 + 1];
-    const cz = verts[c * 3 + 2];
-    if (
-      !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)
-      || !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)
-      || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)
-    ) {
-      continue;
-    }
-    const e1x = bx - ax;
-    const e1y = by - ay;
-    const e1z = bz - az;
-    const e2x = cx - ax;
-    const e2y = cy - ay;
-    const e2z = cz - az;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    if (!(len >= 1e-18) || !Number.isFinite(len)) continue;
-    const fnx = nx / len;
-    const fny = ny / len;
-    const fnz = nz / len;
-    const absX = Math.abs(fnx);
-    const absY = Math.abs(fny);
-    const absZ = Math.abs(fnz);
-    const uvAxis = (absX >= absY && absX >= absZ) ? 0 : (absY >= absZ ? 1 : 2);
-    valid.push({ a, b, c, fnx, fny, fnz, uvAxis, weight: len });
-
-    if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
-    if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
-    if (az < minZ) minZ = az; if (az > maxZ) maxZ = az;
-    if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
-    if (by < minY) minY = by; if (by > maxY) maxY = by;
-    if (bz < minZ) minZ = bz; if (bz > maxZ) maxZ = bz;
-    if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
-    if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
-    if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-  }
-
-  if (valid.length === 0) return null;
-  return {
-    triangles: valid,
-    aabbMm: { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] },
-    centroidMm: [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5],
-  };
-}
-
-function _gbBuildPartGeometry(solid, triangles, pCenterMm, creaseAngleDeg = 35) {
-  const verts = solid.verts;
-  const vCount = Math.floor(verts.length / 3);
-  const pCx = pCenterMm[0];
-  const pCy = pCenterMm[1];
-  const pCz = pCenterMm[2];
-  const smooth = creaseAngleDeg > 0;
-  const cosCrease = smooth ? Math.cos((Math.min(180, creaseAngleDeg) * Math.PI) / 180) : 2.0;
-
-  const clustersByVert = new Array(vCount);
-  const emitPos = [];
-  const emitUv = [];
-  const clusterNorms = [];
-  const emitIndices = new Array(triangles.length * 3);
-
-  const assignCorner = (origIdx, tri) => {
-    let list = clustersByVert[origIdx];
-    if (!list) {
-      list = [];
-      clustersByVert[origIdx] = list;
-    }
-    let chosen = null;
-    if (smooth) {
-      for (let i = 0; i < list.length; i++) {
-        const cl = list[i];
-        if (cl.uvAxis !== tri.uvAxis) continue;
-        const dot = cl.repNx * tri.fnx + cl.repNy * tri.fny + cl.repNz * tri.fnz;
-        if (dot >= cosCrease) {
-          chosen = cl;
-          break;
-        }
-      }
-    }
-    if (chosen) {
-      chosen.sumNx += tri.fnx * tri.weight;
-      chosen.sumNy += tri.fny * tri.weight;
-      chosen.sumNz += tri.fnz * tri.weight;
-      return chosen.emitIdx;
-    }
-    const emitIdx = emitPos.length / 3;
-    const lx = (verts[origIdx * 3] - pCx) * _gbMmToM;
-    const ly = (verts[origIdx * 3 + 1] - pCy) * _gbMmToM;
-    const lz = (verts[origIdx * 3 + 2] - pCz) * _gbMmToM;
-    emitPos.push(lx, ly, lz);
-    if (tri.uvAxis === 0) emitUv.push(lz, ly);
-    else if (tri.uvAxis === 1) emitUv.push(lx, lz);
-    else emitUv.push(lx, ly);
-
-    const cl = {
-      uvAxis: tri.uvAxis,
-      repNx: tri.fnx,
-      repNy: tri.fny,
-      repNz: tri.fnz,
-      sumNx: tri.fnx * tri.weight,
-      sumNy: tri.fny * tri.weight,
-      sumNz: tri.fnz * tri.weight,
-      emitIdx,
-    };
-    list.push(cl);
-    clusterNorms.push(cl);
-    return emitIdx;
-  };
-
-  for (let t = 0; t < triangles.length; t++) {
-    const tri = triangles[t];
-    emitIndices[t * 3] = assignCorner(tri.a, tri);
-    emitIndices[t * 3 + 1] = assignCorner(tri.b, tri);
-    emitIndices[t * 3 + 2] = assignCorner(tri.c, tri);
-  }
-
-  const emitCount = emitPos.length / 3;
-  const positions = new Float32Array(emitPos.length);
-  const normals = new Float32Array(emitPos.length);
-  const uvs = new Float32Array(emitUv.length);
-
-  let posMinX = Infinity;
-  let posMinY = Infinity;
-  let posMinZ = Infinity;
-  let posMaxX = -Infinity;
-  let posMaxY = -Infinity;
-  let posMaxZ = -Infinity;
-
-  for (let i = 0; i < emitCount; i++) {
-    const px = Number.isFinite(emitPos[i * 3]) ? emitPos[i * 3] : 0;
-    const py = Number.isFinite(emitPos[i * 3 + 1]) ? emitPos[i * 3 + 1] : 0;
-    const pz = Number.isFinite(emitPos[i * 3 + 2]) ? emitPos[i * 3 + 2] : 0;
-    positions[i * 3] = px;
-    positions[i * 3 + 1] = py;
-    positions[i * 3 + 2] = pz;
-    const fx = positions[i * 3];
-    const fy = positions[i * 3 + 1];
-    const fz = positions[i * 3 + 2];
-    if (fx < posMinX) posMinX = fx; if (fx > posMaxX) posMaxX = fx;
-    if (fy < posMinY) posMinY = fy; if (fy > posMaxY) posMaxY = fy;
-    if (fz < posMinZ) posMinZ = fz; if (fz > posMaxZ) posMaxZ = fz;
-
-    const cl = clusterNorms[i];
-    const nLen = Math.sqrt(cl.sumNx * cl.sumNx + cl.sumNy * cl.sumNy + cl.sumNz * cl.sumNz);
-    if (nLen > 1e-12 && Number.isFinite(nLen)) {
-      normals[i * 3] = cl.sumNx / nLen;
-      normals[i * 3 + 1] = cl.sumNy / nLen;
-      normals[i * 3 + 2] = cl.sumNz / nLen;
-    } else {
-      normals[i * 3] = 0;
-      normals[i * 3 + 1] = 1;
-      normals[i * 3 + 2] = 0;
-    }
-
-    const u = Number.isFinite(emitUv[i * 2]) ? emitUv[i * 2] : 0;
-    const v = Number.isFinite(emitUv[i * 2 + 1]) ? emitUv[i * 2 + 1] : 0;
-    uvs[i * 2] = u;
-    uvs[i * 2 + 1] = v;
-  }
-
-  const useU16 = emitCount <= 65535;
-  const indices = useU16 ? new Uint16Array(emitIndices.length) : new Uint32Array(emitIndices.length);
-  for (let i = 0; i < emitIndices.length; i++) {
-    indices[i] = emitIndices[i];
-  }
-
-  return {
-    positions,
-    normals,
-    uvs,
-    indices,
-    vertexCount: emitCount,
-    indexCount: indices.length,
-    indexComponentType: useU16 ? 5123 : 5125,
-    posMin: [posMinX, posMinY, posMinZ],
-    posMax: [posMaxX, posMaxY, posMaxZ],
-  };
-}
-
 function _gbInferGroup(partId) {
   let g = String(partId || '').trim();
   g = g.replace(/_r\d+(?:_[fblrt])?$/i, '');
@@ -598,7 +393,7 @@ function _gbMatchFeaPeakRatio(solid, partId, report) {
   return Number.isFinite(peak) ? _gbRound(peak, 4) : null;
 }
 
-function _gbBuildScene(input, opts = {}) {
+function _gbBuildScene(input, opts, render) {
   const isReport = Boolean(input && !Array.isArray(input) && typeof input === 'object' && !_gbIsSolid(input));
   const title = String(opts.title || (isReport ? input.title : '') || 'blood-forge model');
   const domain = String(opts.domain || (isReport ? input.domain : '') || 'generic');
@@ -620,7 +415,7 @@ function _gbBuildScene(input, opts = {}) {
 
   for (let i = 0; i < collected.length; i++) {
     const entry = collected[i];
-    const ex = _gbExtractValidTriangles(entry.solid);
+    const ex = render.glbMesh(entry.solid, opts.skipGlbEncode ? null : creaseAngleDeg);
     if (!ex) continue;
     const baseId = _gbSanitizeNodeId(entry.name, `part_${extracted.length + 1}`);
     let partId = baseId;
@@ -635,7 +430,7 @@ function _gbBuildScene(input, opts = {}) {
       partId,
       label: String(entry.name || partId),
       role: entry.role || 'part',
-      triangles: ex.triangles,
+      geometry: ex.geometry,
       aabbMm: ex.aabbMm,
       centroidMm: ex.centroidMm,
     });
@@ -735,67 +530,68 @@ function _gbBuildScene(input, opts = {}) {
   for (let i = 0; i < extracted.length; i++) {
     const p = extracted[i];
     const mat = ensureMaterial(p.solid);
-    const geom = _gbBuildPartGeometry(p.solid, p.triangles, p.centroidMm, creaseAngleDeg);
-
-    const posView = appendView(geom.positions, 34962);
-    const normView = appendView(geom.normals, 34962);
-    const uvView = appendView(geom.uvs, 34962);
-    const idxView = appendView(geom.indices, 34963);
-
-    const posAcc = accessors.length;
-    accessors.push({
-      bufferView: posView,
-      componentType: 5126,
-      count: geom.vertexCount,
-      type: 'VEC3',
-      min: geom.posMin,
-      max: geom.posMax,
-    });
-    const normAcc = accessors.length;
-    accessors.push({
-      bufferView: normView,
-      componentType: 5126,
-      count: geom.vertexCount,
-      type: 'VEC3',
-    });
-    const uvAcc = accessors.length;
-    accessors.push({
-      bufferView: uvView,
-      componentType: 5126,
-      count: geom.vertexCount,
-      type: 'VEC2',
-    });
-    const idxAcc = accessors.length;
-    accessors.push({
-      bufferView: idxView,
-      componentType: geom.indexComponentType,
-      count: geom.indexCount,
-      type: 'SCALAR',
-    });
-
-    const meshIndex = meshes.length;
-    meshes.push({
-      name: p.partId,
-      primitives: [{
-        mode: 4,
-        attributes: {
-          POSITION: posAcc,
-          NORMAL: normAcc,
-          TEXCOORD_0: uvAcc,
-        },
-        indices: idxAcc,
-        material: mat.index,
-      }],
-    });
-
     const tx = (p.centroidMm[0] - ox) * _gbMmToM;
     const ty = (p.centroidMm[1] - oy) * _gbMmToM;
     const tz = (p.centroidMm[2] - oz) * _gbMmToM;
-    nodes.push({
-      name: p.partId,
-      mesh: meshIndex,
-      translation: [tx, ty, tz],
-    });
+    const geom = p.geometry;
+    if (geom) {
+      const posView = appendView(geom.positions, 34962);
+      const normView = appendView(geom.normals, 34962);
+      const uvView = appendView(geom.uvs, 34962);
+      const idxView = appendView(geom.indices, 34963);
+
+      const posAcc = accessors.length;
+      accessors.push({
+        bufferView: posView,
+        componentType: 5126,
+        count: geom.vertexCount,
+        type: 'VEC3',
+        min: geom.posMin,
+        max: geom.posMax,
+      });
+      const normAcc = accessors.length;
+      accessors.push({
+        bufferView: normView,
+        componentType: 5126,
+        count: geom.vertexCount,
+        type: 'VEC3',
+      });
+      const uvAcc = accessors.length;
+      accessors.push({
+        bufferView: uvView,
+        componentType: 5126,
+        count: geom.vertexCount,
+        type: 'VEC2',
+      });
+      const idxAcc = accessors.length;
+      accessors.push({
+        bufferView: idxView,
+        componentType: geom.indexComponentType,
+        count: geom.indexCount,
+        type: 'SCALAR',
+      });
+
+      const meshIndex = meshes.length;
+      meshes.push({
+        name: p.partId,
+        primitives: [{
+          mode: 4,
+          attributes: {
+            POSITION: posAcc,
+            NORMAL: normAcc,
+            TEXCOORD_0: uvAcc,
+          },
+          indices: idxAcc,
+          material: mat.index,
+        }],
+      });
+
+      nodes.push({
+        name: p.partId,
+        mesh: meshIndex,
+        translation: [tx, ty, tz],
+      });
+    }
 
     const psx = p.aabbMm.max[0] - p.aabbMm.min[0];
     const psy = p.aabbMm.max[1] - p.aabbMm.min[1];
@@ -921,8 +717,8 @@ function _gbBuildScene(input, opts = {}) {
   };
 }
 
-export function exportGLB(input, opts = {}) {
-  const built = _gbBuildScene(input, { ...opts, skipGlbEncode: false });
+export function exportGLB(input, opts = {}, render = getDefaultRenderApi(true)) {
+  const built = _gbBuildScene(input, { ...opts, skipGlbEncode: false }, render);
   return built.glbBytes;
 }
 
@@ -1065,10 +861,10 @@ function _gbMatchComponentByPrefix(name, compRecsByLongestAlias) {
   return null;
 }
 
-export function buildSceneManifest(input, opts = {}) {
+export function buildSceneManifest(input, opts = {}, render = getDefaultRenderApi(true)) {
   const hasExternalGlb = opts.glbBytes instanceof Uint8Array || opts.glbBytes instanceof ArrayBuffer;
   const externalBytes = opts.glbBytes instanceof ArrayBuffer ? new Uint8Array(opts.glbBytes) : opts.glbBytes;
-  const built = _gbBuildScene(input, { ...opts, skipGlbEncode: hasExternalGlb });
+  const built = _gbBuildScene(input, { ...opts, skipGlbEncode: hasExternalGlb }, render);
   const glbBytes = hasExternalGlb ? externalBytes : built.glbBytes;
   const glbSha256 = _gbSha256Hex(glbBytes);
 
@@ -1210,7 +1006,7 @@ export function buildSceneManifest(input, opts = {}) {
     if (!solid) continue;
     const role = String(item?.role || solid.role || 'part').trim().toLowerCase();
     if (role !== 'keepout') continue;
-    const ex = _gbExtractValidTriangles(solid);
+    const ex = render.glbMesh(solid);
     if (!ex) continue;
     const rawName = String(item?.name || solid.name || `keepout_${keepouts.length + 1}`);
     const baseId = _gbSanitizeNodeId(rawName, `keepout_${keepouts.length + 1}`);
@@ -1342,7 +1138,7 @@ export function buildSceneManifest(input, opts = {}) {
         if (!solid) continue;
         const role = String(item?.role || solid.role || 'part').trim().toLowerCase();
         if (role === 'keepout') continue;
-        const ex = _gbExtractValidTriangles(solid);
+        const ex = render.glbMesh(solid);
         if (!ex) continue;
         const rawNm = item?.name || solid.name;
         const baseId = _gbSanitizeNodeId(rawNm, `part_${i + 1}`);

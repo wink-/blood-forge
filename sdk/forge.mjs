@@ -75,8 +75,8 @@ export async function createForge(opts = {}) {
     instantiateKernel(stiffBytes),
     instantiateKernel(renderBytes),
   ]);
-  const poly = createPolyApi(polyEx, Catalog);
   const stiff = createStiffApi(stiffEx);
+  const poly = createPolyApi(polyEx, Catalog, stiff);
   const render = createRenderApi(renderEx);
   const forge = {
     version: VERSION,
@@ -112,8 +112,8 @@ export async function createForge(opts = {}) {
     nestPolygons: poly.nestPolygons,
     analyzeTrailerBalance: stiff.analyzeTrailerBalance,
     export3MF: (parts, titleOrOpts) => export3MF(parts, titleOrOpts, render),
-    exportGLB: (input, glbOpts) => exportGLB(input, glbOpts),
-    buildSceneManifest: (input, manifestOpts) => buildSceneManifest(input, manifestOpts),
+    exportGLB: (input, glbOpts) => exportGLB(input, glbOpts, render),
+    buildSceneManifest: (input, manifestOpts) => buildSceneManifest(input, manifestOpts, render),
     exportDXF: (input, dxfOpts) => exportDXF(input, dxfOpts, poly),
     exportCutSVG: (input, svgOpts) => exportCutSVG(input, svgOpts, poly),
     checkDxfClearance,
@@ -129,8 +129,8 @@ export async function createForge(opts = {}) {
     computeShoppingList,
     normalizeAssemblyBuildPlan,
     renderPrintableShopPacketHtml,
-    buildInvoluteGearProfile,
-    buildGearRackProfile,
+    buildInvoluteGearProfile: poly.buildInvoluteGearProfile,
+    buildGearRackProfile: poly.buildGearRackProfile,
     slice: (target, sOpts) => sliceSolid(forge, target, sOpts),
     renderSliceLayerSVG,
     renderSliceLayerPNG: (layerData, lOpts) => renderSliceLayerPNG(layerData, lOpts, render),

@@ -23,8 +23,8 @@ const forge = await createForge();
 const { CrossSection, Solid, FrameModel } = forge;
 
 assert.ok(forge.versions.poly >= 103, `Expected poly >= 103, got ${forge.versions.poly}`);
-assert.equal(forge.versions.stiff, 101);
-console.log('Running Item #4 (blood_poly v103 + blood_stiff v101) 5-part torture suite...');
+assert.equal(forge.versions.stiff, 102);
+console.log('Running Item #4 (blood_poly v106 + blood_stiff v102) 5-part torture suite...');
 
 function relErr(a, b) {
   return Math.abs(a - b) / Math.max(Math.abs(b), 1e-12);

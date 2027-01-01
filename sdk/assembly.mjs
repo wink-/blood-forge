@@ -334,6 +334,13 @@ function _asCloneVecOrStr(val) {
   return undefined;
 }
 
+// Whole millimeters and unit directions are common. Skip their string
+// round-trip while preserving toFixed's handling of negative zero.
+function _asRoundReport(n, digits) {
+  if (Number.isInteger(n)) return n || 0;
+  return Number.isFinite(n) ? Number(n.toFixed(digits)) : 0;
+}
+
 function _asPairKey(a, b) {
   return a < b ? `${a}\0${b}` : `${b}\0${a}`;
 }
@@ -390,34 +397,6 @@ function _asResolvePrintOrient(solid, spec, maxOverhangDeg) {
     return ps.restOnFloor(0);
   }
   return null;
-}
-
-function _asConvexHull2D(pts) {
-  if (!pts || pts.length === 0) return [];
-  const sorted = pts.slice().sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
-  const uniq = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const p = sorted[i];
-    if (uniq.length === 0 || Math.hypot(p[0] - uniq[uniq.length - 1][0], p[1] - uniq[uniq.length - 1][1]) > 1e-6) {
-      uniq.push([p[0], p[1]]);
-    }
-  }
-  if (uniq.length <= 2) return uniq;
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lower = [];
-  for (const p of uniq) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-9) lower.pop();
-    lower.push(p);
-  }
-  const upper = [];
-  for (let i = uniq.length - 1; i >= 0; i--) {
-    const p = uniq[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-9) upper.pop();
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper);
 }
 
 function _asAlignSolidToSegment(solid, A0, B0, endMode, isStretch, offsetA, offsetB, baseAxis) {
@@ -1238,10 +1217,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let exportableMassG = 0;
       let printableMassG = 0;
       let printableVolMm3 = 0;
-      let cgMassKg = 0;
-      let cgSumMx = 0;
-      let cgSumMy = 0;
-      let cgSumMz = 0;
+      const massPoints = stabSpec ? [] : null;
       let totalTris = 0;
       let openEdges = 0;
       let nonManifoldEdges = 0;
@@ -1264,14 +1240,25 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       let minDraftFoundDeg = 90;
 
       const matCatalog = forge.Catalog?.materials || {};
-      const matByName = new Map();
-      for (const [mk, mv] of Object.entries(matCatalog)) {
-        matByName.set(mk.toLowerCase(), mv.rho);
-        if (mv?.name) matByName.set(String(mv.name).toLowerCase(), mv.rho);
-      }
+      // Most models use catalog IDs directly. Index display names only if requested
+      // and keep that index local to verification so catalog edits are observed.
+      let densityByName;
+      const densityFor = key => {
+        if (!key) return undefined;
+        if (Object.hasOwn(matCatalog, key)) return matCatalog[key].rho;
+        if (!densityByName) {
+          densityByName = new Map();
+          for (const id of Object.keys(matCatalog)) {
+            const material = matCatalog[id];
+            densityByName.set(id.toLowerCase(), material.rho);
+            if (material.name) densityByName.set(String(material.name).toLowerCase(), material.rho);
+          }
+        }
+        return densityByName.get(key);
+      };
       const defaultPrintRho = matCatalog.pla?.rho ?? 1.24e-6;
-      const r1 = (n) => Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
-      const r2 = (n) => Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+      const r1 = n => _asRoundReport(n, 1);
+      const r2 = n => _asRoundReport(n, 2);
 
       if (activeEntries.length === 0) {
         addDiag('GEOM_EMPTY_ASSEMBLY', {
@@ -1455,7 +1442,7 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
             exMaxZ = Math.max(exMaxZ, bmax[2]);
             const mKey = String(s.material || '').toLowerCase();
             const ftKey = String(s.slicerMeta?.filamentType || '').toLowerCase();
-            const rho = matByName.get(mKey) ?? matByName.get(ftKey)
+            const rho = densityFor(mKey) ?? densityFor(ftKey)
               ?? (mKey.includes('petg') ? 1.27e-6 : (mKey.includes('tpu') ? 1.21e-6 : (mKey.includes('abs') ? 1.04e-6 : defaultPrintRho)));
             const partMassKg = Math.max(0, rep.volumeMm3) * rho;
             exportableMassG += partMassKg * 1000;
@@ -1472,11 +1459,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
                 throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`, { target: s.name });
               }
             }
-            if (cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
-              cgMassKg += cgPartMass;
-              cgSumMx += cgPartMass * rep.centerOfMass[0];
-              cgSumMy += cgPartMass * rep.centerOfMass[1];
-              cgSumMz += cgPartMass * rep.centerOfMass[2];
+            if (stabSpec && cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
+              massPoints.push(cgPartMass, ...rep.centerOfMass);
             }
           }
         }
@@ -2186,40 +2170,21 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       const interferenceChecked = activeEntries.length > 1 && Boolean(thresholds.checkInterference || thresholds.strictInterference);
       const measureBaseInterferences = (tolMm = interferenceTolMm, emitDiagnostics = false) => {
         validateTolerance(tolMm);
-        const found = [];
-        for (let i = 0; i < activeEntries.length; i++) {
-          if (activeEntries[i].allowOverlap) continue;
-          for (let j = i + 1; j < activeEntries.length; j++) {
-            if (activeEntries[j].allowOverlap) continue;
-            if (activeEntries[i].role === 'keepout' && activeEntries[j].role === 'keepout') continue;
-            if (baseSleevePairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            if (excludedPairs.has(_asPairKey(activeEntries[i].solid.name, activeEntries[j].solid.name))) continue;
-            const hit = activeEntries[i].solid.intersects(activeEntries[j].solid, tolMm);
-            if (hit.collides) {
-              const keepoutTag = (activeEntries[i].role === 'keepout' || activeEntries[j].role === 'keepout') ? ' [keepout]' : '';
-              found.push({
-                partA: activeEntries[i].solid.name,
-                partB: activeEntries[j].solid.name,
-                intersectingTris: hit.intersectingTris,
-                contained: hit.contained,
-                samplePoint: hit.samplePoint,
-                maxPenetration: hit.maxPenetration,
-              });
-              if (emitDiagnostics) {
-                addDiag('GEOM_INTERFERENCE', {
-                  severity: thresholds.strictInterference ? 'blocker' : 'warning',
-                  target: `${activeEntries[i].solid.name} <-> ${activeEntries[j].solid.name}`,
-                  message: `Parts "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
-                  fix: `Separate "${activeEntries[i].solid.name}" and "${activeEntries[j].solid.name}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`,
-                  meta: {
-                    partA: activeEntries[i].solid.name,
-                    partB: activeEntries[j].solid.name,
-                    intersectingTris: hit.intersectingTris,
-                    contained: hit.contained,
-                  },
-                });
-              }
-            }
+        const [found] = forge.poly.interferenceBatch(
+          [{ entries: activeEntries, sleevePairs: baseSleevePairs }], excludedPairs, tolMm,
+        );
+        if (emitDiagnostics && found.length) {
+          const keepouts = new Set(activeEntries.filter(e => e.role === 'keepout').map(e => e.solid.name));
+          for (const hit of found) {
+            const { partA, partB } = hit;
+            const keepoutTag = keepouts.has(partA) || keepouts.has(partB) ? ' [keepout]' : '';
+            addDiag('GEOM_INTERFERENCE', {
+              severity: thresholds.strictInterference ? 'blocker' : 'warning',
+              target: `${partA} <-> ${partB}`,
+              message: `Parts "${partA}" and "${partB}" interfere (${hit.contained ? 'contained' : `${hit.intersectingTris} crossing tri pairs`})${keepoutTag}.`,
+              fix: `Separate "${partA}" and "${partB}" via .placeOnTopOf()/.align(), or pass { allowOverlap: true } for intentional press/joinery overlap.`,
+              meta: { partA, partB, intersectingTris: hit.intersectingTris, contained: hit.contained },
+            });
           }
         }
         return found;
@@ -2803,71 +2768,33 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
           }
         };
 
-        if (steps >= 2) {
-          for (let k = 1; k < steps; k++) {
-            const t = k / steps;
-            const stepRes = evalPoseAt(partOverrides, t, poseStages);
-            recordLinkSamples(stepRes.linkSamples, false);
-            const se = stepRes.posedEntries;
-            for (let i = 0; i < se.length; i++) {
-              if (se[i].allowOverlap) continue;
-              for (let j = i + 1; j < se.length; j++) {
-                if (se[j].allowOverlap) continue;
-                if (!se[i].moved && !se[j].moved) continue;
-                if (se[i].role === 'keepout' && se[j].role === 'keepout') continue;
-                const pk = pairKey(se[i].solid.name, se[j].solid.name);
-                if (stepRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
-                const hit = se[i].solid.intersects(se[j].solid, tolMm);
-                if (hit.collides) {
-                  const pen = Number(hit.maxPenetration ?? 0) || 0;
-                  const rec = sweepMap.get(pk);
-                  if (!rec) {
-                    sweepMap.set(pk, {
-                      partA: se[i].solid.name,
-                      partB: se[j].solid.name,
-                      firstT: Number(t.toFixed(3)),
-                      worstT: Number(t.toFixed(3)),
-                      maxPenetration: pen,
-                      hitSteps: 1,
-                      samplePoint: hit.samplePoint,
-                    });
-                  } else {
-                    rec.hitSteps += 1;
-                    if (pen > rec.maxPenetration || (pen === rec.maxPenetration && hit.contained)) {
-                      rec.maxPenetration = pen;
-                      rec.worstT = Number(t.toFixed(3));
-                      rec.samplePoint = hit.samplePoint;
-                    }
-                  }
-                }
-              }
-            }
-          }
+        const frames = [];
+        for (let k = 1; k < steps; k++) {
+          const step = evalPoseAt(partOverrides, k / steps, poseStages);
+          recordLinkSamples(step.linkSamples, false);
+          frames.push({ entries: step.posedEntries, sleevePairs: step.sleevePairs });
         }
-
         const endRes = evalPoseAt(partOverrides, 1, poseStages, true);
         recordLinkSamples(endRes.linkSamples, true);
-        const posedEntries = endRes.posedEntries;
-        const posedSolids = endRes.posedSolids;
-
-        const pInts = [];
-        for (let i = 0; i < posedEntries.length; i++) {
-          if (posedEntries[i].allowOverlap) continue;
-          for (let j = i + 1; j < posedEntries.length; j++) {
-            if (posedEntries[j].allowOverlap) continue;
-            if (posedEntries[i].role === 'keepout' && posedEntries[j].role === 'keepout') continue;
-            const pk = pairKey(posedEntries[i].solid.name, posedEntries[j].solid.name);
-            if (endRes.sleevePairs.has(pk) || excludedPairs.has(pk)) continue;
-            const hit = posedEntries[i].solid.intersects(posedEntries[j].solid, tolMm);
-            if (hit.collides) {
-              pInts.push({
-                partA: posedEntries[i].solid.name,
-                partB: posedEntries[j].solid.name,
-                intersectingTris: hit.intersectingTris,
-                contained: hit.contained,
-                samplePoint: hit.samplePoint,
-                maxPenetration: hit.maxPenetration,
-              });
+        const { posedEntries, posedSolids } = endRes;
+        frames.push({ entries: posedEntries, sleevePairs: endRes.sleevePairs });
+        const hits = forge.poly.interferenceBatch(frames, excludedPairs, tolMm);
+        const pInts = hits.pop();
+        for (let f = 0; f < hits.length; f++) {
+          const t = Number(((f + 1) / steps).toFixed(3));
+          for (const hit of hits[f]) {
+            const { partA, partB, maxPenetration, samplePoint } = hit;
+            const pk = pairKey(partA, partB);
+            const rec = sweepMap.get(pk);
+            if (!rec) {
+              sweepMap.set(pk, { partA, partB, firstT: t, worstT: t, maxPenetration, hitSteps: 1, samplePoint });
+            } else {
+              rec.hitSteps++;
+              if (maxPenetration > rec.maxPenetration || (maxPenetration === rec.maxPenetration && hit.contained)) {
+                rec.maxPenetration = maxPenetration;
+                rec.worstT = t;
+                rec.samplePoint = samplePoint;
+              }
             }
           }
         }
@@ -3037,104 +2964,56 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
 
       let stability = null;
       if (stabSpec) {
-        let totalMassKg = cgMassKg;
-        let sumMx = cgSumMx;
-        let sumMy = cgSumMy;
-        let sumMz = cgSumMz;
         const loads = Array.isArray(stabSpec.loads) ? stabSpec.loads : [];
         for (const ld of loads) {
           if (!ld || typeof ld !== 'object') continue;
           const mKg = Number(ld.massKg ?? ld.mass ?? 0);
           if (!Number.isFinite(mKg) || mKg <= 0 || !Array.isArray(ld.pos) || ld.pos.length < 3) continue;
-          totalMassKg += mKg;
-          sumMx += mKg * (Number(ld.pos[0]) || 0);
-          sumMy += mKg * (Number(ld.pos[1]) || 0);
-          sumMz += mKg * (Number(ld.pos[2]) || 0);
+          massPoints.push(mKg, Number(ld.pos[0]) || 0, Number(ld.pos[1]) || 0, Number(ld.pos[2]) || 0);
         }
-        const cgMmRaw = totalMassKg > 1e-12 ? [sumMx / totalMassKg, sumMy / totalMassKg, sumMz / totalMassKg] : [0, 0, 0];
         const floorMinY = nkEnvCount > 0 && Number.isFinite(nkMinY) ? nkMinY : 0;
-        const floorPts = [];
-        for (const e of activeEntries) {
-          if (e.role === 'keepout') continue;
-          const v = e.solid.verts;
-          for (let vi = 0; vi < v.length; vi += 3) {
-            if (v[vi + 1] <= floorMinY + 2.5) {
-              floorPts.push([v[vi], v[vi + 2]]);
-            }
-          }
-        }
-        let hull = _asConvexHull2D(floorPts);
-        if (hull.length < 3 && nkEnvCount > 0 && Number.isFinite(nkMinX)) {
-          hull = _asConvexHull2D([
-            [nkMinX, nkMinZ],
-            [nkMaxX, nkMinZ],
-            [nkMaxX, nkMaxZ],
-            [nkMinX, nkMaxZ],
-          ]);
-        }
         const rawDirs = (Array.isArray(stabSpec.directions) && stabSpec.directions.length > 0)
           ? stabSpec.directions
           : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const directions = [];
+        for (const dir of rawDirs) {
+          if (Array.isArray(dir) && dir.length >= 2) directions.push(Number(dir[0]) || 0, Number(dir[1]) || 0);
+        }
         const tippingForceN = Math.max(0, Number(stabSpec.tippingForceN ?? 0) || 0);
         const minTippingSFTarget = Number.isFinite(Number(stabSpec.minTippingSF)) ? Number(stabSpec.minTippingSF) : 1.5;
         const heightYMm = Number.isFinite(Number(stabSpec.heightY))
           ? Number(stabSpec.heightY)
           : (nkEnvCount > 0 && Number.isFinite(nkMaxY) ? nkMaxY : floorMinY);
-        const leverMm = Math.max(1, heightYMm - floorMinY);
+        const footFrictionMuRaw = Number(stabSpec.footFrictionMu);
+        const hasSlidingCheck = Number.isFinite(footFrictionMuRaw) && footFrictionMuRaw > 0;
+        const params = [floorMinY, heightYMm, tippingForceN, hasSlidingCheck ? footFrictionMuRaw : 0,
+          Number(stabSpec.slidingForceN ?? stabSpec.operatingForceN),
+          Number(stabSpec.crankTorqueNm), Number(stabSpec.crankRadiusMm)];
+        if (nkEnvCount > 0 && Number.isFinite(nkMinX)) params.push(nkMinX, nkMinZ, nkMaxX, nkMaxZ);
+        const vertices = [];
+        for (const e of activeEntries) if (e.role !== 'keepout') vertices.push(e.solid.verts);
+        const { stats, hull, cases: rows } = forge.stiff.stability(massPoints, vertices, directions, params);
+        const [totalMassKg, cx, cy, cz, minTippingSF, governingIndex, slidingForceN, maxStaticFrictionN, minSlidingSF] = stats;
+        const supportPolygonXZ = [];
+        for (let i = 0; i < hull.length; i += 2) supportPolygonXZ.push([r1(hull[i]), r1(hull[i + 1])]);
         const cases = [];
-        let minTippingSF = hull.length > 0 ? Infinity : 0;
-        let governingDirection = [1, 0];
-        for (const rawDir of rawDirs) {
-          if (!Array.isArray(rawDir) || rawDir.length < 2) continue;
-          const rx = Number(rawDir[0]) || 0;
-          const rz = Number(rawDir[1]) || 0;
-          const dLen = Math.hypot(rx, rz);
-          if (dLen < 1e-9) continue;
-          const dx = rx / dLen;
-          const dz = rz / dLen;
-          if (hull.length === 0) continue;
-          let maxDot = -Infinity;
-          for (const hv of hull) {
-            const dot = hv[0] * dx + hv[1] * dz;
-            if (dot > maxDot) maxDot = dot;
-          }
-          const dEdge = maxDot - (cgMmRaw[0] * dx + cgMmRaw[2] * dz);
-          const restoring = totalMassKg * 9.81 * Math.max(0, dEdge);
-          const overturning = tippingForceN * leverMm;
-          const sf = dEdge < 0 ? 0 : (overturning > 1e-9 ? restoring / overturning : 999);
-          const dirOut = [Number(dx.toFixed(3)), Number(dz.toFixed(3))];
+        for (let i = 0; i < rows.length; i += 6) {
           cases.push({
-            direction: dirOut,
-            edgeDistMm: Number(dEdge.toFixed(2)),
-            restoringMomentNmm: Number(restoring.toFixed(1)),
-            overturningMomentNmm: Number(overturning.toFixed(1)),
-            tippingSF: Number(sf.toFixed(2)),
+            direction: [_asRoundReport(rows[i], 3), _asRoundReport(rows[i + 1], 3)],
+            edgeDistMm: r2(rows[i + 2]),
+            restoringMomentNmm: r1(rows[i + 3]),
+            overturningMomentNmm: r1(rows[i + 4]),
+            tippingSF: r2(rows[i + 5]),
           });
-          if (sf < minTippingSF) {
-            minTippingSF = sf;
-            governingDirection = dirOut;
-          }
         }
-        if (!Number.isFinite(minTippingSF)) minTippingSF = 0;
+        const governingDirection = cases[governingIndex]?.direction ?? [1, 0];
         const cgInsideSupport = cases.length > 0 && cases.every((c) => c.edgeDistMm >= 0);
         const hasHorizontalDemand = tippingForceN > 0;
         const tippingOk = minTippingSF >= minTippingSFTarget;
 
-        // Optional sliding resistance check (foot friction vs horizontal operating force)
-        const footFrictionMuRaw = Number(stabSpec.footFrictionMu);
-        const hasSlidingCheck = Number.isFinite(footFrictionMuRaw) && footFrictionMuRaw > 0;
         let slidingFields = {};
         let slidingOk = true;
         if (hasSlidingCheck) {
-          const explicitSlideF = Number(stabSpec.slidingForceN ?? stabSpec.operatingForceN);
-          const crankTq = Number(stabSpec.crankTorqueNm);
-          const crankR = Number(stabSpec.crankRadiusMm);
-          const derivedSlideF = (Number.isFinite(crankTq) && crankTq > 0 && Number.isFinite(crankR) && crankR > 0)
-            ? crankTq / (crankR / 1000)
-            : tippingForceN;
-          const slidingForceN = Math.max(0, Number.isFinite(explicitSlideF) && explicitSlideF >= 0 ? explicitSlideF : derivedSlideF);
-          const maxStaticFrictionN = footFrictionMuRaw * totalMassKg * 9.81;
-          const minSlidingSF = slidingForceN > 1e-9 ? maxStaticFrictionN / slidingForceN : 999;
           const minSlidingSFTarget = Number.isFinite(Number(stabSpec.minSlidingSF)) ? Number(stabSpec.minSlidingSF) : 1.5;
           slidingOk = minSlidingSF >= minSlidingSFTarget;
           slidingFields = {
@@ -3160,8 +3039,8 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         stability = {
           ok: stabOk,
           totalMassKg: Number(totalMassKg.toFixed(3)),
-          cgMm: [r1(cgMmRaw[0]), r1(cgMmRaw[1]), r1(cgMmRaw[2])],
-          supportPolygonXZ: hull.map(([hx, hz]) => [r1(hx), r1(hz)]),
+          cgMm: [r1(cx), r1(cy), r1(cz)],
+          supportPolygonXZ,
           minTippingSF: Number(minTippingSF.toFixed(2)),
           governingDirection,
           minTippingSFTarget,
@@ -3190,20 +3069,14 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
       if (holdSpec) {
         const loadMassKg = Math.max(0, Number(holdSpec.loadMassKg ?? 0) || 0);
         const pitchRadiusMm = Math.max(1e-6, Number(holdSpec.pitchRadiusMm ?? 1) || 1);
-        const backdriveTorqueNm = loadMassKg * 9.81 * (pitchRadiusMm / 1000);
-        const explicitHoldTq = Number(holdSpec.frictionTorqueNm);
-        const springF = Number(holdSpec.springForceN ?? 0) || 0;
-        const fricMu = Number(holdSpec.frictionMu ?? 0) || 0;
-        const fricR = Number(holdSpec.frictionRadiusMm ?? 0) || 0;
-        const holdTorqueNm = (Number.isFinite(explicitHoldTq) && holdSpec.frictionTorqueNm !== undefined)
-          ? Math.max(0, explicitHoldTq)
-          : Math.max(0, springF * fricMu * (fricR / 1000));
         const slickFactor = (Number.isFinite(Number(holdSpec.slickFactor)) && Number(holdSpec.slickFactor) > 0)
           ? Number(holdSpec.slickFactor)
           : 0.7;
         const minHoldSF = Number.isFinite(Number(holdSpec.minHoldSF)) ? Number(holdSpec.minHoldSF) : 1.3;
-        const holdSF = backdriveTorqueNm > 1e-9 ? holdTorqueNm / backdriveTorqueNm : 999;
-        const holdSfSlick = holdSF * slickFactor;
+        const [backdriveTorqueNm, holdTorqueNm, holdSF, holdSfSlick] = forge.stiff.hold([
+          loadMassKg, pitchRadiusMm, Number(holdSpec.frictionTorqueNm), Number(holdSpec.springForceN) || 0,
+          Number(holdSpec.frictionMu) || 0, Number(holdSpec.frictionRadiusMm) || 0, slickFactor,
+        ]);
         const holdOk = holdSF >= minHoldSF;
         const holdBlocker = holdSF < 1.0 || Boolean(holdSpec.strict && !holdOk);
         mechanismHold = {
@@ -3543,11 +3416,11 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
         },
         toGLB(glbOpts = {}) {
           const optsObj = glbOpts && typeof glbOpts === 'object' ? glbOpts : {};
-          return exportGLB(report, { title, ...optsObj });
+          return exportGLB(report, { title, ...optsObj }, forge.render);
         },
         toSceneManifest(manifestOpts = {}) {
           const optsObj = manifestOpts && typeof manifestOpts === 'object' ? manifestOpts : {};
-          return buildSceneManifest(report, { title, ...optsObj });
+          return buildSceneManifest(report, { title, ...optsObj }, forge.render);
         },
         toBlueprintSVG(svgOpts = {}) {
           return renderBlueprintSVG(report, svgOpts, forge.render);

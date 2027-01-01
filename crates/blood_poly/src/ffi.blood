@@ -4,7 +4,7 @@ namespace blood_poly
 const POLY_ROOT_MAGIC: u32 = 0x504F_4C59u32
 
 @export("poly_version")
-pub fn poly_version() -> u32 { 105u32 }
+pub fn poly_version() -> u32 { 106u32 }
 
 @export("poly_earcut_f64")
 pub fn poly_earcut_f64(coords: [f64], holes: [u32], dim: u32, mut out_tris: [u32]) -> u32 {
@@ -407,6 +407,16 @@ pub fn poly_sweep_3d(
     write_mesh(m, mut out_verts, mut out_tris, mut out_counts)
 }
 
+@export("poly_helical_spring")
+pub fn poly_helical_spring(
+    mean_d: f64, wire: f64, free_len: f64, coils: f64, steps: u32, sides: u32,
+    mut verts: [f64], mut tris: [u32], mut counts: [u32],
+) -> u32 {
+    if steps.to_u64()*sides.to_u64() > 0x7fff_ffffu64 / 24 { return 0u32 }
+    let m = solid_helix(mean_d, wire, free_len, coils, steps, sides)
+    write_mesh(m, mut verts, mut tris, mut counts)
+}
+
 @export("poly_loft_3d")
 pub fn poly_loft_3d(
     stations_xy: [f64],
@@ -471,6 +481,9 @@ pub fn root(flag: u32) -> u32 {
         let stl: [u8; 84] = [0u8; 84]
         let dxf_buf: [u8; 64] = [0u8; 64]
         let _ = poly_version()
+        let _ = poly_gear_profile(coords, mut out_coords, mut stats)
+        let _ = poly_rack_profile(coords, mut out_coords, mut stats)
+        let _ = poly_helical_spring(10.0, 1.0, 20.0, 6.0, 72u32, 8u32, mut verts, mut tris, mut counts)
         let _ = poly_earcut_f64(coords, holes, 2u32, mut tris)
         let _ = poly_deviation_f64(coords, holes, 2u32, tris)
         let _ = poly_offset_2d(coords, holes, 1.0, 0u32, 2.0, 4u32, mut out_coords, mut out_holes, mut counts)
@@ -481,6 +494,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = poly_validate_mesh(verts, tris, mut stats, mut flags)
         let _ = poly_analyze_dfm(0u32, verts, tris, 45.0, 0.5, 0.0, 0.0, mut risk, mut sum)
         let _ = poly_write_stl(verts, tris, mut stl)
+        let _ = poly_interference_batch(verts, tris, holes, holes, holes, holes, 0.15, mut out_verts)
         let _ = poly_check_interference(verts, tris, verts, tris, 0.15, mut col_sum)
         let _ = poly_boolean_3d(0u32, verts, tris, verts, tris, mut out_verts, mut out_tris, mut counts)
         let _ = poly_convex_hull_3d(verts, mut out_verts, mut out_tris, mut counts)

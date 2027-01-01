@@ -1,0 +1,200 @@
+// Blueprint callout anchors. Rank sampled surface points by proximity to the
+// center and view depth, then test rays against the rest of the assembly.
+namespace blood_render
+
+@derive(Copy)
+pub struct RBox { lo: RVec, hi: RVec }
+
+pub fn rv_bounds(v: [f64]) -> RBox {
+    let inf = std.f64.INFINITY
+    let lo = RVec { x: inf, y: inf, z: inf }
+    let hi = RVec { x: -inf, y: -inf, z: -inf }
+    for i in 0..(v.len()/3) {
+        let p = rv_at(v, i*3)
+        if p.x < lo.x { lo.x = p.x }
+        if p.y < lo.y { lo.y = p.y }
+        if p.z < lo.z { lo.z = p.z }
+        if p.x > hi.x { hi.x = p.x }
+        if p.y > hi.y { hi.y = p.y }
+        if p.z > hi.z { hi.z = p.z }
+    }
+    RBox { lo: lo, hi: hi }
+}
+
+priv fn ray_box(o: RVec, d: RVec, b: RBox) -> bool {
+    let lo: f64 = 0.05
+    let hi = std.f64.INFINITY
+    let dirs: [f64; 3] = [d.x, d.y, d.z]
+    let start: [f64; 3] = [o.x, o.y, o.z]
+    let low: [f64; 3] = [b.lo.x, b.lo.y, b.lo.z]
+    let high: [f64; 3] = [b.hi.x, b.hi.y, b.hi.z]
+    for j in 0..3 {
+        if std.f64.abs(dirs[j]) < 1e-12 {
+            if start[j] < low[j] || start[j] > high[j] { return false }
+        } else {
+            let inv = 1.0 / dirs[j]
+            let t1 = (low[j]-start[j])*inv
+            let t2 = (high[j]-start[j])*inv
+            lo = std.f64.max(lo, std.f64.min(t1,t2))
+            hi = std.f64.min(hi, std.f64.max(t1,t2))
+            if lo > hi { return false }
+        }
+    }
+    true
+}
+
+priv fn ray_solid(o: RVec, d: RVec, v: [f64], t: [u32]) -> bool {
+    let step: u64 = if t.len() >= 1800 { t.len()/1800 } else { 1 }
+    let i: u64 = 0
+    while i+2 < t.len() {
+        let a = 3*t[i].to_u64()
+        let b = 3*t[i+1].to_u64()
+        let c = 3*t[i+2].to_u64()
+        i += 3*step
+        if a+2 >= v.len() || b+2 >= v.len() || c+2 >= v.len() { continue }
+        let base = rv_at(v,a)
+        let e1 = rv_sub(rv_at(v,b), base)
+        let e2 = rv_sub(rv_at(v,c), base)
+        let p = rv_cross(d,e2)
+        let det = rv_dot(e1,p)
+        if std.f64.abs(det) < 1e-8 { continue }
+        let inv = 1.0/det
+        let from_base = rv_sub(o,base)
+        let u = rv_dot(from_base,p) * inv
+        if u < -1e-6 || u > 1.0+1e-6 { continue }
+        let q = rv_cross(from_base,e1)
+        let w = rv_dot(d,q) * inv
+        if w < -1e-6 || u+w > 1.0+1e-6 { continue }
+        if rv_dot(e2,q) * inv > 0.05 { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Anchor { point: RVec, score: f64, order: u64 }
+
+priv fn anchor_order(a: Anchor, b: Anchor) -> Ordering {
+    if a.score < b.score || (a.score == b.score && a.order < b.order) { return .Less }
+    if a.score > b.score || (a.score == b.score && a.order > b.order) { return .Greater }
+    .Equal
+}
+
+priv fn anchor_score(point: RVec, center: RVec, dir: RVec, diag2: f64, diag: f64) -> f64 {
+    let delta = rv_sub(point,center)
+    rv_dot(delta,delta)/diag2 + 0.35 * (-rv_dot(delta,dir)/diag)
+}
+
+priv fn anchor_candidates(
+    v: [f64], t: [u32], dir: RVec, bounds: RBox, mut candidates: Vec<Anchor>,
+) -> RVec {
+    let a = bounds.lo
+    let b = bounds.hi
+    let center = RVec { x: (a.x+b.x)*0.5, y: (a.y+b.y)*0.5, z: (a.z+b.z)*0.5 }
+    if rv_dot(dir,dir) < 1e-18 { return center }
+    let span = rv_sub(b,a)
+    let diag2 = std.f64.max(1e-3, rv_dot(span,span))
+    let diag = std.f64.sqrt(diag2)
+    let fallback = center
+    let best = std.f64.INFINITY
+    let step: u64 = if t.len() >= 540 { t.len()/540 } else { 1 }
+    let i: u64 = 0
+    while i+2 < t.len() {
+        let i0 = 3*t[i].to_u64()
+        let i1 = 3*t[i+1].to_u64()
+        let i2 = 3*t[i+2].to_u64()
+        i += 3*step
+        if i0+2 >= v.len() || i1+2 >= v.len() || i2+2 >= v.len() { continue }
+        let p = rv_at(v,i0)
+        let q = rv_at(v,i1)
+        let r = rv_at(v,i2)
+        let n = rv_cross(rv_sub(q,p),rv_sub(r,p))
+        let len = std.f64.sqrt(rv_dot(n,n))
+        if !(len >= 1e-8) { continue }
+        let m = RVec { x: (p.x+q.x+r.x)/3.0, y: (p.y+q.y+r.y)/3.0, z: (p.z+q.z+r.z)/3.0 }
+        let score = anchor_score(m,center,dir,diag2,diag)
+        if score < best {
+            fallback = m
+            best = score
+        }
+        if rv_dot(n,dir)/len <= 0.08 { continue }
+        let order = candidates.len()
+        candidates.push(Anchor { point: m, score: score, order: order })
+        // Box faces often have only two triangles. Try points closer to their
+        // corners as well, so a partial occluder can leave a usable target.
+        if t.len() <= 192 {
+            let corners: [RVec; 3] = [p,q,r]
+            for corner in corners {
+                for k in 0..2 {
+                    let w: f64 = if k == 0 { 0.2 } else { 0.65 }
+                    let wc = 1.0-w
+                    let pt = RVec { x: w*corner.x + wc*m.x, y: w*corner.y + wc*m.y, z: w*corner.z + wc*m.z }
+                    let sc = anchor_score(pt,center,dir,diag2,diag)
+                    let rank = candidates.len()
+                    candidates.push(Anchor { point: pt, score: sc, order: rank })
+                }
+            }
+        }
+    }
+    fallback
+}
+
+priv fn visible_anchor(
+    verts: [f64], tris: [u32], offsets: [u32], boxes: [RBox], target: u64, dir: RVec,
+) -> RVec {
+    let k = target*2
+    let candidates: Vec<Anchor> = []
+    let fallback = anchor_candidates(
+        verts[offsets[k].to_u64()..offsets[k+2].to_u64()],
+        tris[offsets[k+1].to_u64()..offsets[k+3].to_u64()], dir, boxes[target], mut candidates,
+    )
+    if candidates.len() == 0 { return fallback }
+    candidates.sort_by(anchor_order)
+    let last_hit = target
+    for candidate in candidates {
+        let p = candidate.point
+        let o = RVec { x: p.x+dir.x*0.05, y: p.y+dir.y*0.05, z: p.z+dir.z*0.05 }
+        let blocked = for j in 0..(boxes.len()+1) {
+            if j > 0 && j-1 == last_hit { continue }
+            let other = if j == 0 { last_hit } else { j-1 }
+            if other == target || !ray_box(o,dir,boxes[other]) { continue }
+            let off = 2*other
+            if ray_solid(o,dir,verts[offsets[off].to_u64()..offsets[off+2].to_u64()],
+                tris[offsets[off+1].to_u64()..offsets[off+3].to_u64()]) {
+                last_hit = other
+                break true
+            }
+        } else { false }
+        if !blocked { return p }
+    }
+    candidates[0].point
+}
+
+// Cumulative [vertex scalar, triangle scalar] offsets start at [0,0]. All
+// parts occlude, but only the first out.len()/3 receive a callout.
+@export("render_blueprint_anchors")
+pub fn render_blueprint_anchors(
+    verts: [f64], tris: [u32], offsets: [u32], direction: [f64], mut out: [f64],
+) -> u32 {
+    if offsets.len() < 2 || offsets.len()%2 != 0 || direction.len() < 3 || out.len()%3 != 0 { return 0u32 }
+    let n = offsets.len()/2-1
+    if out.len()/3 > n { return 0u32 }
+    let boxes: Vec<RBox> = []
+    for i in 0..n {
+        let k = i*2
+        let first = offsets[k].to_u64()
+        let end = offsets[k+2].to_u64()
+        if end < first+3 || end > verts.len() || offsets[k+1] > offsets[k+3] ||
+            offsets[k+3].to_u64() > tris.len() { return 0u32 }
+        boxes.push(rv_bounds(verts[first..end]))
+    }
+    let d = rv_at(direction,0)
+    let len = std.f64.sqrt(rv_dot(d,d))
+    let dir = if len >= 1e-9 { rv_div(d,len) } else { d }
+    for i in 0..(out.len()/3) {
+        let p = visible_anchor(verts,tris,offsets,boxes.view_of(),i,dir)
+        out[3*i] = p.x
+        out[3*i+1] = p.y
+        out[3*i+2] = p.z
+    }
+    1u32
+}

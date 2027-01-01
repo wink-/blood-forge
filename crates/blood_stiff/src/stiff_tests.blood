@@ -674,5 +674,64 @@ test "solve_frame_envelopes and sweep_frame_batch match single solve_frame exact
     assert out_sw[8] == 0.0 && out_sw[10] < out_sw[2]
 }
 
+test "mixed joint rows return NDS capacities and a governing prohibited pocket" {
+    let joints: [f64; 32] = [0.0; 32]
+    let wood: [f64; 24] = [0.0; 24]
+    for i in 0..2 {
+        let j = 16*i
+        joints[j] = 1.0
+        joints[j+1] = -300.0
+        joints[j+2] = 180.0
+        joints[j+7] = 4.83
+        joints[j+8] = 2.0
+        joints[j+9] = 1.0
+        joints[j+10] = 414.0
+        let w = 12*i
+        wood[w] = if i == 0 { 1.0 } else { 3.0 }
+        wood[w+1] = 4.83
+        wood[w+2] = 35.0
+        wood[w+3] = 0.36
+        wood[w+4] = 25.4
+        wood[w+8] = i.to_f64()
+        wood[w+9] = 15.0
+    }
+    let checks: [f64; 12] = [0.0; 12]
+    let caps: [f64; 8] = [0.0; 8]
+    let summary: [f64; 3] = [0.0; 3]
+    assert stiff_check_wood(joints,wood,mut checks,mut caps,mut summary) == 1u32
+    assert std.f64.abs(caps[0] - 2.0*2850.0*0.36*0.36*(4.83/25.4)*4.44822) < 1e-8
+    assert caps[3] == 25.4 && checks[4] == 7.0
+    assert summary[0] == 0.0 && summary[2] == 1.0 && checks[10] == 8.0
+    wood[20] = 0.0
+    wood[22] = 1.0
+    assert stiff_check_wood(joints,wood,mut checks,mut caps,mut summary) == 1u32
+    assert checks[10] == 9.0
+    wood[22] = 0.0
+    assert stiff_check_wood(joints,wood,mut checks,mut caps,mut summary) == 1u32
+    assert summary[0] > 0.0 && caps[4] == caps[0]*0.55 && caps[5] == caps[1]*0.65
+}
 
-
+test "support hull, off-base load, crank friction, hold and coil bind" {
+    let masses: [f64; 8] = [1.0,0.0,50.0,0.0, 1.0,20.0,100.0,0.0]
+    let vertices: [f64; 18] = [-30.0,0.0,-20.0, 30.0,0.0,-20.0, 30.0,0.0,20.0,
+        -30.0,0.0,20.0, 0.0,1.0,0.0, 200.0,8.0,0.0]
+    let dirs: [f64; 6] = [0.0,0.0, -1.0,0.0, 2.0,0.0]
+    let params: [f64; 7] = [0.0,100.0,2.0,0.5,-1.0,1.0,100.0]
+    let stats: [f64; 11] = [0.0; 11]
+    let hull: [f64; 8] = [0.0; 8]
+    let cases: [f64; 18] = [0.0; 18]
+    assert stiff_stability(masses,vertices,dirs,params,mut stats,mut hull,mut cases) == 1u32
+    assert stats[1] == 10.0 && stats[2] == 75.0
+    assert stats[5] == 1.0 && stats[6] == 10.0 && stats[9] == 4.0 && stats[10] == 2.0
+    assert std.f64.abs(stats[4]-1.962) < 1e-10 && std.f64.abs(stats[8]-0.981) < 1e-10
+    masses[5] = 80.0
+    params[2] = 0.0
+    assert stiff_stability(masses,vertices,dirs,params,mut stats,mut hull,mut cases) == 1u32
+    assert stats[4] == 0.0 && cases[5] == 999.0
+    let hold: [f64; 7] = [0.0,15.0,2.0,10.0,0.4,5.0,0.7]
+    assert stiff_hold(hold,mut stats) == 1u32
+    assert stats[0] == 0.0 && stats[1] == 2.0 && stats[2] == 999.0
+    let spring: [f64; 7] = [11.0,1.0,20.0,5.0,7.0,80.0,8.0]
+    assert stiff_spring(spring,mut stats) == 1u32
+    assert stats[0] == 10.0 && stats[4] == 2.0 && stats[7] == 24.0 && stats[8] == 1.0
+}

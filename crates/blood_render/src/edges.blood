@@ -1,0 +1,305 @@
+// Weld mesh seams on a 1-micron grid. A single adjacency table serves
+// crease detection, all panel silhouettes, and front-facing SVG fills.
+namespace blood_render
+
+@derive(Copy)
+priv struct WireEdge {
+    a: u64, b: u64, normal: RVec, count: u32, sharp: bool, drawn: bool,
+}
+
+@derive(Copy)
+priv struct WireFace {
+    tri: u64, cross: RVec, len: f64, edges: [u64; 3],
+}
+
+@derive(Copy)
+priv struct WireLine { a: RVec, b: RVec, length2: f64, order: u32, id: u32 }
+
+priv fn line_order(a: WireLine, b: WireLine) -> Ordering {
+    if a.length2 > b.length2 || (a.length2 == b.length2 && a.order < b.order) { return .Less }
+    if a.length2 < b.length2 || (a.length2 == b.length2 && a.order > b.order) { return .Greater }
+    .Equal
+}
+
+priv fn add_line(mut lines: Vec<WireLine>, a: RVec, b: RVec, id: u64) {
+    let delta = rv_sub(b,a)
+    let order = lines.len()
+    lines.push(WireLine { a: a, b: b, length2: rv_dot(delta,delta), order: order.to_u32(), id: id.to_u32() })
+}
+
+priv fn limit_lines(mut lines: Vec<WireLine>) {
+    if lines.len() > 600 {
+        lines.sort_by(line_order)
+        lines.truncate(600)
+    }
+}
+
+priv fn quantized(p: RVec) -> RVec {
+    RVec {
+        x: std.f64.floor(p.x*1000.0 + 0.5),
+        y: std.f64.floor(p.y*1000.0 + 0.5),
+        z: std.f64.floor(p.z*1000.0 + 0.5),
+    }
+}
+
+priv fn same_point(p: RVec, q: RVec) -> bool { p.x == q.x && p.y == q.y && p.z == q.z }
+
+priv fn grid_code(n: f64) -> u64 {
+    // Keep both signed coordinates and the subsequent prime products in range.
+    // Large coordinates sharing a bucket are disambiguated by same_point.
+    let magnitude = std.f64.min(4294967295.0, std.f64.abs(n)).to_u64()
+    if n < 0.0 { magnitude*2+1 } else { magnitude*2 }
+}
+
+priv fn welded_ids(v: [f64]) -> Vec<u64> {
+    let heads: Map<u64,u64> = Map.new()
+    let ids: Vec<u64> = []
+    let next: Vec<u64> = []
+    for i in 0..(v.len()/3) {
+        let p = quantized(rv_at(v,3*i))
+        let key = (grid_code(p.x) * 73856093u64) ^
+                  (grid_code(p.y) * 19349663u64) ^
+                  (grid_code(p.z) * 83492791u64)
+        let head = heads.lookup(key) ?? 0u64
+        let id = head
+        // Resolve hash collisions by comparing all three rounded coordinates.
+        while id != 0 && !same_point(p,quantized(rv_at(v,3*(id-1)))) { id = next[id-1] }
+        if id == 0 {
+            id = i+1
+            heads.insert(key,id)
+        }
+        next.push(head)
+        ids.push(id)
+    }
+    ids
+}
+
+priv fn wire_adjacency(
+    v: [f64], t: [u32], crease: f64, mut edges: Vec<WireEdge>, mut faces: Vec<WireFace>,
+) {
+    let ids = welded_ids(v)
+    let lookup: Map<u64,u64> = Map.new()
+    let threshold = std.f64.cos(crease * std.f64.PI/180.0)
+    for i in 0..(t.len()/3) {
+        let a = t[i*3].to_u64()
+        let b = t[i*3+1].to_u64()
+        let c = t[i*3+2].to_u64()
+        if a >= ids.len() || b >= ids.len() || c >= ids.len() { continue }
+        let base = rv_at(v,3*a)
+        let cross = rv_cross(rv_sub(rv_at(v,3*b),base),rv_sub(rv_at(v,3*c),base))
+        let len = std.f64.sqrt(rv_dot(cross,cross))
+        if !(len >= 1e-10 && std.f64.is_finite(len)) { continue }
+        let normal = rv_div(cross,len)
+        let face_edges: [u64; 3] = [0u64; 3]
+        for j in 0..3 {
+            let v0 = t[i*3+j].to_u64()
+            let v1 = t[i*3+(j+1)%3].to_u64()
+            let p = ids[v0]
+            let q = ids[v1]
+            if p == q { continue }
+            let key = if p < q { (p << 32u64) | q } else { (q << 32u64) | p }
+            let id = lookup.lookup(key) ?? 0u64
+            if id == 0 {
+                edges.push(WireEdge { a: v0, b: v1, normal: normal, count: 1u32, sharp: false, drawn: false })
+                id = edges.len()
+                lookup.insert(key,id)
+            } else {
+                let edge = edges[id-1]
+                edge.count += 1u32
+                if edge.count >= 3u32 || rv_dot(edge.normal,normal) < threshold { edge.sharp = true }
+                edges[id-1] = edge
+            }
+            face_edges[j] = id
+        }
+        faces.push(WireFace { tri: 3*i, cross: cross, len: len, edges: face_edges })
+    }
+}
+
+priv fn box_lines(v: [f64], mut lines: Vec<WireLine>) {
+    let bounds = rv_bounds(v)
+    let lo = bounds.lo
+    let hi = bounds.hi
+    if !std.f64.is_finite(lo.x) { return }
+    let pts: [RVec; 8] = [
+        lo, RVec { x: hi.x, y: lo.y, z: lo.z }, RVec { x: hi.x, y: hi.y, z: lo.z }, RVec { x: lo.x, y: hi.y, z: lo.z },
+        RVec { x: lo.x, y: lo.y, z: hi.z }, RVec { x: hi.x, y: lo.y, z: hi.z }, hi, RVec { x: lo.x, y: hi.y, z: hi.z },
+    ]
+    for j in 0..8 { add_line(mut lines,pts[j],pts[4*(j/4)+(j+1)%4],0) }
+    for j in 0..4 { add_line(mut lines,pts[j],pts[j+4],0) }
+}
+
+priv fn wire_lines(v: [f64], mut edges: Vec<WireEdge>) -> Vec<WireLine> {
+    let lines: Vec<WireLine> = []
+    for j in 0..edges.len() {
+        let e = edges[j]
+        if e.count == 1u32 || e.sharp { add_line(mut lines,rv_at(v,3*e.a),rv_at(v,3*e.b),j+1) }
+    }
+    limit_lines(mut lines)
+    for line in lines { edges[line.id.to_u64()-1].drawn = true }
+    if lines.len() == 0 {
+        box_lines(v,mut lines)
+        // Suppress silhouette edges that coincide with the fallback box.
+        for j in 0..edges.len() {
+            let a = quantized(rv_at(v,3*edges[j].a))
+            let b = quantized(rv_at(v,3*edges[j].b))
+            for line in lines {
+                let p = quantized(line.a)
+                let q = quantized(line.b)
+                if (same_point(a,p) && same_point(b,q)) || (same_point(b,p) && same_point(a,q)) {
+                    edges[j].drawn = true
+                    break
+                }
+            }
+        }
+    }
+    lines
+}
+
+priv fn silhouette(
+    v: [f64], t: [u32], edges: [WireEdge], faces: [WireFace], view: RVec,
+) -> Vec<WireLine> {
+    let len = std.f64.sqrt(rv_dot(view,view))
+    let dir = if len > 1e-10 { rv_div(view,len) } else { RVec { x: 0.0, y: 0.0, z: 1.0 } }
+    let signs = Vec.filled<u8>(edges.len(),0u8)
+    let first: Vec<u64> = []
+    // Keep the orientation and order of the first non-tangent incident face.
+    for i in 0..faces.len() {
+        let face = faces[i]
+        let dot = rv_dot(face.cross,dir)/face.len
+        if std.f64.abs(dot) <= 1e-6 { continue }
+        let sign = if dot > 0.0 { 1u8 } else { 2u8 }
+        for j in 0..3 {
+            let id = face.edges[j]
+            if id == 0 || edges[id-1].drawn { continue }
+            if signs[id-1] == 0u8 { first.push(i*3+j) }
+            signs[id-1] = signs[id-1] | sign
+        }
+    }
+    let lines: Vec<WireLine> = []
+    for k in first {
+        let face = faces[k/3]
+        let j = k%3
+        let id = face.edges[j]
+        if signs[id-1] != 3u8 { continue }
+        let a = t[face.tri+j].to_u64()
+        let b = t[face.tri+(j+1)%3].to_u64()
+        add_line(mut lines,rv_at(v,3*a),rv_at(v,3*b),id)
+    }
+    limit_lines(mut lines)
+    lines
+}
+
+@derive(Copy)
+priv struct WirePoint { x: f64, y: f64 }
+
+priv fn point_order(a: WirePoint, b: WirePoint) -> Ordering {
+    if a.x < b.x || (a.x == b.x && a.y < b.y) { return .Less }
+    if a.x > b.x || (a.x == b.x && a.y > b.y) { return .Greater }
+    .Equal
+}
+
+priv fn project_wire(p: RVec, cfg: [f64]) -> WirePoint {
+    WirePoint {
+        x: cfg[10] + rv_dot(rv_at(cfg,3),p)*cfg[9],
+        y: cfg[11] - rv_dot(rv_at(cfg,6),p)*cfg[9],
+    }
+}
+
+priv fn wire_hull(v: [f64], cfg: [f64]) -> Vec<WirePoint> {
+    let pts: Vec<WirePoint> = []
+    let step: u64 = if v.len() >= 1200 { v.len()/1200 } else { 1 }
+    let i: u64 = 0
+    while i+2 < v.len() {
+        pts.push(project_wire(rv_at(v,i),cfg))
+        i += step*3
+    }
+    if pts.len() <= 3 { return pts }
+    pts.sort_by(point_order)
+    let hull: Vec<WirePoint> = []
+    for side in 0..2 {
+        let start = hull.len()
+        for j in 0..pts.len() {
+            let p = pts[if side == 0 { j } else { pts.len()-1-j }]
+            while hull.len() >= start+2 {
+                let a = hull[hull.len()-2]
+                let b = hull[hull.len()-1]
+                if (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x) > 0.0 { break }
+                let _ = hull.pop() ?? p
+            }
+            hull.push(p)
+        }
+        let _ = hull.pop() ?? pts[0]
+    }
+    hull
+}
+
+priv fn wire_draw(lines: [WireLine], cfg: [f64], mut xy: [f64], start: u64) -> u64 {
+    let n = start
+    for line in lines {
+        let a = project_wire(line.a,cfg)
+        let b = project_wire(line.b,cfg)
+        xy[n] = a.x
+        xy[n+1] = a.y
+        xy[n+2] = b.x
+        xy[n+3] = b.y
+        n += 4
+    }
+    n
+}
+
+// One keepout, all panels. Each view is [direction.xyz, matrix row X, row Y,
+// scale, origin.xy]. Per-view counts are cumulative scalar offsets in xy after
+// lines and after fills, then polygon size (3 for triangles, 0 for no fill).
+// Each panel has at most 600 wire + 600 silhouette segments. SVG can add
+// 300 front-face triangles or a convex hull of at most 799 sampled points.
+@export("render_blueprint_edges")
+pub fn render_blueprint_edges(
+    verts: [f64], tris: [u32], views: [f64], crease: f64, fill: u32,
+    mut xy: [f64], mut counts: [u32],
+) -> u32 {
+    let panels = views.len()/12
+    if views.len()%12 != 0 || counts.len() < 3*panels { return 0u32 }
+    let edges: Vec<WireEdge> = []
+    let faces: Vec<WireFace> = []
+    wire_adjacency(verts,tris,crease,mut edges,mut faces)
+    let wire = wire_lines(verts,mut edges)
+    let n: u64 = 0
+    for i in 0..panels {
+        let cfg = views[i*12..i*12+12]
+        let view = rv_at(cfg,0)
+        let sil = silhouette(verts,tris,edges.view_of(),faces.view_of(),view)
+        if xy.len() < n + 4*(wire.len()+sil.len()) { return 0u32 }
+        n = wire_draw(wire.view_of(),cfg,mut xy,n)
+        n = wire_draw(sil.view_of(),cfg,mut xy,n)
+        counts[3*i] = n.to_u32()
+        counts[3*i+2] = 0u32
+        if fill != 0u32 && tris.len() >= 3 {
+            if tris.len()/3 <= 300 {
+                counts[3*i+2] = 3u32
+                for face in faces {
+                    if rv_dot(face.cross,view) <= 0.0 { continue }
+                    if xy.len() < n+6 { return 0u32 }
+                    for j in 0..3 {
+                        let pt = project_wire(rv_at(verts,3*tris[face.tri+j].to_u64()),cfg)
+                        xy[n] = pt.x
+                        xy[n+1] = pt.y
+                        n += 2
+                    }
+                }
+            } else {
+                let hull = wire_hull(verts,cfg)
+                if hull.len() >= 3 {
+                    if xy.len() < n+2*hull.len() { return 0u32 }
+                    counts[3*i+2] = hull.len().to_u32()
+                    for pt in hull {
+                        xy[n] = pt.x
+                        xy[n+1] = pt.y
+                        n += 2
+                    }
+                }
+            }
+        }
+        counts[3*i+1] = n.to_u32()
+    }
+    1u32
+}

@@ -28,5 +28,5 @@
 - Keep zero runtime npm dependencies and zero WASM imports. Sum the gzip-9 sizes of all three shaken WASM files. Warn above the **256 KB soft target** and require **< 500 KB** (1 KB = 1024 bytes). Use `scripts/wasm_budget.mjs` for the shared check.
 - Run sequentially (avoid CPU contention between tests and SwiftShader):
   - `npm run pack` (rebuilds `docs/index.html` and syncs `docs/llms.txt`, `docs/SKILL.md`, `docs/types.d.ts`, `docs/builders.json`)
-  - `npm test` (39 suites)
+  - `npm test` (40 suites)
   - `python3 tests/verify_webgpu.py` (real Dawn WebGPU check)

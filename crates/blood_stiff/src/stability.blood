@@ -1,0 +1,165 @@
+// Assembly stability and drive loads. Lengths in mm, forces in N, masses in kg.
+namespace blood_stiff
+
+@derive(Copy)
+priv struct Foot { x: f64, z: f64 }
+
+priv fn foot_order(a: Foot, b: Foot) -> Ordering {
+    if a.x < b.x || (a.x == b.x && a.z < b.z) { return .Less }
+    if a.x > b.x || (a.x == b.x && a.z > b.z) { return .Greater }
+    .Equal
+}
+
+priv fn foot_hull(mut points: Vec<Foot>) -> Vec<Foot> {
+    points.sort_by(foot_order)
+    let unique: Vec<Foot> = []
+    for p in points {
+        if unique.len() > 0 {
+            let last = unique[unique.len()-1]
+            if std.f64.hypot(p.x-last.x, p.z-last.z) <= 1e-6 { continue }
+        }
+        unique.push(p)
+    }
+    if unique.len() <= 2 { return unique }
+    let hull: Vec<Foot> = []
+    for pass in 0..2 {
+        let start = hull.len()
+        for k in 0..unique.len() {
+            let p = unique[if pass == 0 { k } else { unique.len()-1-k }]
+            while hull.len() >= start + 2 {
+                let a = hull[hull.len()-2]
+                let b = hull[hull.len()-1]
+                if (b.x-a.x)*(p.z-a.z) - (b.z-a.z)*(p.x-a.x) > 1e-9 { break }
+                let _ = hull.pop() ?? p
+            }
+            hull.push(p)
+        }
+        let _ = hull.pop() ?? unique[0]
+    }
+    hull
+}
+
+// masses: [kg, x, y, z] per part/load. All non-keepout vertices are in world space.
+// params: floorY, heightY, tipForce, frictionMu, slideForce (NaN=derive),
+// crankTorqueNm, crankRadius, optional support fallback [xmin,zmin,xmax,zmax].
+// summary: mass, CG xyz, minTipSF, governing index, sliding N, friction N, slideSF,
+// hull count, case count. Each case: unit direction xz, edge distance, moments, SF.
+@export("stiff_stability")
+pub fn stiff_stability(
+    masses: [f64], verts: [f64], dirs: [f64], params: [f64],
+    mut summary: [f64], mut outline: [f64], mut cases: [f64],
+) -> u32 {
+    if masses.len()%4 != 0 || verts.len()%3 != 0 || dirs.len()%2 != 0 ||
+       params.len() < 7 || summary.len() < 11 || cases.len() < dirs.len()*3 { return 0u32 }
+    let mass: f64 = 0.0
+    let cg: [f64; 3] = [0.0; 3]
+    for i in 0..(masses.len()/4) {
+        let kg = masses[i*4]
+        mass += kg
+        for j in 0..3 { cg[j] += kg * masses[i*4+1+j] }
+    }
+    summary[0] = mass
+    for j in 0..3 {
+        cg[j] = if mass > 1e-12 { cg[j] / mass } else { 0.0 }
+        summary[1+j] = cg[j]
+    }
+
+    let pts: Vec<Foot> = []
+    for i in 0..(verts.len()/3) {
+        if verts[3*i+1] <= params[0] + 2.5 {
+            pts.push(Foot { x: verts[3*i], z: verts[3*i+2] })
+        }
+    }
+    let hull = foot_hull(mut pts)
+    if hull.len() < 3 && params.len() >= 11 {
+        let rect: Vec<Foot> = [
+            Foot { x: params[7], z: params[8] }, Foot { x: params[9], z: params[8] },
+            Foot { x: params[9], z: params[10] }, Foot { x: params[7], z: params[10] },
+        ]
+        hull = foot_hull(mut rect)
+    }
+    if outline.len() < 2*hull.len() { return 0u32 }
+    for i in 0..hull.len() {
+        outline[i*2] = hull[i].x
+        outline[i*2+1] = hull[i].z
+    }
+    let overturn = params[2] * std.f64.max(1.0, params[1]-params[0])
+    let min_sf: f64 = std.f64.INFINITY
+    let governing: f64 = -1.0
+    let count: u64 = 0
+    for i in 0..(dirs.len()/2) {
+        let len = std.f64.hypot(dirs[2*i], dirs[2*i+1])
+        if len < 1e-9 || hull.len() == 0 { continue }
+        let dx = dirs[2*i] / len
+        let dz = dirs[2*i+1] / len
+        let max_dot: f64 = std.f64.NEG_INFINITY
+        for p in hull { max_dot = std.f64.max(max_dot, p.x*dx + p.z*dz) }
+        let edge = max_dot - (cg[0]*dx + cg[2]*dz)
+        let restoring = mass * 9.81 * std.f64.max(0.0, edge)
+        let sf = if edge < 0.0 { 0.0 } else if overturn > 1e-9 { restoring / overturn } else { 999.0 }
+        if sf < min_sf {
+            min_sf = sf
+            governing = count.to_f64()
+        }
+        let k = 6*count
+        cases[k] = dx
+        cases[k+1] = dz
+        cases[k+2] = edge
+        cases[k+3] = restoring
+        cases[k+4] = overturn
+        cases[k+5] = sf
+        count += 1
+    }
+    let slide = if std.f64.is_finite(params[4]) && params[4] >= 0.0 { params[4] }
+        else if std.f64.is_finite(params[5]) && params[5] > 0.0 && std.f64.is_finite(params[6]) && params[6] > 0.0 {
+            params[5] / (params[6] / 1000.0)
+        } else { params[2] }
+    let friction = params[3] * mass * 9.81
+    summary[4] = if std.f64.is_finite(min_sf) { min_sf } else { 0.0 }
+    summary[5] = governing
+    summary[6] = slide
+    summary[7] = friction
+    summary[8] = if slide > 1e-9 { friction / slide } else { 999.0 }
+    summary[9] = hull.len().to_f64()
+    summary[10] = count.to_f64()
+    1u32
+}
+
+// Load kg, pitch radius, optional explicit holding torque (Nm), spring force,
+// friction coefficient, friction radius, slick factor. Return torque pair + SF pair.
+@export("stiff_hold")
+pub fn stiff_hold(p: [f64], mut out: [f64]) -> u32 {
+    if p.len() < 7 || out.len() < 4 { return 0u32 }
+    let back = p[0] * 9.81 * (p[1] / 1000.0)
+    let hold = std.f64.max(0.0, if std.f64.is_finite(p[2]) { p[2] } else { p[3] * p[4] * (p[5] / 1000.0) })
+    let sf = if back > 1e-9 { hold / back } else { 999.0 }
+    out[0] = back
+    out[1] = hold
+    out[2] = sf
+    out[3] = sf * p[6]
+    1u32
+}
+
+// OD, wire diameter, free length, active and total coils, G (GPa), compressed
+// length (NaN when unloaded). Spring constants use the mean coil diameter.
+@export("stiff_spring")
+pub fn stiff_spring(p: [f64], mut out: [f64]) -> u32 {
+    if p.len() < 7 || out.len() < 9 || !(p[1] > 0.0 && p[0] > 2.0*p[1] && p[3] > 0.0) { return 0u32 }
+    let wire = p[1]
+    let mean = p[0] - wire
+    let c = mean / wire
+    let solid = (p[4]+1.0) * wire
+    let rate = (p[5]*1000.0 * (wire*wire*wire*wire)) / (8.0 * (mean*mean*mean) * p[3])
+    let compressed = std.f64.is_finite(p[6])
+    let deflection = if compressed { std.f64.max(0.0, p[2]-p[6]) } else { 0.0 }
+    out[0] = mean
+    out[1] = c
+    out[2] = (4.0*c-1.0) / std.f64.max(0.1, 4.0*c-4.0) + 0.615/c
+    out[3] = solid
+    out[4] = rate
+    out[5] = rate * (25.4/4.4482216152605)
+    out[6] = deflection
+    out[7] = rate * deflection
+    out[8] = if compressed && p[6] <= solid+1e-6 { 1.0 } else { 0.0 }
+    1u32
+}

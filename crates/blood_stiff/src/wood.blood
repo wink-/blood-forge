@@ -1,0 +1,115 @@
+// Wood capacity checks share the normalized force rows of check_joints.
+// Retain the governing steel check when it has higher utilization.
+namespace blood_stiff
+
+priv fn wood_arm(section: f64, spacing: f64) -> f64 {
+    if spacing > 0.0 {
+        let cap = if section > 0.0 { std.f64.max(8.0, 0.75 * section) } else { 300.0 }
+        std.f64.min(spacing, cap)
+    } else if section > 0.0 { std.f64.max(8.0, 0.60 * section) } else { 38.0 }
+}
+
+// Joint rows match stiff_check_joints, using nominal diameters. The parallel
+// wood rows hold kind (0 skip, 1 screw, 2 lag, 3 pocket, 4 bolt in wood),
+// diameter, embedment, SG, mating thickness, member min dimension, section
+// B/H, MDF, pocket angle (degrees), any non-wood, all non-wood without SG.
+// Per-row outputs: withdrawal N, lateral N, prying ratio, effective embedment.
+@export("stiff_check_wood")
+pub fn stiff_check_wood(
+    joints: [f64], wood: [f64], mut checks: [f64], mut capacities: [f64], mut summary: [f64],
+) -> u32 {
+    let n = joints.len()/16
+    if wood.len() != n*12 || capacities.len() < n*4 { return 0u32 }
+    check_joint_rows(joints, wood, mut checks, mut capacities, mut summary)
+}
+
+pub fn wood_check_row(
+    joints: [f64], wood: [f64], i: u64, axial: f64, direct_shear: f64,
+    mut checks: [f64], mut capacities: [f64],
+) -> bool {
+    let w = i*12
+    let j = i*16
+    let b = i*6
+    let kind = wood[w]
+    let lag = kind == 2.0
+    let pocket = kind == 3.0
+    let mdf_pocket = pocket && wood[w+8] > 0.0
+    if mdf_pocket || (pocket && wood[w+10] > 0.0) || (!pocket && wood[w+11] > 0.0) {
+        for k in 0..4 { capacities[i*4+k] = 0.0 }
+        checks[b] = 0.0
+        checks[b+1] = 0.0
+        checks[b+2] = 1.0
+        checks[b+3] = 0.0
+        checks[b+4] = if mdf_pocket { 8.0 } else { 9.0 }
+        checks[b+5] = 0.0
+        return true
+    }
+    let d = wood[w+1]
+    let embed = if wood[w+4] > 0.0 && wood[w+2] > wood[w+4]+0.5 { wood[w+4] } else { wood[w+2] }
+    let sg = wood[w+3]
+    let count = joints[j+8]
+    if !(count > 0.0 && d > 0.0 && embed > 0.0 && sg > 0.0) { return false }
+    capacities[i*4+3] = embed
+    let din = d / 25.4
+    let side = if wood[w+4] > 0.0 { wood[w+4] } else {
+        std.f64.max(12.7, std.f64.min(embed, if wood[w+5] > 0.0 { wood[w+5] } else { embed }))
+    }
+
+    // NDS 12.2A/B withdrawal and 12.3.1 single-shear yield limits.
+    let rate = if lag { 1800.0 * std.f64.pow(sg, 1.5) * std.f64.pow(din, 0.75) } else { 2850.0 * sg * sg * din }
+    let withdrawal = count * rate * (embed / 25.4) * 4.44822
+    let dr = d * (if lag { 0.72 } else { 0.75 })
+    let fe_psi = if din < 0.25 { 16600.0 * std.f64.pow(sg, 1.84) } else { 11200.0 * sg }
+    let fe = fe_psi * 0.00689476
+    let fyb: f64 = if lag { 310.0 } else { 690.0 }
+    let kd: f64 = if din <= 0.17 { 2.2 } else if din < 0.25 { 10.0 * din + 0.5 } else { 3.2 }
+    let mode_im = dr * embed * fe / kd
+    let mode_is = dr * side * fe / kd
+    let k3 = -1.0 + std.f64.sqrt(4.0 + 2.0 * fyb * dr * dr / std.f64.max(1e-9, fe * embed * embed))
+    let k2 = -1.0 + std.f64.sqrt(4.0 + 2.0 * fyb * dr * dr / std.f64.max(1e-9, fe * side * side))
+    let mode_iiis = k3 * dr * embed * fe / (3.0 * kd)
+    let mode_iiim = k2 * dr * side * fe / (3.0 * kd)
+    let mode_iv = (dr * dr / kd) * std.f64.sqrt(fe * fyb / 3.0)
+    let lateral = count * std.f64.min(mode_iv, std.f64.min(std.f64.min(mode_im, mode_is), std.f64.min(mode_iiis, mode_iiim)))
+    if wood[w+8] > 0.0 {
+        withdrawal *= 0.30
+        lateral *= 0.40
+    }
+    if pocket {
+        withdrawal *= 0.55
+        lateral *= 0.65
+    }
+
+    let az = wood_arm(wood[w+7], joints[j+14])
+    let ay = wood_arm(wood[w+6], joints[j+14])
+    let pry = std.f64.hypot(joints[j+6] / az, joints[j+5] / ay) / std.f64.max(1.0, count * 0.5)
+    let shear = direct_shear
+    let torque = std.f64.abs(joints[j+4])
+    if torque > 1e-6 {
+        let arm = if count >= 2.0 { count * 0.5 * std.f64.max(az, ay) } else { std.f64.max(2.0, d * 0.5) }
+        shear += torque / arm
+    }
+    let tension = axial + pry + (if pocket { shear * std.f64.sin(wood[w+9] * std.f64.PI / 180.0) } else { 0.0 })
+    let w1 = withdrawal / count
+    let z1 = lateral / count
+    let uw = if w1 > 1e-12 { tension / w1 } else { 0.0 }
+    let uz = if z1 > 1e-12 { shear / z1 } else { 0.0 }
+    let util = std.f64.hypot(uw, uz)
+    capacities[i*4] = withdrawal
+    capacities[i*4+1] = lateral
+    capacities[i*4+2] = pry / std.f64.max(1e-9, w1)
+    if util >= checks[b+2] {
+        let withdraw = if util == 0.0 { w1 <= z1 } else { uw >= uz }
+        let combined = uw > 0.1 * util && uz > 0.1 * util
+        let area = if withdraw { std.f64.PI * d * embed } else { d * embed }
+        let capacity = if area > 1e-12 { (if withdraw { w1 } else { z1 }) / area } else { 0.0 }
+        checks[b] = if combined { capacity * util } else if util == 0.0 || area <= 1e-12 { 0.0 }
+                    else { (if withdraw { tension } else { shear }) / area }
+        checks[b+1] = capacity
+        checks[b+2] = util
+        checks[b+4] = if combined { 7.0 } else if withdraw { 5.0 } else { 6.0 }
+        checks[b+5] = 0.0
+    }
+    checks[b+3] = if checks[b+2] > 1e-12 { std.f64.min(999.0, 1.0 / checks[b+2]) } else { 999.0 }
+    true
+}

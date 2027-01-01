@@ -25,13 +25,13 @@ console.log('Testing Item #5: Parametric 3D Modifiers & Slicer-Native .3MF (v0.1
 // 1. Kernel versions, imports, exports, and combined gzip9 budget
 {
   assert.ok(forge.versions.poly >= 104, `Expected poly >= v104, got ${forge.versions.poly}`);
-  assert.equal(forge.versions.stiff, 101, `Expected stiff v101, got ${forge.versions.stiff}`);
-  assert.equal(forge.versions.render, 102, `Expected render v102, got ${forge.versions.render}`);
+  assert.equal(forge.versions.stiff, 102, `Expected stiff v102, got ${forge.versions.stiff}`);
+  assert.equal(forge.versions.render, 103, `Expected render v103, got ${forge.versions.render}`);
 
   const specs = [
     ['dist/blood_poly.wasm', 27],
-    ['dist/blood_stiff.wasm', 13],
-    ['dist/blood_render.wasm', 16],
+    ['dist/blood_stiff.wasm', 17],
+    ['dist/blood_render.wasm', 19],
   ];
   let totalGz = 0;
   for (const [rel, expExports] of specs) {
@@ -42,7 +42,7 @@ console.log('Testing Item #5: Parametric 3D Modifiers & Slicer-Native .3MF (v0.1
     totalGz += gzipSync(buf, { level: 9 }).length;
   }
   const gzKb = checkWasmBudget(totalGz);
-  console.log(`  PASS  1. Kernels poly=v${forge.versions.poly}(>=27), stiff=v101(13), render=v102(16), 0 imports, ${gzKb.toFixed(1)} KB gz9`);
+  console.log(`  PASS  1. Kernels poly=v${forge.versions.poly}(>=27), stiff=v102(17), render=v103(19), 0 imports, ${gzKb.toFixed(1)} KB gz9`);
 }
 
 // 2. Chamfer exact cube volume, 32-seg cylinder rim, and all edgeFilter modes
