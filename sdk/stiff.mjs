@@ -1165,7 +1165,7 @@ export function createStiffApi(ex) {
         }
         arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
         if (jType === 0) {
-          const grade = sp.weldGrade === undefined ? null
+          const grade = (sp.weldGrade === undefined || sp.weldGrade === null) ? null
             : _stJointChoice(lbl, 'weldGrade', sp.weldGrade, Object.keys(Catalog.welds));
           const preset = grade ? Catalog.welds[grade] : null;
           const defB = mr?.sectionDims?.[0] || 50.8;

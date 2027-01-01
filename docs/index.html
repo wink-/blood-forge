@@ -10853,6 +10853,8 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
     return '—';
   };
   const limit = r.review?.goals?.maxDeflectionMm ?? r.metrics?.deflectionLimitMm;
+  const jointsObj = r.feaJoints || r.fea?.joints || null;
+  const jointSfLimit = r.review?.goals?.minJointSF ?? jointsObj?.minJointSFTarget;
   const fmtDisp = (mm, cell = false) => {
     if (!_pkIsNum(mm)) return '—';
     const n = Number(mm);
@@ -11007,6 +11009,8 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
       } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
         label = 'Max deflection';
         disp = fmtDisp(r.fea.summary.maxDisp);
+      } else if (k === 'minJointSF' && _pkIsNum(jointsObj?.summary?.minJointSF)) {
+        disp = Number(formatCompared(Number(jointsObj.summary.minJointSF), jointSfLimit));
       } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
         label = k.replace(/Mm$/, '');
         disp = fmtLen(v, 1);
@@ -11196,7 +11200,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
           row.push(fmtStress(jt.demandMpa), fmtStress(jt.capacityMpa));
           if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? fmtStress(jt.shearStressMpa) : '—');
-          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : formatCompared(jt.safetyFactor, joints.minJointSFTarget));
+          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : formatCompared(jt.safetyFactor, jointSfLimit));
           lines.push(`| ${row.join(' | ')} |`);
         }
         const notes = [];
@@ -12105,6 +12109,7 @@ function diffReports(beforeRaw, afterRaw) {
     ...(j.legMm !== undefined ? { legMm: j.legMm } : {}),
     ...(j.pattern !== undefined ? { pattern: j.pattern } : {}),
     ...(j.weldGrade !== undefined ? { weldGrade: j.weldGrade } : {}),
+    ...(j.fExx !== undefined ? { fExx: j.fExx } : {}),
     ...(j.diaMm !== undefined ? { diaMm: j.diaMm } : {}),
     ...(j.count !== undefined ? { count: j.count } : {}),
     ...(j.grade !== undefined ? { grade: j.grade } : {}),
@@ -20189,7 +20194,7 @@ function _bdBuildWorkbench(forge, raw) {
   return _bdAttachHelpers(report, normSpec);
 }
 
-function _bdTrailerWeldBom(joints) {
+function _bdTrailerWeldBom(joints, weldCatalog = null) {
   const supplies = {
     er70s6: 'ER70S-6 MIG Wire',
     er4043: 'ER4043 Aluminum MIG Wire',
@@ -20200,9 +20205,12 @@ function _bdTrailerWeldBom(joints) {
   const groups = new Map();
   for (const joint of joints) {
     if (joint.type !== 'weld') continue;
-    const item = supplies[joint.weldGrade] ?? `Weld filler (FEXX ${joint.fExx} MPa)`;
+    const catFexx = weldCatalog?.[joint.weldGrade]?.fExx;
+    const matchesCatalog = Boolean(supplies[joint.weldGrade])
+      && (catFexx === undefined || !Number.isFinite(joint.fExx) || Math.abs(joint.fExx - catFexx) <= 1e-6);
+    const item = matchesCatalog ? supplies[joint.weldGrade] : `Weld filler (FEXX ${joint.fExx} MPa)`;
     if (!groups.has(item)) groups.set(item, new Set());
-    groups.get(item).add(patterns[joint.pattern]);
+    groups.get(item).add(patterns[joint.pattern] ?? joint.pattern);
   }
   // The stock wire diameter and quantity estimate apply only to the default recipe.
   return Array.from(groups, ([item, styles]) => ({
@@ -20592,7 +20600,7 @@ function _bdBuildTrailer(forge, raw) {
     note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
   }));
   const weldBom = Array.isArray(raw.joints)
-    ? _bdTrailerWeldBom(report.feaJoints?.joints ?? [])
+    ? _bdTrailerWeldBom(report.feaJoints?.joints ?? [], Catalog.welds)
     : [{ item: 'ER70S-6 MIG Wire (.035")', qty: '2 lb', note: 'Full perimeter fillet welds' }];
   report.bom = [
     ...steelBom,
@@ -33145,7 +33153,7 @@ function createStiffApi(ex) {
         }
         arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
         if (jType === 0) {
-          const grade = sp.weldGrade === undefined ? null
+          const grade = (sp.weldGrade === undefined || sp.weldGrade === null) ? null
             : _stJointChoice(lbl, 'weldGrade', sp.weldGrade, Object.keys(Catalog.welds));
           const preset = grade ? Catalog.welds[grade] : null;
           const defB = mr?.sectionDims?.[0] || 50.8;

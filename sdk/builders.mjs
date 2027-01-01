@@ -2382,7 +2382,7 @@ function _bdBuildWorkbench(forge, raw) {
   return _bdAttachHelpers(report, normSpec);
 }
 
-function _bdTrailerWeldBom(joints) {
+function _bdTrailerWeldBom(joints, weldCatalog = null) {
   const supplies = {
     er70s6: 'ER70S-6 MIG Wire',
     er4043: 'ER4043 Aluminum MIG Wire',
@@ -2393,9 +2393,12 @@ function _bdTrailerWeldBom(joints) {
   const groups = new Map();
   for (const joint of joints) {
     if (joint.type !== 'weld') continue;
-    const item = supplies[joint.weldGrade] ?? `Weld filler (FEXX ${joint.fExx} MPa)`;
+    const catFexx = weldCatalog?.[joint.weldGrade]?.fExx;
+    const matchesCatalog = Boolean(supplies[joint.weldGrade])
+      && (catFexx === undefined || !Number.isFinite(joint.fExx) || Math.abs(joint.fExx - catFexx) <= 1e-6);
+    const item = matchesCatalog ? supplies[joint.weldGrade] : `Weld filler (FEXX ${joint.fExx} MPa)`;
     if (!groups.has(item)) groups.set(item, new Set());
-    groups.get(item).add(patterns[joint.pattern]);
+    groups.get(item).add(patterns[joint.pattern] ?? joint.pattern);
   }
   // The stock wire diameter and quantity estimate apply only to the default recipe.
   return Array.from(groups, ([item, styles]) => ({
@@ -2785,7 +2788,7 @@ function _bdBuildTrailer(forge, raw) {
     note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
   }));
   const weldBom = Array.isArray(raw.joints)
-    ? _bdTrailerWeldBom(report.feaJoints?.joints ?? [])
+    ? _bdTrailerWeldBom(report.feaJoints?.joints ?? [], Catalog.welds)
     : [{ item: 'ER70S-6 MIG Wire (.035")', qty: '2 lb', note: 'Full perimeter fillet welds' }];
   report.bom = [
     ...steelBom,

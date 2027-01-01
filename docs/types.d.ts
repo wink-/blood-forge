@@ -1468,8 +1468,8 @@ export interface JointSpec {
   end?: 'i' | 'j';
   /** Required without a solved member. Overrides its end forces when supplied. */
   forces?: [number, number, number, number, number, number];
-  /** Catalog ID (case-insensitive). Omit for custom strength via fExx. */
-  weldGrade?: WeldGradeId | string;
+  /** Catalog ID (case-insensitive). Omit or pass null for custom strength via fExx. */
+  weldGrade?: WeldGradeId | string | null;
   legMm?: LengthInput;
   fExx?: number;
   pattern?: 'all_around' | 'two_parallel' | 'single';
