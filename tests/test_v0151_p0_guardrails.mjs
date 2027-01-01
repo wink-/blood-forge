@@ -106,6 +106,87 @@ const pass = (label) => {
   pass('P0 #1: checkJoints parses imperial unit strings and rejects invalid/NaN/0');
 }
 
+{
+  const { fm, res } = makeSimpleCantilever();
+  const weld = { type: 'weld', member: 'm1', end: 'j', pattern: 'single', length: 50, weldGrade: 'e6011' };
+  const check = (change) => fm.checkJoints(res, [{ ...weld, ...change }]).joints[0];
+  assert.deepEqual(check({ type: ' WELD ', end: ' J ', pattern: ' SINGLE ', weldGrade: ' E6011 ' }), check({}));
+  assert.equal(check({ weldGrade: 'ER4043' }).capacityMpa, check({ weldGrade: 'er4043' }).capacityMpa);
+  for (const change of [
+    { type: 'welld' }, { pattern: 'singel' }, { weldGrade: 'unlisted' }, { weldGrade: '' }, { end: 'jj' },
+    { member: undefined }, { forces: null }, { forces: [] }, { forces: [0, 0, 0] },
+    { forces: Array(7).fill(0) }, { forces: Array(6) }, { forces: [0, 0, 0, 0, 0, '0'] },
+  ]) {
+    assert.throws(() => check(change), { code: 'INPUT_INVALID_PARAM' }, JSON.stringify(change));
+  }
+  const cleared = check({ weldGrade: null, fExx: 400 });
+  assert.equal(cleared.weldGrade, null);
+  assert.equal(cleared.fExx, 400);
+  assert.equal(cleared.capacityMpa, 240);
+  assert.equal(check({ member: undefined, forces: Array(6).fill(0) }).safetyFactor, 999);
+  pass('Weld checks normalize IDs and distinguish explicit zero loads from missing or malformed forces');
+}
+
+{
+  const spec = {
+    kind: 'frame', nodes: { A: [0, 0, 0], B: [800, 0, 0] }, supports: { A: 'fixed' },
+    material: 'steel_a500b', section: 'rhs_2x4x0120', members: [{ name: 'arm', ni: 'A', nj: 'B' }],
+    loads: [{ kind: 'nodal', target: 'B', dir: 'FY', mag: -200, caseName: 'Load' }],
+    combos: [{ name: 'nominal', factors: { Load: 1 } }], minJointSF: 1.5,
+    joints: [{ label: 'root', type: 'weld', member: 'arm', legMm: 3, weldGrade: 'E6011', pattern: 'single ', length: 50 }],
+  };
+  const sf = forge.design(spec).fea.joints.summary.minJointSF;
+  assert.ok(Math.abs(sf - 1.37116) < 1e-5);
+  for (const target of [1.496, 1.4999, 1.5001]) {
+    const report = forge.design({ ...spec, loads: [{ ...spec.loads[0], mag: -200 * sf / target }] });
+    const review = forge.buildReview(report, { minJointSF: 1.5 });
+    const goal = review.goalChecks.find((g) => g.name === 'minJointSF');
+    assert.equal(goal.pass, target >= 1.5);
+    assert.equal(review.readyToShip, goal.pass);
+    assert.equal(goal.actual, target);
+    assert.equal(report.metrics.minJointSF, target);
+    assert.ok(report.toShopMarkdown().split('\n').some((row) => row.includes('weld_throat') && row.endsWith(`| ${target} |`)));
+  }
+  // When spec omits minJointSF and review sets the target via goals, shop tables still match goal actual.
+  const { minJointSF: _omitGoal, ...specNoGoal } = spec;
+  const reviewOnly = forge.design({ ...specNoGoal, loads: [{ ...specNoGoal.loads[0], mag: -200 * sf / 1.496 }] });
+  reviewOnly.review = forge.buildReview(reviewOnly, { minJointSF: 1.5 });
+  const reviewMd = reviewOnly.toShopMarkdown();
+  assert.ok(reviewMd.includes('| `minJointSF` | FAIL | 1.496 | >= 1.5 |'));
+  assert.ok(reviewMd.includes('| `minJointSF` | 1.496 |'));
+  assert.ok(reviewMd.split('\n').some((row) => row.includes('weld_throat') && row.endsWith('| 1.496 |')));
+  // patchSpec can clear weldGrade with null when switching to custom fExx, and diffReports tracks fExx.
+  const patched400 = forge.design(forge.patchSpec(spec, { updateJoints: [{ label: 'root', weldGrade: null, fExx: 400 }] }));
+  const patched500 = forge.design(forge.patchSpec(spec, { updateJoints: [{ label: 'root', weldGrade: null, fExx: 500 }] }));
+  assert.equal(patched400.feaJoints.joints[0].weldGrade, null);
+  assert.equal(patched400.feaJoints.joints[0].fExx, 400);
+  assert.equal(patched400.feaJoints.joints[0].capacityMpa, 240);
+  const fExxDiff = forge.diffReports(patched400, patched500);
+  assert.ok(fExxDiff.feaConfigDelta?.jointsModified?.some((m) => m.label === 'root' && m.before.fExx === 400 && m.after.fExx === 500));
+  pass('Near-limit weld safety factors agree across solver, review, metrics and shop packet');
+}
+
+{
+  const weld = { type: 'weld', member: 'tongue_L', end: 'j', legMm: 3, length: 50, weldGrade: 'E6011', pattern: 'single' };
+  const trailer = (joints) => forge.design({ kind: 'trailer', payload: 300, joints });
+  const supplies = (report) => report.bom.filter((row) => /Wire|Electrodes|Weld filler/.test(row.item));
+  assert.equal(supplies(trailer())[0].qty, '2 lb');
+  assert.deepEqual(supplies(trailer([])), []);
+  const mixed = trailer([weld, { ...weld, member: 'tongue_R', pattern: 'two_parallel' },
+    { ...weld, member: 'cross_0', weldGrade: 'er4043', pattern: 'all_around' }]);
+  assert.deepEqual(supplies(mixed), [
+    { item: 'E6011 Stick Electrodes', qty: 'As required', note: 'Single, Two parallel fillet welds' },
+    { item: 'ER4043 Aluminum MIG Wire', qty: 'As required', note: 'Full perimeter fillet welds' },
+  ]);
+  assert.doesNotMatch(mixed.toShopMarkdown(), /ER70S-6/);
+  assert.match(supplies(trailer([{ ...weld, weldGrade: undefined, fExx: 400 }]))[0].item, /400 MPa/);
+  const overridden = supplies(trailer([{ ...weld, weldGrade: 'e6011', fExx: 600 }]));
+  assert.deepEqual(overridden, [
+    { item: 'Weld filler (FEXX 600 MPa)', qty: 'As required', note: 'Single fillet welds' },
+  ]);
+  pass('Trailer purchase list groups checked weld patterns by consumable and preserves the default recipe');
+}
+
 // 2. P0 #2: nestPolygons shapes & maxSheets/maxSticks zero-output gate
 {
   const sq = [[0, 0], [100, 0], [100, 100], [0, 100]];

@@ -10853,6 +10853,8 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
     return '—';
   };
   const limit = r.review?.goals?.maxDeflectionMm ?? r.metrics?.deflectionLimitMm;
+  const jointsObj = r.feaJoints || r.fea?.joints || null;
+  const jointSfLimit = r.review?.goals?.minJointSF ?? jointsObj?.minJointSFTarget;
   const fmtDisp = (mm, cell = false) => {
     if (!_pkIsNum(mm)) return '—';
     const n = Number(mm);
@@ -11007,6 +11009,8 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
       } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
         label = 'Max deflection';
         disp = fmtDisp(r.fea.summary.maxDisp);
+      } else if (k === 'minJointSF' && _pkIsNum(jointsObj?.summary?.minJointSF)) {
+        disp = Number(formatCompared(Number(jointsObj.summary.minJointSF), jointSfLimit));
       } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
         label = k.replace(/Mm$/, '');
         disp = fmtLen(v, 1);
@@ -11196,7 +11200,7 @@ function renderShopMarkdown(report, spec = null, opts = {}) {
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
           row.push(fmtStress(jt.demandMpa), fmtStress(jt.capacityMpa));
           if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? fmtStress(jt.shearStressMpa) : '—');
-          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : jt.safetyFactor.toFixed(2));
+          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : formatCompared(jt.safetyFactor, jointSfLimit));
           lines.push(`| ${row.join(' | ')} |`);
         }
         const notes = [];
@@ -12105,6 +12109,7 @@ function diffReports(beforeRaw, afterRaw) {
     ...(j.legMm !== undefined ? { legMm: j.legMm } : {}),
     ...(j.pattern !== undefined ? { pattern: j.pattern } : {}),
     ...(j.weldGrade !== undefined ? { weldGrade: j.weldGrade } : {}),
+    ...(j.fExx !== undefined ? { fExx: j.fExx } : {}),
     ...(j.diaMm !== undefined ? { diaMm: j.diaMm } : {}),
     ...(j.count !== undefined ? { count: j.count } : {}),
     ...(j.grade !== undefined ? { grade: j.grade } : {}),
@@ -20189,6 +20194,32 @@ function _bdBuildWorkbench(forge, raw) {
   return _bdAttachHelpers(report, normSpec);
 }
 
+function _bdTrailerWeldBom(joints, weldCatalog = null) {
+  const supplies = {
+    er70s6: 'ER70S-6 MIG Wire',
+    er4043: 'ER4043 Aluminum MIG Wire',
+    e6011: 'E6011 Stick Electrodes',
+    e7018: 'E7018 Stick Electrodes',
+  };
+  const patterns = { all_around: 'Full perimeter', two_parallel: 'Two parallel', single: 'Single' };
+  const groups = new Map();
+  for (const joint of joints) {
+    if (joint.type !== 'weld') continue;
+    const catFexx = weldCatalog?.[joint.weldGrade]?.fExx;
+    const matchesCatalog = Boolean(supplies[joint.weldGrade])
+      && (catFexx === undefined || !Number.isFinite(joint.fExx) || Math.abs(joint.fExx - catFexx) <= 1e-6);
+    const item = matchesCatalog ? supplies[joint.weldGrade] : `Weld filler (FEXX ${joint.fExx} MPa)`;
+    if (!groups.has(item)) groups.set(item, new Set());
+    groups.get(item).add(patterns[joint.pattern] ?? joint.pattern);
+  }
+  // The stock wire diameter and quantity estimate apply only to the default recipe.
+  return Array.from(groups, ([item, styles]) => ({
+    item,
+    qty: 'As required',
+    note: `${[...styles].join(', ')} fillet welds`,
+  }));
+}
+
 function _bdBuildTrailer(forge, raw) {
   const { CrossSection, Solid, FrameModel, Catalog } = forge;
   const L = _bdPosLen(raw.deckLength, 'deckLength', 2438);
@@ -20568,12 +20599,15 @@ function _bdBuildTrailer(forge, raw) {
     qty: `${cl.sticksUsed} stick(s)`,
     note: `${cl.wastePct.toFixed(1)}% waste @ ${kerf} mm kerf`,
   }));
+  const weldBom = Array.isArray(raw.joints)
+    ? _bdTrailerWeldBom(report.feaJoints?.joints ?? [], Catalog.welds)
+    : [{ item: 'ER70S-6 MIG Wire (.035")', qty: '2 lb', note: 'Full perimeter fillet welds' }];
   report.bom = [
     ...steelBom,
     { item: axleBomLabel, qty: '1 kit', note: `Axle load ${report.balance.axleLoadKg.toFixed(0)} kg (${axleGearMassKg} kg gear)` },
     ...(hasFenders ? [{ item: 'Welded Steel Trailer Fenders (3-panel + brackets)', qty: '1 pair', note: `11-ga (~${fenderMassKg.toFixed(1)} kg), 55 mm tire clearance` }] : []),
     { item: '2" Class III A-Frame Coupler + Chains', qty: '1 set', note: `Hitch ${report.balance.hitchLoadKg.toFixed(0)} kg (${report.balance.tongueWeightPct.toFixed(1)}%)` },
-    { item: 'ER70S-6 MIG Wire (.035")', qty: '2 lb', note: 'Full perimeter fillet welds' },
+    ...weldBom,
   ];
 
   const normSpec = {
@@ -23962,12 +23996,12 @@ function _opCheckConstraints(report, constraints = {}, opts = {}) {
     );
   }
   if (constraints.minJointSF !== undefined) {
-    const jsf = report?.feaJoints?.ok ? report.feaJoints.summary?.minJointSF : report?.metrics?.minJointSF;
+    const jsf = report?.feaJoints?.summary?.minJointSF ?? report?.fea?.joints?.summary?.minJointSF ?? report?.metrics?.minJointSF;
     const tgt = _opFmtTarget(constraints.minJointSF);
     add(
       'minJointSF',
       prohibitedJoints.length === 0 && jsf >= constraints.minJointSF,
-      Number.isFinite(jsf) ? Number(jsf.toFixed(2)) : null,
+      Number.isFinite(jsf) ? Number(formatCompared(jsf, constraints.minJointSF)) : null,
       `>= ${tgt}`,
       prohibitedHint || (Number.isFinite(jsf)
         ? `Upgrade fasteners/welds or reinforce governing joints to achieve joint SF >= ${tgt}.`
@@ -27771,12 +27805,13 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
                   : (jRec.type === 'wood_screw' || jRec.type === 'lag_bolt')
                     ? `Increase fastener diaMm, count, embedMm, or spacingMm on wood joint "${gj}", or upgrade to through-bolts.`
                     : `Increase bolt diaMm, count, grade, shearPlanes, or plateThickMm on joint "${gj}".`;
+            const actualSF = formatCompared(jRec.safetyFactor, minJointSF);
             addDiag('JOINT_LOW_SF', {
               severity: 'blocker',
               target: gj,
-              actual: Number(jRec.safetyFactor.toFixed(2)),
+              actual: Number(actualSF),
               expected: `>= ${minJointSF}`,
-              message: `Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${jRec.safetyFactor.toFixed(2)} below target ${minJointSF}.`,
+              message: `Joint "${gj}" (${jRec.mode || 'check'}${gcNote}) safety factor ${actualSF} below target ${minJointSF}.`,
               fix: jFix,
               meta: {
                 mode: jRec.mode,
@@ -29014,7 +29049,7 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
         }
       }
       if (feaJoints && Number.isFinite(feaJoints.summary.minJointSF)) {
-        metrics.minJointSF = Number(feaJoints.summary.minJointSF.toFixed(2));
+        metrics.minJointSF = Number(formatCompared(feaJoints.summary.minJointSF, minJointSF));
       }
       if (balance) {
         metrics.tongueWeightPct = Number(balance.tongueWeightPct.toFixed(1));
@@ -31959,6 +31994,41 @@ function createPolyApi(ex, Catalog = null) {
 
 
 
+const _stJointTypes = ['weld', 'bolt', 'pin', 'clevis', 'shear_pin', 'wood_screw', 'lag_bolt', 'pocket_screw', 'pocket_hole'];
+// Indices are the pattern codes consumed by stiff_check_joints.
+const _stWeldPatterns = ['all_around', 'two_parallel', 'single'];
+
+function _stJointChoice(label, field, value, options) {
+  const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!options.includes(key)) {
+    throw new ForgeError('INPUT_INVALID_PARAM',
+      `checkJoints "${label}": invalid ${field} ${JSON.stringify(value)}. Expected one of ${options.join(', ')}.`,
+      { target: label, validOptions: options });
+  }
+  return key;
+}
+
+function _stJointForces(spec, label, member) {
+  if (spec.forces !== undefined) {
+    const f = spec.forces;
+    if (!Array.isArray(f) || f.length !== 6) {
+      throw new ForgeError('INPUT_INVALID_PARAM',
+        `checkJoints "${label}": forces must contain six finite numbers [P, Vy, Vz, T, My, Mz].`,
+        { target: label });
+    }
+    return f;
+  }
+  const ef = member?.endForces;
+  if (!ef || ef.length !== 12) {
+    throw new ForgeError('INPUT_INVALID_PARAM',
+      `checkJoints "${label}": provide a solved member or an explicit forces array.`, { target: label });
+  }
+  // Negate the j-end forces to use the same joint convention at both ends.
+  return spec.end === 'j'
+    ? [-ef[6], -ef[7], -ef[8], -ef[9], -ef[10], -ef[11]]
+    : [ef[0], ef[1], ef[2], ef[3], ef[4], ef[5]];
+}
+
 function _stParseLen(val, label, { allowZero = false } = {}) {
   let mm;
   try {
@@ -32997,15 +33067,18 @@ function createStiffApi(ex) {
         ? solveRes.members
         : (Array.isArray(this.members) && this.members.length > 0 ? this.members : null);
       for (let i = 0; i < specs.length; i++) {
-        const sp = specs[i];
-        const lbl = sp.label || sp.name || (sp.member ? `${sp.member}_${sp.end || 'i'}` : `joint_${i + 1}`);
+        const input = specs[i];
+        if (!input || typeof input !== 'object' || Array.isArray(input)) {
+          throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints: expected a joint object at index ${i}.`);
+        }
+        const name = input.label || input.name || input.member || `joint_${i + 1}`;
+        const end = input.end === undefined ? 'i' : _stJointChoice(name, 'end', input.end, ['i', 'j']);
+        const sp = { ...input, end };
+        const lbl = sp.label || sp.name || (sp.member ? `${sp.member}_${end}` : name);
         if (sp.member !== undefined && sp.member !== null && sp.member !== '') {
           if (availMembers && !availMembers.some((m) => m.name === sp.member)) {
             const namesList = availMembers.map((m) => m.name);
             throw new ForgeError('INPUT_UNKNOWN_MEMBER', `checkJoints "${lbl}": unknown member "${sp.member}". Available members: ${namesList.slice(0, 24).join(', ')}${namesList.length > 24 ? ', ...' : ''}.`, { target: lbl, validOptions: namesList.slice(0, 24) });
-          }
-          if (!Array.isArray(sp.forces) && !solveRes?.ok) {
-            throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}": member "${sp.member}" specified without forces[] and without a solved FrameModel result.`, { target: lbl });
           }
         }
         if (sp.connectedMember !== undefined && sp.connectedMember !== null && sp.connectedMember !== '' && availMembers) {
@@ -33025,7 +33098,7 @@ function createStiffApi(ex) {
         }
         const preTypeWarnings = [];
         const preTypeDiagnostics = [];
-        let rawType = (sp.type !== undefined && sp.type !== null && sp.type !== '') ? String(sp.type).toLowerCase() : '';
+        let rawType = sp.type === undefined ? '' : _stJointChoice(lbl, 'type', sp.type, _stJointTypes);
         if (fastenerId && fastenerId.startsWith('pocket_screw')) {
           if (rawType && rawType !== 'pocket_screw' && rawType !== 'pocket_hole') {
             const msg = `Joint "${lbl}" specified type "${sp.type}" with pocket-hole fastener "${fastenerId}" — enforcing "pocket_screw" (0.55×/0.65× pocket derate and MDF/non-wood rules apply).`;
@@ -33061,19 +33134,8 @@ function createStiffApi(ex) {
         const isWood = isWoodType || Boolean(sp.woodCheck) || sp.embedMm !== undefined;
         const jType = (rawType === 'bolt' || isPin || isWood) ? 1 : 0;
         const axialInShear = jType === 1 && (isPin || Boolean(sp.axialInShear || sp.clevis));
-        let f6 = sp.forces;
-        if (!Array.isArray(f6) && solveRes?.ok && sp.member) {
-          const mr = solveRes.members.find((m) => m.name === sp.member);
-          if (mr) {
-            const ef = mr.endForces;
-            const atJ = String(sp.end || 'i').toLowerCase() === 'j';
-            // Member end forces at i: [f0..f5]; at j: negate sign so forces act on the joint consistently.
-            f6 = atJ
-              ? [-ef[6], -ef[7], -ef[8], -ef[9], -ef[10], -ef[11]]
-              : [ef[0], ef[1], ef[2], ef[3], ef[4], ef[5]];
-          }
-        }
-        const [P = 0, Vy = 0, Vz = 0, T = 0, My = 0, Mz = 0] = f6 || [0, 0, 0, 0, 0, 0];
+        const mr = sp.member && solveRes?.ok ? solveRes.members?.find((m) => m.name === sp.member) : null;
+        const [P, Vy, Vz, T, My, Mz] = _stJointForces(sp, lbl, mr);
         if (!Number.isFinite(P) || !Number.isFinite(Vy) || !Number.isFinite(Vz) || !Number.isFinite(T) || !Number.isFinite(My) || !Number.isFinite(Mz)) {
           throw new ForgeError('INPUT_INVALID_PARAM', `checkJoints "${lbl}" has non-finite force components.`, { target: lbl });
         }
@@ -33091,8 +33153,9 @@ function createStiffApi(ex) {
         }
         arr[b + 4] = T; arr[b + 5] = My; arr[b + 6] = Mz;
         if (jType === 0) {
-          const preset = typeof sp.weldGrade === 'string' ? Catalog.welds[sp.weldGrade] : null;
-          const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
+          const grade = (sp.weldGrade === undefined || sp.weldGrade === null) ? null
+            : _stJointChoice(lbl, 'weldGrade', sp.weldGrade, Object.keys(Catalog.welds));
+          const preset = grade ? Catalog.welds[grade] : null;
           const defB = mr?.sectionDims?.[0] || 50.8;
           const defH = mr?.sectionDims?.[1] || 50.8;
           const memberWallMm = mr?.sectionDims?.[2] > 0 ? mr.sectionDims[2] : 0;
@@ -33113,7 +33176,7 @@ function createStiffApi(ex) {
               }
             }
           } else if (mr && Array.isArray(solveRes?.members)) {
-            const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+            const jointNode = end === 'j' ? mr.nj : mr.ni;
             const mrDir = memberDir(mr);
             const mrMaxDim = Math.max(mr.sectionDims?.[0] || 0, mr.sectionDims?.[1] || 0);
             const isThroughMember = mrDir !== null && solveRes.members.some((other) => {
@@ -33140,8 +33203,7 @@ function createStiffApi(ex) {
               }
             }
           }
-          const patStr = String(sp.pattern || 'all_around').toLowerCase();
-          const pat = patStr === 'two_parallel' ? 1 : (patStr === 'single' ? 2 : 0);
+          const patStr = sp.pattern === undefined ? 'all_around' : _stJointChoice(lbl, 'pattern', sp.pattern, _stWeldPatterns);
           const legMm = _stParseLen(sp.legMm ?? preset?.defaultLegMm ?? 4.8, `checkJoints "${lbl}" legMm`, { allowZero: false });
           const fExx = Number(sp.fExx ?? preset?.fExx ?? 482.6);
           if (!Number.isFinite(fExx) || fExx <= 0) {
@@ -33154,18 +33216,18 @@ function createStiffApi(ex) {
           arr[b + 8] = fExx;
           arr[b + 9] = bMm;
           arr[b + 10] = hMm;
-          arr[b + 11] = pat;
+          arr[b + 11] = _stWeldPatterns.indexOf(patStr);
           arr[b + 12] = lenMm;
           jMeta.push({
             legMm: Number(legMm.toFixed(2)),
             pattern: patStr,
-            weldGrade: sp.weldGrade || null,
+            weldGrade: grade,
+            fExx,
             memberWallMm,
             minConnectedWallMm,
           });
         } else {
           const preset = typeof sp.grade === 'string' ? Catalog.bolts[sp.grade] : null;
-          const mr = sp.member && solveRes?.members ? solveRes.members.find((m) => m.name === sp.member) : null;
           const modelMem = sp.member && Array.isArray(this.members) ? this.members.find((m) => m.name === sp.member) : null;
           const modelSec = modelMem && Array.isArray(this.sections) ? this.sections[modelMem.secIdx] : null;
           const memberDims = mr?.sectionDims || (modelSec ? [modelSec.b, modelSec.h, modelSec.t || 0] : null);
@@ -33180,7 +33242,7 @@ function createStiffApi(ex) {
               if (dMin > 0 && (connectedMinDim === 0 || dMin < connectedMinDim)) connectedMinDim = dMin;
             }
           } else if (solveRes?.ok && mr && Array.isArray(solveRes.members)) {
-            const jointNode = String(sp.end || 'i').toLowerCase() === 'j' ? mr.nj : mr.ni;
+            const jointNode = end === 'j' ? mr.nj : mr.ni;
             for (const cm of solveRes.members) {
               if (cm.name === mr.name || (cm.ni !== jointNode && cm.nj !== jointNode) || !cm.sectionDims) continue;
               const dMin = Math.min(cm.sectionDims[0] || 0, cm.sectionDims[1] || 0);
@@ -33350,6 +33412,7 @@ function createStiffApi(ex) {
               legMm: jMeta[i].legMm,
               pattern: jMeta[i].pattern,
               weldGrade: jMeta[i].weldGrade,
+              fExx: jMeta[i].fExx,
               ...(mcw > 0 ? { memberWallMm: Number(mw.toFixed(2)) } : {}),
               ...(mcw > 0 && Math.abs(mcw - mw) > 0.01 ? { minConnectedWallMm: Number(mcw.toFixed(2)) } : {}),
               ...(wallWarning ? { wallWarning } : {}),

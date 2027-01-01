@@ -312,6 +312,7 @@ export function diffReports(beforeRaw, afterRaw) {
     ...(j.legMm !== undefined ? { legMm: j.legMm } : {}),
     ...(j.pattern !== undefined ? { pattern: j.pattern } : {}),
     ...(j.weldGrade !== undefined ? { weldGrade: j.weldGrade } : {}),
+    ...(j.fExx !== undefined ? { fExx: j.fExx } : {}),
     ...(j.diaMm !== undefined ? { diaMm: j.diaMm } : {}),
     ...(j.count !== undefined ? { count: j.count } : {}),
     ...(j.grade !== undefined ? { grade: j.grade } : {}),

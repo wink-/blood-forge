@@ -115,6 +115,8 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
     return '—';
   };
   const limit = r.review?.goals?.maxDeflectionMm ?? r.metrics?.deflectionLimitMm;
+  const jointsObj = r.feaJoints || r.fea?.joints || null;
+  const jointSfLimit = r.review?.goals?.minJointSF ?? jointsObj?.minJointSFTarget;
   const fmtDisp = (mm, cell = false) => {
     if (!_pkIsNum(mm)) return '—';
     const n = Number(mm);
@@ -269,6 +271,8 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
       } else if (k === 'maxDeflectionMm' && _pkIsNum(r.fea?.summary?.maxDisp)) {
         label = 'Max deflection';
         disp = fmtDisp(r.fea.summary.maxDisp);
+      } else if (k === 'minJointSF' && _pkIsNum(jointsObj?.summary?.minJointSF)) {
+        disp = Number(formatCompared(Number(jointsObj.summary.minJointSF), jointSfLimit));
       } else if ((unitMode === 'in_frac' || unitMode === 'both') && _PK_LENGTH_METRIC_KEYS.has(k) && _pkIsNum(v)) {
         label = k.replace(/Mm$/, '');
         disp = fmtLen(v, 1);
@@ -458,7 +462,7 @@ export function renderShopMarkdown(report, spec = null, opts = {}) {
           if (hasComboCol) row.push(`\`${_pkEsc(jt.governingCombo || '—')}\``);
           row.push(fmtStress(jt.demandMpa), fmtStress(jt.capacityMpa));
           if (hasShearCol) row.push(_pkIsNum(jt.shearStressMpa) ? fmtStress(jt.shearStressMpa) : '—');
-          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : jt.safetyFactor.toFixed(2));
+          row.push(jt.prohibited ? 'PROHIBITED' : `${(jt.utilization * 100).toFixed(1)}%`, jt.prohibited ? '0.00' : formatCompared(jt.safetyFactor, jointSfLimit));
           lines.push(`| ${row.join(' | ')} |`);
         }
         const notes = [];

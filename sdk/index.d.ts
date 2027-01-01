@@ -1466,8 +1466,10 @@ export interface JointSpec {
   stockThickMm?: LengthInput;
   member?: string;
   end?: 'i' | 'j';
+  /** Required without a solved member. Overrides its end forces when supplied. */
   forces?: [number, number, number, number, number, number];
-  weldGrade?: WeldGradeId | string;
+  /** Catalog ID (case-insensitive). Omit or pass null for custom strength via fExx. */
+  weldGrade?: WeldGradeId | string | null;
   legMm?: LengthInput;
   fExx?: number;
   pattern?: 'all_around' | 'two_parallel' | 'single';
@@ -1512,6 +1514,8 @@ export interface JointCheckItem {
   legMm?: number;
   pattern?: string;
   weldGrade?: string | null;
+  /** Filler strength used for the weld check, in MPa. */
+  fExx?: number;
   memberWallMm?: number;
   minConnectedWallMm?: number;
   wallWarning?: string;
