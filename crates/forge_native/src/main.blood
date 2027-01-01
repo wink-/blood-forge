@@ -163,6 +163,7 @@ priv fn run_wood() needs { std.sys.Env, std.sys.Stdio, std.sys.Process } fails {
     }
     let review = forge_wood.review(boards)
     let ok = review.ok
+    let input_ok = review.input_ok
     let clearances: Vec<NamedClearance> = []
     for c in input.clearances {
         let minimum_mm = to_mm(c.minimum, u)
@@ -171,12 +172,13 @@ priv fn run_wood() needs { std.sys.Env, std.sys.Stdio, std.sys.Process } fails {
             return
         }
         let result = forge_wood.clear_width(boards, c.first, c.second, c.axis, minimum_mm)
+        if !result.valid { input_ok = false }
         if !result.ok { ok = false }
         clearances.push(NamedClearance { first: c.first.clone(), second: c.second.clone(), axis: c.axis, minimum_mm, result: move result })
     }
     let r = WoodOutput {
         ok,
-        input_ok: review.input_ok,
+        input_ok,
         fabrication_ready: false,
         bounds_min_mm: list3(review.bounds_min_mm),
         bounds_size_mm: list3(review.bounds_size_mm),

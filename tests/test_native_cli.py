@@ -91,4 +91,6 @@ assert not wood([base,dict(base)],expect=1)['input_ok']
 assert invoke(['wood-check'], {'units':'mm','boards':[base]*101}, expect=2)['code']=='input_too_large'
 assert not wood([board('zero',[0,0,0],[0,10,10])],expect=1)['input_ok']
 assert invoke(['wood-check'],raw=' '*1048577,expect=2)['code']=='input_too_large'
+bad_clr = wood(shelf, 'in', [{'first': 'left', 'second': 'missing', 'axis': 0, 'minimum': 1}], expect=1)
+assert bad_clr['input_ok'] is False and bad_clr['clearances'][0]['result']['valid'] is False
 print('native CLI: units, 2-unit shelf parity, 8-board Workshop oracle, contacts, clearances and malformed input passed')
