@@ -1,0 +1,7 @@
+Package {
+    name: "forge_wood"
+    src: "src"
+    deps: []
+    caps: []
+    test_caps: []
+}

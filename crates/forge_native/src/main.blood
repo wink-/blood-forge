@@ -1,0 +1,210 @@
+// First native CLI slice. No browser, Node, WASM runtime or evaluation of input code.
+namespace forge_native
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BoardInput {
+    id: str,
+    at: Vec<f64>,
+    size: Vec<f64>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ClearanceInput {
+    first: str,
+    second: str,
+    axis: u64,
+    minimum: f64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WoodInput {
+    units: str,
+    boards: Vec<BoardInput>,
+    clearances: Vec<ClearanceInput> = [],
+}
+
+@derive(std.Json)
+priv struct ErrorOutput {
+    ok: bool,
+    code: str,
+    message: str,
+    fabrication_ready: bool,
+}
+
+@derive(std.Json)
+priv struct UnitOutput {
+    ok: bool,
+    mm: f64,
+    inches_64: str,
+}
+
+@derive(std.Json)
+priv struct NamedClearance {
+    first: str,
+    second: str,
+    axis: u64,
+    minimum_mm: f64,
+    result: forge_wood.Clearance,
+}
+
+@derive(std.Json)
+priv struct WoodOutput {
+    ok: bool,
+    fabrication_ready: bool,
+    input_ok: bool,
+    nearest_gap: Option<forge_wood.Gap>,
+    bounds_min_mm: Vec<f64>,
+    bounds_size_mm: Vec<f64>,
+    contacts: Vec<forge_wood.Pair>,
+    overlaps: Vec<forge_wood.Pair>,
+    groups: Vec<Vec<str>>,
+    diagnostics: Vec<forge_wood.Diagnostic>,
+    clearances: Vec<NamedClearance>,
+    unverified: Vec<str>,
+}
+
+priv fn emit_error(code: str, message: str) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let line = std.json.encode(ErrorOutput { ok: false, code: code.clone(), message: message.clone(), fabrication_ready: false })
+    std.sys.Stdio.write_out(line)?
+    std.sys.Stdio.write_out("\n")?
+    std.sys.Process.exit(2u8)
+}
+
+priv fn unit(name: str) -> Option<forge_units.LengthUnit> {
+    if name == "in" { return .Some(forge_units.LengthUnit.Inches) }
+    if name == "mm" { return .Some(forge_units.LengthUnit.Millimeters) }
+    .None
+}
+
+priv fn to_mm(n: f64, u: forge_units.LengthUnit) -> f64 {
+    match u {
+        .Inches => forge_units.inches_to_mm(n),
+        .Millimeters => n,
+    }
+}
+
+priv fn run_units() needs { std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(text) = std.sys.Env.arg(1) else {
+        emit_error("usage", "units requires a length and optional default unit (mm or in)")?
+        return
+    }
+    let name = match std.sys.Env.arg(2) {
+        .Some(s) => s,
+        .None => "mm",
+    }
+    if std.sys.Env.arg(3) is .Some {
+        emit_error("usage", "units accepts only length and default unit")?
+        return
+    }
+    let .Some(u) = unit(name) else {
+        emit_error("invalid_unit", "default unit must be mm or in")?
+        return
+    }
+    let .Some(mm) = forge_units.parse_length(text, u) else {
+        emit_error("invalid_length", "expected a finite decimal or imperial fraction")?
+        return
+    }
+    let .Some(label) = forge_units.format_inches_64(mm) else {
+        emit_error("invalid_length", "length exceeds the display range")?
+        return
+    }
+    let line = std.json.encode(UnitOutput { ok: true, mm, inches_64: move label })
+    std.sys.Stdio.write_out(line)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+priv fn list3(x: [f64; 3]) -> Vec<f64> {
+    [x[0], x[1], x[2]]
+}
+
+priv fn run_wood() needs { std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if std.sys.Env.arg(1) is .Some {
+        emit_error("usage", "wood-check reads one JSON document on stdin")?
+        return
+    }
+    let bytes = std.bytes.Bytes.new()
+    let cap: u64 = 1048576
+    while bytes.len() <= cap {
+        let n = std.sys.Stdio.read_in_max(mut bytes, cap + 1 - bytes.len())?
+        if n == 0 { break }
+    }
+    if bytes.len() > cap {
+        emit_error("input_too_large", "wood-check input exceeds 1 MiB")?
+        return
+    }
+    let input = std.json.decode_bytes<WoodInput>(bytes.view_of()) catch {
+        std.json.Bad => {
+            emit_error("invalid_json", "expected units, boards and optional clearances; unknown fields are rejected")?
+            return
+        }
+    }
+    let .Some(u) = unit(input.units) else {
+        emit_error("invalid_unit", "wood units must be mm or in")?
+        return
+    }
+    if input.boards.len() > 100 || input.clearances.len() > 128 {
+        emit_error("input_too_large", "wood-check supports up to 100 boards and 128 clearances")?
+        return
+    }
+    let boards: Vec<forge_wood.Board> = []
+    for b in input.boards {
+        if b.at.len() != 3 || b.size.len() != 3 || b.id.len() > 128 {
+            emit_error("invalid_board", "board requires a bounded id and three numeric at and size coordinates")?
+            return
+        }
+        boards.push(forge_wood.Board {
+            id: b.id.clone(),
+            at_mm: [to_mm(b.at[0], u), to_mm(b.at[1], u), to_mm(b.at[2], u)],
+            size_mm: [to_mm(b.size[0], u), to_mm(b.size[1], u), to_mm(b.size[2], u)],
+        })
+    }
+    let review = forge_wood.review(boards)
+    let ok = review.ok
+    let input_ok = review.input_ok
+    let clearances: Vec<NamedClearance> = []
+    for c in input.clearances {
+        let minimum_mm = to_mm(c.minimum, u)
+        if !std.f64.is_finite(minimum_mm) {
+            emit_error("invalid_clearance", "clearance minimum is not representable in mm")?
+            return
+        }
+        let result = forge_wood.clear_width(boards, c.first, c.second, c.axis, minimum_mm)
+        if !result.valid { input_ok = false }
+        if !result.ok { ok = false }
+        clearances.push(NamedClearance { first: c.first.clone(), second: c.second.clone(), axis: c.axis, minimum_mm, result: move result })
+    }
+    let r = WoodOutput {
+        ok,
+        input_ok,
+        fabrication_ready: false,
+        bounds_min_mm: list3(review.bounds_min_mm),
+        bounds_size_mm: list3(review.bounds_size_mm),
+        contacts: move review.contacts,
+        overlaps: move review.overlaps,
+        groups: move review.groups,
+        diagnostics: move review.diagnostics,
+        nearest_gap: move review.nearest_gap,
+        clearances: move clearances,
+        unverified: ["joinery", "hardware", "load_capacity", "manufacturing", "physical_fit", "insertion_paths"],
+    }
+    let line = std.json.encode(r)
+    std.sys.Stdio.write_out(line)?
+    std.sys.Stdio.write_out("\n")?
+    if !ok { std.sys.Process.exit(1u8) }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(command) = std.sys.Env.arg(0) else {
+        emit_error("usage", "blood-forge-native units <length> [mm|in] or wood-check < input.json")?
+        return
+    }
+    match command {
+        "units" => run_units()?,
+        "wood-check" => run_wood()?,
+        "--help" | "help" => std.sys.Stdio.write_out("blood-forge-native units <length> [mm|in]\nblood-forge-native wood-check < input.json\n")?,
+        _ => emit_error("unknown_command", "expected units or wood-check")?,
+    }
+}

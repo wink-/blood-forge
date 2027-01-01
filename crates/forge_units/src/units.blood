@@ -1,0 +1,178 @@
+// Native, capability-free shop lengths. All numeric results are millimeters.
+// Fraction rounding is a display operation only; no physical length is snapped.
+namespace forge_units
+
+@derive(Copy, Eq) pub enum LengthUnit { Millimeters, Inches }
+
+pub fn inches_to_mm(inches: f64) -> f64 { inches * 25.4 }
+pub fn mm_to_inches(mm: f64) -> f64 { mm / 25.4 }
+
+priv fn digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn skip_space(d: [u8], i: u64) -> u64 {
+    let j = i
+    while j < d.len && space(d[j]) { j += 1 }
+    j
+}
+
+priv fn skip_digits(d: [u8], i: u64) -> u64 {
+    let j = i
+    while j < d.len && digit(d[j]) { j += 1 }
+    j
+}
+
+priv fn decimal(d: [u8]) -> Option<f64> {
+    let n = std.num.parse_f64_bytes(d) catch { std.Malformed => return .None }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+// Match a nonnegative decimal, simple fraction or mixed fraction. Signs are
+// handled outside this function so -0 1/2 and -0ft 6in keep their sign.
+priv fn magnitude(d: [u8]) -> Option<f64> {
+    let d = std.bytes.trim_ascii(d)
+    let whole_end = skip_digits(d, 0)
+    let end = whole_end
+    let is_decimal = false
+    if end < d.len && d[end] == 46u8 {
+        is_decimal = true
+        end = skip_digits(d, end + 1)
+        if end == whole_end + 1 { return .None }
+    } else if end == 0 { return .None }
+    let .Some(whole) = decimal(d[0..end]) else { return .None }
+    let next = skip_space(d, end)
+    if next == d.len { return .Some(whole) }
+    if is_decimal { return .None }
+    let numerator = whole
+    let base = 0.0
+    let slash = next
+    if d[next] != 47u8 {
+        // A mixed fraction requires a separator, either whitespace or a hyphen.
+        let i = next
+        if d[i] == 45u8 { i = skip_space(d, i+1) }
+        else if i == end { return .None }
+        let num_end = skip_digits(d, i)
+        if num_end == i { return .None }
+        let .Some(n) = decimal(d[i..num_end]) else { return .None }
+        numerator = n
+        base = whole
+        slash = skip_space(d, num_end)
+    }
+    if slash == d.len || d[slash] != 47u8 { return .None }
+    let den_start = skip_space(d, slash + 1)
+    let den_end = skip_digits(d, den_start)
+    if den_start == den_end || skip_space(d, den_end) != d.len { return .None }
+    let .Some(den) = decimal(d[den_start..den_end]) else { return .None }
+    if den == 0.0 { return .None }
+    let sum = base + numerator / den
+    if std.f64.is_finite(sum) { .Some(sum) } else { .None }
+}
+
+priv fn normalize(s: str) -> str {
+    let result = std.text.ascii_lower_str(std.text.trim(s))
+    result = result.replace("″", "\"").replace("”", "\"").replace("′", "'").replace("’", "'").replace("–", "-").replace("—", "-")
+    result = result.replace("¼", " 1/4").replace("½", " 1/2").replace("¾", " 3/4")
+    result = result.replace("⅛", " 1/8").replace("⅜", " 3/8").replace("⅝", " 5/8").replace("⅞", " 7/8")
+    result = result.replace("⅓", " 1/3").replace("⅔", " 2/3").replace("⅕", " 1/5").replace("⅖", " 2/5")
+    result = result.replace("⅗", " 3/5").replace("⅘", " 4/5").replace("⅙", " 1/6").replace("⅚", " 5/6")
+    result
+}
+
+priv fn number_end(d: [u8]) -> u64 {
+    let i = 0
+    while i < d.len && (digit(d[i]) || space(d[i]) || d[i] == 46u8 || d[i] == 47u8 || d[i] == 45u8) { i += 1 }
+    i
+}
+
+priv fn unit_end(d: [u8], start: u64) -> u64 {
+    if start < d.len && (d[start] == 34u8 || d[start] == 39u8) { return start + 1 }
+    let i = start
+    while i < d.len && d[i] >= 97u8 && d[i] <= 122u8 { i += 1 }
+    i
+}
+
+priv fn scale(unit: str, default_unit: LengthUnit) -> Option<f64> {
+    match unit {
+        "" => match default_unit { .Millimeters => .Some(1.0), .Inches => .Some(25.4) },
+        "mm" => .Some(1.0),
+        "cm" => .Some(10.0),
+        "m" => .Some(1000.0),
+        "in" | "inch" | "inches" | "\"" => .Some(25.4),
+        "ft" | "foot" | "feet" | "'" => .Some(304.8),
+        _ => .None,
+    }
+}
+
+// Explicit units override the caller's default. Reject malformed inputs and
+// non-finite values rather than treating them as zero. Signed lengths mirror
+// SDK semantics; consumers validating stock dimensions must require > 0.
+pub fn parse_length(text: str, default_unit: LengthUnit) -> Option<f64> {
+    let normalized = normalize(text)
+    let bytes = std.bytes.of_str(normalized)
+    let d = std.bytes.trim_ascii(bytes.view_of())
+    if d.len == 0 { return .None }
+    let sign: f64 = 1.0
+    let start: u64 = 0
+    if d[0] == 45u8 || d[0] == 43u8 {
+        if d[0] == 45u8 { sign = -1.0 }
+        start = 1
+    }
+    let body = d[start..d.len]
+    let num_end = number_end(body)
+    let .Some(first) = magnitude(body[0..num_end]) else { return .None }
+    let u_end = unit_end(body, num_end)
+    let unit = std.text.from_utf8_slice(body[num_end..u_end]) catch { std.Malformed => return .None }
+    let .Some(unit_mm) = scale(unit, default_unit) else { return .None }
+    let rest = skip_space(body, u_end)
+    let mm = first * unit_mm
+    if rest < body.len {
+        if unit_mm != 304.8 { return .None }
+        let second_start = rest
+        if body[second_start] == 45u8 { second_start = skip_space(body, rest + 1) }
+        let tail = body[second_start..body.len]
+        let end = number_end(tail)
+        let .Some(inches) = magnitude(tail[0..end]) else { return .None }
+        let inch_unit = std.text.from_utf8_slice(std.bytes.trim_ascii(tail[end..tail.len])) catch { std.Malformed => return .None }
+        if inch_unit != "" && inch_unit != "in" && inch_unit != "inch" && inch_unit != "inches" && inch_unit != "\"" { return .None }
+        mm += inches_to_mm(inches)
+    }
+    if std.f64.is_finite(mm) { .Some(sign * mm) } else { .None }
+}
+
+priv fn gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+// Nearest 1/64 inch, reduced exactly; e.g. 23/32", 10-17/64".
+// Option.None signals a non-finite value or an unrepresentable display.
+pub fn format_inches_64(mm: f64) -> Option<str> {
+    if !std.f64.is_finite(mm) { return .None }
+    let ticks = std.f64.round(mm_to_inches(std.f64.abs(mm)) * 64.0)
+    // 2^53 keeps integer tick values exactly representable as f64.
+    if ticks > 9007199254740991.0 { return .None }
+    let count = ticks.to_u64()
+    if count == 0 { return .Some("0\"") }
+    let result = ""
+    if mm < 0.0 { result.push("-") }
+    let whole = count / 64u64
+    let remainder = count % 64u64
+    if whole != 0 { result.push_u64(whole) }
+    if remainder != 0 {
+        let factor = gcd(remainder, 64)
+        if whole != 0 { result.push("-") }
+        result.push_u64(remainder / factor)
+        result.push("/")
+        result.push_u64(64u64 / factor)
+    }
+    result.push("\"")
+    .Some(result)
+}

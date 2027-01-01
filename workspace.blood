@@ -3,6 +3,9 @@ Workspace {
         "crates/blood_poly",
         "crates/blood_stiff",
         "crates/blood_render",
+        "crates/forge_units",
+        "crates/forge_wood",
+        "crates/forge_native",
     ]
     toolchain: "0.0.30"
 }
