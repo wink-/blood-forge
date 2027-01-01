@@ -4,4 +4,5 @@ Workspace {
         "crates/blood_stiff",
         "crates/blood_render",
     ]
+    toolchain: "0.0.30"
 }

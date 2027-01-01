@@ -12,6 +12,7 @@ cd "$ROOT"
 mkdir -p dist/raw dist/attest
 
 echo "=== 1. Blood workspace check & test ==="
+blood --version
 blood check
 blood test
 
