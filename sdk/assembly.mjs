@@ -9,7 +9,7 @@ import { renderCutListSVG } from './cut_list.mjs';
 import { exportDXF, exportCutSVG } from './export_dxf.mjs';
 import { packForPrintBed } from './print_bed.mjs';
 import { renderShopMarkdown } from './packet.mjs';
-import { parseLengthMm, parseAngleDeg, formatCompared } from './units.mjs';
+import { parseLengthMm, parseAngleDeg, parseMassKg, formatCompared } from './units.mjs';
 import { Frame3D, Port, mat4Mul, mat4Invert, mat4TransformPoint, mat4TransformDir } from './frame3d.mjs';
 import { defaultComponentRegistry, computeHardwareBomRollup, normalizeSourcing } from './component.mjs';
 import { ForgeError, createDiagnostic, pushDiagnostic } from './diagnostics.mjs';
@@ -1454,11 +1454,19 @@ export function createAssembly(forge, title = 'Assembly', opts = {}) {
               printableVolMm3 += rep.volumeMm3;
               printableMassG += partMassKg * 1000;
             }
-            if (partMassKg > 0 && Array.isArray(rep.centerOfMass)) {
-              cgMassKg += partMassKg;
-              cgSumMx += partMassKg * rep.centerOfMass[0];
-              cgSumMy += partMassKg * rep.centerOfMass[1];
-              cgSumMz += partMassKg * rep.centerOfMass[2];
+            // A measured or sliced mass replaces the solid-volume estimate for stability only.
+            let cgPartMass = partMassKg;
+            if (stabSpec?.partMassKg && Object.hasOwn(stabSpec.partMassKg, s.name)) {
+              cgPartMass = parseMassKg(stabSpec.partMassKg[s.name], NaN);
+              if (!Number.isFinite(cgPartMass) || cgPartMass < 0) {
+                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`);
+              }
+            }
+            if (cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
+              cgMassKg += cgPartMass;
+              cgSumMx += cgPartMass * rep.centerOfMass[0];
+              cgSumMy += cgPartMass * rep.centerOfMass[1];
+              cgSumMz += cgPartMass * rep.centerOfMass[2];
             }
           }
         }

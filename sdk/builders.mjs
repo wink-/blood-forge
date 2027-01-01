@@ -264,7 +264,7 @@ export const BUILDER_SCHEMAS = {
         sheetNest: { type: '{items,sheetW,sheetH,kerf?,sheetGap?,margin?,allowRotate?}', default: null },
         polyNest: { type: '{items?,fromParts?,qty?,qtyByPart?,sheetW,sheetH,kerf?,sheetGap?,margin?,rotationSteps?,allowHoles?}', default: null },
         trailerBalance: { type: '{components?|masses?,hitchX,axleX}', default: null },
-        stability: { type: '{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}', default: null, note: 'Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF.' },
+        stability: { type: '{partMassKg?,loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}', default: null, note: 'partMassKg replaces solid mass by part name. Loads add external mass. Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF.' },
         mechanismHold: { type: '{loadMassKg,pitchRadiusMm,frictionTorqueNm?,springForceN?,frictionMu?,frictionRadiusMm?,slickFactor?,minHoldSF?,strict?}', default: null },
         consumables: { type: 'Array<string|{name,qty?,note?,estUsd?}>', default: null },
         tools: { type: 'Array<string>|{hand?,power?,bitsAndConsumables?}', default: null },
@@ -5469,6 +5469,7 @@ function _bdBuildAssembly(forge, raw) {
   if (resolvedStability && typeof asm.withStability === 'function') {
     const st = resolvedStability;
     const stSpec = {};
+    if (_bdIsPlainObj(st.partMassKg)) stSpec.partMassKg = st.partMassKg;
     if (Array.isArray(st.loads)) {
       stSpec.loads = st.loads.map((ld, idx) => ({
         name: ld.name || ld.label || `load_${idx + 1}`,

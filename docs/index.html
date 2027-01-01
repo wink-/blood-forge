@@ -18076,7 +18076,7 @@ const BUILDER_SCHEMAS = {
         sheetNest: { type: '{items,sheetW,sheetH,kerf?,sheetGap?,margin?,allowRotate?}', default: null },
         polyNest: { type: '{items?,fromParts?,qty?,qtyByPart?,sheetW,sheetH,kerf?,sheetGap?,margin?,rotationSteps?,allowHoles?}', default: null },
         trailerBalance: { type: '{components?|masses?,hitchX,axleX}', default: null },
-        stability: { type: '{loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}', default: null, note: 'Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF.' },
+        stability: { type: '{partMassKg?,loads?,tippingForceN?|tippingForce?,heightY?|height?,directions?,minTippingSF?,footFrictionMu?,slidingForceN?|operatingForceN?,crankTorqueNm?,crankRadiusMm?,minSlidingSF?}', default: null, note: 'partMassKg replaces solid mass by part name. Loads add external mass. Needs tippingForceN>0 for minTippingSF; footFrictionMu enables minSlidingSF.' },
         mechanismHold: { type: '{loadMassKg,pitchRadiusMm,frictionTorqueNm?,springForceN?,frictionMu?,frictionRadiusMm?,slickFactor?,minHoldSF?,strict?}', default: null },
         consumables: { type: 'Array<string|{name,qty?,note?,estUsd?}>', default: null },
         tools: { type: 'Array<string>|{hand?,power?,bitsAndConsumables?}', default: null },
@@ -23281,6 +23281,7 @@ function _bdBuildAssembly(forge, raw) {
   if (resolvedStability && typeof asm.withStability === 'function') {
     const st = resolvedStability;
     const stSpec = {};
+    if (_bdIsPlainObj(st.partMassKg)) stSpec.partMassKg = st.partMassKg;
     if (Array.isArray(st.loads)) {
       stSpec.loads = st.loads.map((ld, idx) => ({
         name: ld.name || ld.label || `load_${idx + 1}`,
@@ -27221,11 +27222,19 @@ function createAssembly(forge, title = 'Assembly', opts = {}) {
               printableVolMm3 += rep.volumeMm3;
               printableMassG += partMassKg * 1000;
             }
-            if (partMassKg > 0 && Array.isArray(rep.centerOfMass)) {
-              cgMassKg += partMassKg;
-              cgSumMx += partMassKg * rep.centerOfMass[0];
-              cgSumMy += partMassKg * rep.centerOfMass[1];
-              cgSumMz += partMassKg * rep.centerOfMass[2];
+            // A measured or sliced mass replaces the solid-volume estimate for stability only.
+            let cgPartMass = partMassKg;
+            if (stabSpec?.partMassKg && Object.hasOwn(stabSpec.partMassKg, s.name)) {
+              cgPartMass = parseMassKg(stabSpec.partMassKg[s.name], NaN);
+              if (!Number.isFinite(cgPartMass) || cgPartMass < 0) {
+                throw new ForgeError('INPUT_INVALID_PARAM', `Invalid stability mass for "${s.name}". Expected a non-negative mass.`);
+              }
+            }
+            if (cgPartMass > 0 && Array.isArray(rep.centerOfMass)) {
+              cgMassKg += cgPartMass;
+              cgSumMx += cgPartMass * rep.centerOfMass[0];
+              cgSumMy += cgPartMass * rep.centerOfMass[1];
+              cgSumMz += cgPartMass * rep.centerOfMass[2];
             }
           }
         }

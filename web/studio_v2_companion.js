@@ -1780,6 +1780,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
         const id = inp.dataset.actSlider;
         const val = Math.max(0, Math.min(1, Number(inp.value) / 100));
         state.actionValues[id] = val;
+        state.activeTryScene = null;
         if (state.tab === 'try') renderSide();
         renderFrameNow(performance.now());
       };
@@ -2159,20 +2160,26 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     return true;
   }
 
+  function currentActionValues(actions) {
+    const values = {};
+    for (const a of actions) {
+      if (a.kind === 'slider') {
+        const value = Number(state.actionValues[a.id]);
+        values[a.id] = Number.isFinite(value) ? value : (Number(a.defaultValue) || 0);
+      } else {
+        values[a.id] = state.actionStates[a.id] ? 1 : (Number(state.actionValues[a.id]) || 0);
+      }
+    }
+    return values;
+  }
+
   function renderSide() {
     const r = state.res;
     if (!r) return;
     if (state.tab === 'try') {
       const bp = r.buildPlan;
       const actions = r.actions || [];
-      const curVals = {};
-      for (const a of actions) {
-        if (a.kind === 'slider') {
-          curVals[a.id] = Number.isFinite(Number(state.actionValues[a.id])) ? Number(state.actionValues[a.id]) : (Number(a.defaultValue) || 0);
-        } else {
-          curVals[a.id] = state.actionStates[a.id] ? 1 : (Number(state.actionValues[a.id]) || 0);
-        }
-      }
+      const curVals = currentActionValues(actions);
       const scenes = r.tryIt?.scenes || [];
       const readouts = typeof r.tryIt?.getReadouts === 'function' ? r.tryIt.getReadouts(curVals) : [];
       const notes = Array.isArray(r.tryIt?.notes) ? r.tryIt.notes : [];
@@ -2207,7 +2214,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           <div class="sv2-card" style="padding:10px">
             <h3 style="margin:0 0 6px;font-size:12px">Live Readouts</h3>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px">
-              ${readouts.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b>${_sv2_esc(ro.value)}</b></div>`).join('')}
+              ${readouts.map((ro) => `<div style="background:rgba(255,255,255,0.03);padding:6px;border-radius:6px;border:1px solid var(--border)"><div style="color:var(--muted);font-size:10px">${_sv2_esc(ro.label)}</div><b data-try-readout>${_sv2_esc(ro.value)}</b></div>`).join('')}
             </div>
           </div>
         ` : ''}
@@ -2236,9 +2243,16 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
           const id = inp.dataset.trySlider;
           const val = Math.max(0, Math.min(1, Number(inp.value) / 100));
           state.actionValues[id] = val;
+          state.activeTryScene = null;
+          sideEl.querySelectorAll('[data-try-scene]').forEach((btn) => btn.classList.remove('on'));
           const act = actions.find((a) => a.id === id);
           const lbl = document.getElementById(`tryVal_${id}`);
           if (lbl && act) lbl.textContent = typeof act.formatValue === 'function' ? act.formatValue(val) : `${Math.round(val * 100)}%`;
+          // Keep the active range input mounted for keyboard focus and continuous dragging.
+          const updated = r.tryIt?.getReadouts?.(currentActionValues(actions)) || [];
+          sideEl.querySelectorAll('[data-try-readout]').forEach((el, i) => {
+            el.textContent = updated[i]?.value ?? '';
+          });
           renderActionButtons();
           renderFrameNow(performance.now());
         };
@@ -3504,11 +3518,12 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
       _sv2_download(dxf, `${slug}.dxf`, 'application/dxf');
       _sv2_toast(`Downloaded ${slug}.dxf (${dxfUnits})`);
     } else if (kind === 'stl') {
-      const merged = r.exportParts.length === 1 ? r.exportParts[0] : forge.Solid.merge(r.exportParts);
-      _sv2_download(merged.toSTL(), `${slug}.stl`, 'model/stl');
+      _sv2_download(r.toSTL(), `${slug}.stl`, 'model/stl');
       _sv2_toast(`Downloaded ${slug}.stl`);
     } else if (kind === '3mf') {
-      _sv2_download(forge.export3MF(r.exportParts, { title: activeRecipe.meta.title }), `${slug}.3mf`, 'model/3mf');
+      const opts = { title: activeRecipe.meta.title };
+      const bytes = r.printBed?.to3MF?.(opts) ?? forge.export3MF(r.exportParts, opts);
+      _sv2_download(bytes, `${slug}.3mf`, 'model/3mf');
       _sv2_toast(`Downloaded ${slug}.3mf`);
     } else if (kind === 'glb') {
       _sv2_download(forge.exportGLB(r), `${slug}.glb`, 'model/gltf-binary');
@@ -3685,6 +3700,7 @@ export async function mountStudioV2({ forge, recipes, recipe, initialRecipeId, w
     },
     setActionValue(id, val) {
       const clamped = Math.max(0, Math.min(1, Number(val) || 0));
+      state.activeTryScene = null;
       state.actionValues[id] = clamped;
       state.actionStates[id] = clamped > 0.5;
       renderActionButtons();
