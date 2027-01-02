@@ -8,3 +8,5 @@ __pycache__/
 .DS_Store
 workers/mcp/dist/
 servers/cloudrun-mcp/dist/
+out/
+output/
